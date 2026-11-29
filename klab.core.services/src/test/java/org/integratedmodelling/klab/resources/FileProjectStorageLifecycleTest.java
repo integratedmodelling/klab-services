@@ -3,9 +3,12 @@ package org.integratedmodelling.klab.resources;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
+import org.integratedmodelling.klab.api.exceptions.KlabIOException;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -85,6 +88,36 @@ class FileProjectStorageLifecycleTest {
       assertEquals(head, git.getRepository().resolve("HEAD"));
       git.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).call();
       assertTrue(Files.exists(path));
+    }
+  }
+
+  @Test
+  void stagesOnlySelectedUntrackedDocumentsWithoutChangingHead() throws Exception {
+    try (var git = org.eclipse.jgit.api.Git.init().setDirectory(projectRoot.toFile()).call()) {
+      var src = Files.createDirectory(projectRoot.resolve("src"));
+      Files.writeString(src.resolve("tracked.kim"), "namespace tracked;");
+      git.add().addFilepattern("src/tracked.kim").call();
+      var head = git.commit().setMessage("Initial").setAuthor("Test", "test@example.org").call();
+      Files.writeString(src.resolve("tracked.kim"), "modified");
+      Files.writeString(src.resolve("first.kim"), "namespace first;");
+      Files.writeString(src.resolve("second.kwv"), "ontology second;");
+      Files.writeString(src.resolve("hidden.kim"), "namespace hidden;");
+      Files.writeString(projectRoot.resolve("README.md"), "material");
+      var storage = new FileProjectStorage(projectRoot.toFile(), "test.project", null);
+
+      assertThrows(KlabIOException.class,
+          () -> storage.stageDocuments(new String[] {"src/first.kim", "src/../README.md"}));
+      assertTrue(git.status().call().getAdded().isEmpty());
+
+      var paths = new String[] {"src/first.kim", "src/second.kwv", "src/tracked.kim"};
+      storage.stageDocuments(paths);
+      storage.stageDocuments(paths);
+
+      var status = git.status().call();
+      assertEquals(Set.of("src/first.kim", "src/second.kwv"), status.getAdded());
+      assertEquals(Set.of("src/tracked.kim"), status.getModified());
+      assertEquals(Set.of("README.md", "src/hidden.kim"), status.getUntracked());
+      assertEquals(head.getId(), git.getRepository().resolve("HEAD"));
     }
   }
 

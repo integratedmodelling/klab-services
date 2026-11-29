@@ -564,6 +564,19 @@ public class WorkspaceManager {
             case DISCARD_LOCAL_CHANGES -> Utils.Git.hardReset(fileProjectStorage.getRootFolder());
             case MERGE_CHANGES_FROM ->
                 Utils.Git.mergeChangesFrom(fileProjectStorage.getRootFolder(), arguments[0]);
+            case STAGE_DOCUMENTS -> {
+              try {
+                int staged = stageRepositoryDocuments(fileProjectStorage, arguments);
+                if (staged > 0) {
+                  notifications.add(Notification.info(
+                      "Added " + staged + (staged == 1 ? " document" : " documents")
+                          + " to version control", UIView.Interactivity.DISPLAY));
+                }
+              } catch (RuntimeException e) {
+                notifications.add(Notification.error(e, UIView.Interactivity.DISPLAY));
+              }
+              yield null;
+            }
           };
 
       List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes = new ArrayList<>();
@@ -615,6 +628,10 @@ public class WorkspaceManager {
             Notification.create(
                 "Project" + projectName + " not found or not " + "accessible",
                 Notification.Level.Error)));
+  }
+
+  private synchronized int stageRepositoryDocuments(FileProjectStorage storage, String[] paths) {
+    return storage.stageDocuments(paths);
   }
 
   private ResourceSet.Resource repositoryProjectResource(

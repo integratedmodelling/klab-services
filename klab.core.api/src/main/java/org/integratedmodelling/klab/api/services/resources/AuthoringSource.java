@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Objects;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
+import org.integratedmodelling.klab.api.knowledge.organization.ProjectStorage;
 import org.integratedmodelling.klab.api.lang.kim.KimOntology;
 import org.integratedmodelling.klab.api.lang.kim.KlabDocument;
 
@@ -86,6 +87,15 @@ public final class AuthoringSource {
     }
     return org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest.sourceHash(value.toString());
   }
+  /** Return the project-relative Git path for a document's physical source. */
+  public static String repositoryPath(KlabDocument<?> document) {
+    var source = id(document);
+    return source != null
+        ? source
+        : ProjectStorage.getRelativeFilePath(
+            document.getUrn(), ProjectStorage.ResourceType.classify(document));
+  }
+
   public static String label(KlabDocument<?> document) {
     return document.getUrn()+(id(document)==null ? "" : " ["+id(document)+"]");
   }

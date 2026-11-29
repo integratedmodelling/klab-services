@@ -24,7 +24,6 @@ import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.knowledge.organization.Project;
-import org.integratedmodelling.klab.api.knowledge.organization.ProjectStorage;
 import org.integratedmodelling.klab.api.knowledge.organization.Workspace;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.lang.kim.*;
@@ -705,9 +704,7 @@ public abstract class NavigableKlabAsset<T extends KlabAsset> implements Navigab
       this.localMetadata.put(INFO_NOTIFICATION_COUNT_KEY, info);
 
       if (state != null) {
-        var path =
-            ProjectStorage.getRelativeFilePath(
-                document.getUrn(), ProjectStorage.ResourceType.classify(document), "/");
+        var path = AuthoringSource.repositoryPath(document);
         if (state.getConflictingPaths().contains(path)) {
           this.localMetadata.put(REPOSITORY_STATUS_KEY, RepositoryState.Status.CONFLICTED);
         } else if (state.getAddedPaths().contains(path)) {

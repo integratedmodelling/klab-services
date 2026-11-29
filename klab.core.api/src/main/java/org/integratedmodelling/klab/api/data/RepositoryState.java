@@ -59,8 +59,8 @@ public class RepositoryState {
    *
    * <p>TODO add labels and descriptions to each case for display, one day multi-lingual.
    *
-   * <p>For now only COMMIT_AND_SWITCH and MERGE_CHANGES_FROM expects a parameter, which will be
-   * passed in the parameter array.
+   * <p>COMMIT_AND_SWITCH and MERGE_CHANGES_FROM take a branch name. STAGE_DOCUMENTS takes
+   * the project-relative Git path of each selected document.
    */
   public enum Operation {
     /**
@@ -79,7 +79,9 @@ public class RepositoryState {
     /** Hard reset head deleting all uncommitted changes */
     DISCARD_LOCAL_CHANGES,
 
-    MERGE_CHANGES_FROM;
+    MERGE_CHANGES_FROM,
+    /** Add selected untracked documents to the Git index. */
+    STAGE_DOCUMENTS;
 
     public String description() {
       return switch (this) {
@@ -90,6 +92,7 @@ public class RepositoryState {
         case COMMIT_AND_SWITCH -> "Commit changes and switch to another branch";
         case DISCARD_LOCAL_CHANGES -> "Discard local uncommitted changes";
         case MERGE_CHANGES_FROM -> "Merge changes from another branch";
+        case STAGE_DOCUMENTS -> "Add selected documents to version control";
       };
     }
   }

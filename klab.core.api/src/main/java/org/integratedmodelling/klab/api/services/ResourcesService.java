@@ -416,13 +416,15 @@ public interface ResourcesService extends KlabService {
   <T extends KlabAsset> T parseAsset(URL url, Class<T> assetClass, UserScope scope);
 
   /**
-   * Apply the passed operation to the remote repository associated with a project and return
+   * Apply the passed operation to the repository associated with a project and return
    * whatever has changed. If nothing has changed, the resulting {@link ResourceSet} will be {@link
    * ResourceSet#isEmpty() empty}. If that happened because of errors, the errors will be in the
    * associated {@link ResourceSet#getNotifications() notifications}.
    *
    * <p>The repository operations are (for now) limited to Git repositories and result in 1+ atomic
    * Git operations, treating the various steps safely.
+   * {@link RepositoryState.Operation#STAGE_DOCUMENTS} takes one slash-separated,
+   * project-relative path per document and returns updated repository metadata.
    *
    * @param projectName
    * @param operation

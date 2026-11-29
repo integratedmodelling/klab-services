@@ -88,6 +88,31 @@ public class AuthoringSourceStorageTest {
   assertEquals(2,changes.stream().mapToInt(r->r.getOntologies().size()).sum());assertTrue(changes.stream().flatMap(r->r.getOntologies().stream()).allMatch(r->r.getOperation()==CRUDOperation.UPDATE && AuthoringSource.id(r)!=null));
   assertTrue(error(c.save(a,SOURCE+"\n// stale rename ack")));c.canonicalUnchanged();
  }
+ @Test
+ void stagingReturnsRepositoryMetadataForTheSelectedPhysicalSource() throws Exception {
+  var c = new Case(directory, true, "demo", "issuer");
+  var root = c.fixture.source.getParent().getParent();
+  try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
+   var selected = AuthoringSource.repositoryPath(c.selected());
+   var changes = c.fixture.manager.manageRepository("demo",
+       org.integratedmodelling.klab.api.data.RepositoryState.Operation.STAGE_DOCUMENTS,
+       new String[] {selected});
+
+   assertFalse(error(changes));
+   assertEquals(1, changes.size());
+   var result = changes.getFirst();
+   assertFalse(result.isEmpty());
+   assertTrue(result.getOntologies().isEmpty());
+   var project = result.getProjects().getFirst();
+   assertEquals(CRUDOperation.UPDATE_METADATA, project.getOperation());
+   assertEquals(Set.of(selected), project.getRepositoryState().getAddedPaths());
+   assertTrue(project.getRepositoryState().getUntrackedPaths().contains(
+       AuthoringSource.repositoryPath(c.sibling())));
+   assertNull(git.getRepository().resolve("HEAD"));
+   c.canonicalUnchanged();
+  }
+ }
+
  @Test void selectedDeleteStagesOnlyItsFileAndDoesNotDeleteSameUrnSibling()throws Exception {
   var c=new Case(directory,true,"demo","issuer");var a=c.selected();
   try(var git=org.eclipse.jgit.api.Git.init().setDirectory(c.fixture.source.getParent().getParent().toFile()).call()){

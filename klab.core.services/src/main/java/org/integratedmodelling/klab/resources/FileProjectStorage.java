@@ -657,6 +657,49 @@ public class FileProjectStorage implements ProjectStorage {
     } catch (Exception failure) { throw new KlabIOException(failure); }
   }
 
+  /** Stage only the selected untracked document files in one Git index update. */
+  public int stageDocuments(String[] paths) {
+    if (!isTracked()) {
+      throw new KlabIOException("Project " + getProjectName() + " has no Git repository");
+    }
+    if (paths == null || paths.length == 0) {
+      throw new KlabIOException("Select at least one document to add to version control");
+    }
+
+    try (var git = Git.open(rootFolder)) {
+      var root = rootFolder.toPath().toRealPath();
+      var selected = new LinkedHashSet<String>();
+      for (var path : paths) {
+        var document = ProjectStorage.getDocumentData(path);
+        if (document == null
+            || document.getFirst() == ResourceType.MANIFEST
+            || document.getFirst() == ResourceType.PROJECT_SETTINGS
+            || path.indexOf('\\') >= 0) {
+          throw new IOException("Invalid project document path: " + path);
+        }
+        var target = root.resolve(path).normalize();
+        if (!target.startsWith(root)
+            || !root.relativize(target).toString().replace('\\', '/').equals(path)
+            || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+            || !target.toRealPath().equals(target)) {
+          throw new IOException("Document is not a regular project file: " + path);
+        }
+        selected.add(path);
+      }
+
+      var untracked = git.status().call().getUntracked();
+      selected.retainAll(untracked);
+      if (!selected.isEmpty()) {
+        var add = git.add();
+        selected.forEach(add::addFilepattern);
+        add.call();
+      }
+      return selected.size();
+    } catch (Exception e) {
+      throw new KlabIOException(e);
+    }
+  }
+
   /** Remove a document from the working tree and stage its removal when tracked. */
   public void deleteDocument(String urn, ResourceType resourceType) {
     if (resourceType == ResourceType.ADDITIONAL_MATERIAL) {
