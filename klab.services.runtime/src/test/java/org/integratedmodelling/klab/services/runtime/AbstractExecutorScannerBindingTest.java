@@ -23,8 +23,8 @@ class AbstractExecutorScannerBindingTest {
       long instant = boundary == org.integratedmodelling.klab.api.digitaltwin.Scheduler.Event.Boundary.START ? 1000 : 9000;
       var event = new org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.TransitionEvent(
           "boundary:" + boundary, instant, instant, observation, boundary);
-      var arguments = executor.matchArguments(null, method, null, null, null, java.util.Map.of(),
-          observation, null, null, null, null, null, null, null, event, null);
+      var arguments = executor.matchArguments(method, method.getParameters(), null, null, null, java.util.Map.of(),
+          observation, null, null, null, null, null, null, null, event, null, java.util.Map.of());
       assertEquals(instant, assertInstanceOf(
           org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant.class,
           arguments.getFirst()).getMilliseconds());

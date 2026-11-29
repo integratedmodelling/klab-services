@@ -688,8 +688,6 @@ public interface Data {
    * {@link org.integratedmodelling.klab.api.data.Storage.Scanner} subclass, tagged as input or
    * output.
    *
-   * <p>TODO the builder is on its way to deprecation, as the Observables can be also injected so
-   * that building can be done using the scope without intermediary objects.
    */
   interface Builder {
 
@@ -734,6 +732,15 @@ public interface Data {
      * @return this builder instance for method chaining
      */
     Builder metadata(String key, Object value);
+
+    /**
+     * Attach component metadata to the contextualization activity. Available on the builder
+     * supplied by Runtime to a local Java contextualizer. Runtime publishes it with a successful
+     * execution. Values must be transportable metadata. Repeated keys in the execution must agree.
+     */
+    default Builder activityMetadata(String key, Object value) {
+      throw new UnsupportedOperationException("Activity metadata is unavailable on this builder");
+    }
 
     /**
      * Mandatory when building substantial individuals, should not be called for any other

@@ -11,10 +11,10 @@ import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.StorageScan;
+import org.integratedmodelling.klab.api.data.TemporalWriteSet;
 import org.integratedmodelling.klab.runtime.storage.StorageReads;
 import org.integratedmodelling.klab.runtime.language.ScanResources;
 import org.integratedmodelling.klab.api.data.mediation.classification.LookupTable;
-import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
@@ -25,7 +25,6 @@ import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Space;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
-import org.integratedmodelling.klab.api.lang.ServiceInfo;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.RuntimeService;
@@ -69,8 +68,11 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
       ServiceContextScope contextScope,
       RuntimeService.ContextualizationScope contextualizationScope) {
 
-    if (event != null && event.getType()!=Scheduler.Event.Type.INITIALIZATION
-        && observation.getObservable().is(SemanticType.QUALITY)) {
+    var quality = observation.getObservable().is(SemanticType.QUALITY);
+    var temporal = event != null && event.getType() != Scheduler.Event.Type.INITIALIZATION;
+    var temporalOutputs = temporal ? temporalOutputPorts() : List.<String>of();
+    var temporalBindings = temporal && (!temporalOutputs.isEmpty() || temporalReadsOnly());
+    if (temporal && quality && temporalOutputs.isEmpty()) {
       // Scalar operations use TemporalScalarExecution. Other output paths must join the write-set
       // protocol explicitly instead of mutating legacy buffers or treating missing deltas as no-op.
       throw new UnsupportedOperationException("This contextualizer has no transactional temporal output protocol");
@@ -85,7 +87,15 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
       if (contextScope.isInterrupted() || Thread.currentThread().isInterrupted()) {
         throw new java.util.concurrent.CancellationException("Contextualization cancelled before binding");
       }
-      if (observation.getObservable().is(SemanticType.QUALITY)) {
+      if (temporalBindings) {
+        var references = contextualizationScope instanceof ContextualizationScopeImpl local
+            ? local.temporalReferences(dependencies) : dependencies;
+        for (var scannerMap : temporalScanners(
+            event, contextScope, resources, temporalOutputs, references)) {
+          tasks.add(() -> shardExecution.execute(contextScope::isInterrupted,
+              () -> run(event, scannerMap, contextScope, contextualizationScope), metrics));
+        }
+      } else if (quality) {
 
         /*
          * Created by the main execution sequence before calling execute()
@@ -98,6 +108,18 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         var shardingStrategy = observation.getContextualizationData().getNativeShardingStrategy();
 
         var partitions = storage.writeLayout(event);
+        var secondary = contextualizationScope instanceof ContextualizationScopeImpl local
+            ? local.initializationOutputs() : Map.<String, Observation>of();
+        Map<String, Storage> outputStores = secondary.isEmpty()
+            ? Map.of(Dataflow.SELF_ID, storage) : new LinkedHashMap<>();
+        if (!secondary.isEmpty()) outputStores.put(Dataflow.SELF_ID, storage);
+        for (var entry : secondary.entrySet()) {
+          var store = contextScope.getDigitalTwin().getStorageManager().getStorage(entry.getValue());
+          if (store == null || !partitions.equals(store.writeLayout(event)))
+            throw new IllegalStateException("Initialization output has incompatible partitions: "
+                + entry.getKey());
+          outputStores.put(entry.getKey(), store);
+        }
         Map<String, List<Storage.Scanner>> scanners = new HashMap<>();
         var plans = new LinkedHashMap<String, StorageScan.Plan<? extends Storage.Scanner>>();
         var stores = new HashMap<String, Storage>();
@@ -126,16 +148,24 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         }
         validateInputBindings(scanners);
         plans.forEach((name, plan) -> StorageReads.record(contextScope, observation.getId() + ":" + name, plan.description()));
-        scanners.put(Dataflow.SELF_ID, new ArrayList<>(
-            storage.scan(event, shardingStrategy, shardingStrategy.getScannerClass(), false)));
+        for (var entry : outputStores.entrySet()) {
+          var target = Dataflow.SELF_ID.equals(entry.getKey()) ? observation : secondary.get(entry.getKey());
+          var strategy = target.getContextualizationData().getNativeShardingStrategy();
+          scanners.put(entry.getKey(), new ArrayList<>(
+              entry.getValue().scan(event, strategy, strategy.getScannerClass(), false)));
+        }
         var nScanners = scanners.get(Dataflow.SELF_ID).size();
         if (nScanners != partitions.size()) throw new IllegalStateException("Native write layout changed after planning");
-        for (int i = 0; i < nScanners; i++) {
-          var output = scanners.get(Dataflow.SELF_ID).get(i);
-          var expected = partitions.get(i);
-          if (output.size() != expected.size()
-              || !StorageScan.parseGeometry(output.shard().getGeometry().encode()).encode().equals(expected.geometry()))
-            throw new IllegalStateException("Native write partition changed after planning: " + expected.id());
+        for (var name : outputStores.keySet()) {
+          var outputs = scanners.get(name);
+          if (outputs.size() != nScanners) throw new IllegalStateException("Output shard count changed: " + name);
+          for (int i = 0; i < nScanners; i++) {
+            var output = outputs.get(i);
+            var expected = partitions.get(i);
+            if (output.size() != expected.size()
+                || !StorageScan.parseGeometry(output.shard().getGeometry().encode()).encode().equals(expected.geometry()))
+              throw new IllegalStateException("Native write partition changed after planning: " + expected.id());
+          }
         }
 
         List<Map<String, Storage.Scanner>> allScanners = new ArrayList<>();
@@ -152,11 +182,18 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
               () -> {
                 try {
                   var ok = shardExecution.execute(contextScope::isInterrupted, () -> {
+                    List<Runnable> checks = List.of();
+                    if (!secondary.isEmpty()) {
+                      checks = outputStores.entrySet().stream().map(entry ->
+                          ((org.integratedmodelling.klab.runtime.storage.StorageImpl) entry.getValue())
+                              .requireCompleteInitialization(scannerMap.get(entry.getKey()))).toList();
+                    }
                     var computed = run(event, scannerMap, contextScope, contextualizationScope);
                     if (computed) {
                       if (contextScope.isInterrupted() || Thread.currentThread().isInterrupted())
                         throw new java.util.concurrent.CancellationException("Shard cancelled before finalization");
-                      storage.finalizeRun(scannerMap.get(Dataflow.SELF_ID));
+                      checks.forEach(Runnable::run);
+                      outputStores.forEach((name, store) -> store.finalizeRun(scannerMap.get(name)));
                     }
                     return computed;
                   }, metrics);
@@ -284,9 +321,110 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
       observation.getNotifications().add(Notification.error(e.getMessage(), e));
       return false;
     } finally {
-      if (observation.getObservable().is(SemanticType.QUALITY)) metrics.record(contextScope);
+      if (quality || temporalBindings) metrics.record(contextScope);
     }
 
+  }
+
+  protected List<String> temporalOutputPorts() { return List.of(); }
+
+  protected boolean needsTemporalInputScanner(String name) { return true; }
+
+  protected boolean temporalReadsOnly() { return false; }
+
+  private List<Map<String, Storage.Scanner>> temporalScanners(
+      Scheduler.Event event, ServiceContextScope scope, ScanResources resources,
+      List<String> outputNames, Map<String, Observation> references) {
+    var writes = scope.getCurrentTransaction().getTemporalWrites();
+    if (writes == null)
+      throw new IllegalStateException("Java contextualization requires a temporal write set");
+    var targets = new LinkedHashMap<String, Observation>();
+    var targetIds = new HashSet<Long>();
+    for (var name : outputNames) {
+      var target = Dataflow.SELF_ID.equals(name) ? observation : references.get(name);
+      if (target == null || target.getId() == Observation.QUERY_ID
+          || !target.getObservable().is(SemanticType.QUALITY) || !targetIds.add(target.getId()))
+        throw new IllegalStateException("Invalid or duplicate temporal output '" + name + "'");
+      targets.put(name, target);
+    }
+    var anchor = targets.isEmpty()
+        ? references.entrySet().stream()
+            .filter(entry -> needsTemporalInputScanner(entry.getKey())
+                && entry.getValue().getObservable().is(SemanticType.QUALITY))
+            .min(Map.Entry.comparingByKey())
+            .map(entry -> StorageReads.source(entry.getValue(), scope))
+            .orElse(null)
+        : targets.firstEntry().getValue();
+    if (anchor == null) return List.of(Map.of());
+    var strategy = anchor.getContextualizationData().getNativeShardingStrategy();
+    var occurrence = observation.getObservable();
+    var eventSupport = !targets.isEmpty() && event.getBoundary() != Scheduler.Event.Boundary.NONE
+        && event.getEvent() != null
+        ? StorageReads.spatialSupport(event.getEvent()) : null;
+    var anchorLayout = new Data.ShardingStrategy(strategy.getCurve(), 1, 0, 0, null);
+    StorageScan.Session<? extends Storage.Scanner> eventOutput = null;
+    if (eventSupport != null) {
+      eventOutput = resources.add(writes.write(anchor,
+          StorageReads.request(anchor, event, anchorLayout, List.of(), Storage.Scanner.class, eventSupport)));
+    }
+    var partitions = eventOutput == null
+        ? writes.writeLayout(anchor) : eventOutput.description().partitions();
+    if (eventOutput == null) {
+      for (var target : targets.sequencedValues().stream().skip(1).toList()) {
+        var other = target.getContextualizationData().getNativeShardingStrategy();
+        if (strategy.getCurve() != other.getCurve() || !partitions.equals(writes.writeLayout(target)))
+          throw new IllegalStateException("Named temporal outputs require the same traversal");
+      }
+    }
+
+    var layout = new Data.ShardingStrategy(strategy.getCurve(), partitions.size(), 0, 0, null);
+    var scanners = new LinkedHashMap<String, List<Storage.Scanner>>();
+    var causal = occurrence.is(SemanticType.PROCESS) || occurrence.is(SemanticType.EVENT);
+    for (var entry : references.entrySet()) {
+      var name = entry.getKey();
+      var input = entry.getValue();
+      if (name.equals(Dataflow.SELF_ID) || targets.containsKey(name)
+          || !needsTemporalInputScanner(name)
+          || !input.getObservable().is(SemanticType.QUALITY)) continue;
+      var source = StorageReads.source(input, scope);
+      var request = StorageReads.request(input, event, layout, partitions,
+          inputScannerClass(name), eventSupport == null ? StorageReads.spatialSupport(anchor) : eventSupport);
+      var access = causal || targetIds.contains(source.getId())
+          ? TemporalWriteSet.Access.PRIOR : TemporalWriteSet.Access.CURRENT;
+      var session = resources.add(writes.read(source, request, access));
+      if (!partitions.equals(session.description().partitions()))
+        throw new IllegalStateException("Temporal planner changed the output partitions");
+      StorageReads.record(scope, observation.getId() + ":" + name, session.description());
+      scanners.put(name, new ArrayList<>(session.scanners()));
+    }
+    validateInputBindings(scanners);
+    for (var entry : targets.entrySet()) {
+      var target = entry.getValue();
+      var targetStrategy = target.getContextualizationData().getNativeShardingStrategy();
+      List<? extends Storage.Scanner> output;
+      if (eventOutput == null) {
+        output = writes.scan(target, targetStrategy, targetStrategy.getScannerClass(),
+            TemporalWriteSet.Access.WRITE);
+      } else if (target == anchor) {
+        output = eventOutput.scanners();
+      } else {
+        var session = resources.add(writes.write(target,
+            StorageReads.request(target, event, layout, partitions, Storage.Scanner.class, eventSupport)));
+        if (!partitions.equals(session.description().partitions()))
+          throw new IllegalStateException("Event outputs have incompatible partitions");
+        output = session.scanners();
+      }
+      if (output.size() != partitions.size())
+        throw new IllegalStateException("Temporal output layout changed");
+      scanners.put(entry.getKey(), new ArrayList<>(output));
+    }
+    var tasks = new ArrayList<Map<String, Storage.Scanner>>(partitions.size());
+    for (int partition = 0; partition < partitions.size(); partition++) {
+      var task = new LinkedHashMap<String, Storage.Scanner>();
+      for (var entry : scanners.entrySet()) task.put(entry.getKey(), entry.getValue().get(partition));
+      tasks.add(task);
+    }
+    return tasks;
   }
 
   /** Reflection executors override this per binding; generic inputs retain their own native type. */
@@ -336,8 +474,8 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
    * @return
    */
   public List<Object> matchArguments(
-      ServiceInfo serviceInfo,
       Method method,
+      Parameter[] parameters,
       Resource resource,
       Geometry geometry,
       Data.Builder builder,
@@ -351,165 +489,110 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
       LookupTable lookupTable,
       Data inputData,
       Scheduler.Event schedulerEvent,
-      Scope scope) {
+      Scope scope,
+      Map<String, Observation> references) {
     List<Object> runArguments = new ArrayList<>();
-    DigitalTwin digitalTwin = null;
-    if (scope instanceof ContextScope contextScope) {
-      digitalTwin = contextScope.getDigitalTwin();
-    }
     Scale scale = geometry instanceof Scale scale1 ? scale1 : null;
+    var settings = typedSettings();
 
-    // TODO HERE match inputs to scanners through the data builder
-
-    var observationReferences = getObservationReferences();
-
-    if (method != null) {
-      for (var argument : method.getParameters()) {
-        if(argument.getType()==org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.class) {
-          var input=argument.getAnnotation(org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction.Input.class);
-          if(input==null || input.name().isBlank() || !(scope instanceof ContextScope contextScope))
-            throw new IllegalStateException("Collection inputs require an exact declared @Input name and context");
-          var view=memberQualityInputs.get(input.name());
-          MemberQualityResolution.requireForConsumption(view,contextScope);runArguments.add(view);
-        } else if (ContextScope.class.isAssignableFrom(argument.getType())) {
-          // TODO consider wrapping into read-only delegating wrappers
-          runArguments.add(scope);
-        } else if (Scope.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(scope);
-        } else if (Data.Builder.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(builder);
-        } else if (Data.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(inputData);
-        } else if (ServiceCall.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(serviceCall);
-        } else if (Parameters.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(urnParameters);
-        } else if (StorageScan.View.class.isAssignableFrom(argument.getType())
-            || Storage.Shard.class.isAssignableFrom(argument.getType())
-            || Storage.Scanner.class.isAssignableFrom(argument.getType())
-            || Observation.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(
-              bindObservationParameter(
-                  serviceInfo,
-                  argument,
-                  observationReferences,
-                  digitalTwin,
-                  observation,
-                  scanners));
-        } else if (Scale.class.isAssignableFrom(argument.getType())) {
-          if (scale == null && geometry != null) {
-            scale = GeometryRepository.INSTANCE.scale(geometry);
-          }
-          runArguments.add(scale);
-        } else if (Geometry.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(geometry);
-        } else if (Observable.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(observable);
-        } else if (Space.class.isAssignableFrom(argument.getType())) {
-          if (scale == null && geometry != null) {
-            scale = GeometryRepository.INSTANCE.scale(geometry);
-          }
-          runArguments.add(scale == null ? null : scale.getSpace());
-        } else if (org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(schedulerEvent == null ? null : schedulerEvent.getInstant());
-        } else if (Time.class.isAssignableFrom(argument.getType())) {
-          if (schedulerEvent != null) {
-            runArguments.add(schedulerEvent.getTime());
-          } else if (scale == null && geometry != null) {
-            scale = GeometryRepository.INSTANCE.scale(geometry);
-            runArguments.add(scale == null ? null : scale.getTime());
-          } else {
-            runArguments.add(null);
-          }
-        } else if (Scheduler.Event.class.isAssignableFrom(argument.getType())) {
-          runArguments.add(schedulerEvent);
-        } else if (Resource.class.isAssignableFrom(argument.getType()) && resource != null) {
-          runArguments.add(resource);
-        } else if (Expression.class.isAssignableFrom(argument.getType()) && expression != null) {
-          runArguments.add(expression);
-        } else if (Urn.class.isAssignableFrom(argument.getType()) && urn != null) {
-          runArguments.add(urn);
-        } else if (LookupTable.class.isAssignableFrom(argument.getType()) && lookupTable != null) {
-          runArguments.add(lookupTable);
+    for (var argument : parameters) {
+      if (settings.containsKey(argument)) {
+        runArguments.add(settings.get(argument));
+      } else if(argument.getType()==org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.class) {
+        var input=argument.getAnnotation(org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction.Input.class);
+        if(input==null || input.name().isBlank() || !(scope instanceof ContextScope contextScope))
+          throw new IllegalStateException("Collection inputs require an exact declared @Input name and context");
+        var view=memberQualityInputs.get(input.name());
+        MemberQualityResolution.requireForConsumption(view,contextScope);runArguments.add(view);
+      } else if (ContextScope.class.isAssignableFrom(argument.getType())) {
+        // TODO consider wrapping into read-only delegating wrappers
+        runArguments.add(scope);
+      } else if (Scope.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(scope);
+      } else if (Data.Builder.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(builder);
+      } else if (Data.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(inputData);
+      } else if (ServiceCall.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(serviceCall);
+      } else if (Parameters.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(urnParameters);
+      } else if (StorageScan.View.class.isAssignableFrom(argument.getType())
+          || Storage.Shard.class.isAssignableFrom(argument.getType())
+          || Storage.Scanner.class.isAssignableFrom(argument.getType())
+          || Observation.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(
+            bindObservationParameter(argument, observation, scanners, references));
+      } else if (Scale.class.isAssignableFrom(argument.getType())) {
+        if (scale == null && geometry != null) {
+          scale = GeometryRepository.INSTANCE.scale(geometry);
+        }
+        runArguments.add(scale);
+      } else if (Geometry.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(geometry);
+      } else if (Observable.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(observable);
+      } else if (Space.class.isAssignableFrom(argument.getType())) {
+        if (scale == null && geometry != null) {
+          scale = GeometryRepository.INSTANCE.scale(geometry);
+        }
+        runArguments.add(scale == null ? null : scale.getSpace());
+      } else if (org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(schedulerEvent == null ? null : schedulerEvent.getInstant());
+      } else if (Time.class.isAssignableFrom(argument.getType())) {
+        if (schedulerEvent != null) {
+          runArguments.add(schedulerEvent.getTime());
+        } else if (scale == null && geometry != null) {
+          scale = GeometryRepository.INSTANCE.scale(geometry);
+          runArguments.add(scale == null ? null : scale.getTime());
         } else {
-          scope.error(
-              "Cannot map argument "
-                  + argument.getName()
-                  + " of type "
-                  + argument.getType().getCanonicalName()
-                  + " to known objects in call to "
-                  + method.getName());
           runArguments.add(null);
         }
+      } else if (Scheduler.Event.class.isAssignableFrom(argument.getType())) {
+        runArguments.add(schedulerEvent);
+      } else if (Resource.class.isAssignableFrom(argument.getType()) && resource != null) {
+        runArguments.add(resource);
+      } else if (Expression.class.isAssignableFrom(argument.getType()) && expression != null) {
+        runArguments.add(expression);
+      } else if (Urn.class.isAssignableFrom(argument.getType()) && urn != null) {
+        runArguments.add(urn);
+      } else if (LookupTable.class.isAssignableFrom(argument.getType()) && lookupTable != null) {
+        runArguments.add(lookupTable);
+      } else {
+        scope.error(
+            "Cannot map argument "
+                + argument.getName()
+                + " of type "
+                + argument.getType().getCanonicalName()
+                + " to known objects in call to "
+                + method.getName());
+        runArguments.add(null);
       }
-      return runArguments;
     }
-
-    return null;
+    return runArguments;
   }
 
   private Object bindObservationParameter(
-      ServiceInfo serviceInfo,
-      Parameter argument,
-      Map<String, Boolean> observations,
-      DigitalTwin digitalTwin,
-      Observation observation,
-      Map<String, Storage.Scanner> scanners) { // FIXME must be the map of scanners
-
-    var self = scanners.get(Dataflow.SELF_ID);
-
-    /*
-    if self is null, we bind observation to the first observation, and we let the calling function bind others or the same again.
-     */
-    var input =
-        serviceInfo.listInputs().stream()
-            .filter(i -> i.getName().equals(argument.getName()))
-            .findFirst()
-            .orElse(null);
-
-    var output =
-        serviceInfo.listOutputs().stream()
-            .filter(o -> o.getName().equals(argument.getName()))
-            .findFirst()
-            .orElse(null);
-
+      Parameter argument, Observation observation, Map<String, Storage.Scanner> scanners,
+      Map<String, Observation> references) {
+    var input = inputPort(argument);
     if (input != null) {
-      // observations, scanners and storages must be bound as inputs or outputs, not as normal
-      // parameters.
-      if (dependencies.containsKey(input.getName())) {
-        return adaptObservationArgument(
-            argument, dependencies.get(input.getName()), scanners.get(input.getName()));
-      } else {
-        // single input? Bind to that anyway
-        if (dependencies.keySet().stream().filter(k -> !Dataflow.SELF_ID.equals(k)).count() == 1) {
-          var singleInputKey =
-              dependencies.keySet().stream()
-                  .filter(k -> !Dataflow.SELF_ID.equals(k))
-                  .findFirst()
-                  .orElse(null);
-          if (singleInputKey != null) {
-            return adaptObservationArgument(
-                argument, dependencies.get(singleInputKey), scanners.get(singleInputKey));
-          }
-        }
-      }
-    } else if (output != null) {
-
-      /*
-      TODO the situation where the output is not self is not possible yet.
-       */
-      if (dependencies.containsKey(output.getName())) {
-        return adaptObservationArgument(
-            argument, dependencies.get(output.getName()), scanners.get(output.getName()));
-      }
-
-      return adaptObservationArgument(argument, observation, self);
+      return adaptObservationArgument(argument, references.get(input), scanners.get(input));
     }
-
-    /* either an input or an output must be mapped. Otherwise this is just null. */
-
+    var output = outputPort(argument);
+    if (output != null) {
+      return references.containsKey(output)
+          ? adaptObservationArgument(argument, references.get(output), scanners.get(output))
+          : adaptObservationArgument(argument, observation, scanners.get(Dataflow.SELF_ID));
+    }
     return null;
   }
+
+  protected Map<Parameter, Object> typedSettings() { return Map.of(); }
+
+  protected String inputPort(Parameter parameter) { return null; }
+
+  protected String outputPort(Parameter parameter) { return null; }
 
   /**
    * Once established that the argument should be bound to an observation or its helper objects,
@@ -555,34 +638,4 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
     return null;
   }
 
-  /**
-   * Returns the known names of observations from the context with a flag that indicates "read only"
-   * for the connected observation.
-   *
-   * @return
-   */
-  private Map<String, Boolean> getObservationReferences() {
-
-    var ret = new HashMap<String, Boolean>();
-
-    if (callInfo.resource() != null) {
-      this.callInfo.resource().getInputs().stream()
-          .map(Resource.Attribute::getName)
-          .forEach(name -> ret.put(name, true));
-      this.callInfo.resource().getOutputs().stream()
-          .map(Resource.Attribute::getName)
-          .forEach(name -> ret.put(name, false));
-    } else if (callInfo.serviceInfo() != null) {
-      this.callInfo.serviceInfo().serviceInfo.listInputs().stream()
-          .map(ServiceInfo.Argument::getName)
-          .toList()
-          .forEach(name -> ret.put(name, true));
-      this.callInfo.serviceInfo().serviceInfo.listOutputs().stream()
-          .map(ServiceInfo.Argument::getName)
-          .toList()
-          .forEach(name -> ret.put(name, false));
-    }
-
-    return ret;
-  }
 }

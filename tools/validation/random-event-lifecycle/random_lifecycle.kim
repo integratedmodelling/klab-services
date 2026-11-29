@@ -1,0 +1,8 @@
+private namespace staging.vxii.test.events.random_lifecycle version 1.0;
+
+@time(step=1.month)
+model each earth:Storm
+    using klab.generators.random.events(vertices = 5, seed = 42);
+
+model earth:Storm
+    using klab.tests.fixtures.eventboundary();

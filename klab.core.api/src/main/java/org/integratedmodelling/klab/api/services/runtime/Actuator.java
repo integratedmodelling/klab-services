@@ -61,6 +61,9 @@ import org.integratedmodelling.klab.api.services.ResourcesService;
  * @author ferdinando.villa
  */
 public interface Actuator extends Serializable, RuntimeAsset {
+
+  /** Model-declared optional Java input aliases, indexed by computation within this actuator. */
+  String OPTIONAL_INPUTS_KEY = "klab.contextualizer.optionalInputs.";
   /** Intrinsic, execution-checked satisfaction; an empty classifier model is not this operation. */
   String CLASSIFICATION_CHECK_ONLY = "klab.classification.check-only";
   /** Read-only native cohort query, refreshed after its classification dependency completes. */

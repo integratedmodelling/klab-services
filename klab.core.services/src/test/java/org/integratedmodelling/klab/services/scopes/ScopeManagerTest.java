@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.scopes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,7 +16,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.klab.api.authentication.CustomProperty;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
@@ -29,6 +33,7 @@ import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.integratedmodelling.klab.services.UserServiceScope;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.junit.jupiter.api.Test;
@@ -74,6 +79,9 @@ class ScopeManagerTest {
   @Test
   void reconstructsAgentSessionOnlyAfterRuntimeVerifiesItsContext() {
     var fixture = fixture(true);
+    var topology = mock(UserServiceScope.class);
+    fixture.authorization.setLocal(true);
+    when(fixture.ownerService.serviceScope()).thenReturn(topology);
     var contextId = "test_user_agent-1.context-id";
     var configuration =
         DigitalTwin.Configuration.builder()
@@ -85,6 +93,10 @@ class ScopeManagerTest {
             .build();
     when(fixture.runtime.getConfiguration(eq(contextId), any()))
         .thenReturn(configuration);
+    when(fixture.ownerService.declareContextScope(any(), any(), any())).thenAnswer(call -> {
+      fixture.manager.registerScope(call.getArgument(0));
+      return configuration;
+    });
 
     var context =
         fixture.manager.getScope(
@@ -97,6 +109,11 @@ class ScopeManagerTest {
     assertEquals(contextId, context.getId());
     var parentSession = (SessionScope) context.getParentScope();
     assertEquals("test_user_agent-1", parentSession.getId());
+    for (int request = 0; request < 3; request++) {
+      assertNotNull(fixture.manager.getScope(fixture.authorization, ContextScope.class,
+          contextId, fixture.runtime.serviceId()));
+    }
+    verify(fixture.ownerService, never()).serviceScope();
     verify(fixture.runtime).getConfiguration(eq(contextId), argThat(s -> s.getUser().getUsername().equals("test.user")));
     verify(fixture.ownerService)
         .declareSessionScope(argThat(s -> s.getId().equals(parentSession.getId())), argThat(s -> s.getUser().getUsername().equals("test.user")), isNull());
@@ -165,6 +182,80 @@ class ScopeManagerTest {
         fixture.manager.findOriginatingRuntime(fixture.userScope, "runtime-id"));
     verify(runtime).refreshStatus();
     assertNull(fixture.manager.findOriginatingRuntime(fixture.userScope, "unknown-runtime"));
+  }
+
+  @Test
+  void reconstructsContextBeforeLocalRuntimeIsAdvertisedAndReusesItOnLaterRequests() {
+    var fixture = fixture(true);
+    var monitoredRuntime = mock(RuntimeClient.class);
+    var runtime = mock(RuntimeClient.class);
+    var contextId = "test_user_agent-1.local-context";
+    var configuration =
+        DigitalTwin.Configuration.builder()
+            .id(contextId)
+            .owner("test.user")
+            .serviceId("local-runtime")
+            .build();
+    var topology = mock(UserServiceScope.class);
+    fixture.authorization.setLocal(true);
+    when(fixture.ownerService.serviceScope()).thenReturn(topology);
+    when(monitoredRuntime.serviceId()).thenReturn("local-runtime");
+    when(monitoredRuntime.isLocal()).thenReturn(true);
+    when(monitoredRuntime.forScope(topology)).thenReturn(runtime);
+    when(runtime.serviceId()).thenReturn("local-runtime");
+    var operational = fixture.runtime.status();
+    when(runtime.status()).thenReturn(operational);
+    when(topology.findService(eq(RuntimeService.class), any()))
+        .thenAnswer(call -> Optional.of(monitoredRuntime)
+            .filter(call.<Predicate<RuntimeService>>getArgument(1)));
+    when(runtime.getConfiguration(eq(contextId), any())).thenReturn(configuration);
+    when(fixture.ownerService.declareContextScope(any(), any(), any())).thenAnswer(call -> {
+      var context = call.<ServiceContextScope>getArgument(0);
+      assertSame(runtime, context.getService(RuntimeService.class));
+      fixture.manager.registerScope(context);
+      return configuration;
+    });
+
+    for (int request = 0; request < 4; request++) {
+      fixture.authorization.setTokenString(request == 0 ? "token" : "later-token");
+      var context = fixture.manager.getScope(
+          fixture.authorization, ContextScope.class, contextId, "local-runtime");
+      assertNotNull(context);
+      assertSame(runtime, context.getService(RuntimeService.class));
+      assertEquals(fixture.authorization.getToken(), context.getUser().getId());
+    }
+
+    verify(runtime).getConfiguration(eq(contextId), argThat(scope ->
+        "test.user".equals(scope.getUser().getUsername()) && "token".equals(scope.getUser().getId())));
+    verify(topology).findService(eq(RuntimeService.class), any());
+    verify(monitoredRuntime).forScope(topology);
+    verify(fixture.ownerService).declareContextScope(any(), any(), any());
+    assertSame(fixture.runtime, fixture.userScope.getService(RuntimeService.class));
+  }
+
+  @Test
+  void localTopologyCannotBypassRuntimeIdentityOrContextAuthorization() {
+    var fixture = fixture(true);
+    var runtime = mock(RuntimeService.class);
+    var topology = mock(UserServiceScope.class);
+    var contextId = "test_user_agent-1.inaccessible";
+    when(fixture.ownerService.serviceScope()).thenReturn(topology);
+    when(runtime.serviceId()).thenReturn("local-runtime");
+    when(runtime.isLocal()).thenReturn(true);
+    when(topology.findService(eq(RuntimeService.class), any()))
+        .thenAnswer(call -> Optional.of(runtime).filter(call.<Predicate<RuntimeService>>getArgument(1)));
+
+    assertNull(fixture.manager.getScope(
+        fixture.authorization, ContextScope.class, contextId, "local-runtime"));
+    fixture.authorization.setLocal(true);
+    assertNull(fixture.manager.getScope(
+        fixture.authorization, ContextScope.class, contextId, "other-runtime"));
+    verify(runtime, never()).getConfiguration(any(), any());
+
+    assertNull(fixture.manager.getScope(
+        fixture.authorization, ContextScope.class, contextId, "local-runtime"));
+    verify(runtime).getConfiguration(eq(contextId), any());
+    verify(fixture.ownerService, never()).declareContextScope(any(), any(), any());
   }
 
   private Fixture fixture(boolean localFederation) {

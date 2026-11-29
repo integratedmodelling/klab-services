@@ -1,0 +1,30 @@
+testcase klab.staging.vxii.random_event_lifecycle
+    "Checks a generated storm at its actual start and end after it outlives its generating month"
+    version 1.0
+    using core.context as context, core.inspector as inspector
+
+action init:
+    def event_region {
+        namespace: "staging.vxii.test.events.random_lifecycle"
+        name: "Storm lifecycle test region"
+        semantics: {{ earth:Terrestrial earth:Region }}
+        space: {
+            shape: "EPSG:4326 POLYGON((33.8 -9.4, 33.9 -9.4, 33.9 -9.3, 33.8 -9.3, 33.8 -9.4))"
+            grid: 1.km
+        }
+        time: {year: 2014, step: 1.month}
+    }
+
+@test(name="A random storm outlives its generating month and executes both boundaries")
+action outliving_event:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(event_region !observer !consequences)
+    assert inspector.viable(region)
+    support <- region.geometry
+    storms <- ctx.submit({{each earth:Storm}}, support !observer !consequences :within region
+        :namespace "staging.vxii.test.events.random_lifecycle" :project "klab.staging.vxii")
+    assert inspector.present(storms)
+    simulation <- ctx.focus(:within region)
+    assert inspector.eventboundarycheck(simulation, storms)

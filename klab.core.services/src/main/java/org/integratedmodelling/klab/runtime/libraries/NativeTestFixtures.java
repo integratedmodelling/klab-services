@@ -10,9 +10,11 @@ import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
@@ -30,8 +32,36 @@ import org.integratedmodelling.klab.runtime.kactors.TestCaseBase;
     description = "Permit-gated native testcase discovery and deliberate execution failures")
 public final class NativeTestFixtures {
   private static final String KEY = NativeTestFixtures.class.getName() + ".permit";
+  static final String EVENT_START = "test.fixture:event-start";
+  static final String EVENT_END = "test.fixture:event-end";
 
   private NativeTestFixtures() {}
+
+  @KlabFunction(
+      name = "eventboundary",
+      description = "Record the actual START and END callback instants on a test event.",
+      type = Artifact.Type.EVENT)
+  public static void eventboundary(
+      Data.Builder builder,
+      @KlabFunction.Output(name = "self") Observation event,
+      Scheduler.Event transition,
+      TimeInstant instant,
+      ContextScope scope) {
+    require(scope);
+    switch (transition.getBoundary()) {
+      case START -> {
+        if (event.getMetadata().containsKey(EVENT_START) || event.getMetadata().containsKey(EVENT_END))
+          throw new IllegalStateException("The event START callback already ran");
+        builder.metadata(EVENT_START, instant.getMilliseconds());
+      }
+      case END -> {
+        if (!event.getMetadata().containsKey(EVENT_START) || event.getMetadata().containsKey(EVENT_END))
+          throw new IllegalStateException("The event END callback requires one earlier START");
+        builder.metadata(EVENT_END, instant.getMilliseconds());
+      }
+      case NONE -> throw new IllegalStateException("Expected an individual event boundary");
+    }
+  }
 
   /** Deliberately not serializable, with no public constructor or bean accessors. */
   private static final class Permit implements AutoCloseable {
@@ -88,10 +118,7 @@ public final class NativeTestFixtures {
   }
 
   static long count(RuntimeAgent.Scope caller, ContextScope context, String name) {
-    var test = caller(caller);
-    var permit = require(context);
-    if (test.getAgent() != permit.agent || !test.ownsContext(context))
-      throw new IllegalArgumentException("Native fixture evidence belongs to another testcase");
+    var permit = evidencePermit(caller, context);
     if (!java.util.Set.of(
             "empty",
             "classifier",
@@ -104,6 +131,18 @@ public final class NativeTestFixtures {
             "cessation")
         .contains(name)) throw new IllegalArgumentException("Unknown native fixture counter");
     return permit.counts.getOrDefault(name, new AtomicLong()).get();
+  }
+
+  static void requireEvidenceAccess(RuntimeAgent.Scope caller, ContextScope context) {
+    evidencePermit(caller, context);
+  }
+
+  private static Permit evidencePermit(RuntimeAgent.Scope caller, ContextScope context) {
+    var test = caller(caller);
+    var permit = require(context);
+    if (test.getAgent() != permit.agent || !test.ownsContext(context))
+      throw new IllegalArgumentException("Native fixture evidence belongs to another testcase");
+    return permit;
   }
 
   private static TestCaseBase.TestCaseScope caller(RuntimeAgent.Scope caller) {

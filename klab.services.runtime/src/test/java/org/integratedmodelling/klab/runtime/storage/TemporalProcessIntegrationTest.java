@@ -9,21 +9,28 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.google.common.cache.CacheBuilder;
 import org.integratedmodelling.common.knowledge.*;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
+import org.integratedmodelling.common.lang.ServiceInfoImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.klab.api.data.*;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
+import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.observation.*;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.lang.ExpressionCode;
+import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.impl.ActivityImpl;
 import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
+import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
+import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
+import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.runtime.computation.ScalarComputationGroovy;
 import org.integratedmodelling.klab.services.runtime.*;
@@ -76,6 +83,7 @@ class TemporalProcessIntegrationTest {
     final Map<Long,List<Activity>> creators=new HashMap<>();
     final Map<Long,List<Activity>> activityParents=new HashMap<>();
     final Map<Long,List<Observation>> activityObservers=new HashMap<>();
+    final List<Activity> storedActivities = new ArrayList<>();
     final AtomicLong keys=new AtomicLong(1000);
     SchedulerImpl scheduler;
     boolean failCommit;
@@ -183,7 +191,10 @@ class TemporalProcessIntegrationTest {
       doAnswer(call -> {
         Object asset=call.getArgument(0);
         if(asset instanceof org.integratedmodelling.klab.common.data.impl.ShardImpl shard) { shard.setId(keys.incrementAndGet()); descriptors.put(shard.getId(),shard); }
-        else if(asset instanceof ActivityImpl activity) activity.setId(keys.incrementAndGet());
+        else if(asset instanceof ActivityImpl activity) {
+          activity.setId(keys.incrementAndGet());
+          staged.add(() -> storedActivities.add(activity));
+        }
         else if(asset instanceof ObservationImpl observation) { observation.setId(keys.incrementAndGet()); staged.add(() -> observations.put(observation.getId(),observation)); }
         return null;
       }).when(graphTx).store(any());
@@ -214,6 +225,24 @@ class TemporalProcessIntegrationTest {
     void link(Observation source,Observation target,String role) {
       var link=mock(KnowledgeGraph.Link.class);when(link.source()).thenReturn(source);when(link.target()).thenReturn(target);
       when(link.properties()).thenReturn(org.integratedmodelling.klab.api.collections.Parameters.create(ProcessPlan.EDGE_ROLE,role));links.add(link);
+    }
+    void installJavaFunction(java.lang.reflect.Method method, String... outputs) {
+      var registry = mock(ComponentRegistry.class);
+      var descriptor = new Extensions.FunctionDescriptor();
+      descriptor.staticMethod = true;
+      var prototype = new ServiceInfoImpl();
+      for (var name : outputs) {
+        var port = new ServiceInfoImpl.ArgumentImpl();
+        port.setName(name);
+        prototype.getOutputs().add(port);
+      }
+      descriptor.serviceInfo = prototype;
+      var implementation = new ComponentRegistry.ServiceImplementation();
+      implementation.method = method;
+      when(registry.implementation(descriptor)).thenReturn(implementation);
+      when(registry.getFunctionDescriptor(any(ServiceCall.class), any(Scope.class)))
+          .thenReturn(List.of(descriptor));
+      when(runtime.getComponentRegistry()).thenReturn(registry);
     }
     void createPrecipitation() {
       createPrecipitation(ProcessPlan.Bearer.CONTEXT);
@@ -340,6 +369,86 @@ class TemporalProcessIntegrationTest {
     void restart() { scheduler.close();stores.values().forEach(s->s.close(null));stores.clear();scheduler=new SchedulerImpl(root,twin); }
     long files() throws Exception { try(var paths=Files.list(directory)){return paths.count();} }
     public void close(){scheduler.close();stores.values().forEach(s->s.close(null));}
+  }
+
+  public static class JavaProcess {
+    public static void write(
+        @KlabFunction.Output(name = "elevation") Storage.DoubleScanner existing,
+        @KlabFunction.Output(name = "precipitation") Storage.DoubleScanner created,
+        @KlabFunction.Argument(name = "loss", type = Artifact.Type.NUMBER,
+            description = "Change per cell") double loss,
+        Data.Builder builder) {
+      while (existing.hasNext()) {
+        existing.add(existing.peek() - loss);
+        created.add(loss);
+      }
+      builder.activityMetadata("example:loss", loss);
+    }
+
+    public static void writeAtBoundary(
+        @KlabFunction.Output(name = "elevation") Storage.DoubleScanner affected,
+        Scheduler.Event event) {
+      assertNotEquals(Scheduler.Event.Boundary.NONE, event.getBoundary());
+      assertEquals(1, affected.size());
+      while (affected.hasNext()) affected.add(affected.peek() - 10);
+    }
+  }
+
+  @Test
+  void restoredJavaProcessWritesNamedEffectsAndPublishesMetadataOnlyOnCommit() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      ((ObservableImpl) f.process.getObservable()).setDescriptionType(
+          org.integratedmodelling.klab.api.knowledge.Contextualization.SIMULATION);
+      f.createPrecipitation(ProcessPlan.Bearer.OCCURRENT);
+      var key = OccurrenceRegistration.METADATA_KEY;
+      var registration = Utils.Json.parseObject(f.process.getMetadata().get(key).toString(),
+          OccurrenceRegistration.class);
+      var actuator = Utils.Json.parseObject(registration.plan(), Actuator.class);
+      var original = Utils.Json.parseObject(
+          actuator.getData().get(ProcessPlan.DATA_KEY).toString(), ProcessPlan.class);
+      var bindings = new ArrayList<>(original.bindings());
+      bindings.set(0, new ProcessPlan.Binding("elevation", f.quality.getObservable(),
+          ProcessPlan.Effect.AFFECTED, true, false, List.of("AFFECTS")));
+      actuator.getData().put(ProcessPlan.DATA_KEY, Utils.Json.asString(new ProcessPlan(
+          original.version(), original.bearerId(), original.model(), bindings, original.obligations())));
+      var call = new ServiceCallImpl("example.process.write", "loss", 5);
+      actuator.getComputation().clear();
+      actuator.getComputation().add(call);
+      f.process.getMetadata().put(key, Utils.Json.asString(new OccurrenceRegistration(
+          registration.version(), registration.id(), registration.planRevision(), registration.role(),
+          registration.bearerId(), registration.schedules(), Utils.Json.asString(actuator))));
+
+      f.installJavaFunction(JavaProcess.class.getMethod("write", Storage.DoubleScanner.class,
+          Storage.DoubleScanner.class, double.class, Data.Builder.class),
+          "elevation", "precipitation");
+      f.restart();
+
+      var createdKey = "klab.process.created.precipitation";
+      var metadataKey = Metadata.IM_CONTEXTUALIZER_METADATA;
+      long first = date("2014-02-01");
+      f.failCommit = true;
+      assertFalse(f.scheduler.advanceTo(first));
+      assertNull(f.process.getMetadata().get(createdKey));
+      assertTrue(f.storedActivities.stream().noneMatch(a -> a.getMetadata().containsKey(metadataKey)));
+      assertArrayEquals(new double[] {100, 200, 350}, f.values(first));
+
+      f.failCommit = false;
+      assertTrue(f.scheduler.advanceTo(first), f::failureDescription);
+      long created = ((Number) f.process.getMetadata().get(createdKey)).longValue();
+      assertEquals(f.process.getId(), f.observations.get(created).getParentId());
+      assertArrayEquals(new double[] {95, 195, 345}, f.values(first));
+      assertArrayEquals(new double[] {5, 5, 5}, f.values(f.observations.get(created), first));
+      assertTrue(f.storedActivities.stream().anyMatch(a ->
+          Map.of("example:loss", 5.0).equals(a.getMetadata().get(metadataKey))));
+      assertFalse(f.process.getMetadata().containsKey(metadataKey));
+
+      f.restart();
+      long next = date("2014-03-01");
+      assertTrue(f.scheduler.advanceTo(next), f::failureDescription);
+      assertEquals(created, ((Number) f.process.getMetadata().get(createdKey)).longValue());
+      assertArrayEquals(new double[] {90, 190, 340}, f.values(next));
+      assertArrayEquals(new double[] {5, 5, 5}, f.values(f.observations.get(created), next));
+    }
   }
 
   @Test void restoredRegistrationUsesDurableActivationForIndependentSimulationTransactions() throws Exception {
@@ -561,6 +670,14 @@ class TemporalProcessIntegrationTest {
   }
 
   @Test void individualEventRunsAtBothBoundariesWithPartialEffectsRetryAndRestart() throws Exception {
+    verifyEventEffects(false);
+  }
+
+  @Test void namedJavaEventWritesStayInsideTheEventFootprintOnRetryAndRestart() throws Exception {
+    verifyEventEffects(true);
+  }
+
+  private void verifyEventEffects(boolean java) throws Exception {
     try (var f = new Fixture("elevation - 10")) {
       var event = observation("earthquake", SemanticType.EVENT, 102);
       long start = date("2014-02-01"), end = date("2016-01-01");
@@ -573,6 +690,14 @@ class TemporalProcessIntegrationTest {
       var registration = Utils.Json.parseObject(f.process.getMetadata().get(OccurrenceRegistration.METADATA_KEY).toString(), OccurrenceRegistration.class);
       var plan = (ActuatorImpl) Utils.Json.parseObject(registration.plan(), Actuator.class);
       plan.setObservation(event); plan.setExecutionRole(Actuator.ExecutionRole.EVENT);
+      if (java) {
+        ((ObservableImpl) event.getObservable()).setDescriptionType(
+            org.integratedmodelling.klab.api.knowledge.Contextualization.ACKNOWLEDGEMENT);
+        plan.getComputation().clear();
+        plan.getComputation().add(new ServiceCallImpl("example.process.writeatboundary"));
+        f.installJavaFunction(JavaProcess.class.getMethod("writeAtBoundary",
+            Storage.DoubleScanner.class, Scheduler.Event.class), "elevation");
+      }
       ((ActuatorImpl) plan.getChildren().getFirst()).setCoverage(event.getGeometry());
       plan.getOccurrenceSchedules().clear();
       event.getMetadata().put(Scheduler.PLAN_METADATA_KEY, Utils.Json.asString(plan));

@@ -205,9 +205,9 @@ consistent with the logical instantiation time.
 
 Preparing an individual plan does not prove START/END execution. Each boundary uses current
 owned inputs and a fresh transaction, and publishes actual effects with its completion flag.
-Check start/end values, pending visibility, rollback/retry and durable history independently
-of successful instantiator registration. Complete dedicated event acceptance remains unverified;
-see [event checks](OCCURRENCE.md#event-acceptance-requirements).
+The random-event testcase checks actual START and END instants and completion for an individual
+that outlives its generating interval. Pending visibility, rollback and retry, and durable history
+need independent checks. [Event acceptance requirements](OCCURRENCE.md#event-acceptance-requirements)
 
 ## Acceptance checks
 

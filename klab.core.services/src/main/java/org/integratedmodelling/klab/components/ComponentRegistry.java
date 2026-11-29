@@ -1855,7 +1855,7 @@ public class ComponentRegistry {
    */
   public static class ServiceImplementation {
     public Class<?> implementation;
-    // if not null, the class is reentrant and we use this instance
+    // Receiver reused by calls to a registered instance method.
     public Object mainClassInstance;
     // otherwise we create it on demand using this constructor, with argument matching
     public Constructor<?> constructor;
@@ -1863,6 +1863,7 @@ public class ComponentRegistry {
     public Object wrappingClassInstance;
     // if
     public Method method;
+    public boolean hasTypedSettings;
   }
 
   public ServiceImplementation implementation(Extensions.FunctionDescriptor descriptor) {
@@ -2380,10 +2381,7 @@ public class ComponentRegistry {
 
     for (Class<?> clss : cls.getClasses()) {
       if (clss.isAnnotationPresent(KlabFunction.class)) {
-        var serviceInfo =
-            createContextualizerPrototype(
-                namespacePrefix, clss.getAnnotation(KlabFunction.class), null, clss);
-        prototypes.add(Pair.of(serviceInfo, createFunctionDescriptor(serviceInfo, clss, null)));
+        addNestedClassFunction(namespacePrefix, clss, prototypes);
       } else if (clss.isAnnotationPresent(Actor.class)) {
         var descriptor =
             createActorDescriptor(clss.getAnnotation(Actor.class), namespacePrefix, clss);
@@ -2437,12 +2435,14 @@ public class ComponentRegistry {
     var importers = new ArrayList<Pair<ServiceInfo, Extensions.FunctionDescriptor>>();
     var exporters = new ArrayList<Pair<ServiceInfo, Extensions.FunctionDescriptor>>();
 
+    var classFunction = cls.getAnnotation(KlabFunction.class);
+    if (classFunction != null) {
+      prototypes.add(createClassFunction(namespacePrefix, cls, classFunction, true));
+    }
+
     for (Class<?> clss : cls.getClasses()) {
       if (clss.isAnnotationPresent(KlabFunction.class)) {
-        var serviceInfo =
-            createContextualizerPrototype(
-                namespacePrefix, clss.getAnnotation(KlabFunction.class), null, clss);
-        prototypes.add(Pair.of(serviceInfo, createFunctionDescriptor(serviceInfo, clss, null)));
+        addNestedClassFunction(namespacePrefix, clss, prototypes);
       } /*else if (clss.isAnnotationPresent(Verb.class)) {
           var serviceInfo = createVerbPrototype(namespacePrefix, clss.getAnnotation(Verb.class));
           verbs.add(Pair.of(serviceInfo, createFunctionDescriptor(serviceInfo, clss, null)));
@@ -2493,6 +2493,47 @@ public class ComponentRegistry {
             actors,
             exporters,
             importers));
+  }
+
+  private void addNestedClassFunction(
+      String namespacePrefix,
+      Class<?> type,
+      List<Pair<ServiceInfo, Extensions.FunctionDescriptor>> prototypes) {
+    // A class that is itself a library is discovered under its own namespace.
+    if (!type.isAnnotationPresent(Library.class)) {
+      prototypes.add(
+          createClassFunction(namespacePrefix, type, type.getAnnotation(KlabFunction.class), false));
+    }
+  }
+
+  private Pair<ServiceInfo, Extensions.FunctionDescriptor> createClassFunction(
+      String namespacePrefix, Class<?> type, KlabFunction annotation, boolean requireEntryPoint) {
+    var entryPoints =
+        Arrays.stream(type.getMethods())
+            .filter(method -> method.getName().equals("execute"))
+            .filter(method -> !method.isBridge() && !method.isSynthetic())
+            .toList();
+    if (entryPoints.isEmpty()
+        && !requireEntryPoint
+        && Arrays.stream(type.getDeclaredMethods()).noneMatch(method -> method.getName().equals("execute"))) {
+      // Existing nested constructor-based extensions keep their original binding.
+      var prototype = createContextualizerPrototype(namespacePrefix, annotation, null, type);
+      return Pair.of(prototype, createFunctionDescriptor(prototype, type, null));
+    }
+    if (!Modifier.isPublic(type.getModifiers())
+        || Modifier.isAbstract(type.getModifiers())
+        || (type.isMemberClass() && !Modifier.isStatic(type.getModifiers()))
+        || entryPoints.size() != 1
+        || Modifier.isStatic(entryPoints.getFirst().getModifiers())) {
+      throw new IllegalArgumentException(
+          "Class-level @KlabFunction " + namespacePrefix + annotation.name() + " on "
+              + type.getName()
+              + " requires a public concrete class and one public instance execute method"
+              + " (a nested class must be static)");
+    }
+    var method = entryPoints.getFirst();
+    var prototype = createContextualizerPrototype(namespacePrefix, annotation, method, type);
+    return Pair.of(prototype, createFunctionDescriptor(prototype, type, method, true));
   }
 
   private Extensions.ActorDescriptor createActorDescriptor(
@@ -2687,6 +2728,11 @@ public class ComponentRegistry {
 
   private Extensions.FunctionDescriptor createFunctionDescriptor(
       ServiceInfo serviceInfo, Class<?> clss, Method method) {
+    return createFunctionDescriptor(serviceInfo, clss, method, false);
+  }
+
+  private Extensions.FunctionDescriptor createFunctionDescriptor(
+      ServiceInfo serviceInfo, Class<?> clss, Method method, boolean requireReceiver) {
 
     var ret = new Extensions.FunctionDescriptor();
     ServiceImplementation implementation = new ServiceImplementation();
@@ -2698,6 +2744,8 @@ public class ComponentRegistry {
     if (method != null) {
       implementation.method = method;
       ret.methodCall = 3;
+      implementation.hasTypedSettings = Arrays.stream(method.getParameters())
+          .anyMatch(parameter -> parameter.isAnnotationPresent(KlabFunction.Argument.class));
       var verb = method.getAnnotation(Verb.class);
       if (verb != null && !verb.producesAgent().isBlank()) {
         ret.behaviorUrn = verb.producesAgent().trim();
@@ -2794,6 +2842,13 @@ public class ComponentRegistry {
           ret.methodCall = 3;
         }
       }
+    }
+
+    if (requireReceiver && implementation.mainClassInstance == null) {
+      removeFunctionImplementation(ret);
+      throw new IllegalArgumentException(
+          "Cannot construct the receiver for class-level @KlabFunction " + serviceInfo.getName()
+              + " on " + clss.getName());
     }
 
     // Transported descriptors may resolve by name; expose only a fully initialized implementation.
@@ -3642,60 +3697,90 @@ public class ComponentRegistry {
     }
     for (KlabFunction.Output argument : annotation.outputs()) {
       var arg = createArgument(argument);
-      ret.getInputs().add(arg);
+      addContextualizerPort(ret, arg, ServiceInfo.Tag.OUTPUT);
     }
     for (KlabFunction.Input argument : annotation.inputs()) {
       var arg = createArgument(argument);
-      ret.getOutputs().add(arg);
+      addContextualizerPort(ret, arg, ServiceInfo.Tag.INPUT);
     }
 
     if (method != null) {
-      /*
-       * Scan method parameters for Input/Output annotations and add to parameters if not already
-       * present.
-       */
+      var inputBindings = new HashSet<String>();
+      var outputBindings = new HashSet<String>();
+      var typedSettings = new HashSet<String>();
       for (var parameter : method.getParameters()) {
+        var setting = ContextualizerArguments.setting(parameter);
+        if (setting != null
+            && ret.getArguments().putIfAbsent(setting.name(), createArgument(setting)) != null) {
+          throw new IllegalArgumentException("Duplicate setting " + setting.name() + " on " + method);
+        }
+        if (setting != null) typedSettings.add(setting.name());
+        if (parameter.isAnnotationPresent(KlabFunction.Input.class)
+            && parameter.isAnnotationPresent(KlabFunction.Output.class)) {
+          throw new IllegalArgumentException("A parameter cannot be both input and output: " + parameter);
+        }
         if (parameter.isAnnotationPresent(KlabFunction.Input.class)) {
           var def = parameter.getAnnotation(KlabFunction.Input.class);
-          var name = def.name().isEmpty() ? parameter.getName() : def.name();
-          if (ret.getInputs().stream().noneMatch(a -> a.getName().equals(name))) {
-            var arg = new ServiceInfoImpl.ArgumentImpl();
-            arg.setName(name);
-            arg.setDescription(def.description());
-            arg.setOptional(false);
-            arg.setObservableUrn(null);
-            for (Artifact.Type a : def.type()) {
-              arg.getType().add(a);
-            }
-            if (arg.getType().isEmpty()) {
-              // TODO infer type from parameter unless the type is specified
-            }
-            arg.getTags().add(ServiceInfo.Tag.INPUT);
-            ret.getInputs().add(arg);
-          }
+          if (!def.name().isEmpty() && !ContextualizerArguments.supportsPort(parameter.getType(), true))
+            throw new IllegalArgumentException("Unsupported explicit input parameter: " + parameter);
+          var arg = createArgument(def);
+          arg.setName(ContextualizerArguments.portName(parameter, def.name()));
+          inputBindings.add(arg.getName());
+          addContextualizerPort(ret, arg, ServiceInfo.Tag.INPUT);
         } else if (parameter.isAnnotationPresent(KlabFunction.Output.class)) {
           var def = parameter.getAnnotation(KlabFunction.Output.class);
-          var name = def.name().isEmpty() ? parameter.getName() : def.name();
-          if (ret.getInputs().stream().noneMatch(a -> a.getName().equals(name))) {
-            var arg = new ServiceInfoImpl.ArgumentImpl();
-            arg.setName(name);
-            arg.setDescription(def.description());
-            arg.setOptional(false);
-            arg.setObservableUrn(null);
-            for (Artifact.Type a : def.type()) {
-              arg.getType().add(a);
-            }
-            arg.getTags().add(ServiceInfo.Tag.OUTPUT);
-            if (arg.getType().isEmpty()) {
-              // TODO infer type from parameter unless the type is specified
-            }
-            ret.getOutputs().add(arg);
-          }
+          if (!def.name().isEmpty() && !ContextualizerArguments.supportsPort(parameter.getType(), false))
+            throw new IllegalArgumentException("Unsupported explicit output parameter: " + parameter);
+          var arg = createArgument(def);
+          arg.setName(ContextualizerArguments.portName(parameter, def.name()));
+          outputBindings.add(arg.getName());
+          addContextualizerPort(ret, arg, ServiceInfo.Tag.OUTPUT);
+        } else if (setting == null) {
+          if (ContextualizerArguments.supportsPort(parameter.getType(), true))
+            inputBindings.add(parameter.getName());
+          if (ContextualizerArguments.supportsPort(parameter.getType(), false))
+            outputBindings.add(parameter.getName());
         }
+      }
+      for (var input : ret.getInputs()) {
+        if (!inputBindings.contains(input.getName()) || typedSettings.contains(input.getName()))
+          throw new IllegalArgumentException("Unbound or conflicting input " + input.getName()
+              + " on " + method);
+      }
+      for (var output : ret.getOutputs()) {
+        if (!outputBindings.contains(output.getName()) || typedSettings.contains(output.getName()))
+          throw new IllegalArgumentException("Unbound or conflicting output " + output.getName()
+              + " on " + method);
       }
     }
 
     return ret;
+  }
+
+  private static void addContextualizerPort(
+      ServiceInfoImpl prototype, ServiceInfoImpl.ArgumentImpl port, ServiceInfo.Tag direction) {
+    var inputs = prototype.getInputs();
+    var outputs = prototype.getOutputs();
+    var ports = direction == ServiceInfo.Tag.INPUT ? inputs : outputs;
+    var opposite = direction == ServiceInfo.Tag.INPUT ? outputs : inputs;
+    if (port.getName().isBlank()
+        || opposite.stream().anyMatch(existing -> existing.getName().equals(port.getName()))) {
+      throw new IllegalArgumentException("Invalid or conflicting port '" + port.getName()
+          + "' on " + prototype.getName());
+    }
+    for (var existing : ports) {
+      if (!existing.getName().equals(port.getName())) continue;
+      if ((!port.getType().isEmpty() && !existing.getType().equals(port.getType()))
+          || port.isOptional() && !existing.isOptional()
+          || port.getObservableUrn() != null
+              && !Objects.equals(existing.getObservableUrn(), port.getObservableUrn())) {
+        throw new IllegalArgumentException("Conflicting port '" + port.getName()
+            + "' on " + prototype.getName());
+      }
+      return;
+    }
+    port.getTags().add(direction);
+    ports.add(port);
   }
 
   private ServiceInfoImpl createPrototype(String namespacePrefix, KlabAnnotation annotation) {
@@ -3793,7 +3878,7 @@ public class ComponentRegistry {
     arg.setName(argument.name());
     arg.setDescription(argument.description());
     arg.setOptional(argument.optional());
-    arg.setObservableUrn(argument.observable());
+    arg.setObservableUrn(argument.observable().isBlank() ? null : argument.observable());
     for (Artifact.Type a : argument.type()) {
       arg.getType().add(a);
     }
@@ -3806,7 +3891,7 @@ public class ComponentRegistry {
     arg.setName(argument.name());
     arg.setDescription(argument.description());
     arg.setOptional(argument.optional());
-    arg.setObservableUrn(argument.observable());
+    arg.setObservableUrn(argument.observable().isBlank() ? null : argument.observable());
     for (Artifact.Type a : argument.type()) {
       arg.getType().add(a);
     }

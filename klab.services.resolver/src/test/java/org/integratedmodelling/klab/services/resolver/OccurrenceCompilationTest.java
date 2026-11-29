@@ -44,11 +44,28 @@ class OccurrenceCompilationTest {
     when(scope.getContextObservation()).thenReturn(bearer);
     when(scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class))
         .thenReturn(mock(org.integratedmodelling.klab.api.services.Reasoner.class));
+    return compile(model, scope);
+  }
+
+  private Actuator compile(ModelImpl model, ContextScope scope) {
     var graph = ResolutionGraph.create(scope);
     graph.graph().addVertex(model);
     var actuator = new ActuatorImpl();
     new DataflowCompiler(null, graph, scope).compileModel(actuator, null, null, null, model, null);
     return actuator;
+  }
+
+  @Test
+  void individualEventWithOnlyBoundaryWorkCompilesWithoutAContextBearer() {
+    var event = model(SemanticType.EVENT, false);
+    var scope = mock(ContextScope.class);
+    var actuator = compile(event, scope);
+    assertEquals(Actuator.ExecutionRole.EVENT, actuator.getExecutionRole());
+    assertFalse(actuator.getData().containsKey(
+        org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.DATA_KEY));
+
+    event.getDependencies().add(model(SemanticType.QUALITY, false).getObservables().getFirst());
+    assertThrows(KlabValidationException.class, () -> compile(event, scope));
   }
 
   @Test

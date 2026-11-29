@@ -216,7 +216,7 @@ model vegetation:NetPrimaryProductivity in kg/(m*m)/year
   observing
     climate:AirTemperature in degC named temperature,
     climate:Precipitation in mm named precipitation,
-    optional geography:Slope in degree_angle named slope
+    geography:Slope optional in degree_angle named slope
   set to [npp(temperature, precipitation, slope)]
 ;
 ```

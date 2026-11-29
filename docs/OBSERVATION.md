@@ -328,12 +328,13 @@ The remainder must differ from the request so recursion makes progress.
 
 Resolve the base, observe a model of the predicate inhering in that base, and finish with a
 terminal `merge base, transformer using transform yielding $this`. Both inputs must resolve.
-The transformer must expose one unambiguous base input, tagged INPUT or named for the base
-graph, and one service-call contextualizer. The compiled operation carries the checked
-transformation target and named base binding, including when the base is an existing reference.
+The first transformer stage must expose one unambiguous base input, tagged INPUT or named for
+the base graph. A sequence of service calls can transform the same target in order. Each stage
+in a sequence declares `self` as its output and can use the modeled dependencies. The compiled
+operation carries the checked transformation target and named base binding, including when the
+base is an existing reference. [Java contextualizers](CONTEXTUALIZERS.md#select-a-signature-for-the-activity)
 
-This is a specific lowering, not a general merge interpreter. Named or chained merge results,
-other merge operators and multi-contextualizer transformer pipelines remain unsupported.
+Named or chained merge results and other merge operators remain unsupported.
 
 ## Process and event occurrence phases
 

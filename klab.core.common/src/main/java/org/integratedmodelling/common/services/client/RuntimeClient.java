@@ -60,6 +60,11 @@ public class RuntimeClient extends BaseServiceClient
     super(monitor, userScope, settings, statusListeners);
   }
 
+  /** Bind a fresh client to the same monitored endpoint. */
+  public RuntimeClient forScope(Scope scope) {
+    return new RuntimeClient(serviceMonitor(), scope, null);
+  }
+
   @Override
   public InputStream exportObservation(
       Observation observation, String mediaType,

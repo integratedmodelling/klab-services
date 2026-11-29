@@ -11,10 +11,16 @@ import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.components.ComponentRegistry;
+import org.integratedmodelling.klab.components.ContextualizerArguments;
 
 /** Local characterization effects return success, never a new observation or attribution. */
 final class MemberCharacterizerExecutor {
-  record Invocation(Method method, Object receiver, ServiceCall call) {}
+  record Invocation(Method method, Object receiver, ServiceCall call,
+      Parameter[] parameters, Map<Parameter, Object> settings) {
+    Invocation(Method method, Object receiver, ServiceCall call) {
+      this(method, receiver, call, method.getParameters(), ContextualizerArguments.prepare(method, call));
+    }
+  }
   private final Actuator actuator;
   private final List<Invocation> invocations;
 
@@ -52,7 +58,9 @@ final class MemberCharacterizerExecutor {
         || !(method.getReturnType() == void.class || method.getReturnType() == boolean.class)) return false;
     var seen = new HashSet<Class<?>>();
     int scopes = 0;
-    for (var type : method.getParameterTypes()) {
+    for (var parameter : method.getParameters()) {
+      if (ContextualizerArguments.setting(parameter) != null) continue;
+      var type = parameter.getType();
       if (!seen.add(type)) return false;
       if (type == Scope.class || type == ContextScope.class) scopes++;
       else if (type != Observable.class && type != Observation.class && type != ServiceCall.class
@@ -63,10 +71,15 @@ final class MemberCharacterizerExecutor {
 
   void execute(Observation member, Geometry geometry, Scheduler.Event event, ContextScope scope) throws Exception {
     for (var invocation : invocations) {
-      var types = invocation.method().getParameterTypes();
-      var arguments = new Object[types.length];
-      for (int i = 0; i < types.length; i++) {
-        var type = types[i];
+      var parameters = invocation.parameters();
+      var arguments = new Object[parameters.length];
+      for (int i = 0; i < parameters.length; i++) {
+        var parameter = parameters[i];
+        if (invocation.settings().containsKey(parameter)) {
+          arguments[i] = invocation.settings().get(parameter);
+          continue;
+        }
+        var type = parameter.getType();
         arguments[i] = type == Observable.class ? actuator.getOperationObservable()
             : type == Observation.class ? member : type == Geometry.class ? geometry
             : type == Scheduler.Event.class ? event : type == ServiceCall.class ? invocation.call() : scope;

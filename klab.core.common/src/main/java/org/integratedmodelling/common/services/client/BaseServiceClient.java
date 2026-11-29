@@ -100,6 +100,10 @@ public abstract class BaseServiceClient implements KlabService {
     return monitor.getStatus().get();
   }
 
+  protected final ServiceClientCatalog.ClientMonitor serviceMonitor() {
+    return monitor;
+  }
+
   @Override
   public byte[] adapt(String source, String mediaType, KlabAsset.KnowledgeClass assetClass,
       UserScope scope) {

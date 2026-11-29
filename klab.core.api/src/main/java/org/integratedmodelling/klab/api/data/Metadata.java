@@ -35,6 +35,9 @@ import java.util.Map;
  */
 public interface Metadata extends Parameters<String> {
 
+  /** Add-on metadata from a successful Java contextualization, stored on its Activity. */
+  String IM_CONTEXTUALIZER_METADATA = "klab.contextualizer.metadata";
+
   /** The dc name. */
   String DC_NAME = "dc:name";
 

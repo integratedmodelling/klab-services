@@ -12,15 +12,14 @@ import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.Contextualization;
 
 /**
- * This annotation is used on a class or a method to declare a k.LAB service accessible through a
- * k.IM service call. The class or methods must be part of a top-level class tagged with the @{@link
- * Library} annotation, which supplies the load point in a component and the namespace for the
- * service call.
+ * Declares a k.LAB service accessible through a k.IM service call. The {@link Library} annotation
+ * supplies the component discovery point and namespace.
  *
- * <p>If used on a class, the interface implemented by the class defines the type of use.
- *
- * <p>If used on a method, the arguments and the geometry are used to classify the context of use
- * for the call.
+ * <p>Annotate a public library method, or annotate a public concrete class with one public
+ * instance method named {@code execute}. A class declaration can be the library itself or a public
+ * static class nested in the library. Put function metadata on the class and parameter
+ * annotations on {@code execute}. The registry constructs the receiver at registration, reuses it
+ * across calls, and creates a new receiver when the component is reloaded with a new class loader.
  *
  * <p>The functions can be used in k.IM, k.Actors and the observation language. This cannot be used
  * to create implementations for k.Actors <em>actions</em>, which must be tagged with {@link Verb}
@@ -43,6 +42,8 @@ public @interface KlabFunction {
    *
    * @author Ferd
    */
+  @Retention(RetentionPolicy.RUNTIME)
+  @Target(ElementType.PARAMETER)
   @interface Argument {
 
     String name();
@@ -176,8 +177,10 @@ public @interface KlabFunction {
   String geometry() default "*";
 
   /**
-   * If this is true, one instance of the associated contextualizer class or method is created and
-   * reused. Otherwise a new one is obtained at each reference in the dataflow.
+   * For a class contextualizer or an instance method in a contextualizer library, {@code true}
+   * shares the receiver with other functions of the same loaded class that also declare
+   * {@code reentrant = true}. The default creates a receiver per registered function descriptor.
+   * Both forms reuse the receiver across invocations and can run concurrently.
    *
    * @return
    */
@@ -193,8 +196,8 @@ public @interface KlabFunction {
   boolean filter() default false;
 
   /**
-   * This is a hint to the runtime that applies to value contextualizers, which are functional
-   * objects that may or may not be executable in parallel. It implies {@link #reentrant()} == true.
+   * Reserved parallelization hint. Runtime does not currently consult it when scheduling Java
+   * contextualizer shards.
    *
    * @return
    */

@@ -25,8 +25,18 @@ final class ProcessModelBindings {
                 && !model.getObservables().getFirst().getSemantics().isCollective())) return null;
     var process = model.getObservables().getFirst();
     var bearer = scope.getContextObservation();
-    if (bearer == null)
+    if (bearer == null) {
+      // Countable child resolution may clear the focus. A boundary-only event uses the
+      // individual's support and has no context-owned values to bind.
+      if (process.is(SemanticType.EVENT)
+          && model.getObservables().size() == 1
+          && model.getDependencies().isEmpty()
+          && model.getComputation().stream()
+              .noneMatch(step -> step.getExpression() != null || step.getLiteral() != null)) {
+        return null;
+      }
       throw new KlabValidationException("Process requires a substantial bearer: " + model.getUrn());
+    }
     var semantics = bearer.getObservable();
     if (!(semantics.is(SemanticType.SUBJECT)
             || semantics.is(SemanticType.EVENT)

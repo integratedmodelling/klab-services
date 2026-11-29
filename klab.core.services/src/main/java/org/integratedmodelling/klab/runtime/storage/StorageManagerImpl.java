@@ -575,6 +575,46 @@ public class StorageManagerImpl implements StorageManager {
     if (discarded != null) discarded.close(null);
   }
 
+  /** Take rollback ownership before opening any scanner on a new initialization output. */
+  public void ownFreshInitialization(
+      Observation observation, org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction tx) {
+    long provisionalId = observation.getId();
+    if (provisionalId >= Observation.UNASSIGNED_ID)
+      throw new IllegalArgumentException("Atomic initialization requires new observations");
+    var target = (StorageImpl) createStorage(observation);
+    if (target.temporalOwner() != observation || !target.allShards().isEmpty())
+      throw new IllegalStateException("Atomic initialization requires unused output storage");
+    var key = new InitializationClaim(observation.getParentId(), observation.getObservable().getUrn());
+    if (initializationClaims.putIfAbsent(key, observation) != null) {
+      discardProvisionalStorage(provisionalId);
+      throw new IllegalStateException("Another initialization owns " + key.observable());
+    }
+    tx.afterCommit(() -> initializationClaims.remove(key, observation));
+    tx.afterRollback(() -> {
+      var shards = target.allShards();
+      storage.remove(provisionalId, target);
+      // The graph backend can rekey provisional storage before a failed database commit.
+      storage.remove(observation.getId(), target);
+      try {
+        target.close(null);
+      } finally {
+        initializationClaims.remove(key, observation);
+        for (var shard : shards) {
+          try {
+            Files.deleteIfExists(getStorageFile(shard).toPath());
+          } catch (IOException e) {
+            contextScope.error(e);
+          }
+        }
+      }
+    });
+  }
+
+  private record InitializationClaim(long bearer, String observable) {}
+
+  private final java.util.concurrent.ConcurrentMap<InitializationClaim, Observation> initializationClaims =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
   /** Synchronous immutable-file preparation for a graph-owned temporal revision. */
   void persistTemporalShard(Storage.Shard shard, Access1D<?> data) {
     var destination = getStorageFile(shard).toPath();

@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 
@@ -25,6 +26,47 @@ public class ContextualizationScopeImpl
   private final org.integratedmodelling.klab.api.geometry.Geometry executionGeometry;
   private final List<Observation> outcomes = new ArrayList<>();
   private final List<Observation> cessations = new ArrayList<>();
+  private Map<String, Object> activityMetadata;
+  private Map<String, Observation> temporalReferences;
+  private Map<String, Observation> initializationOutputs = Map.of();
+
+  void bindInitializationOutputs(Map<String, Observation> outputs, Map<String, Observation> inputs) {
+    initializationOutputs = Map.copyOf(outputs);
+    var references = new java.util.HashMap<>(inputs);
+    references.putAll(outputs);
+    bindTemporalReferences(references);
+  }
+
+  Map<String, Observation> initializationOutputs() {
+    return initializationOutputs;
+  }
+
+  void bindTemporalReferences(Map<String, Observation> references) {
+    temporalReferences = Map.copyOf(references);
+  }
+
+  Map<String, Observation> temporalReferences(Map<String, Observation> defaults) {
+    return temporalReferences == null ? defaults : temporalReferences;
+  }
+
+  synchronized void collectActivityMetadata(
+      Map<String, Object> metadata, org.integratedmodelling.klab.api.scope.ContextScope supplied) {
+    if (metadata.isEmpty()) return;
+    if (ownerExecution == null || supplied != ownerExecution || ownerTransaction == null
+        || supplied.getCurrentTransaction() != ownerTransaction)
+      throw new IllegalStateException("Activity metadata requires its owning execution");
+    if (activityMetadata == null) activityMetadata = new java.util.TreeMap<>();
+    metadata.forEach((key, value) -> {
+      var previous = activityMetadata.putIfAbsent(key, value);
+      if (previous != null && !previous.equals(value))
+        throw new IllegalArgumentException("Conflicting activity metadata for " + key);
+    });
+  }
+
+  Map<String, Object> activityMetadata() {
+    return activityMetadata == null ? Map.of()
+        : java.util.Collections.unmodifiableMap(activityMetadata);
+  }
   private final java.util.Map<
           Observation,
           List<org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint>>

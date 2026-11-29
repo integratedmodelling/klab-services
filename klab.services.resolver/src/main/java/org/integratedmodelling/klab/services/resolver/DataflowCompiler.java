@@ -27,6 +27,7 @@ import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
+import org.integratedmodelling.klab.runtime.language.InitializationOutputs;
 
 /**
  * A Compiler is instantiated in context. TODO should also take a parent Dataflow and fill the
@@ -603,11 +604,13 @@ public class DataflowCompiler {
             .getData()
             .containsKey(org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.DATA_KEY)) {
       var processPlan = ProcessModelBindings.analyze(model, scope);
-      observationActuator
-          .getData()
-          .put(
-              org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.DATA_KEY,
-              org.integratedmodelling.klab.utilities.Utils.Json.asString(processPlan));
+      if (processPlan != null) {
+        observationActuator
+            .getData()
+            .put(
+                org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.DATA_KEY,
+                org.integratedmodelling.klab.utilities.Utils.Json.asString(processPlan));
+      }
     }
 
     if (observation != null
@@ -688,6 +691,7 @@ public class DataflowCompiler {
                   occurrences,
                   context));
     }
+    int stage = 0;
     for (var contextualizer : model.getComputation()) {
 
       Map<String, Object> overriddenParameters = new HashMap<>();
@@ -708,13 +712,35 @@ public class DataflowCompiler {
       //  localName to be matched with any input tags from the prototype
       if (contextualizer.getServiceCall() != null) {
         var prototype = resolutionGraph.getServiceInfo(contextualizer.getServiceCall().getUrn());
+        if (prototype != null && !prototype.listInputs().isEmpty()) {
+          var names = prototype.listInputs().stream().map(ServiceInfo.Argument::getName)
+              .collect(java.util.stream.Collectors.toSet());
+          var optional = model.getDependencies().stream().filter(Observable::isOptional)
+              .map(ProcessModelBindings::name).filter(names::contains).distinct().sorted().toList();
+          observationActuator.getData().put(
+              Actuator.OPTIONAL_INPUTS_KEY + observationActuator.getComputation().size(), optional);
+        }
+        if (prototype != null && prototype.listOutputs().size() > 1
+            && observation != null && observation.getObservable().is(SemanticType.QUALITY)) {
+          bindInitializationOutputs(observationActuator, observation, model, prototype);
+        }
         if (prototype != null && localName != null) {
-          prototype.listInputs().stream()
-              .filter(
-                  a -> a.getTags().contains(ServiceInfo.Tag.INPUT) || a.getName().equals(localName))
-              .findFirst()
-              .ifPresent(
-                  input -> overriddenParameters.put(input.getName(), Identifier.create(localName)));
+          if (model.getObservables().getFirst().getContextualization()
+              == org.integratedmodelling.klab.api.knowledge.Contextualization.TRANSFORMATION) {
+            var port = stage == 0 ? ResolutionCompiler.transformerBasePort(prototype, localName)
+                : localName;
+            if (port != null && prototype.listInputs().stream()
+                .anyMatch(input -> port.equals(input.getName()))) {
+              overriddenParameters.put(port, Identifier.create(localName));
+            }
+          } else {
+            prototype.listInputs().stream()
+                .filter(input -> input.getTags().contains(ServiceInfo.Tag.INPUT)
+                    || input.getName().equals(localName))
+                .findFirst()
+                .ifPresent(input ->
+                    overriddenParameters.put(input.getName(), Identifier.create(localName)));
+          }
         }
       }
       var lexicalConstraints =
@@ -748,6 +774,7 @@ public class DataflowCompiler {
       observationActuator
           .getComputation()
           .add(adaptContextualizer(contextualizer, overriddenParameters, model));
+      stage++;
     }
 
     if (observationActuator.getObservation() != null
@@ -757,6 +784,15 @@ public class DataflowCompiler {
               observationActuator.getObservation().getAnnotations());
       ((ActuatorImpl) observationActuator).setShardingStrategy(shardingStrategy);
     }
+  }
+
+  private void bindInitializationOutputs(
+      Actuator actuator, Observation target, Model model, ServiceInfo prototype) {
+    var plan = InitializationOutputs.fromModel(model, target.getObservable(), prototype);
+    var previous = actuator.getData().putIfAbsent(
+        InitializationOutputs.DATA_KEY,
+        org.integratedmodelling.klab.utilities.Utils.Json.asString(plan));
+    if (previous != null) throw new KlabIllegalStateException("Competing initialization outputs");
   }
 
   /** S1 metadata only: the runtime capability gate prevents premature INIT execution. */

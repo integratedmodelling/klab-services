@@ -1393,6 +1393,28 @@ public class StorageImpl implements Storage {
     }
   }
 
+  /** Require exactly one write per covered cell on a fresh atomic initialization scanner. */
+  public Runnable requireCompleteInitialization(Scanner scanner) {
+    var nativeScanner = (BaseScanner) CoveredScanner.unwrap(scanner);
+    var coverage = shardCoverage(nativeScanner.shard);
+    var cursor = coverage == null ? null : coverage.new Cursor();
+    var next = new long[] {cursor == null ? 0 : cursor.next(0)};
+    var authority = nativeScanner.writeAuthority;
+    nativeScanner.writeAuthority = () -> {
+      if (!authority.getAsBoolean()) return false;
+      if (nativeScanner.index != next[0] || next[0] >= nativeScanner.size)
+        throw new IllegalStateException("Atomic initialization writes must follow covered-cell order");
+      long offset = next[0] + 1;
+      next[0] = cursor == null ? offset : cursor.next(offset);
+      return true;
+    };
+    return () -> {
+      long remaining = cursor == null ? nativeScanner.index : cursor.next(nativeScanner.index);
+      if (next[0] != nativeScanner.size || remaining != nativeScanner.size)
+        throw new IllegalStateException("Atomic initialization must write every covered cell");
+    };
+  }
+
   @Override
   public void flush() {
     storageManager.flushPendingPersistence();

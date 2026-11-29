@@ -9,6 +9,8 @@ import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.lang.ServiceInfo;
 import org.integratedmodelling.klab.api.services.resources.adapters.Exporter;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
 import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
@@ -21,6 +23,38 @@ class ComponentRegistryShardingTest {
   public static class GridFunction {
     @KlabFunction(name = "method", description = "test")
     public static void method() {}
+
+    @KlabFunction(name = "ports", description = "test",
+        inputs = @KlabFunction.Input(name = "elevation", type = Artifact.Type.NUMBER),
+        outputs = @KlabFunction.Output(name = "self", type = Artifact.Type.NUMBER))
+    public static void ports(
+        Observation elevation,
+        Observation self,
+        @KlabFunction.Argument(name = "offset", type = Artifact.Type.NUMBER,
+            description = "Offset in the input units") double amount) {}
+
+    @KlabFunction(name = "badport", description = "Invalid explicit port")
+    public static void badPort(@KlabFunction.Input(name = "value") String setting) {}
+  }
+
+  @Test
+  void functionLevelPortsAndTypedSettingsReachTheDescriptor() throws Exception {
+    var prototype = prototype(GridFunction.class.getMethod(
+        "ports", Observation.class, Observation.class, double.class));
+    var input = prototype.listInputs().getFirst();
+    var output = prototype.listOutputs().getFirst();
+    assertEquals("elevation", input.getName());
+    assertTrue(input.getTags().contains(ServiceInfo.Tag.INPUT));
+    assertEquals("self", output.getName());
+    assertTrue(output.getTags().contains(ServiceInfo.Tag.OUTPUT));
+    assertEquals(Artifact.Type.NUMBER, prototype.getArgument("offset").getType().getFirst());
+  }
+
+  @Test
+  void explicitObservationPortsCannotBindLiteralJavaTypes() throws Exception {
+    var method = GridFunction.class.getMethod("badPort", String.class);
+    var failure = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> prototype(method));
+    assertInstanceOf(IllegalArgumentException.class, failure.getCause());
   }
 
   @ResourceAdapter(name = "test", version = "1.0.0")

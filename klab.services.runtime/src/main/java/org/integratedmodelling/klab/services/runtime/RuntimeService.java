@@ -4479,6 +4479,24 @@ public class RuntimeService extends BaseService
                   "Component synchronization did not install service implementation "
                       + contextualizable.getServiceCall().getUrn()));
         }
+        IllegalArgumentException settingError = null;
+        for (var descriptor : installedExecutor) {
+          var implementation = getComponentRegistry().implementation(descriptor);
+          if (implementation == null || !implementation.hasTypedSettings) {
+            settingError = null;
+            break;
+          }
+          try {
+            org.integratedmodelling.klab.components.ContextualizerArguments.prepare(
+                implementation.method, contextualizable.getServiceCall());
+            settingError = null;
+            break;
+          } catch (IllegalArgumentException invalid) {
+            settingError = invalid;
+          }
+        }
+        if (settingError != null)
+          return ResourceSet.empty(Notification.error(settingError.getMessage()));
         if (resolution.getResults().stream()
             .noneMatch(
                 resource ->

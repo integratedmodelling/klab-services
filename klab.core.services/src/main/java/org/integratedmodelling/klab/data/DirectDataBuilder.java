@@ -20,6 +20,7 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
   private List<Data.Builder> objects = new ArrayList<>();
   private final List<Notification> notifications;
   private final List<Observation> cessations;
+  private final Map<String, Object> activityMetadata;
   private Urn identity;
 
   public DirectDataBuilder(
@@ -28,8 +29,15 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
       Observation observation,
       ContextScope contextScope,
       Urn identity) {
+    this(name, inputData, observation, contextScope, identity, false);
+  }
+
+  public DirectDataBuilder(
+      String name, Data inputData, Observation observation, ContextScope contextScope, Urn identity,
+      boolean reportActivityMetadata) {
     this(
-        name, inputData, observation, contextScope, identity, new ArrayList<>(), new ArrayList<>());
+        name, inputData, observation, contextScope, identity, new ArrayList<>(), new ArrayList<>(),
+        reportActivityMetadata ? new LinkedHashMap<>() : null);
   }
 
   private DirectDataBuilder(
@@ -39,9 +47,11 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
       ContextScope contextScope,
       Urn identity,
       List<Observation> cessations,
-      List<Notification> notifications) {
+      List<Notification> notifications,
+      Map<String, Object> activityMetadata) {
     this.cessations = cessations;
     this.notifications = notifications;
+    this.activityMetadata = activityMetadata;
     this.scope = contextScope;
     this.name = name;
     this.inputData = inputData;
@@ -52,6 +62,7 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
   private DirectDataBuilder(DirectDataBuilder other) {
     this.cessations = other.cessations;
     this.notifications = other.notifications;
+    this.activityMetadata = other.activityMetadata;
     this.scope = other.scope;
     this.name = other.name;
     this.inputData = other.inputData;
@@ -122,6 +133,22 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
   }
 
   @Override
+  public Data.Builder activityMetadata(String key, Object value) {
+    if (activityMetadata == null) return Data.Builder.super.activityMetadata(key, value);
+    if (key == null || key.isBlank() || value == null)
+      throw new IllegalArgumentException("Activity metadata requires a nonblank key and value");
+    var previous = activityMetadata.putIfAbsent(key, value);
+    if (previous != null && !previous.equals(value))
+      throw new IllegalArgumentException("Conflicting activity metadata for " + key);
+    return this;
+  }
+
+  public Map<String, Object> getActivityMetadata() {
+    return activityMetadata == null || activityMetadata.isEmpty() ? Map.of()
+        : Map.copyOf(activityMetadata);
+  }
+
+  @Override
   public Data.Builder state(String observableKey) {
     var ret = new DirectDataBuilder(this);
     // TODO find the observation and substitute it
@@ -135,7 +162,8 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
     var observation =
         scope.observation(observable).geometry(geometry).identity(identity).register();
     var builder =
-        new DirectDataBuilder(name, null, observation, scope, identity, cessations, notifications);
+        new DirectDataBuilder(
+            name, null, observation, scope, identity, cessations, notifications, activityMetadata);
     objects.add(builder);
     return builder;
   }
@@ -171,7 +199,8 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
             .between(source, target)
             .register();
     var builder =
-        new DirectDataBuilder(name, null, relationship, scope, identity, cessations, notifications);
+        new DirectDataBuilder(
+            name, null, relationship, scope, identity, cessations, notifications, activityMetadata);
     objects.add(builder);
     return builder;
   }

@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime;
 
 import java.lang.reflect.Method;
 import java.util.Set;
+import org.integratedmodelling.common.runtime.SubmissionDiagnostics;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.runtime.language.AuditedSemanticFootprints;
@@ -14,6 +15,7 @@ import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
  */
 final class SemanticExecutionFootprints {
   static final String DIAGNOSTIC_KEY = "diagnostic.semanticFootprints";
+  private static final boolean TRACE = SubmissionDiagnostics.enabled();
 
   private SemanticExecutionFootprints() {}
 
@@ -25,6 +27,7 @@ final class SemanticExecutionFootprints {
       ServiceCall call,
       boolean accepted,
       Object component) {
+    if (!TRACE) return;
     try {
       var tx = scope.getCurrentTransaction();
       if (tx == null) return;
@@ -175,24 +178,25 @@ final class SemanticExecutionFootprints {
                     component.services().containsKey(call.getUrn())
                         && AuditedSemanticFootprints.forFunction(component, actual, call.getUrn())
                             .isPresent());
-    trace(
-        scope,
-        actual,
-        receiver,
-        call,
-        accepted,
-        components.stream()
-            .filter(component -> component.services().containsKey(call.getUrn()))
-            .map(
-                component ->
-                    SemanticExecutionEvidence.diagnostic(
-                        "id",
-                        component.id(),
-                        "version",
-                        component.version(),
-                        "archive",
-                        String.valueOf(component.sourceArchive())))
-            .toList());
+    if (TRACE)
+      trace(
+          scope,
+          actual,
+          receiver,
+          call,
+          accepted,
+          components.stream()
+              .filter(component -> component.services().containsKey(call.getUrn()))
+              .map(
+                  component ->
+                      SemanticExecutionEvidence.diagnostic(
+                          "id",
+                          component.id(),
+                          "version",
+                          component.version(),
+                          "archive",
+                          String.valueOf(component.sourceArchive())))
+              .toList());
     return accepted;
   }
 
@@ -253,29 +257,27 @@ final class SemanticExecutionFootprints {
         java.lang.reflect.Modifier.isStatic(encoder.method.getModifiers())
             ? encoder.method.getDeclaringClass()
             : encoder.mainClassInstance.getClass();
+    var component = registry.getComponent(adapter.getComponentUrn(), adapter.getComponentVersion());
     boolean accepted =
         AuditedSemanticFootprints.forAdapter(
-                registry.getComponent(adapter.getComponentUrn(), adapter.getComponentVersion()),
-                receiverClass,
-                encoder.method,
-                selected.resource().getUrn())
+                component, receiverClass, encoder.method, selected.resource().getUrn())
             .isPresent();
-    var component = registry.getComponent(adapter.getComponentUrn(), adapter.getComponentVersion());
-    trace(
-        scope,
-        encoder.method,
-        encoder.mainClassInstance,
-        call,
-        accepted,
-        SemanticExecutionEvidence.diagnostic(
-            "id",
-            adapter.getComponentUrn(),
-            "version",
-            adapter.getComponentVersion(),
-            "archive",
-            component == null ? null : String.valueOf(component.sourceArchive()),
-            "resource",
-            selected.resource().getUrn()));
+    if (TRACE)
+      trace(
+          scope,
+          encoder.method,
+          encoder.mainClassInstance,
+          call,
+          accepted,
+          SemanticExecutionEvidence.diagnostic(
+              "id",
+              adapter.getComponentUrn(),
+              "version",
+              adapter.getComponentVersion(),
+              "archive",
+              component == null ? null : String.valueOf(component.sourceArchive()),
+              "resource",
+              selected.resource().getUrn()));
     return accepted;
   }
 }

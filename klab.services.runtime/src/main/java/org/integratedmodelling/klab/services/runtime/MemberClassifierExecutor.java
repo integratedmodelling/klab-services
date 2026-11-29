@@ -48,6 +48,8 @@ public final class MemberClassifierExecutor {
   private final Method method;
   private final Object receiver;
   private final ServiceCall call;
+  private final java.lang.reflect.Parameter[] parameters;
+  private final Map<java.lang.reflect.Parameter, Object> settings;
   private final Reasoner reasoner;
   private final Concept predicate;
   private final Concept family;
@@ -91,7 +93,10 @@ public final class MemberClassifierExecutor {
         || !Concept.class.isAssignableFrom(method.getReturnType())) return false;
     Set<Class<?>> types = new HashSet<>();
     int scopes = 0;
-    for (var type : method.getParameterTypes()) {
+    for (var parameter : method.getParameters()) {
+      if (org.integratedmodelling.klab.components.ContextualizerArguments.setting(parameter) != null)
+        continue;
+      var type = parameter.getType();
       if (!types.add(type)) return false;
       if (type == Scope.class || type == ContextScope.class) scopes++;
       else if (type != Observable.class
@@ -126,6 +131,8 @@ public final class MemberClassifierExecutor {
     this.method = method;
     this.receiver = receiver;
     this.call = method == null ? null : actuator.getComputation().getFirst();
+    this.parameters = method == null ? new java.lang.reflect.Parameter[0] : method.getParameters();
+    this.settings = org.integratedmodelling.klab.components.ContextualizerArguments.prepare(method, call);
     this.reasoner = Objects.requireNonNull(scope.getService(Reasoner.class));
     this.preparedGeneration = generation(scope);
     this.predicate =
@@ -233,7 +240,12 @@ public final class MemberClassifierExecutor {
       throw new IllegalArgumentException("Unclassified member requires a classifier model: " + member.getUrn());
     var memberScope = Objects.requireNonNull(scope.within(member), "Missing member context");
     var arguments = new ArrayList<Object>();
-    for (var type : method.getParameterTypes()) {
+    for (var parameter : parameters) {
+      if (settings.containsKey(parameter)) {
+        arguments.add(settings.get(parameter));
+        continue;
+      }
+      var type = parameter.getType();
       arguments.add(
           type == Observable.class
               ? actuator.getOperationObservable()

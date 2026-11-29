@@ -105,6 +105,28 @@ Among the slow entries completed from 08:17 through 09:41 local time, Reasoner l
 
 Use the first completed selection assertion to bound initial execution and the first-to-repeated assertion interval to measure replay. Inside initial execution, record the root plan, native discovery, attribution staging, the first and last characterization resolutions, and final evidence collection. Count characterization requests by resolution outcome. A complete `NO_MODEL` result still costs a child resolution, and `CharacterizationLifecycle` waits for each one before moving to the next.
 
+### November 29 generators inventory regression
+
+The canonical report passed 14 of 28 actions. Runtime returned empty selections because the
+installed generators archive contained the new event class and updated shape helper.
+The random-object adapter's bytecode was unchanged, but the whole archive differed from the
+reviewed inventory. The incomplete producer evidence propagated to the classification and
+selection receipts. The audit now recognizes the two reviewed event builds and still checks
+every archive entry and the loaded adapter and helper bytes. The existing opt-in submission
+diagnostic flag controls footprint tracing, so normal execution skips the trace's duplicate
+archive reads and metadata serialization.
+
+The 13-member control passed all four assertions in every run of both Runtime builds.
+Each produced grid digest
+`9ec3891ab3177a17e28180e7a9970774a97e00b489a9a81e62bd27076ba39438`, 55
+characterization children, 69 `NO_MODEL` jobs, one resolved job, and 440 mapping calls.
+With Resources, Reasoner, and Resolver held fixed, the previous Runtime's warm median
+was 36.29 seconds (35.21–36.80) and the candidate's was 37.06 seconds (36.76–38.47).
+The first runs after Runtime restart took 44.30 and 45.36 seconds, respectively. The
+retained known-good implementation period below had an 82.65-second warm median.
+The canonical suite with the original staging sources passed all 28 actions and 143 assertions
+after the candidate Runtime was restored.
+
 ### Live rerun on November 23, 2026
 
 The rebuilt stack shared catalog replies across member resolutions within an authenticated cycle, transferred each namespace source once per supplier reply, and limited generalized head checks to outputs offered by the catalog. The three actions ran sequentially in fresh contexts after the restarted stack had accepted the worldview. The comparison uses the supplied complete-suite report. Cache warmth and generated members differ between runs.

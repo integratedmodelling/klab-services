@@ -3,15 +3,21 @@ package org.integratedmodelling.klab.services.resolver;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.integratedmodelling.common.lang.ContextualizableImpl;
+import org.integratedmodelling.common.lang.ServiceCallImpl;
+import org.integratedmodelling.common.lang.ServiceInfoImpl;
+import org.integratedmodelling.common.knowledge.ModelImpl;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
+import org.integratedmodelling.klab.api.lang.ServiceInfo;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
@@ -23,6 +29,39 @@ import org.junit.jupiter.api.BeforeAll;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 
 class DataflowCompilerTest {
+
+  @Test
+  void aTransformerPipelineRequiresOneBaseBindingAndOnlyDeclaredIntermediatePorts() {
+    var model = new ModelImpl();
+    var graph = ResolutionGraph.create(mock(ContextScope.class));
+    var first = new ServiceInfoImpl();
+    var later = new ServiceInfoImpl();
+    for (var name : java.util.List.of("test.frombase", "test.finish")) {
+      var contextualizer = new ContextualizableImpl();
+      contextualizer.setServiceCall(new ServiceCallImpl(name));
+      model.getComputation().add(contextualizer);
+    }
+    graph.addServiceInfo("test.frombase", first);
+    graph.addServiceInfo("test.finish", later);
+    var base = new ServiceInfoImpl.ArgumentImpl();
+    base.setName("source");
+    base.getTags().add(ServiceInfo.Tag.INPUT);
+    first.getInputs().add(base);
+    var output = new ServiceInfoImpl.ArgumentImpl();
+    output.setName("self");
+    first.getOutputs().add(output);
+    later.getOutputs().add(output);
+
+    assertEquals("source", ResolutionCompiler.transformerBasePort(first, "base"));
+    assertTrue(ResolutionCompiler.supportsTransformer(model, "base", graph));
+    var unknown = new ServiceInfoImpl.ArgumentImpl();
+    unknown.setName("unknown");
+    later.getInputs().add(unknown);
+    assertFalse(ResolutionCompiler.supportsTransformer(model, "base", graph));
+    later.getInputs().clear();
+    later.getOutputs().clear();
+    assertFalse(ResolutionCompiler.supportsTransformer(model, "base", graph));
+  }
 
   @Test
   void sharedUnresolvedEndpointCompilesOneProducerAndTwoNamedPorts() {

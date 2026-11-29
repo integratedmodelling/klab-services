@@ -37,6 +37,40 @@ import org.jgrapht.graph.DefaultEdge;
 
 /** Resolution compiler for k.LAB 1.0. Contains the majority of the resolution logics. */
 public class ResolutionCompiler {
+  static boolean supportsTransformer(Model model, String base, ResolutionGraph graph) {
+    var ports = new java.util.HashSet<String>();
+    for (var dependency : model.getDependencies()) ports.add(ProcessModelBindings.name(dependency));
+    var computation = model.getComputation();
+    if (computation.isEmpty()) return false;
+    for (int index = 0; index < computation.size(); index++) {
+      var call = computation.get(index).getServiceCall();
+      if (call == null) return false;
+      var prototype = graph.getServiceInfo(call.getUrn());
+      if (prototype == null) return false;
+      var basePort = index == 0 ? transformerBasePort(prototype, base) : base;
+      if (basePort == null) return false;
+      if (computation.size() > 1
+          && (prototype.listOutputs().size() != 1
+              || !org.integratedmodelling.klab.api.services.runtime.Dataflow.SELF_ID.equals(
+                  prototype.listOutputs().getFirst().getName())
+              || prototype.listInputs().stream().anyMatch(input ->
+                  !input.getName().equals(basePort) && !ports.contains(input.getName())))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static String transformerBasePort(
+      org.integratedmodelling.klab.api.lang.ServiceInfo prototype, String base) {
+    if (prototype.listInputs().stream().anyMatch(input -> base.equals(input.getName()))) return base;
+    var tagged = prototype.listInputs().stream()
+        .filter(input -> input.getTags().contains(
+            org.integratedmodelling.klab.api.lang.ServiceInfo.Tag.INPUT))
+        .toList();
+    return tagged.size() == 1 ? tagged.getFirst().getName() : null;
+  }
+
   private static final boolean PROFILE_CHARACTERIZATION =
       Boolean.getBoolean("klab.profile.characterization");
 
@@ -845,33 +879,11 @@ public class ResolutionCompiler {
                     contextualizedScope.getFirst(),
                     operation.getObservable());
             if (modelResolution.isEmpty()) continue;
-            if (operation.getTransformationTarget() != null) {
-              // Until composed contextualizer pipelines expose their graph ports, accept only
-              // one contextualizer with exactly one declared base-input port.
-              if (model.getComputation().size() != 1
-                  || model.getComputation().getFirst().getServiceCall() == null) continue;
-              var prototype =
-                  modelResolution.getServiceInfo(
-                      model.getComputation().getFirst().getServiceCall().getUrn());
-              if (prototype == null
-                  || prototype.listInputs().stream()
-                          .filter(
-                              input ->
-                                  input
-                                          .getTags()
-                                          .contains(
-                                              org.integratedmodelling.klab.api.lang.ServiceInfo.Tag
-                                                  .INPUT)
-                                      || input
-                                          .getName()
-                                          .equals(operation.getTransformationTarget()))
-                          .count()
-                      != 1) {
-                scope.warn(
-                    "Transformer model requires exactly one declared base-input port: "
-                        + model.getUrn());
-                continue;
-              }
+            if (operation.getTransformationTarget() != null
+                && !supportsTransformer(model, operation.getTransformationTarget(), modelResolution)) {
+              scope.warn("Transformer requires a declared base input and compatible stages: "
+                  + model.getUrn());
+              continue;
             }
             for (var input : operation.getInputs().entrySet()) {
               var prerequisite = produced.get(input.getValue());
@@ -1118,6 +1130,21 @@ public class ResolutionCompiler {
     }
 
     updateServiceInfo(requirements, ret, scope);
+    if (selectedRequest != null && selectedRequest.is(SemanticType.QUALITY)
+        && model.getObservables().size() > 1) {
+      for (var computation : model.getComputation()) {
+        var call = computation.getServiceCall();
+        var prototype = call == null ? null : ret.getServiceInfo(call.getUrn());
+        if (prototype == null || prototype.listOutputs().size() <= 1) continue;
+        try {
+          org.integratedmodelling.klab.runtime.language.InitializationOutputs.fromModel(
+              model, selectedRequest, prototype);
+        } catch (IllegalArgumentException invalid) {
+          scope.warn("Rejected initialization outputs in " + model.getUrn() + ": " + invalid.getMessage());
+          return ResolutionGraph.empty();
+        }
+      }
+    }
     try {
       ret.scheduleNegotiation =
           ScheduleNegotiationSupport.negotiate(model, ret, scope, scaleToCover.getTime());

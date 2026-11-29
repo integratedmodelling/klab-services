@@ -26,10 +26,10 @@ At each boundary the scheduler restores/compiles against the fresh execution sco
 executor must not retain a committed transaction. Temporal effects and progress are published
 atomically in that dispatch's transaction.
 
-The event path described here is an implemented code contract. Complete dedicated public event
-instantiator/START/END acceptance remains unverified; process acceptance does not establish event
-coverage. The verification requirements below identify what must be checked without presenting
-the illustration as a successful event test.
+The public random-event testcase demonstrates production, individual model resolution and both
+callbacks on the same event, with END after its generating interval. Broader event
+acceptance includes rollback and retry, numerical effects, and live client behavior.
+[Random event lifecycle testcase](../tools/validation/random-event-lifecycle/README.md)
 
 ## Execution and semantic contracts
 
@@ -93,6 +93,11 @@ inspect `Scheduler.Event.getBoundary()`. Unqualified inline assignments execute 
 Portable assignment calls reserve `_eventBoundary=START|END` for future `at start/end set` syntax;
 the qualifier is valid only on individual event plans. The source-language syntax is not yet added.
 
+Java process and individual-event methods can declare named output scanners for the affected
+or created qualities in their admitted plan. Runtime binds these scanners through the same write
+set that owns the transition. In a process function, outputs sharing an invocation must have
+compatible native partitions. [Java contextualizers](CONTEXTUALIZERS.md#select-a-signature-for-the-activity)
+
 Quality bearer selection remains semantic. Event scanners traverse the event's spatial geometry,
 including for context-borne qualities. Inputs open as prior-state snapshots; only qualities
 semantically affected by the event receive writable Java scanners. Scalar affected assignments use
@@ -154,9 +159,12 @@ submission, not just schedule/geometry helpers:
    duration history through reconnect/reordered delivery. END must not duplicate the START bar.
 7. Verify live client rendering and causal navigation independently of service/transport checks.
 
-Focused geometry, event-support, registration, scanner-binding, dispatch, temporal storage and
-transport tests exercise individual boundaries. They do not substitute for complete event
-lifecycle coverage. Keep the event acceptance gap explicit until the public path is exercised.
+The public random-event testcase checks the actual callback instants and committed completion on
+an event whose END falls after the generating interval. Focused geometry, event-support,
+registration, scanner-binding, dispatch, temporal storage and transport tests cover additional
+parts of the contract. The remaining public-path checks include failed batches, numerical effects,
+rollback and restart, and client projection.
+[Random event lifecycle testcase](../tools/validation/random-event-lifecycle/README.md)
 
 ## Open execution contracts
 

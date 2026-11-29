@@ -19,6 +19,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationIm
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
+import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
@@ -34,12 +35,32 @@ class MemberClassifierExecutorTest {
     int failAt;
     final AtomicInteger calls = new AtomicInteger();
     Observable receivedObservable; Observation receivedMember; Scope receivedScope;
+    int threshold;
     public Concept classify(Observable observable, Observation member, ContextScope scope, ServiceCall call) {
       int invocation = calls.incrementAndGet(); receivedObservable = observable; receivedMember = member; receivedScope = scope;
       if (invocation == failAt) throw new IllegalStateException("classifier failure");
       return result;
     }
+    public Concept configured(Observable observable, Observation member, ContextScope scope,
+        @KlabFunction.Argument(name = "threshold", type = Artifact.Type.NUMBER,
+            description = "Classification threshold") int cutoff) {
+      threshold = cutoff;
+      return classify(observable, member, scope, null);
+    }
     public Object unsupported(Observable observable, Scope scope) { return result; }
+  }
+  @Test void typedSettingKeepsTheDirectiveAndMemberBindings() throws Exception {
+    var fixture = new Fixture();
+    fixture.actuator.getComputation().getFirst().getParameters().put("threshold", 7L);
+    var method = Classifier.class.getMethod("configured", Observable.class, Observation.class,
+        ContextScope.class, int.class);
+    var executor = new MemberClassifierExecutor(fixture.actuator, method, fixture.classifier,
+        fixture.scope);
+    assertEquals(1, fixture.run(executor).size());
+    assertEquals(7, fixture.classifier.threshold);
+    assertSame(fixture.member, fixture.classifier.receivedMember);
+    assertSame(fixture.observable, fixture.classifier.receivedObservable);
+    assertSame(fixture.memberScope, fixture.classifier.receivedScope);
   }
   static class Fixture {
     final ContextScope scope = mock(ContextScope.class), memberScope = mock(ContextScope.class);

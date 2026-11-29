@@ -1,0 +1,7 @@
+strategies individual_events
+  version 1.0;
+
+strategy 0 named event.individual
+  for pattern { node { kind = event; collective = false; abstract = false; } }
+  ensure request.fully_specified($this)
+  observe $this;

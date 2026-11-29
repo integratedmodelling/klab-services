@@ -96,6 +96,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
       resolutionCycleBinding;
   private org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle<?> resolutionCycle;
   private ConsequenceSubmissionAdmission consequenceSubmissionAdmission;
+  private RuntimeService localOrigin;
   private java.util.concurrent.atomic.AtomicBoolean cycleSubscriberDetached;
   private java.util.concurrent.atomic.AtomicReference<String> consequenceFailure =
       new java.util.concurrent.atomic.AtomicReference<>();
@@ -130,6 +131,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     this.resolutionCycleBinding = parent.resolutionCycleBinding;
     this.resolutionCycle = parent.resolutionCycle;
     this.consequenceSubmissionAdmission = parent.consequenceSubmissionAdmission;
+    this.localOrigin = parent.localOrigin;
     this.cycleSubscriberDetached = parent.cycleSubscriberDetached;
     this.consequenceFailure = parent.consequenceFailure;
     this.consequenceErrors = parent.consequenceErrors;
@@ -619,9 +621,19 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     // Subsequent focused scopes must resolve their root to this caller, not the cached owner.
     ret.parent = null;
     ret.useRequestAuthority(requester);
+    if (localOrigin != null && requester.isLocal()
+        && ret.serviceMap.getOrDefault(KlabService.Type.RUNTIME, List.of()).isEmpty()) {
+      ret.addService(localOrigin);
+    }
     var session = getParentScope(Type.SESSION, ServiceSessionScope.class);
     ret.setParentScope(session == null ? requester : session.forRequest(requester));
     return ret;
+  }
+
+  void setLocalOrigin(RuntimeService runtime) {
+    localOrigin = runtime;
+    serviceMap.remove(KlabService.Type.RUNTIME);
+    addService(runtime);
   }
 
   //  @Override

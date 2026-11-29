@@ -20,7 +20,8 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
  * semantic behavior; framework object creation, input provenance, observers and returned meanings
  * must still be accounted for by the execution witness.
  *
- * <p>Complete content inventories are reviewed against generator revisions dc6b7e7 and d782839.
+ * <p>Complete content inventories cover generator revisions dc6b7e7, d782839, 3af2f65,
+ * and the event geometry fallback based on 3af2f65, including its package check.
  * ZIP packaging, manifest Built-Date/Built-By and POM CRLF/LF are not executable identity.
  * Every other entry and manifest attribute remains checked. Unknown content is not independence.
  */
@@ -48,6 +49,7 @@ public final class AuditedSemanticFootprints {
   private static final int MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
   private static final int MAX_ENTRY_BYTES = 1024 * 1024;
   private static final String CATEGORIES = "org.integratedmodelling.generators.library.RandomContextualizers";
+  private static final String EVENTS = CATEGORIES + "$Events";
   private static final String ADAPTER = "org.integratedmodelling.generators.adapters.RandomGeneratorAdapter";
   private static final String SHAPES = "org.integratedmodelling.generators.utils.RandomShapes";
   private static final String CATEGORY_SIGNATURE = CATEGORIES + "#generateConcept("
@@ -68,6 +70,9 @@ public final class AuditedSemanticFootprints {
   private static final Map<String, String> ADAPTER_HASHES = Map.of(ADAPTER,
       "304e12a41c431a698a312066516bec2bd5ec8edd162a4a83ed81c3ee7b9c8a54", SHAPES,
       "8db0982a1ddeb596171f2a3a21870d0748bb524d32707709c4e7539b6ea78904");
+  private static final Map<String, String> EVENT_BUILD_ADAPTER_HASHES = Map.of(
+      ADAPTER, ADAPTER_HASHES.get(ADAPTER),
+      SHAPES, "ae6d9d6b1ce7bb226a679450666c166bab1b9f354efdffbd23c4f86cf3242f08");
 
   private static final String POM = "META-INF/maven/org.integratedmodelling/klab.component.generators/pom.xml";
   private static final Map<String, String> MANIFEST = Map.ofEntries(
@@ -89,14 +94,17 @@ public final class AuditedSemanticFootprints {
       Map.entry("plugin-vendor-url", "No vendor URL"),
       Map.entry("plugin-vendor-email", "info@integratedmodelling.org"));
 
-  private static Map<String, String> inventory(Map<String, String> category) {
+  private static Map<String, String> inventory(
+      Map<String, String> category, Map<String, String> adapter, String eventsHash) {
     var files = new TreeMap<String, String>();
     files.put("META-INF/MANIFEST.MF", mapDigest(MANIFEST));
     files.put("META-INF/extensions.idx", "d1338b0de25c011e6ec770b9a17fc38759b409a0e965269a5ad728db47a45145");
     files.put(POM, "c879ac7f859bbfa8cebafd6a3b5520c555ffdaee91c948b84b0cc6101e430793");
     files.put("META-INF/maven/org.integratedmodelling/klab.component.generators/pom.properties",
         "9108c7450ea56f1b4d1c6ccf03e67cb211d3880f9e63a15b601674099120e736");
-    var classes = new HashMap<>(ADAPTER_HASHES); classes.putAll(category);
+    var classes = new HashMap<>(adapter);
+    classes.putAll(category);
+    if (eventsHash != null) classes.put(EVENTS, eventsHash);
     classes.put("org.integratedmodelling.generators.GeneratorsPlugin",
         "150b9b231b4932b6d45ec2dfd8919dd4885614234552aa40d5bce6a0df0c023f");
     classes.put("org.integratedmodelling.generators.library.TerrainGenerators",
@@ -109,9 +117,64 @@ public final class AuditedSemanticFootprints {
     return Map.copyOf(files);
   }
 
-  private static final Map<String, String> LEGACY_FILES = inventory(CATEGORY_HASHES);
-  private static final String LEGACY_INVENTORY = mapDigest(LEGACY_FILES);
-  private static final String AUTHORED_INVENTORY = mapDigest(inventory(AUTHORED_CATEGORY_HASHES));
+  private record Reviewed(Kind categoryKind, Map<String, String> category, Map<String, String> adapter) {
+    Map<String, String> classes(Kind kind) {
+      return kind == Kind.DECLARED_OBSERVABLE ? adapter : category;
+    }
+  }
+
+  private static final Set<String> REQUIRED_ENTRIES =
+      inventory(CATEGORY_HASHES, ADAPTER_HASHES, null).keySet();
+  private static final String EVENTS_ENTRY = EVENTS.replace('.', '/') + ".class";
+  private static final Map<String, Reviewed> REVIEWS = reviewedInventories();
+
+  private static Map<String, Reviewed> reviewedInventories() {
+    var results = new HashMap<String, Reviewed>();
+    var legacy = new Reviewed(Kind.CATEGORY_CLOSURE, CATEGORY_HASHES, ADAPTER_HASHES);
+    var authored = new Reviewed(Kind.AUTHORED_CATEGORY_CLOSURE, AUTHORED_CATEGORY_HASHES, ADAPTER_HASHES);
+    results.put(mapDigest(inventory(legacy.category(), legacy.adapter(), null)), legacy);
+    results.put(mapDigest(inventory(authored.category(), authored.adapter(), null)), authored);
+    addEventBuild(results, "4f1ce58a9f25574e8665329e32cbd47f1547ea1a0857198d4727571b3533152e",
+        "64481a3efabb11f1e55b69f0f5868f2b0fe04082f976ce645c439e2cf09d36c8");
+    var fallback = addEventBuild(results, "cd61148ea2f60e8746b0499a2806883ba07e8489739bc1ef550920c71480e6bc",
+        "bf9cd6b48cc97f18f9373ec481d8f0055e546d8313f9e3c9e4ec87325d731020");
+    // Only the embedded POM changed to bind check-generators-semantic-audit.
+    results.put("b7cbde080e6cacd1db5509f7f07468dea9037e88f29c26235705b83d5bfc853f", fallback);
+    return Map.copyOf(results);
+  }
+
+  private static Reviewed addEventBuild(
+      Map<String, Reviewed> results, String categoryHash, String eventsHash) {
+    var review = new Reviewed(Kind.AUTHORED_CATEGORY_CLOSURE, Map.of(CATEGORIES, categoryHash),
+        EVENT_BUILD_ADAPTER_HASHES);
+    results.put(mapDigest(inventory(review.category(), review.adapter(), eventsHash)), review);
+    return review;
+  }
+
+  /** Build entry point for the packaged generators archive. */
+  public static void main(String[] args) {
+    if (args.length != 1) {
+      throw new IllegalArgumentException("Expected the path to the packaged generators archive");
+    }
+    var archive = Path.of(args[0]);
+    String inventory;
+    try {
+      if (!Files.isRegularFile(archive)) throw new IOException("Packaged archive is missing");
+      if (Files.size(archive) > MAX_ARCHIVE_BYTES) throw new IOException("Component archive too large");
+      inventory = contentInventory(archive);
+    } catch (Exception failure) {
+      throw new IllegalStateException(
+          "Cannot verify the generators semantic audit for " + archive + ": " + failure.getMessage(),
+          failure);
+    }
+    if (!REVIEWS.containsKey(inventory)) {
+      throw new IllegalStateException(
+          "Stale generators semantic audit for " + archive + ": unreviewed content inventory "
+              + inventory + ". Review the archive changes and update AuditedSemanticFootprints "
+              + "in klab.core.services before packaging.");
+    }
+    System.out.println("Generators semantic audit passed for inventory " + inventory);
+  }
 
   public static Optional<Proof> forFunction(Extensions.ComponentDescriptor component,
       Method actualMethod, String functionUrn) {
@@ -146,10 +209,9 @@ public final class AuditedSemanticFootprints {
       if (!Files.isRegularFile(archive)) return Optional.empty();
       String before = archiveDigest(archive);
       String inventory = contentInventory(archive);
-      var category = AUTHORED_INVENTORY.equals(inventory) ? AUTHORED_CATEGORY_HASHES : CATEGORY_HASHES;
-      if (!LEGACY_INVENTORY.equals(inventory) && !AUTHORED_INVENTORY.equals(inventory))
-        return Optional.empty();
-      var expected = kind == Kind.DECLARED_OBSERVABLE ? ADAPTER_HASHES : category;
+      var review = REVIEWS.get(inventory);
+      if (review == null) return Optional.empty();
+      var expected = review.classes(kind);
       var hashes = new TreeMap<String, String>();
       var selected = method.getDeclaringClass();
       for (var name : expected.keySet()) {
@@ -186,15 +248,13 @@ public final class AuditedSemanticFootprints {
         || !COMPONENT_VERSION.equals(evidence.version()) || evidence.archiveHash() == null
         || !evidence.archiveHash().matches("[a-f0-9]{64}"))
       return Optional.empty();
-    boolean authored = AUTHORED_INVENTORY.equals(evidence.inventoryHash());
-    if (!authored && !LEGACY_INVENTORY.equals(evidence.inventoryHash())) return Optional.empty();
-    var hashes = kind == Kind.DECLARED_OBSERVABLE ? ADAPTER_HASHES
-        : authored ? AUTHORED_CATEGORY_HASHES : CATEGORY_HASHES;
+    var review = evidence.inventoryHash() == null ? null : REVIEWS.get(evidence.inventoryHash());
+    if (review == null) return Optional.empty();
+    var hashes = review.classes(kind);
     var signature = kind == Kind.DECLARED_OBSERVABLE ? ENCODER_SIGNATURE : CATEGORY_SIGNATURE;
     if (!signature.equals(evidence.methodSignature()) || !hashes.equals(evidence.classHashes()))
       return Optional.empty();
-    var actualKind = kind == Kind.DECLARED_OBSERVABLE ? kind
-        : authored ? Kind.AUTHORED_CATEGORY_CLOSURE : Kind.CATEGORY_CLOSURE;
+    var actualKind = kind == Kind.DECLARED_OBSERVABLE ? kind : review.categoryKind();
     return Optional.of(new Proof("audited-semantic-footprint-v2", actualKind, COMPONENT,
         COMPONENT_VERSION.toString(), evidence.archiveHash(), evidence.inventoryHash(), signature, hashes));
   }
@@ -220,7 +280,7 @@ public final class AuditedSemanticFootprints {
   /** Hash exactly the reviewed content surface, not ZIP timestamps/order/compression. */
   private static String contentInventory(Path archive) throws Exception {
     var directories = new HashSet<String>();
-    for (var name : LEGACY_FILES.keySet()) for (int slash = name.indexOf('/'); slash >= 0;
+    for (var name : REQUIRED_ENTRIES) for (int slash = name.indexOf('/'); slash >= 0;
         slash = name.indexOf('/', slash + 1)) directories.add(name.substring(0, slash + 1));
     var names = new HashSet<String>(); var files = new TreeMap<String, String>();
     try (var zip = new ZipFile(archive.toFile())) {
@@ -232,7 +292,8 @@ public final class AuditedSemanticFootprints {
           if (!directories.contains(name)) throw new IOException("Unexpected component directory");
           continue;
         }
-        if (!LEGACY_FILES.containsKey(name)) throw new IOException("Unexpected component content");
+        if (!REQUIRED_ENTRIES.contains(name) && !EVENTS_ENTRY.equals(name))
+          throw new IOException("Unexpected component content");
         try (var input = zip.getInputStream(entry)) {
           var bytes = bounded(input, MAX_ENTRY_BYTES);
           if (name.equals("META-INF/MANIFEST.MF")) files.put(name, mapDigest(manifest(bytes)));
@@ -246,7 +307,7 @@ public final class AuditedSemanticFootprints {
         }
       }
     }
-    if (!files.keySet().equals(LEGACY_FILES.keySet())) throw new IOException("Missing component content");
+    if (!files.keySet().containsAll(REQUIRED_ENTRIES)) throw new IOException("Missing component content");
     return mapDigest(files);
   }
 

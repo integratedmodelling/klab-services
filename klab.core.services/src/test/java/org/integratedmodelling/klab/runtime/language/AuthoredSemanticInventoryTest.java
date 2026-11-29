@@ -28,12 +28,57 @@ class AuthoredSemanticInventoryTest {
   private static final String POM = "META-INF/maven/org.integratedmodelling/klab.component.generators/pom.xml";
 
   private LinkedHashMap<String, byte[]> fixture() throws Exception {
+    return fixture("generators-authored-audited.jar");
+  }
+
+  private LinkedHashMap<String, byte[]> fixture(String name) throws Exception {
     var result = new LinkedHashMap<String, byte[]>();
-    try (var input = new ZipInputStream(getClass().getResourceAsStream("/semantic-footprints/generators-authored-audited.jar"))) {
+    try (var input = new ZipInputStream(getClass().getResourceAsStream("/semantic-footprints/" + name))) {
       for (var entry = input.getNextEntry(); entry != null; entry = input.getNextEntry())
         if (!entry.isDirectory()) result.put(entry.getName(), input.readAllBytes());
     }
     return result;
+  }
+
+  @Test void reviewedEventBuildsPreserveExistingAdapterAndCategoryContracts() throws Exception {
+    var originalEvents = fixture("generators-events-audited.jar");
+    var fallbackEvents = fixture("generators-event-fallback-audited.jar");
+    for (var entries : List.of(originalEvents, fallbackEvents)) {
+      var path = jar(entries, false, false);
+      var categories = category(path).orElseThrow();
+      assertEquals(AuditedSemanticFootprints.Kind.AUTHORED_CATEGORY_CLOSURE, categories.kind());
+      try (var loader = loader(path)) {
+        var type = Class.forName(ADAPTER, false, loader);
+        var method = type.getMethod("encode", Urn.class, Storage.DoubleScanner.class,
+            Data.Builder.class, Geometry.class, Observable.class, Scope.class);
+        var adapter = AuditedSemanticFootprints.forAdapter(component(path), type, method,
+            "klab:random:objects:points").orElseThrow();
+        assertEquals(categories.contentInventorySha256(), adapter.contentInventorySha256());
+        assertEquals(AuditedSemanticFootprints.Kind.DECLARED_OBSERVABLE, adapter.kind());
+        assertTrue(AuditedSemanticFootprints.forAdapter(component(path), type, method,
+            "klab:random:events:points").isEmpty());
+      }
+    }
+    // Class bytes from reviewed builds cannot be combined into a new reviewed inventory.
+    var eventsEntry = (CATEGORY + "$Events").replace('.', '/') + ".class";
+    originalEvents.put(eventsEntry, fallbackEvents.get(eventsEntry));
+    assertTrue(category(jar(originalEvents, false, false)).isEmpty());
+  }
+
+  @Test void packagingCheckAcceptsReviewedContentAndRejectsAnUnauditedChange() throws Exception {
+    var reviewed = fixture("generators-event-fallback-audited.jar");
+    var repacked = jar(reviewed, true, true);
+    assertDoesNotThrow(() -> AuditedSemanticFootprints.main(new String[] {repacked.toString()}));
+
+    var helper = "org/integratedmodelling/generators/utils/RandomShapes.class";
+    var changed = reviewed.get(helper).clone();
+    changed[changed.length - 1] ^= 1;
+    reviewed.put(helper, changed);
+    var stale = jar(reviewed, false, false);
+    var failure = assertThrows(IllegalStateException.class,
+        () -> AuditedSemanticFootprints.main(new String[] {stale.toString()}));
+    assertTrue(failure.getMessage().contains("Stale generators semantic audit"));
+    assertTrue(failure.getMessage().contains(stale.toString()));
   }
 
   private Path jar(Map<String, byte[]> entries, boolean reverse, boolean stored) throws Exception {

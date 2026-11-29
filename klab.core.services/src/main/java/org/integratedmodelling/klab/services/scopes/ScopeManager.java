@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import org.integratedmodelling.common.authentication.UserIdentityImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
+import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.ServicesAPI;
@@ -34,6 +35,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.rest.GroupImpl;
+import org.integratedmodelling.klab.services.UserServiceScope;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 
@@ -716,6 +718,25 @@ public class ScopeManager {
 
         // we need the original service to retrieve the configuration
         var originalService = findOriginatingRuntime(userScope, runtimeId);
+        RuntimeService localOrigin = null;
+        if (originalService == null
+            && userScope.isLocal()
+            && service.serviceScope() instanceof UserServiceScope localServices) {
+          // Local services already monitor their peers independently of engine advertisements.
+          // The header can select only the exact local peer, and the configuration request
+          // still carries the authenticated user's scope for the Runtime's ACL check.
+          localOrigin =
+              localServices
+                  .findService(
+                      RuntimeService.class,
+                      runtime -> runtime.isLocal() && runtimeId.equals(runtime.serviceId()))
+                  .orElse(null);
+          if (localOrigin instanceof RuntimeClient client) {
+            // The monitor can predate the Runtime's local key on a fresh stack.
+            localOrigin = client.forScope(localServices);
+          }
+          originalService = localOrigin;
+        }
 
         if (originalService != null) {
           Logging.INSTANCE.debug(
@@ -754,28 +775,26 @@ public class ScopeManager {
                   .getData()
                   .put(SESSION_FEDERATION, configuration.getSessionFederationId());
             }
-            ret =
+            var context =
                 new ServiceContextScope(
                     sessionScope.forRequest(userScope), configuration, userScope.getUser());
             for (var service : sessionScope.getServices(KlabService.class)) {
-              ret.addService(service);
+              context.addService(service);
             }
-            ret.setId(scopeId);
-            ret.setHostServiceId(runtimeId);
-            service.declareContextScope((ContextScope) ret, sessionScope, userScope);
-            if (!sessionScope.getUser().getUsername().equals(authorization.getUsername())) {
-              ret =
-                  ((ServiceContextScope) ret)
-                      .withIdentity(scopes.get(authorization.getUsername()).getIdentity());
+            context.setId(scopeId);
+            context.setHostServiceId(runtimeId);
+            if (localOrigin != null) {
+              context.setLocalOrigin(localOrigin);
             }
+            service.declareContextScope(context, sessionScope, userScope);
             Logging.INSTANCE.info(
                 "Reconstructed context scope "
-                    + describeScope(ret)
+                    + describeScope(context)
                     + " from runtime "
                     + runtimeId
                     + " in service "
                     + serviceId());
-            return (T) ((ServiceContextScope) ret).forRequest(userScope);
+            return (T) context.forRequest(userScope);
           } else if (configuration == null) {
             Logging.INSTANCE.warn(
                 "Runtime "
@@ -826,7 +845,7 @@ public class ScopeManager {
   }
 
   /**
-   * Refresh only a known, authorized Runtime; never discover a service from an arbitrary header.
+   * Look up the advertised Runtime and refresh its status if necessary.
    */
   RuntimeService findOriginatingRuntime(ServiceUserScope userScope, String runtimeId) {
     var usable = userScope.findService(RuntimeService.class, s -> runtimeId.equals(s.serviceId()));
@@ -848,11 +867,6 @@ public class ScopeManager {
             .orElse(null);
       }
     }
-    Logging.INSTANCE.warn(
-        "Originating Runtime "
-            + runtimeId
-            + " has not been advertised to user scope "
-            + userScope.getId());
     return null;
   }
 

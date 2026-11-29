@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.runtime.libraries;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
@@ -14,6 +15,7 @@ import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
@@ -22,6 +24,7 @@ import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeDuration;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial;
@@ -3004,6 +3007,58 @@ public class CoreActorLibrary {
             int count) {
       return org.integratedmodelling.klab.runtime.storage.TemporalInspector.scheduleCheck(
           contextScope(context), process, step, unit, start, end, count);
+    }
+
+    @Verb(
+        name = "eventboundarycheck",
+        executionType = Verb.Type.FUNCTION,
+        returns = Boolean.class,
+        description = "Check the callbacks and committed boundaries of a random test event that outlived its generating month.")
+    public static boolean eventboundarycheck(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Focused testcase context") Object context,
+        @Verb.Argument(name = "events", description = "Committed collective event instantiator")
+            Observation events) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      var members = scope.getService(RuntimeService.class).getMembers(events, scope);
+      int outliving = 0;
+      int paired = 0;
+      String verified = null;
+      for (var member : members) {
+        var identity = org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl
+            .logicalUrn(member.getUrn());
+        if (identity == null || !identity.startsWith("random:event/" + events.getId() + "/")) {
+          continue;
+        }
+        var identityParts = identity.split("/");
+        if (identityParts.length != 5) continue;
+        long intervalStart = Long.parseLong(identityParts[2]);
+        long intervalEnd = Long.parseLong(identityParts[3]);
+        var period = Scale.create(member.getGeometry()).getTime();
+        if (period == null || period.getStart() == null || period.getEnd() == null) continue;
+        long start = period.getStart().getMilliseconds();
+        long end = period.getEnd().getMilliseconds();
+        if (start < intervalStart || start >= intervalEnd) continue;
+        var metadata = member.getMetadata();
+        if (end > intervalEnd) outliving++;
+        if (metadata.get(NativeTestFixtures.EVENT_START) instanceof Number actualStart
+            && metadata.get(NativeTestFixtures.EVENT_END) instanceof Number actualEnd
+            && actualStart.longValue() == start
+            && actualEnd.longValue() == end
+            && Boolean.TRUE.equals(metadata.get(ObservedEvent.STARTED))
+            && Boolean.TRUE.equals(metadata.get(ObservedEvent.ENDED))) {
+          paired++;
+          if (end > intervalEnd && verified == null) {
+            verified = "START " + Instant.ofEpochMilli(start) + ", generating interval end "
+                + Instant.ofEpochMilli(intervalEnd) + ", END " + Instant.ofEpochMilli(end);
+          }
+        }
+      }
+      Console.println(caller, "Generated events " + members.size() + ", outlived their interval "
+          + outliving + ", both callbacks committed " + paired);
+      if (verified != null) Console.println(caller, verified);
+      return verified != null;
     }
 
     @Verb(

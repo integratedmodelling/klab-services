@@ -33,6 +33,32 @@ import org.junit.jupiter.api.Test;
 class LookupTableLanguageAdapterTest {
 
   @Test
+  void savedMultiOutputModelRestoresNamedPortsAndSettings(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+    var file = directory.resolve("atomic.kim");
+    java.nio.file.Files.writeString(file, """
+        private namespace test.atomic version 1.0;
+
+        model test:AdjustedElevation in m,
+              test:ElevationOffset in m named adjustment
+          observing test:Elevation optional in m named elevation
+          using example.terrain.adjust(amount = 2);
+        """);
+    for (int open = 0; open < 2; open++) {
+      var namespace = LanguageAdapter.INSTANCE.adaptNamespace(
+          syntax(java.nio.file.Files.readString(file)), "test-project", List.of(), 1L);
+      var model = assertInstanceOf(KimModel.class, namespace.getStatements().getFirst());
+      assertEquals(2, model.getObservables().size());
+      assertEquals("adjustment", model.getObservables().get(1).getFormalName());
+      assertEquals("elevation", model.getDependencies().getFirst().getFormalName());
+      assertTrue(model.getDependencies().getFirst().isOptional());
+      var call = model.getContextualization().getFirst().getServiceCall();
+      assertEquals("example.terrain.adjust", call.getUrn());
+      assertEquals(2, ((Number) call.getParameters().get("amount")).intValue());
+    }
+  }
+
+  @Test
   void adaptsAndTransportsAForwardReferenceToTheStagingTable() throws Exception {
     var syntax = syntax(source());
     var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax, "test-project", List.of(), 1L);

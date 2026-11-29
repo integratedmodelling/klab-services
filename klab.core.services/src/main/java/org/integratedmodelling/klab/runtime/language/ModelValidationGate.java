@@ -232,6 +232,25 @@ public final class ModelValidationGate {
     return SemanticValidationRequest.sourceHash(executableContent(model));
   }
 
+  /** Check a compiled output batch against the exact saved executable projection. */
+  public static boolean declaresInitializationOutputs(
+      ProducerSnapshot snapshot, Observable primary, java.util.Collection<Observable> secondary) {
+    var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    try {
+      var outputs = mapper.readTree(snapshot.content()).path("observables");
+      if (outputs.isEmpty() || !java.util.Objects.equals(
+          outputs.get(0).path("semantics").asText(null), primary.asConcept().getUrn())) return false;
+      var declared = new java.util.HashSet<com.fasterxml.jackson.databind.JsonNode>();
+      for (int index = 1; index < outputs.size(); index++) declared.add(outputs.get(index));
+      var expected = mapper.readTree(canonicalJson(
+          secondary.stream().map(ModelValidationGate::observableContent).toList()));
+      for (var output : expected) if (!declared.remove(output)) return false;
+      return true;
+    } catch (java.io.IOException failure) {
+      throw new IllegalStateException("Malformed producing model snapshot", failure);
+    }
+  }
+
   private static String executableContent(Model model) {
     var data=new java.util.LinkedHashMap<String,Object>();
     data.put("urn",model.getUrn());data.put("namespace",model.getNamespace());data.put("project",model.getProjectName());

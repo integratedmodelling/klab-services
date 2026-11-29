@@ -34,6 +34,9 @@ import org.integratedmodelling.klab.api.services.runtime.ScalarComputation;
 import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.components.ComponentRegistry;
+import org.integratedmodelling.klab.runtime.language.InitializationOutputs;
+import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
+import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -2495,10 +2498,18 @@ public class CompiledDataflow {
     private final boolean operational;
     private final List<ServiceCall> serviceCalls = new ArrayList<>();
     private final List<ServiceCall> processAssignments = new ArrayList<>();
+    private final Set<String> javaCreatedOutputs = new LinkedHashSet<>();
+    private final InitializationOutputs initializationOutputs;
+
+    private record ProcessOutputs(
+        Map<String, Observation> references, Map<String, Observation> created) {}
     private Map<String, Observation> localReferences = new HashMap<>();
 
     public ExecutorImpl(Actuator actuator) {
       this.actuator = actuator;
+      var initialization = actuator.getData().get(InitializationOutputs.DATA_KEY);
+      this.initializationOutputs = initialization == null ? null
+          : Utils.Json.parseObject(initialization.toString(), InitializationOutputs.class);
       var adapter =
           new org.integratedmodelling.klab.api.documentation.DataflowFlowChartAdapter(actuator);
       this.planChart =
@@ -2511,6 +2522,16 @@ public class CompiledDataflow {
     }
 
     private boolean compile(Actuator actuator) {
+      if (initializationOutputs != null) {
+        var snapshot = producingSnapshot(actuator, initializationOutputs.model());
+        if (actuator.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION
+            || actuator.getComputation().size() != 1 || snapshot == null
+            || observation == null || !observation.getObservable().is(SemanticType.QUALITY)
+            || initializationOutputs.ports().keySet().stream().anyMatch(localReferences::containsKey)
+            || !ModelValidationGate.declaresInitializationOutputs(snapshot, observation.getObservable(),
+                initializationOutputs.ports().values()))
+          throw new IllegalArgumentException("Secondary outputs differ from the admitted model");
+      }
       var reduction = collectiveReduction(actuator);
       if (reduction != null) {
         var executor = new CollectiveReductionExecutor(runtimeService, actuator, reduction);
@@ -2649,15 +2670,20 @@ public class CompiledDataflow {
             }
             scalarBuilder = null;
           }
-          executors.add(
-              new ContextualizerExecutor(
-                  componentRegistry,
-                  callInfo,
-                  observation,
-                  localReferences,
-                  call,
-                  scope,
-                  runtimeService.shardExecution()));
+          var executor = new ContextualizerExecutor(
+              componentRegistry, callInfo, observation, localReferences, call, scope,
+              runtimeService.shardExecution(), processBindings, initializationOutputs,
+              optionalInputs(actuator, computationIndex - 1));
+          executors.add(executor);
+          if (processBindings != null
+              && (actuator.getExecutionRole() == Actuator.ExecutionRole.PROCESS
+                  || actuator.getExecutionRole() == Actuator.ExecutionRole.EVENT)) {
+            for (var name : executor.temporalOutputPorts()) {
+              var binding = processBindings.binding(name);
+              if (binding != null && binding.effect() == ProcessPlan.Effect.CREATED)
+                javaCreatedOutputs.add(name);
+            }
+          }
         }
         // Scalar batches do not instantiate members; bind each non-scalar producing executor.
         for (int i = firstExecutor; i < executors.size(); i++) {
@@ -2665,6 +2691,10 @@ public class CompiledDataflow {
           executorIndices.put(executors.get(i), computationIndex - 1);
         }
       }
+
+      if (initializationOutputs != null
+          && !(executors.size() == 1 && executors.getFirst() instanceof ContextualizerExecutor))
+        throw new IllegalArgumentException("Secondary initialization needs one local Java method");
 
       if (scalarBuilder != null) {
         if (!getScalarOperator(scalarBuilder, localReferences)) {
@@ -2678,6 +2708,15 @@ public class CompiledDataflow {
             "Mixed inline and Java process chains require explicit transactional output composition");
 
       return true;
+    }
+
+    private Set<String> optionalInputs(Actuator actuator, int index) {
+      var encoded = actuator.getData().get(Actuator.OPTIONAL_INPUTS_KEY + index);
+      if (encoded == null) return null;
+      if (!(encoded instanceof List<?> names)
+          || names.stream().anyMatch(name -> !(name instanceof String)))
+        throw new IllegalArgumentException("Malformed optional contextualizer inputs");
+      return names.stream().map(String.class::cast).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     private void defineLocalNames(Actuator actuator, Map<String, Observation> localReferences) {
@@ -2943,6 +2982,24 @@ public class CompiledDataflow {
                 GraphModel.Relationship.HAS_OBSERVER);
       var contextualizationScope =
           new ContextualizationScopeImpl(observation, event, geometry, executionScope);
+      if (initializationOutputs != null) {
+        try {
+          if (event.getType() != Scheduler.Event.Type.INITIALIZATION)
+            throw new IllegalStateException("This multi-output model requires initialization");
+          contextualizationScope.bindInitializationOutputs(
+              prepareInitializationOutputs(executionScope), localReferences);
+        } catch (RuntimeException failure) {
+          executionScope.fail(failure);
+          observation.getNotifications().add(Notification.error(failure.getMessage(), failure));
+          return false;
+        }
+      }
+
+      ProcessOutputs javaOutputs = null;
+      if (!javaCreatedOutputs.isEmpty()) {
+        javaOutputs = prepareProcessOutputs(executionScope, processPlan(actuator), javaCreatedOutputs);
+        contextualizationScope.bindTemporalReferences(javaOutputs.references());
+      }
 
       // Freeze consumed query views before this invocation can add cohort members or change
       // their meanings. Recheck the actual compiled engines and input identities afterwards.
@@ -3002,6 +3059,17 @@ public class CompiledDataflow {
       }
       if (ret) {
         try {
+          if (initializationOutputs != null) {
+            completeInitializationOutputs(
+                executionScope, contextualization, event, contextualizationScope.initializationOutputs());
+            contextualizationScope.getOutcomes().addAll(
+                contextualizationScope.initializationOutputs().values());
+          }
+          if (javaOutputs != null)
+            publishProcessOutputs(executionScope, processPlan(actuator), javaOutputs.created());
+          var activityMetadata = contextualizationScope.activityMetadata();
+          if (!activityMetadata.isEmpty())
+            contextualization.getMetadata().put(Metadata.IM_CONTEXTUALIZER_METADATA, activityMetadata);
           executionScope
               .getService(RuntimeService.class)
               .submitContextualizationResult(
@@ -3061,6 +3129,75 @@ public class CompiledDataflow {
       }
 
       return ret;
+    }
+
+    private Map<String, Observation> prepareInitializationOutputs(ServiceContextScope scope) {
+      if (!(digitalTwin.getStorageManager() instanceof StorageManagerImpl storage)
+          || !(scope.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl transaction)
+          || rootTransaction(scope) == null
+          || rootTransaction(scope).assets().stream().noneMatch(asset -> asset == observation))
+        throw new IllegalStateException("Secondary initialization requires an owned native transaction");
+      storage.ownFreshInitialization(observation, transaction);
+      var parent = observation.getParentId() > 0 ? scope.getObservation(observation.getParentId())
+          : scope.getContextObservation();
+      if (observation.getParentId() > 0 && parent == null)
+        throw new IllegalStateException("Secondary initialization bearer is inaccessible");
+      var strategy = observation.getContextualizationData().getNativeShardingStrategy();
+      var results = new LinkedHashMap<String, Observation>();
+      for (var entry : initializationOutputs.ports().entrySet()) {
+        var target = new ObservationImpl();
+        target.setId(scope.getNextObservationId());
+        target.setObservable(entry.getValue());
+        target.setName(entry.getKey());
+        target.setGeometry(observation.getGeometry());
+        target.setParentId(parent == null ? observation.getParentId() : parent.getId());
+        if (observation instanceof ObservationImpl primary)
+          target.setSubstantialQuality(primary.isSubstantialQuality());
+        var nativeType = runtimeService.getDefaultShardingStrategy(target, scope).getDataType();
+        var contextualization = new ObservationImpl.ContextualizationDataImpl();
+        contextualization.setNativeShardingStrategy(new Data.ShardingStrategy(strategy.getCurve(),
+            strategy.getSuggestedSplits(), strategy.getMinSplitSize(), strategy.getMaxBufferSize(),
+            nativeType));
+        target.setContextualizationData(contextualization);
+        storage.ownFreshInitialization(target, transaction);
+        if (scope.getObservation(target) != null)
+          throw new IllegalStateException("Secondary initialization already exists: " + entry.getKey());
+        transaction.add(target);
+        transaction.link(parent == null
+            ? org.integratedmodelling.klab.api.data.RuntimeAsset.CONTEXT_ASSET : parent,
+            target, GraphModel.Relationship.HAS_CHILD);
+        results.put(entry.getKey(), target);
+      }
+      return results;
+    }
+
+    private void completeInitializationOutputs(
+        ServiceContextScope scope, Activity activity, Scheduler.Event event,
+        Map<String, Observation> results) {
+      var tx = (DigitalTwinImpl.TransactionImpl) scope.getCurrentTransaction();
+      var manager = digitalTwin.getStorageManager();
+      manager.getStorage(observation).flush();
+      for (var result : results.values()) {
+        var storage = manager.getStorage(result);
+        storage.flush();
+        var target = (ObservationImpl) result;
+        target.setHistograms(storage.getHistograms());
+        target.setResolvedCoverage(observation.getResolvedCoverage());
+        var time = GeometryRepository.INSTANCE.scale(target.getGeometry()).getTime();
+        var timestamps = new ArrayList<Long>();
+        if (target.isSubstantialQuality()) {
+          timestamps.add(0L);
+          if (time != null && time.getStart() != null)
+            timestamps.add(time.getStart().getMilliseconds());
+        } else {
+          timestamps.add(event.getTime().getEnd().getMilliseconds());
+        }
+        tx.appendSchedulerInitializationTimestamps(target, timestamps);
+        tx.update(target);
+        tx.link(activity, target, GraphModel.Relationship.RESOLVED);
+        for (var shard : storage.getNativeShards(event))
+          tx.link(target, shard, GraphModel.Relationship.HAS_DATA);
+      }
     }
 
     /** Provenance only: no process computation, INIT value, or CREATED quality is produced. */
@@ -3133,10 +3270,55 @@ public class CompiledDataflow {
       var writes = transaction.getTemporalWrites();
       if (writes == null)
         throw new IllegalStateException("Process assignments require transactional storage");
+      var outputNames = new LinkedHashSet<String>();
+      for (var binding : plan.bindings()) {
+        if (binding.effect() == ProcessPlan.Effect.CREATED && binding.assigned())
+          outputNames.add(binding.name());
+      }
+      var outputs = prepareProcessOutputs(executionScope, plan, outputNames);
+      var references = outputs.references();
+      for (var call : processAssignments) {
+        // Reserved portable qualifier for future `at start/end set` syntax; absent means both.
+        var boundary = call.getParameters().get("_eventBoundary", String.class);
+        if (boundary != null && !boundary.equalsIgnoreCase(event.getBoundary().name())) continue;
+        var name = call.getParameters().get("_targetId", String.class);
+        var target = references.get(name);
+        if (target == null) throw new IllegalStateException("Unbound process output " + name);
+        var targetPlan = new ActuatorImpl();
+        targetPlan.setName(name);
+        targetPlan.setObservation(target);
+        targetPlan.setActuatorType(Actuator.Type.RESOLVE);
+        var inputs = new HashMap<>(references);
+        inputs.put(Dataflow.SELF_ID, target);
+        var binding = plan.binding(name);
+        var targetScope =
+            binding.bearer() == ProcessPlan.Bearer.OCCURRENT
+                ? executionScope.within(observation)
+                : executionScope;
+        var builder = runtimeService.getComputationBuilder(target, targetScope, targetPlan, inputs);
+        if (!builder.add(call)) return false;
+        var computation = builder.build();
+        if (computation == null
+            || !TemporalScalarExecution.run(
+                computation,
+                target,
+                inputs,
+                event,
+                targetScope,
+                true,
+                runtimeService.shardExecution())) return false;
+      }
+      publishProcessOutputs(executionScope, plan, outputs.created());
+      return true;
+    }
+
+    private ProcessOutputs prepareProcessOutputs(
+        ServiceContextScope executionScope, ProcessPlan plan, Set<String> outputNames) {
+      var transaction = executionScope.getCurrentTransaction();
       var references = new HashMap<>(localReferences);
       var created = new LinkedHashMap<String, Observation>();
       for (var binding : plan.bindings()) {
-        if (binding.effect() != ProcessPlan.Effect.CREATED || !binding.assigned()) continue;
+        if (binding.effect() != ProcessPlan.Effect.CREATED || !outputNames.contains(binding.name())) continue;
         var key = "klab.process.created." + binding.name();
         var existing = observation.getMetadata().get(key);
         if (existing instanceof Number id) {
@@ -3176,37 +3358,13 @@ public class CompiledDataflow {
               });
         }
       }
-      for (var call : processAssignments) {
-        // Reserved portable qualifier for future `at start/end set` syntax; absent means both.
-        var boundary = call.getParameters().get("_eventBoundary", String.class);
-        if (boundary != null && !boundary.equalsIgnoreCase(event.getBoundary().name())) continue;
-        var name = call.getParameters().get("_targetId", String.class);
-        var target = references.get(name);
-        if (target == null) throw new IllegalStateException("Unbound process output " + name);
-        var targetPlan = new ActuatorImpl();
-        targetPlan.setName(name);
-        targetPlan.setObservation(target);
-        targetPlan.setActuatorType(Actuator.Type.RESOLVE);
-        var inputs = new HashMap<>(references);
-        inputs.put(Dataflow.SELF_ID, target);
-        var binding = plan.binding(name);
-        var targetScope =
-            binding.bearer() == ProcessPlan.Bearer.OCCURRENT
-                ? executionScope.within(observation)
-                : executionScope;
-        var builder = runtimeService.getComputationBuilder(target, targetScope, targetPlan, inputs);
-        if (!builder.add(call)) return false;
-        var computation = builder.build();
-        if (computation == null
-            || !TemporalScalarExecution.run(
-                computation,
-                target,
-                inputs,
-                event,
-                targetScope,
-                true,
-                runtimeService.shardExecution())) return false;
-      }
+      return new ProcessOutputs(references, created);
+    }
+
+    private void publishProcessOutputs(
+        ServiceContextScope executionScope, ProcessPlan plan, Map<String, Observation> created) {
+      var transaction = executionScope.getCurrentTransaction();
+      var writes = transaction.getTemporalWrites();
       for (var entry : created.entrySet()) {
         var quality = entry.getValue();
         if (!writes.changed(quality)) {
@@ -3238,7 +3396,6 @@ public class CompiledDataflow {
         transaction.afterCommit(
             () -> digitalTwin.getStorageManager().finalizeStorage(temporaryId, quality.getId()));
       }
-      return true;
     }
 
     private synchronized boolean runClassification(
