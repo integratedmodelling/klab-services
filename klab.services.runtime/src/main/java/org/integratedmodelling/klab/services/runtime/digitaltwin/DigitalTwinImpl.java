@@ -946,6 +946,7 @@ public class DigitalTwinImpl implements DigitalTwin {
     private final Activity activity;
     private final ServiceContextScope scope;
     private final Queue<Throwable> failures;
+    private boolean temporalDispatchFailed;
     private final Graph<RuntimeAsset, RelationshipEdge> graph;
     private final Map<Observation, Executor> contextualizers;
     private final Map<Observation, Actuator> inputPlans;
@@ -2151,6 +2152,33 @@ public class DigitalTwinImpl implements DigitalTwin {
         this.graph.addEdge(
             activity, observation, new RelationshipEdge(GraphModel.Relationship.CREATED));
       }
+    }
+
+    /** Assign creation provenance to a new dependency once, even if a later plan reuses it. */
+    public void recordObservationCreation(Observation observation, Observation observer) {
+      synchronized (graph) {
+        requireOpen();
+        // The dependency was staged already. Only an alias needs the native identity lookup.
+        var canonical = graph.containsVertex(observation) ? observation : checkPresentAsset(observation);
+        if (graph.incomingEdgesOf(canonical).stream()
+            .noneMatch(edge -> edge.relationship == GraphModel.Relationship.CREATED)) {
+          if (!activity.getMetadata().containsKey(Metadata.IM_OBSERVER_SELECTION_ID)) {
+            org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
+                activity, observer);
+            if (observer != null) link(activity, observer, GraphModel.Relationship.HAS_OBSERVER);
+          }
+          classificationMutationStamp[0]++;
+          graph.addEdge(activity, canonical, new RelationshipEdge(GraphModel.Relationship.CREATED));
+        }
+      }
+    }
+
+    public void recordTemporalDispatchFailure() {
+      rootAttempt().temporalDispatchFailed = true;
+    }
+
+    public boolean hasTemporalDispatchFailure() {
+      return rootAttempt().temporalDispatchFailed;
     }
 
     @Override

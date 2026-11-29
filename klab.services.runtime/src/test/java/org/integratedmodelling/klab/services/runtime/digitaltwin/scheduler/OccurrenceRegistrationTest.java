@@ -214,7 +214,22 @@ class OccurrenceRegistrationTest {
   }
 
   @Test void temporalDispatchUsesFreshTransactionsAndAtomicRetryableCursors() throws Exception {
+    verifyDispatchAttempts(false);
+  }
+
+  @Test void scheduledEventGenerationRecordsInstantiation() throws Exception {
+    verifyDispatchAttempts(true);
+  }
+
+  private void verifyDispatchAttempts(boolean eventInstantiator) throws Exception {
     try (var f = new Fixture()) {
+      if (eventInstantiator) {
+        var concept = (ConceptImpl) f.process.getObservable().getSemantics();
+        concept.getType().remove(SemanticType.PROCESS);
+        concept.getType().add(SemanticType.EVENT);
+        concept.setCollective(true);
+        f.plan.setExecutionRole(Actuator.ExecutionRole.EVENT_INSTANTIATOR);
+      }
       var dispatchFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
       doAnswer(call -> { dispatchFailure.set(call.getArgument(0)); return null; }).when(f.scope).error(any(Throwable.class));
       assertTrue(f.scheduler.submit(f.process, f.scope));
@@ -251,24 +266,27 @@ class OccurrenceRegistrationTest {
             scope.getCurrentTransaction().afterCommit(() -> completed.add(event.toKey()));
             return true;
           }).when(scheduler).restoreExecutor(eq(f.process), any());
-      long february = SimulatedDispatchTest.date("2014-02-01");
+      long firstDue = SimulatedDispatchTest.date(eventInstantiator ? "2014-01-01" : "2014-02-01");
       doThrow(new IllegalStateException("commit fails")).when(f.storage).close();
-      assertFalse(scheduler.advanceTo(february));
+      assertFalse(scheduler.advanceTo(firstDue));
       assertFalse(f.process.getMetadata().containsKey(DispatchProgress.KEY));
       assertTrue(completed.isEmpty());
       doNothing().when(f.storage).close();
-      assertTrue(scheduler.advanceTo(february), () -> "Dispatch failed: " + dispatchFailure.get());
+      assertTrue(scheduler.advanceTo(firstDue), () -> "Dispatch failed: " + dispatchFailure.get());
       assertEquals(1, completed.size());
-      assertTrue(scheduler.advanceTo(february), () -> "Dispatch failed: " + dispatchFailure.get());
+      assertTrue(scheduler.advanceTo(firstDue), () -> "Dispatch failed: " + dispatchFailure.get());
       assertEquals(2, attempts.size());
       assertNotEquals(attempts.getFirst(), attempts.getLast());
+      var expected = eventInstantiator ? Activity.Type.INSTANTIATION : Activity.Type.SIMULATION;
+      assertEquals(List.of(expected, expected), attempts.stream()
+          .map(attempt -> attempt.getActivity().getType()).toList());
       assertEquals(1, f.qualityInit.get());
       assertNotNull(f.durableJournal);
       var journal = Utils.Json.parseObject(f.durableJournal.getFirst(), SchedulerJournal.class);
       assertEquals(completed.getFirst(), journal.eventId()); assertEquals(900, journal.commitId());
       when(f.kg.getScheduledObservations(f.scope)).thenReturn(List.of(f.process));
       try (var restarted = new SchedulerImpl(f.scope, f.twin)) {
-        assertTrue(restarted.advanceTo(february));
+        assertTrue(restarted.advanceTo(firstDue));
         assertEquals(2, attempts.size(), "Restart must use durable completion, not cache/timestamps");
       }
       var eventA = observation("eventA", SemanticType.EVENT, 700);
@@ -278,6 +296,8 @@ class OccurrenceRegistrationTest {
       assertTrue(scheduler.dispatchObserved(eventB));
       assertTrue(scheduler.dispatchObserved(eventA));
       assertEquals(4, attempts.size(), "Two equal-time identities commit separately; redelivery is skipped");
+      assertEquals(List.of(Activity.Type.ACKNOWLEDGEMENT, Activity.Type.ACKNOWLEDGEMENT),
+          attempts.subList(2, 4).stream().map(attempt -> attempt.getActivity().getType()).toList());
       assertNotEquals(eventA.getMetadata().get(DispatchProgress.KEY), eventB.getMetadata().get(DispatchProgress.KEY));
     }
   }
@@ -326,6 +346,22 @@ class OccurrenceRegistrationTest {
       assertTrue(f.quality.getEventTimestamps().isEmpty());
       assertTrue(f.scheduler.getOccurrenceRegistrations().isEmpty());
       verify(f.scheduler, never()).advanceCommittedOccurrences(same(f.scope));
+    }
+  }
+
+  @Test void failedDispatchAfterRegistrationCommitLeavesDurableRetryIntent() throws Exception {
+    try (var f = new Fixture()) {
+      doCallRealMethod().when(f.scheduler).advanceCommittedOccurrences(f.scope);
+      when(f.scope.of(f.process)).thenThrow(new IllegalStateException("Missing observer provenance"));
+
+      assertTrue(f.scheduler.submit(f.process, f.scope));
+      assertEquals(900, f.transaction.commit());
+
+      assertTrue(f.transaction.hasTemporalDispatchFailure());
+      assertNotNull(f.durableRegistration);
+      assertEquals(1, f.scheduler.getOccurrenceRegistrations().size());
+      assertNull(f.process.getMetadata().get(DispatchProgress.KEY));
+      verify(f.scope).of(f.process);
     }
   }
 

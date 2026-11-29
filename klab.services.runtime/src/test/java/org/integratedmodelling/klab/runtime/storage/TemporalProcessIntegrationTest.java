@@ -494,7 +494,14 @@ class TemporalProcessIntegrationTest {
       f.scheduler = new SchedulerImpl(f.root, f.twin);
       var submission=Activity.of(Activity.Type.SUBMISSION);
       org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(submission,f.root.getObserver());
-      var scope = f.root.executingFresh(submission, f.process);
+      var scope = f.root.executingFresh(submission, f.bearer);
+      f.creators.remove(f.process.getId());
+      var resolution = Activity.of(Activity.Type.RESOLUTION, submission);
+      var compilation = (DigitalTwinImpl.TransactionImpl) scope.getCurrentTransaction()
+          .getChild(resolution, scope);
+      compilation.add(f.process);
+      compilation.recordObservationCreation(f.process, scope.getObserver());
+      compilation.recordObservationCreation(f.process, scope.getObserver());
       scope.getCurrentTransaction().resolveWith(f.process, new DigitalTwin.Executor() {
         public List<org.integratedmodelling.klab.api.lang.ServiceCall> serialized() { return plan.getComputation(); }
         public Actuator getActuator() { return plan; }
@@ -507,7 +514,15 @@ class TemporalProcessIntegrationTest {
       assertTrue(f.scheduler.submit(f.process, scope));
       assertTrue(f.journals.isEmpty());
       assertTrue(scope.commit() > 0);
+      assertFalse(((DigitalTwinImpl.TransactionImpl) scope.getCurrentTransaction())
+          .hasTemporalDispatchFailure());
       assertEquals(12, f.journals.size(), () -> f.failureDescription());
+      assertEquals(12L, f.storedActivities.stream()
+          .filter(a -> a.getType() == Activity.Type.SIMULATION)
+          .filter(a -> a.getMetadata().containsKey(TransitionCommit.METADATA_KEY)).count());
+      assertEquals(1L, f.creators.get(f.process.getId()).stream()
+          .filter(activity -> activity.getType() == Activity.Type.RESOLUTION).count(),
+          "Repeated staging records the dependency's creating resolution once");
       assertEquals(13, f.data.get(101L).size());
       assertArrayEquals(new double[]{-20,80,230}, f.values(END));
       assertArrayEquals(new double[]{100,200,350}, f.values(START));
@@ -730,6 +745,14 @@ class TemporalProcessIntegrationTest {
   }
 
   @Test void noExplanationEventRetainsStartEndAtomicRetryAndRestartWithoutNumericalEffects() throws Exception {
+    verifyObservedBoundaries(false);
+  }
+
+  @Test void boundaryRecorderRunsWithoutATestcaseAndRetriesAfterRollback() throws Exception {
+    verifyObservedBoundaries(true);
+  }
+
+  private void verifyObservedBoundaries(boolean recordBoundaries) throws Exception {
     try(var f=new Fixture("elevation - 10")) {
       var event=observation("unexplained-event",SemanticType.EVENT,102);
       long start=date("2014-02-01"),end=date("2016-01-01");
@@ -738,17 +761,45 @@ class TemporalProcessIntegrationTest {
       event.getMetadata().put("klab.instantiation.resolution.mode","none");
       var plan=InstantiationPolicyTestSupport.acknowledgment(event);
       assertEquals(Actuator.ExecutionRole.EVENT,plan.getExecutionRole());assertTrue(plan.getComputation().isEmpty());
+      if (recordBoundaries) {
+        ((ObservableImpl) event.getObservable()).setDescriptionType(
+            org.integratedmodelling.klab.api.knowledge.Contextualization.ACKNOWLEDGEMENT);
+        plan.getComputation().add(new ServiceCallImpl("klab.tests.fixtures.eventboundary"));
+        f.installJavaFunction(
+            org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures.class.getMethod(
+                "eventboundary", Data.Builder.class, Observation.class, Scheduler.Event.class,
+                org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant.class,
+                ContextScope.class),
+            "self");
+      }
       event.getMetadata().put(Scheduler.PLAN_METADATA_KEY,Utils.Json.asString(plan));
       f.observations.put(event.getId(),event);f.recordInitialSelection(event);
       when(f.graph.getScheduledObservations(f.root)).thenReturn(List.of(event));f.restart();
       assertTrue(f.scheduler.advanceTo(start-1));assertTrue(f.journals.isEmpty());
       f.failCommit=true;assertFalse(f.scheduler.advanceTo(start));assertTrue(ObservedEvent.pending(event));
+      assertFalse(event.getMetadata().containsKey("test.fixture:event-start"));
       f.failCommit=false;assertTrue(f.scheduler.advanceTo(start),f::failureDescription);
       assertFalse(ObservedEvent.pending(event));assertEquals(1,f.journals.size());
       assertArrayEquals(new double[]{100,200,350},f.values(start));
-      f.restart();assertTrue(f.scheduler.advanceTo(end),f::failureDescription);
+      f.restart();
+      if (recordBoundaries) {
+        f.failCommit = true;
+        assertFalse(f.scheduler.advanceTo(end));
+        assertEquals(start, event.getMetadata().get("test.fixture:event-start"));
+        assertFalse(event.getMetadata().containsKey("test.fixture:event-end"));
+        f.failCommit = false;
+      }
+      assertTrue(f.scheduler.advanceTo(end), f::failureDescription);
       assertEquals(2,f.journals.size());
       assertEquals(Scheduler.Event.Boundary.END,f.journals.getLast().observedEvent().boundary());
+      assertEquals(List.of(Activity.Type.ACKNOWLEDGEMENT, Activity.Type.ACKNOWLEDGEMENT),
+          f.storedActivities.stream()
+              .filter(a -> a.getMetadata().containsKey(TransitionCommit.METADATA_KEY))
+              .map(Activity::getType).toList());
+      if (recordBoundaries) {
+        assertEquals(start, event.getMetadata().get("test.fixture:event-start"));
+        assertEquals(end, event.getMetadata().get("test.fixture:event-end"));
+      }
       assertArrayEquals(new double[]{100,200,350},f.values(end));
       f.restart();assertTrue(f.scheduler.advanceTo(end));assertEquals(2,f.journals.size());
     }

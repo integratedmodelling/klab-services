@@ -25,11 +25,12 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Library;
 import org.integratedmodelling.klab.runtime.kactors.TestCaseBase;
 
 /**
- * Deterministic functions for native canonical tests. Never grant through metadata or transport.
+ * Event boundary recording and deterministic native testcase functions.
+ * Testcase permits are local to the owning runtime and context.
  */
 @Library(
     name = "klab.tests.fixtures",
-    description = "Permit-gated native testcase discovery and deliberate execution failures")
+    description = "Native event boundary recording and permit-gated testcase operations")
 public final class NativeTestFixtures {
   private static final String KEY = NativeTestFixtures.class.getName() + ".permit";
   static final String EVENT_START = "test.fixture:event-start";
@@ -39,7 +40,7 @@ public final class NativeTestFixtures {
 
   @KlabFunction(
       name = "eventboundary",
-      description = "Record the actual START and END callback instants on a test event.",
+      description = "Record the actual START and END callback instants on the event itself.",
       type = Artifact.Type.EVENT)
   public static void eventboundary(
       Data.Builder builder,
@@ -47,20 +48,32 @@ public final class NativeTestFixtures {
       Scheduler.Event transition,
       TimeInstant instant,
       ContextScope scope) {
-    require(scope);
-    switch (transition.getBoundary()) {
-      case START -> {
-        if (event.getMetadata().containsKey(EVENT_START) || event.getMetadata().containsKey(EVENT_END))
-          throw new IllegalStateException("The event START callback already ran");
-        builder.metadata(EVENT_START, instant.getMilliseconds());
-      }
-      case END -> {
-        if (!event.getMetadata().containsKey(EVENT_START) || event.getMetadata().containsKey(EVENT_END))
-          throw new IllegalStateException("The event END callback requires one earlier START");
-        builder.metadata(EVENT_END, instant.getMilliseconds());
-      }
-      case NONE -> throw new IllegalStateException("Expected an individual event boundary");
-    }
+    var observed = transition.getEvent();
+    var transaction = scope.getCurrentTransaction();
+    if (transaction == null
+        || observed == null
+        || event.getId() <= 0
+        || event.getId() != observed.getId())
+      throw new IllegalStateException(
+          "Boundary recording requires the event's own scheduled transaction");
+    var key =
+        switch (transition.getBoundary()) {
+          case START -> {
+            if (event.getMetadata().containsKey(EVENT_START)
+                || event.getMetadata().containsKey(EVENT_END))
+              throw new IllegalStateException("The event START callback already ran");
+            yield EVENT_START;
+          }
+          case END -> {
+            if (!event.getMetadata().containsKey(EVENT_START)
+                || event.getMetadata().containsKey(EVENT_END))
+              throw new IllegalStateException("The event END callback requires one earlier START");
+            yield EVENT_END;
+          }
+          case NONE -> throw new IllegalStateException("Expected an individual event boundary");
+        };
+    transaction.afterRollback(() -> event.getMetadata().remove(key));
+    builder.metadata(key, instant.getMilliseconds());
   }
 
   /** Deliberately not serializable, with no public constructor or bean accessors. */

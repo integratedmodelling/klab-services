@@ -22,6 +22,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationIm
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
 import org.integratedmodelling.klab.api.lang.TriFunction;
+import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
@@ -550,17 +551,24 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
                     frozen.getResolutionCycle(), frozen.getResolutionCycleBinding())
                 .withCycleReasoner(
                     frozen.getService(org.integratedmodelling.klab.api.services.Reasoner.class));
-      org.integratedmodelling.klab.api.provenance.Activity activation = null;
+      Activity activation = null;
       if (registration != null && registration.activationActivityId() > 0) {
-        activation = knowledgeGraph.getAsset(registration.activationActivityId(), original,
-            org.integratedmodelling.klab.api.provenance.Activity.class);
+        activation = knowledgeGraph.getAsset(registration.activationActivityId(), original, Activity.class);
         if (activation == null
-            || activation.getType() != org.integratedmodelling.klab.api.provenance.Activity.Type.INITIALIZATION
+            || activation.getType() != Activity.Type.INITIALIZATION
             || !Objects.equals(activation.getObservationUrn(), observation.getUrn()))
           throw new KlabIllegalStateException("Process activation provenance is unavailable");
       }
-      var activity = org.integratedmodelling.klab.api.provenance.Activity.of(
-          org.integratedmodelling.klab.api.provenance.Activity.Type.SIMULATION, activation);
+      var activityType =
+          registration == null
+              ? Activity.Type.ACKNOWLEDGEMENT
+              : switch (registration.role()) {
+                case EVENT_INSTANTIATOR -> Activity.Type.INSTANTIATION;
+                case PROCESS -> Activity.Type.SIMULATION;
+                default ->
+                    throw new IllegalStateException("Unexpected scheduled role " + registration.role());
+              };
+      var activity = Activity.of(activityType, activation);
       if (activation != null) activity.setParentId(activation.getId());
       org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
           activity, original.getObserver());
@@ -1452,9 +1460,16 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
               .getTime();
       if (time != null && time.getEnd() != null) horizon = time.getEnd().getMilliseconds();
     }
-    if (horizon != Long.MIN_VALUE && !advanceTo(horizon, source))
-      rootScope.error(
-          "Temporal dispatch stopped after registration commit; retry from durable progress is required");
+    if (horizon == Long.MIN_VALUE) return;
+    try {
+      if (advanceTo(horizon, source)) return;
+    } catch (RuntimeException failure) {
+      rootScope.error(failure);
+    }
+    if (source.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl transaction)
+      transaction.recordTemporalDispatchFailure();
+    rootScope.error(
+        "Temporal dispatch stopped after registration commit; retry from durable progress is required");
   }
 
   private boolean checkEvent(Observation observation, Event event) {

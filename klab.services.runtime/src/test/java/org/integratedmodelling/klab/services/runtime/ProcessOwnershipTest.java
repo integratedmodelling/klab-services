@@ -55,6 +55,7 @@ class ProcessOwnershipTest {
     graphField.set(compiled, mock(org.jgrapht.Graph.class));
     var transaction = mock(DigitalTwinImpl.TransactionImpl.class);
     assertTrue(compiled.store(transaction));
+    verify(transaction).recordObservationCreation(quality, scope.getObserver());
     verify(transaction).link(bearer, quality, GraphModel.Relationship.HAS_CHILD);
     verify(transaction, never()).link(process, quality, GraphModel.Relationship.HAS_CHILD);
     verify(transaction, never()).link(root, quality, GraphModel.Relationship.HAS_CHILD);

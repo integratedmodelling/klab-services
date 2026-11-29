@@ -17,10 +17,12 @@ through the local authenticated Runtime. The testcase owns a fresh context and u
 ordinary submission path for the region, the collective, and the generated individuals.
 
 The generator emits a storm at each monthly tick of the 2014 context. An individual
-model calls the permit-gated boundary fixture. The fixture records the injected instant
+model calls the event boundary recorder. The recorder also works in ordinary observations and
+can write only to the event targeted by the scheduled transaction. It records the injected instant
 at START and END and rejects a repeated callback, an END without a START, and execution
 outside a boundary. The inspector reads the committed observations and requires an
-individual whose END is later than the producing interval recorded in its identity. Both
+individual whose END is later than the producing interval recorded in its identity. The inspector
+requires the testcase's live fixture permit. Both
 recorded instants must equal that same individual's modeled endpoints.
 
 In the local stack run on November 29, 2026, each of the three warm runs passed all four

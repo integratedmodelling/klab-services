@@ -21,6 +21,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationIm
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.runtime.Message;
 import org.integratedmodelling.klab.api.services.Resolver;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
@@ -91,6 +92,32 @@ class SubmissionCancellationTest {
     assertFalse(submission.cancel(true));
     assertFalse(f.resolutionScope.get().isInterrupted());
     verify(f.rootTransaction).commit();
+  }
+
+  @Test void failedTemporalDispatchIsReturnedByTheJobAfterInitializationCommits() throws Throwable {
+    var f = new Fixture();
+    var completions = new java.util.ArrayList<Message>();
+    f.scope.onMessage((channel, event) -> completions.add(event), Message.Queue.Events);
+    when(f.rootTransaction.commit()).thenAnswer(call -> {
+      when(f.rootTransaction.hasTemporalDispatchFailure()).thenReturn(true);
+      return 1L;
+    });
+    var submission = f.submit();
+    var jobs = new JobManager();
+    var id = jobs.submit(submission.thenApply(Observation::forTransport), "test submission");
+    f.resolution.complete(f.dataflow);
+
+    assertEquals(Scope.Status.FINISHED, jobs.status(id).getStatus());
+    var result = org.integratedmodelling.common.utils.Utils.Json.parseObject(
+        jobs.getResult(id), Observation.class);
+    assertTrue(result.isEmpty());
+    assertEquals(Dataflow.ResolutionOutcome.FAILED,
+        org.integratedmodelling.common.runtime.ResolutionOutcomeReceipt.read(result).orElseThrow());
+    assertTrue(result.getNotifications().stream()
+        .anyMatch(notification -> notification.getMessage().contains("failed after commit")));
+    verify(f.rootTransaction, never()).fail(any(Throwable.class));
+    assertTrue(completions.stream()
+        .noneMatch(event -> event.getMessageType() == Message.MessageType.ObservationSubmissionFinished));
   }
 
   @Test void cancellingCoalescedSubscriberDoesNotCancelSharedExecution() throws Exception {

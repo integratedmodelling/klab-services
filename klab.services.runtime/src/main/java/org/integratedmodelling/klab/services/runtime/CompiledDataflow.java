@@ -2058,6 +2058,9 @@ public class CompiledDataflow {
                 return;
               }
 
+              // Autonomous dispatch recovers the observer through this resolution's activity.
+              transaction.recordObservationCreation(dependent, scope.getObserver());
+
               var dependentRole = Observation.classifyRole(dependent);
               if (qualityBearers.containsKey(dependent)) {
                 ((ObservationImpl) dependent).setSubstantialQuality(true);

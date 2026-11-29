@@ -11,6 +11,7 @@ import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -69,6 +70,24 @@ class NativeTestFixturesTest {
     assertTrue(f.data.values().stream().noneMatch(value -> value instanceof Serializable));
     assertTrue(NativeTestFixtures.clear(f.owner, f.context));
     assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.empty(builder, Geometry.UNIVERSAL, null, f.context));
+  }
+
+  @Test void aBoundaryCallbackCannotWriteAnotherObservation() {
+    var context = mock(ContextScope.class);
+    var transaction = mock(DigitalTwin.Transaction.class);
+    var builder = mock(Data.Builder.class);
+    var transition = mock(Scheduler.Event.class);
+    var scheduled = mock(Observation.class);
+    var output = mock(Observation.class);
+    when(context.getCurrentTransaction()).thenReturn(transaction);
+    when(transition.getEvent()).thenReturn(scheduled);
+    when(transition.getBoundary()).thenReturn(Scheduler.Event.Boundary.START);
+    when(scheduled.getId()).thenReturn(41L);
+    when(output.getId()).thenReturn(42L);
+
+    assertThrows(IllegalStateException.class,
+        () -> NativeTestFixtures.eventboundary(builder, output, transition, null, context));
+    verifyNoInteractions(transaction, builder);
   }
 
   @Test void copiedPermitsCannotCrossTwinIdentityAndExpireWithTheirTestcase() {

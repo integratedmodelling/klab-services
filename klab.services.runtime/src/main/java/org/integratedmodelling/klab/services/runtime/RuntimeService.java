@@ -1386,15 +1386,18 @@ public class RuntimeService extends BaseService
                   classifierValidationChecks.forEach(Runnable::run);
                   submission.getMetadata().put("reusedObservationId", o.getId());
                   submission.getMetadata().put("reusedObservationUrn", o.getUrn());
-                  return submissionScope.commit() >= 0
+                  if (submissionScope.commit() < 0)
+                    return submissionOutcome(
+                        "runtime.referenceCommitFailed",
+                        submitted,
+                        scope,
+                        Observation.empty(Notification.error("Reference submission commit failed")),
+                        null);
+                  var dispatchFailure = temporalDispatchFailure(o, submissionScope);
+                  return dispatchFailure == null
                       ? submissionOutcome("runtime.referenceCompleted", submitted, scope, o, null)
                       : submissionOutcome(
-                          "runtime.referenceCommitFailed",
-                          submitted,
-                          scope,
-                          Observation.empty(
-                              Notification.error("Reference submission commit failed")),
-                          null);
+                          "runtime.temporalDispatchFailed", submitted, scope, dispatchFailure, null);
                 }
 
                 // FIXME this comes from the original submission while the executors and storage
@@ -1431,6 +1434,11 @@ public class RuntimeService extends BaseService
                         "runtime.commitFailed", submitted, scope, failed, null);
                   }
                   if (commitId > 0) {
+                    var dispatchFailure = temporalDispatchFailure(o, submissionScope);
+                    if (dispatchFailure != null)
+                      return submissionOutcome(
+                          "runtime.temporalDispatchFailed", submitted, scope, dispatchFailure, null);
+
                     o.getMetadata().put(Metadata.IM_COMMIT_ID, commitId);
                     // Consequences use their dedicated commit message. Reporting them as user
                     // submission completions would make existing clients steal focus/reset trees.
@@ -1464,6 +1472,20 @@ public class RuntimeService extends BaseService
   }
 
   private record SubmissionResolution(Observation observation, boolean reused) {}
+
+  private static Observation temporalDispatchFailure(
+      Observation result, ServiceContextScope scope) {
+    if (!(scope.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl transaction)
+        || !transaction.hasTemporalDispatchFailure()) return null;
+    var failed =
+        Observation.empty(
+            Notification.error(
+                "Temporal contextualization of "
+                    + result.getObservable().getUrn()
+                    + " failed after commit. Retry from durable scheduler progress."));
+    failed.getNotifications().addAll(result.getNotifications());
+    return failed;
+  }
 
   private Observation submissionOutcome(
       String origin,
