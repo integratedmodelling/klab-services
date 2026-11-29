@@ -423,8 +423,9 @@ public interface ResourcesService extends KlabService {
    *
    * <p>The repository operations are (for now) limited to Git repositories and result in 1+ atomic
    * Git operations, treating the various steps safely.
-   * {@link RepositoryState.Operation#STAGE_DOCUMENTS} takes one slash-separated,
-   * project-relative path per document and returns updated repository metadata.
+   * {@link RepositoryState.Operation#STAGE_DOCUMENTS} and
+   * {@link RepositoryState.Operation#UNSTAGE_DOCUMENTS} take one slash-separated,
+   * project-relative path per document and return updated repository metadata.
    *
    * @param projectName
    * @param operation

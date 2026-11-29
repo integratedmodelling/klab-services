@@ -89,7 +89,7 @@ public class AuthoringSourceStorageTest {
   assertTrue(error(c.save(a,SOURCE+"\n// stale rename ack")));c.canonicalUnchanged();
  }
  @Test
- void stagingReturnsRepositoryMetadataForTheSelectedPhysicalSource() throws Exception {
+ void stagingAndUnstagingReturnRepositoryMetadataForTheSelectedPhysicalSource() throws Exception {
   var c = new Case(directory, true, "demo", "issuer");
   var root = c.fixture.source.getParent().getParent();
   try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
@@ -108,6 +108,17 @@ public class AuthoringSourceStorageTest {
    assertEquals(Set.of(selected), project.getRepositoryState().getAddedPaths());
    assertTrue(project.getRepositoryState().getUntrackedPaths().contains(
        AuthoringSource.repositoryPath(c.sibling())));
+   var unstaged = c.fixture.manager.manageRepository("demo",
+       org.integratedmodelling.klab.api.data.RepositoryState.Operation.UNSTAGE_DOCUMENTS,
+       new String[] {selected});
+
+   assertFalse(error(unstaged));
+   assertTrue(unstaged.getFirst().getOntologies().isEmpty());
+   var updated = unstaged.getFirst().getProjects().getFirst();
+   assertEquals(CRUDOperation.UPDATE_METADATA, updated.getOperation());
+   assertTrue(updated.getRepositoryState().getAddedPaths().isEmpty());
+   assertTrue(updated.getRepositoryState().getUntrackedPaths().contains(selected));
+   assertEquals(SOURCE, Files.readString(c.other));
    assertNull(git.getRepository().resolve("HEAD"));
    c.canonicalUnchanged();
   }

@@ -659,11 +659,20 @@ public class FileProjectStorage implements ProjectStorage {
 
   /** Stage only the selected untracked document files in one Git index update. */
   public int stageDocuments(String[] paths) {
+    return updateDocumentIndex(paths, true);
+  }
+
+  /** Unstage only new additions and preserve their working files. */
+  public int unstageDocuments(String[] paths) {
+    return updateDocumentIndex(paths, false);
+  }
+
+  private int updateDocumentIndex(String[] paths, boolean stage) {
     if (!isTracked()) {
       throw new KlabIOException("Project " + getProjectName() + " has no Git repository");
     }
     if (paths == null || paths.length == 0) {
-      throw new KlabIOException("Select at least one document to add to version control");
+      throw new KlabIOException("Select at least one document");
     }
 
     try (var git = Git.open(rootFolder)) {
@@ -687,12 +696,18 @@ public class FileProjectStorage implements ProjectStorage {
         selected.add(path);
       }
 
-      var untracked = git.status().call().getUntracked();
-      selected.retainAll(untracked);
+      var status = git.status().call();
+      selected.retainAll(stage ? status.getUntracked() : status.getAdded());
       if (!selected.isEmpty()) {
-        var add = git.add();
-        selected.forEach(add::addFilepattern);
-        add.call();
+        if (stage) {
+          var add = git.add();
+          selected.forEach(add::addFilepattern);
+          add.call();
+        } else {
+          var remove = git.rm().setCached(true);
+          selected.forEach(remove::addFilepattern);
+          remove.call();
+        }
       }
       return selected.size();
     } catch (Exception e) {

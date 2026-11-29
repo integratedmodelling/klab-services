@@ -59,8 +59,8 @@ public class RepositoryState {
    *
    * <p>TODO add labels and descriptions to each case for display, one day multi-lingual.
    *
-   * <p>COMMIT_AND_SWITCH and MERGE_CHANGES_FROM take a branch name. STAGE_DOCUMENTS takes
-   * the project-relative Git path of each selected document.
+   * <p>COMMIT_AND_SWITCH and MERGE_CHANGES_FROM take a branch name. STAGE_DOCUMENTS and
+   * UNSTAGE_DOCUMENTS take the project-relative Git paths of selected documents.
    */
   public enum Operation {
     /**
@@ -81,7 +81,9 @@ public class RepositoryState {
 
     MERGE_CHANGES_FROM,
     /** Add selected untracked documents to the Git index. */
-    STAGE_DOCUMENTS;
+    STAGE_DOCUMENTS,
+    /** Remove selected new additions from the Git index while preserving the working files. */
+    UNSTAGE_DOCUMENTS;
 
     public String description() {
       return switch (this) {
@@ -93,6 +95,7 @@ public class RepositoryState {
         case DISCARD_LOCAL_CHANGES -> "Discard local uncommitted changes";
         case MERGE_CHANGES_FROM -> "Merge changes from another branch";
         case STAGE_DOCUMENTS -> "Add selected documents to version control";
+        case UNSTAGE_DOCUMENTS -> "Unstage selected documents";
       };
     }
   }

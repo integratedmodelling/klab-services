@@ -564,13 +564,15 @@ public class WorkspaceManager {
             case DISCARD_LOCAL_CHANGES -> Utils.Git.hardReset(fileProjectStorage.getRootFolder());
             case MERGE_CHANGES_FROM ->
                 Utils.Git.mergeChangesFrom(fileProjectStorage.getRootFolder(), arguments[0]);
-            case STAGE_DOCUMENTS -> {
+            case STAGE_DOCUMENTS, UNSTAGE_DOCUMENTS -> {
               try {
-                int staged = stageRepositoryDocuments(fileProjectStorage, arguments);
-                if (staged > 0) {
+                boolean stage = operation == RepositoryState.Operation.STAGE_DOCUMENTS;
+                int count = updateRepositoryDocumentIndex(fileProjectStorage, arguments, stage);
+                if (count > 0) {
+                  var documents = count + (count == 1 ? " document" : " documents");
                   notifications.add(Notification.info(
-                      "Added " + staged + (staged == 1 ? " document" : " documents")
-                          + " to version control", UIView.Interactivity.DISPLAY));
+                      stage ? "Added " + documents + " to version control" : "Unstaged " + documents,
+                      UIView.Interactivity.DISPLAY));
                 }
               } catch (RuntimeException e) {
                 notifications.add(Notification.error(e, UIView.Interactivity.DISPLAY));
@@ -630,8 +632,9 @@ public class WorkspaceManager {
                 Notification.Level.Error)));
   }
 
-  private synchronized int stageRepositoryDocuments(FileProjectStorage storage, String[] paths) {
-    return storage.stageDocuments(paths);
+  private synchronized int updateRepositoryDocumentIndex(
+      FileProjectStorage storage, String[] paths, boolean stage) {
+    return stage ? storage.stageDocuments(paths) : storage.unstageDocuments(paths);
   }
 
   private ResourceSet.Resource repositoryProjectResource(

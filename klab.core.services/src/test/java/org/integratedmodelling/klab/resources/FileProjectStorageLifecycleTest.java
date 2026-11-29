@@ -122,6 +122,36 @@ class FileProjectStorageLifecycleTest {
   }
 
   @Test
+  void unstagingKeepsTheWorkingFileAndOtherIndexEntries() throws Exception {
+    try (var git = org.eclipse.jgit.api.Git.init().setDirectory(projectRoot.toFile()).call()) {
+      var src = Files.createDirectory(projectRoot.resolve("src"));
+      var tracked = src.resolve("tracked.kim");
+      Files.writeString(tracked, "original");
+      git.add().addFilepattern("src/tracked.kim").call();
+      var head = git.commit().setMessage("Initial").setAuthor("Test", "test@example.org").call();
+
+      var selected = src.resolve("new.kim");
+      Files.writeString(selected, "staged contents");
+      Files.writeString(src.resolve("other.kim"), "other");
+      Files.writeString(tracked, "staged modification");
+      git.add().addFilepattern("src").call();
+      Files.writeString(selected, "working contents");
+      var storage = new FileProjectStorage(projectRoot.toFile(), "test.project", null);
+
+      var paths = new String[] {"src/new.kim", "src/tracked.kim"};
+      assertEquals(1, storage.unstageDocuments(paths));
+      assertEquals(0, storage.unstageDocuments(paths));
+
+      var status = git.status().call();
+      assertEquals("working contents", Files.readString(selected));
+      assertEquals(Set.of("src/new.kim"), status.getUntracked());
+      assertEquals(Set.of("src/other.kim"), status.getAdded());
+      assertEquals(Set.of("src/tracked.kim"), status.getChanged());
+      assertEquals(head.getId(), git.getRepository().resolve("HEAD"));
+    }
+  }
+
+  @Test
   void branchNamesPreserveTheirFullPath() throws Exception {
     try (var git = org.eclipse.jgit.api.Git.init().setDirectory(projectRoot.toFile()).call()) {
       Files.writeString(projectRoot.resolve("README"), "test");
