@@ -20,6 +20,34 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
 class TemporalStorageTest {
+  @Test void mapPreviewUsesTheLatestCommittedSliceAfterReopen() {
+    var fixture = new Fixture(false);
+    try {
+      var initial = StoragePreview.render(fixture.quality, fixture.storage);
+      assertNotNull(initial);
+      var writes = fixture.begin("latest-preview", 1000, 2000);
+      var writer = fixture.scan(writes, TemporalWriteSet.Access.WRITE);
+      writer.add(350);
+      writer.add(200);
+      writer.add(100);
+      writes.prepare();
+      assertArrayEquals(initial.png(), StoragePreview.render(fixture.quality, fixture.storage).png());
+      fixture.commit();
+      var latest = StoragePreview.render(fixture.quality, fixture.storage);
+      assertNotNull(latest);
+      assertFalse(Arrays.equals(initial.png(), latest.png()));
+
+      fixture.storage.close(null);
+      clearInvocations(fixture.graph);
+      fixture.storage = new StorageImpl(
+          fixture.quality, fixture.layout, fixture.scope, fixture.manager, List.copyOf(fixture.committed));
+      assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage).png());
+      verifyNoInteractions(fixture.graph);
+    } finally {
+      fixture.storage.close(null);
+    }
+  }
+
   @Test void maskedCreationRequiresOnlyCoveredCellsAndSurvivesPersistence() {
     var f = new Fixture(true);
     f.storage.close(null);

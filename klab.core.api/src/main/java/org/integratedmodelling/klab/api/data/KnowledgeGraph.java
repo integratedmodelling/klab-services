@@ -1171,6 +1171,11 @@ public interface KnowledgeGraph {
    */
   boolean isOnline();
 
+  /** Recover a shared storage publication after losing its commit acknowledgement. */
+  default String committedStorageRevision(String operation) {
+    throw new UnsupportedOperationException("Storage revision lookup");
+  }
+
   /**
    * Do anything needed to shut down the graph. Should be called at end of VM on the
    * non-contextualized graph; can also clean up temporary info for a single context scope.

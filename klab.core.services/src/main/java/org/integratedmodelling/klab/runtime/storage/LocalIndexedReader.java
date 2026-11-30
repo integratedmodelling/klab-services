@@ -1,7 +1,7 @@
 package org.integratedmodelling.klab.runtime.storage;
 
 import org.integratedmodelling.klab.api.data.Storage;
-import org.ojalgo.array.BufferArray;
+import org.ojalgo.structure.Access1D;
 
 /**
  * Storage owns the buffer; the session owns this handle. Reader-local locking coordinates
@@ -9,7 +9,9 @@ import org.ojalgo.array.BufferArray;
  */
 final class LocalIndexedReader implements IndexedStorageReader {
   private final Object monitor = new Object();
-  private final BufferArray buffer;
+  private Access1D<?> buffer;
+  private java.util.function.Supplier<Access1D<?>> loader;
+  private final long count;
   private final Storage.Type type;
   private final int blockValues;
   private boolean closed;
@@ -19,21 +21,36 @@ final class LocalIndexedReader implements IndexedStorageReader {
     return key;
   }
 
-  LocalIndexedReader(BufferArray buffer, Storage.Type type, int blockValues) {
+  LocalIndexedReader(Access1D<?> buffer, Storage.Type type, int blockValues) {
     this(buffer, type, blockValues, null);
   }
 
   LocalIndexedReader(
-      BufferArray buffer,
+      Access1D<?> buffer,
       Storage.Type type,
       int blockValues,
       org.integratedmodelling.klab.api.data.mediation.classification.DataKey key) {
+    this(buffer.count(), null, type, blockValues, key);
+    this.buffer = buffer;
+  }
+
+  LocalIndexedReader(long count, java.util.function.Supplier<Access1D<?>> loader, Storage.Type type,
+      int blockValues, org.integratedmodelling.klab.api.data.mediation.classification.DataKey key) {
+    this.count = count;
+    this.loader = loader;
     if (type == Storage.Type.KEYED && key == null)
       throw new IllegalArgumentException("KEYED reader requires a dictionary");
     this.key = key;
-    this.buffer = buffer;
     this.type = type;
     this.blockValues = blockValues;
+  }
+
+  private Access1D<?> values() {
+    if (buffer == null) {
+      buffer = loader.get();
+      loader = null;
+    }
+    return buffer;
   }
 
   public Storage.Type type() {
@@ -43,7 +60,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public long size() {
     synchronized (monitor) {
       checkOpen();
-      return buffer.count();
+      return count;
     }
   }
 
@@ -59,17 +76,17 @@ final class LocalIndexedReader implements IndexedStorageReader {
     checkOpen();
     if (type != expected)
       throw new IllegalArgumentException("Expected " + expected + ", got " + type);
-    if (index < 0 || index >= buffer.count())
+    if (index < 0 || index >= count)
       throw new IndexOutOfBoundsException("Source offset: " + index);
   }
 
   public boolean isValid(long index) {
     synchronized (monitor) {
       check(index, type);
-      if (type == Storage.Type.DOUBLE) return !Double.isNaN(buffer.doubleValue(index));
-      if (type == Storage.Type.FLOAT) return !Float.isNaN(buffer.floatValue(index));
+      if (type == Storage.Type.DOUBLE) return !Double.isNaN(values().doubleValue(index));
+      if (type == Storage.Type.FLOAT) return !Float.isNaN(values().floatValue(index));
       if (type == Storage.Type.KEYED) {
-        int code = buffer.intValue(index);
+        int code = values().intValue(index);
         if (code < 0 || code >= key.size())
           throw new IllegalStateException("Unknown keyed code " + code);
         return code != 0;
@@ -81,35 +98,35 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public double readDouble(long index) {
     synchronized (monitor) {
       check(index, Storage.Type.DOUBLE);
-      return buffer.doubleValue(index);
+      return values().doubleValue(index);
     }
   }
 
   public float readFloat(long index) {
     synchronized (monitor) {
       check(index, Storage.Type.FLOAT);
-      return buffer.floatValue(index);
+      return values().floatValue(index);
     }
   }
 
   public int readInt(long index) {
     synchronized (monitor) {
       check(index, type == Storage.Type.KEYED ? Storage.Type.KEYED : Storage.Type.INTEGER);
-      return buffer.intValue(index);
+      return values().intValue(index);
     }
   }
 
   public long readLong(long index) {
     synchronized (monitor) {
       check(index, Storage.Type.LONG);
-      return buffer.longValue(index);
+      return values().longValue(index);
     }
   }
 
   public boolean readBoolean(long index) {
     synchronized (monitor) {
       check(index, Storage.Type.BOOLEAN);
-      return buffer.byteValue(index) != 0;
+      return values().byteValue(index) != 0;
     }
   }
 
@@ -119,7 +136,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
     if (count < 0
         || count > blockValues
         || start < 0
-        || start > buffer.count() - count
+        || start > this.count - count
         || offset < 0
         || offset > length - count) throw new IndexOutOfBoundsException("Invalid read block");
   }
@@ -128,7 +145,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readDoubles(long start, double[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.DOUBLE);
-      for (int i = 0; i < count; i++) target[offset + i] = buffer.doubleValue(start + i);
+      for (int i = 0; i < count; i++) target[offset + i] = values().doubleValue(start + i);
     }
   }
 
@@ -136,7 +153,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readFloats(long start, float[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.FLOAT);
-      for (int i = 0; i < count; i++) target[offset + i] = buffer.floatValue(start + i);
+      for (int i = 0; i < count; i++) target[offset + i] = values().floatValue(start + i);
     }
   }
 
@@ -144,7 +161,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readInts(long start, int[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.INTEGER);
-      for (int i = 0; i < count; i++) target[offset + i] = buffer.intValue(start + i);
+      for (int i = 0; i < count; i++) target[offset + i] = values().intValue(start + i);
     }
   }
 
@@ -152,7 +169,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readLongs(long start, long[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.LONG);
-      for (int i = 0; i < count; i++) target[offset + i] = buffer.longValue(start + i);
+      for (int i = 0; i < count; i++) target[offset + i] = values().longValue(start + i);
     }
   }
 
@@ -160,7 +177,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readBooleans(long start, boolean[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.BOOLEAN);
-      for (int i = 0; i < count; i++) target[offset + i] = buffer.byteValue(start + i) != 0;
+      for (int i = 0; i < count; i++) target[offset + i] = values().byteValue(start + i) != 0;
     }
   }
 

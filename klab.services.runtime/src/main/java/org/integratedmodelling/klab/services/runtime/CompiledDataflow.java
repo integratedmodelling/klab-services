@@ -3183,6 +3183,8 @@ public class CompiledDataflow {
       for (var result : results.values()) {
         var storage = manager.getStorage(result);
         storage.flush();
+        if (storage instanceof org.integratedmodelling.klab.runtime.storage.StorageImpl local)
+          local.sealInitialization(event, tx);
         var target = (ObservationImpl) result;
         target.setHistograms(storage.getHistograms());
         target.setResolvedCoverage(observation.getResolvedCoverage());

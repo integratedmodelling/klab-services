@@ -7,6 +7,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
@@ -36,9 +37,96 @@ import org.ojalgo.structure.Mutate1D;
 public class StorageManagerImpl implements StorageManager {
 
   private static final String NEXT_ID_PROPERTY = "storage.mmap.nextid";
-  private static final int STORAGE_MAGIC = 0x4B4C4142; // "KLAB"
+  static final int STORAGE_MAGIC = 0x4B4C4142; // "KLAB"
   private static final int STORAGE_VERSION = 1;
-  private static final int STORAGE_HEADER_SIZE = Integer.BYTES * 4 + Long.BYTES;
+  static final int STORAGE_HEADER_SIZE = Integer.BYTES * 4 + Long.BYTES;
+
+  // Each slot has exactly one 16 KiB backing array, shared across sources and outputs.
+  private final LocalPages pages = new LocalPages(Integer.getInteger("klab.storage.pageSlots", 256));
+
+  LocalPages.Buffer scratchBuffer(Storage.Shard shard) {
+    return pages.new Buffer(new File(workspace, UUID.randomUUID() + ".bin"), shard.getNativeType(),
+        shard.getGeometry().size(), false);
+  }
+
+  private final java.net.URI sharedUri;
+  private final boolean sharedWrites;
+  private volatile SharedRevisionStore shared;
+
+  private static java.net.URI sharedLocation() {
+    String location = System.getProperty("klab.storage.shared.uri");
+    return location == null || location.isBlank() ? null : java.net.URI.create(location);
+  }
+
+  private static boolean sharedWrites(java.net.URI location) {
+    return switch (System.getProperty("klab.storage.provider", "local")) {
+      case "local" -> false;
+      case "shared" -> {
+        if (location == null) throw new IllegalArgumentException("Shared provider requires klab.storage.shared.uri");
+        yield true;
+      }
+      default -> throw new IllegalArgumentException("Expected klab.storage.provider=local or shared");
+    };
+  }
+
+  private synchronized SharedRevisionStore sharedStore() {
+    if (shared == null) shared = new SharedRevisionStore(RevisionObjects.open(sharedUri, contextScope.getId()), contextScope.getId());
+    return shared;
+  }
+
+  org.integratedmodelling.klab.common.data.impl.ShardImpl.Publication beginPublication(Observation obs, Storage.Type type) {
+    if (!sharedWrites || type == Storage.Type.KEYED || !contextScope.getConfiguration().getPersistence().survivesShutdown)
+      return null;
+    var owner = (org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl) obs;
+    long lifetime = Long.getLong("klab.storage.publicationMillis", 3_600_000L);
+    if (lifetime <= 0) throw new IllegalArgumentException("Storage publication lifetime must be positive");
+    var grant = new org.integratedmodelling.klab.common.data.impl.ShardImpl.Publication(contextScope.getId(),
+        owner.getStorageRevision(), UUID.randomUUID().toString(), Math.addExact(System.currentTimeMillis(), lifetime));
+    // Persist identity before staging so recovery can resolve a lost commit acknowledgement.
+    var journal = new File(getContextStorageDirectory(), "storage-operations");
+    writeJson(new File(journal, grant.operation() + ".json"), Map.of("grant", grant, "observation", obs.getUrn() == null ? Long.toString(obs.getId()) : obs.getUrn()));
+    return grant;
+  }
+
+  void sealRevision(Observation obs, String slice, List<Storage.Shard> shards,
+      DigitalTwin.Transaction tx) {
+    if (!sharedWrites || shards.isEmpty()) return;
+    var first = (org.integratedmodelling.klab.common.data.impl.ShardImpl) shards.getFirst();
+    var grant = first.publication();
+    if (grant == null) return;
+    grant.checkActive(contextScope.isInterrupted());
+    var receipts = new ArrayList<String>(shards.size());
+    for (var s : shards) {
+      var shard = (org.integratedmodelling.klab.common.data.impl.ShardImpl) s;
+      if (!grant.equals(shard.publication()) || shard.stagedReceipt() == null)
+        throw new IllegalStateException("Incomplete shared revision " + grant.operation());
+      receipts.add(shard.stagedReceipt());
+    }
+    try {
+      String root = sharedStore().seal(obs, slice, grant.operation(), grant.parent(), shards, receipts);
+      grant.checkActive(contextScope.isInterrupted());
+      for (var shard : shards) ((org.integratedmodelling.klab.common.data.impl.ShardImpl) shard).setStorageRevision(root);
+      tx.afterCommit(() -> {
+        ((org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl) obs).setStorageRevision(root);
+        for (var shard : shards) ((org.integratedmodelling.klab.common.data.impl.ShardImpl) shard).preparePublication(null);
+      });
+    } catch (IOException failure) { throw new UncheckedIOException(failure); }
+  }
+
+  LocalPages.Buffer durableBuffer(Storage.Shard shard) {
+    if (shard instanceof org.integratedmodelling.klab.common.data.impl.ShardImpl descriptor
+        && descriptor.getStorageRevision() != null) {
+      if (sharedUri == null) throw new IllegalStateException("Shared storage endpoint required for revision " + descriptor.getStorageRevision());
+      return pages.new Buffer(null, shard.getNativeType(), shard.getGeometry().size(), true,
+          sharedStore().source(descriptor.getStorageRevision(), shard));
+    }
+    return pages.new Buffer(getStorageFile(shard), shard.getNativeType(), shard.getGeometry().size(), true);
+  }
+
+  /** High-water mark of allocated payload pages, excluding descriptors and the OS file cache. */
+  public long peakPageBytes() { return pages.peakBytes(); }
+  public long durablePageBytesRead() { return pages.durableBytes(); }
+  public long durablePageFileOpens() { return pages.durableOpens(); }
 
   private final ServiceContextScope contextScope;
   private final File propertyFile;
@@ -69,25 +157,52 @@ public class StorageManagerImpl implements StorageManager {
   }
 
   public StorageManagerImpl(RuntimeService service, ServiceContextScope scope) {
+    this(service, scope, false);
+  }
+
+  /** Read a selected owner's durable shards without registering a Runtime context or a storage writer. */
+  public static <T> T withCommittedStorage(RuntimeService service, ServiceContextScope scope,
+      Observation owner, List<Storage.Shard> shards, Function<Storage, T> read) {
+    var manager = new StorageManagerImpl(service, scope, true);
+    try {
+      var layout = owner.getContextualizationData().getNativeShardingStrategy();
+      var restored = new StorageImpl(owner, layout, scope, manager, List.copyOf(shards));
+      manager.storage.put(owner.getId(), restored);
+      return read.apply(restored);
+    } finally {
+      manager.close();
+    }
+  }
+
+  private StorageManagerImpl(RuntimeService service, ServiceContextScope scope,
+      boolean committedRead) {
     // choose the mm files, parallelism level and the floating point representation
-    this.workspace = ServiceConfiguration.INSTANCE.getScratchDataDirectory(scope.getId());
+    this.workspace = committedRead ? null : ServiceConfiguration.INSTANCE.getScratchDataDirectory(scope.getId());
+    this.sharedUri = sharedLocation();
+    this.sharedWrites = !committedRead && sharedWrites(sharedUri);
     this.persistentSpace =
         BaseService.getConfigurationSubdirectory(
             ((BaseService) service).startupOptions(), "storage");
-    if (!this.workspace.exists()) {
-      this.workspace.mkdirs();
-    }
     this.contextScope = scope;
     this.propertyFile =
-        ServiceConfiguration.INSTANCE.getFileWithTemplate(
-            "storage.properties", NEXT_ID_PROPERTY + "=0");
+        committedRead ? null
+            : ServiceConfiguration.INSTANCE.getFileWithTemplate("storage.properties", NEXT_ID_PROPERTY + "=0");
     // Descriptors are reconstructed on demand; primitive buffers remain unloaded until scanned.
-    readConfiguration();
+    if (!committedRead) {
+      if (!workspace.exists()) workspace.mkdirs();
+      readConfiguration();
+    }
     validateWorldviewOnReopen();
   }
 
   /** Explicit directories for embedded runtimes and storage conformance tests. */
   StorageManagerImpl(ServiceContextScope scope, File workspace, File persistentSpace) {
+    this(scope, workspace, persistentSpace, sharedLocation());
+  }
+
+  StorageManagerImpl(ServiceContextScope scope, File workspace, File persistentSpace, java.net.URI location) {
+    this.sharedUri = location;
+    this.sharedWrites = sharedWrites(location);
     this.contextScope = scope;
     this.workspace = workspace;
     this.persistentSpace = persistentSpace;
@@ -244,6 +359,8 @@ public class StorageManagerImpl implements StorageManager {
 
     flushPendingPersistence();
     shardMaintenance.shutdown();
+    pages.close();
+    if (shared != null) shared.close();
     try {
       if (!shardMaintenance.awaitTermination(30, TimeUnit.SECONDS)) {
         shardMaintenance.shutdownNow();
@@ -307,6 +424,11 @@ public class StorageManagerImpl implements StorageManager {
     if (observation.getId() == Observation.QUERY_ID)
       return getStorage(StorageReads.source(observation, contextScope));
     var ret = this.storage.get(observation.getId());
+    if (sharedUri != null && ret instanceof StorageImpl cached && cached.temporalOwner() != observation
+        && cached.temporalOwner() instanceof org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl previous
+        && observation instanceof org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl requested
+        && !Objects.equals(previous.getStorageRevision(), requested.getStorageRevision()))
+      throw new IllegalStateException("Cached storage belongs to a different graph revision for " + observation.getUrn());
     if (ret == null && observation.getId() > 0) {
       ret =
           this.storage.computeIfAbsent(observation.getId(), id -> reconstructStorage(observation));
@@ -438,11 +560,7 @@ public class StorageManagerImpl implements StorageManager {
         var output = new DataOutputStream(bufferedOutput)) {
       int elementSize = type.size();
       Math.multiplyExact(array.count(), elementSize);
-      output.writeInt(STORAGE_MAGIC);
-      output.writeInt(STORAGE_VERSION);
-      output.writeInt(type.ordinal());
-      output.writeInt(elementSize);
-      output.writeLong(array.count());
+      writeHeader(output, type, array.count());
 
       ShardBufferIO.write(array, output, type);
       output.flush();
@@ -450,7 +568,49 @@ public class StorageManagerImpl implements StorageManager {
     }
   }
 
+  private static void writeHeader(DataOutput output, Storage.Type type, long count) throws IOException {
+    output.writeInt(STORAGE_MAGIC);
+    output.writeInt(STORAGE_VERSION);
+    output.writeInt(type.ordinal());
+    output.writeInt(type.size());
+    output.writeLong(count);
+  }
+
+  static void validateHeader(DataInput input, Storage.Type type, long count, long length, File file)
+      throws IOException {
+    if (input.readInt() != STORAGE_VERSION || input.readInt() != type.ordinal()
+        || input.readInt() != type.size() || input.readLong() != count
+        || length - STORAGE_HEADER_SIZE != Math.multiplyExact(count, type.size()))
+      throw new IOException("Invalid or incompatible shard storage header in " + file);
+  }
+
+  protected boolean savePagedBuffer(Access1D<?> data, File destination, Storage.Type type) {
+    var buffer = (LocalPages.Buffer) data;
+    try {
+      pages.flushScratch(buffer);
+      try (var raw = new FileOutputStream(destination);
+           var output = new DataOutputStream(raw);
+           var input = new FileInputStream(buffer.path)) {
+        writeHeader(output, type, buffer.count());
+        if (input.transferTo(output) != buffer.length) throw new EOFException("Short scratch file");
+        raw.getFD().sync();
+      }
+      return true;
+    } catch (IOException | RuntimeException e) {
+      contextScope.error("Error persisting " + destination, e);
+      return false;
+    }
+  }
+
   public boolean loadBufferArray(BufferArray array, File file, Storage.Type type) {
+    return loadNativeValues(array, file, type);
+  }
+
+  boolean loadWorkingBuffer(LocalPages.Buffer array, File file, Storage.Type type) {
+    return loadNativeValues(array, file, type);
+  }
+
+  private boolean loadNativeValues(Mutate1D array, File file, Storage.Type type) {
     try {
       readBufferArray(array, file, type);
       return true;
@@ -469,17 +629,7 @@ public class StorageManagerImpl implements StorageManager {
       bufferedInput.mark(STORAGE_HEADER_SIZE);
       boolean legacy = fileSize < STORAGE_HEADER_SIZE || input.readInt() != STORAGE_MAGIC;
       if (!legacy) {
-        int version = input.readInt();
-        int storedType = input.readInt();
-        int storedElementSize = input.readInt();
-        long storedCount = input.readLong();
-        if (version != STORAGE_VERSION
-            || storedType != type.ordinal()
-            || storedElementSize != type.size()
-            || storedCount != array.count()
-            || fileSize != STORAGE_HEADER_SIZE + expectedPayloadSize) {
-          throw new IOException("Invalid or incompatible shard storage header in " + file);
-        }
+        validateHeader(input, type, array.count(), fileSize, file);
       } else {
         // Backward-compatible reader for the original headerless, native-endian format.
         if (fileSize != expectedPayloadSize) {
@@ -506,11 +656,20 @@ public class StorageManagerImpl implements StorageManager {
       var future =
           shardMaintenance.submit(
               () -> {
-                if (!saveBufferArray(baseScanner.data, temporaryFile, shard.getNativeType())) {
+                if (!(baseScanner.values instanceof BufferArray mapped
+                    ? saveBufferArray(mapped, temporaryFile, shard.getNativeType())
+                    : savePagedBuffer(baseScanner.values, temporaryFile, shard.getNativeType()))) {
                   Utils.Files.deleteQuietly(temporaryFile);
                   return false;
                 }
                 try {
+                  if (shard.publication() != null) {
+                    try {
+                      shard.publication().checkActive(contextScope.isInterrupted());
+                      shard.acceptReceipt(sharedStore().stage(shard, temporaryFile));
+                      return true;
+                    } finally { Files.deleteIfExists(temporaryFile.toPath()); }
+                  }
                   try {
                     Files.move(
                         temporaryFile.toPath(),
@@ -525,13 +684,40 @@ public class StorageManagerImpl implements StorageManager {
                   }
                   return true;
                 } catch (IOException e) {
-                  contextScope.error("Error committing shard storage: " + e.getMessage());
                   Utils.Files.deleteQuietly(temporaryFile);
-                  return false;
+                  throw new UncheckedIOException("Publishing shard " + shard.getUrn(), e);
                 }
               });
       pendingPersistence.put(shard.getUrn(), future);
+      if (baseScanner.values instanceof LocalPages.Buffer buffer) buffer.pending = future;
     }
+  }
+
+  public boolean sharedWritesEnabled() { return sharedWrites; }
+  public long sharedReads() { return shared == null ? 0 : shared.objects.reads.sum(); }
+  public long sharedBytesRead() { return shared == null ? 0 : shared.objects.bytesRead.sum(); }
+  public void discardSharedInitialization(Observation owner) {
+    if (!sharedWrites) return;
+    if (storage.get(owner.getId()) instanceof StorageImpl attempt && attempt.temporalOwner() == owner)
+      discardSharedAttempt(attempt);
+  }
+
+  private void discardSharedAttempt(StorageImpl attempt) {
+    var partitions = attempt.unpublishedPartitions();
+    if (partitions.isEmpty()) return;
+    for (String urn : partitions) {
+      var write = pendingPersistence.remove(urn);
+      if (write != null) {
+        try { write.get(); }
+        catch (ExecutionException rolledBack) { /* Failure has already aborted publication. */ }
+        catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException("Interrupted while discarding staged storage", e);
+        }
+      }
+    }
+    storage.values().removeIf(value -> value == attempt);
+    attempt.close(null);
   }
 
   public boolean hasExistingData() {
@@ -592,6 +778,7 @@ public class StorageManagerImpl implements StorageManager {
     tx.afterCommit(() -> initializationClaims.remove(key, observation));
     tx.afterRollback(() -> {
       var shards = target.allShards();
+      if (sharedWrites) discardSharedAttempt(target);
       storage.remove(provisionalId, target);
       // The graph backend can rekey provisional storage before a failed database commit.
       storage.remove(observation.getId(), target);
@@ -623,6 +810,12 @@ public class StorageManagerImpl implements StorageManager {
       Files.createDirectories(destination.getParent());
       temporary = Files.createTempFile(destination.getParent(), shard.getUrn(), ".pending");
       writeBufferArray(data, temporary.toFile(), shard.getNativeType());
+      if (shard instanceof org.integratedmodelling.klab.common.data.impl.ShardImpl descriptor
+          && descriptor.publication() != null) {
+        descriptor.publication().checkActive(contextScope.isInterrupted());
+        descriptor.acceptReceipt(sharedStore().stage(shard, temporary.toFile()));
+        return;
+      }
       try (var channel =
           java.nio.channels.FileChannel.open(temporary, java.nio.file.StandardOpenOption.WRITE)) {
         channel.force(true);

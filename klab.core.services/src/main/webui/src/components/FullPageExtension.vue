@@ -4,7 +4,7 @@ import {resolveExtension} from "../services/extensions";
 import type {DashboardContext, FullPageComponent} from "../types";
 import AuthenticationDialog from "./AuthenticationDialog.vue";
 
-const props = defineProps<{ page: FullPageComponent; context: DashboardContext }>();
+const props = defineProps<{ page: FullPageComponent; context: DashboardContext; embedded?: boolean }>();
 const implementation = computed(() =>
     resolveExtension(props.page.component, props.context.config),
 );
@@ -14,8 +14,8 @@ const authenticationRequired = computed(
 </script>
 
 <template>
-  <main class="full-page-main">
-    <header class="full-page-heading">
+  <main :class="embedded ? 'embedded-page' : 'full-page-main'">
+    <header v-if="!embedded" class="full-page-heading">
       <div>
         <h1>{{ page.title }}</h1>
         <p>{{ page.description }}</p>
@@ -34,7 +34,8 @@ const authenticationRequired = computed(
         :is="implementation"
         v-else-if="implementation"
         :context="context"
-        class="full-page-component"
+        v-bind="embedded ? { embedded: true } : {}"
+        :class="{ 'full-page-component': !embedded }"
     />
     <q-banner v-else rounded class="error-banner">
       Component <code>{{ page.component }}</code> was configured but was not included in this UI

@@ -81,6 +81,7 @@ public abstract class AbstractKnowledgeGraph implements KnowledgeGraph {
    */
   protected Map<String, Object> asParameters(Object asset, Object... additionalParameters) {
     var properties = parameterMap(asset, additionalParameters);
+    if (asset instanceof Observation) properties.remove("storageRevision");
     for (var field :
         java.util.List.of(
             KnowledgeGraph.CURRENT_PROPERTY,
@@ -293,6 +294,9 @@ public abstract class AbstractKnowledgeGraph implements KnowledgeGraph {
           ret.put(GraphModel.Fields.TIMESTAMP, buffer.getTimestamp());
           ret.put(GraphModel.Fields.SHARD_COUNT, buffer.getShardCount());
           ret.put(GraphModel.Fields.URN, buffer.getUrn());
+          if (buffer.publication() != null && buffer.getStorageRevision() == null)
+            throw new IllegalStateException("Shared shard has no sealed manifest");
+          if (buffer.getStorageRevision() != null) ret.put("storageRevision", buffer.getStorageRevision());
           if (buffer.getKeyDictionaryHash() != null)
             ret.put("keyDictionaryHash", buffer.getKeyDictionaryHash());
           if (buffer.getCategoryHistogram() != null)

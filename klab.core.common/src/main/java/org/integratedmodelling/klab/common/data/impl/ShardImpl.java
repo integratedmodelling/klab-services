@@ -32,6 +32,27 @@ public class ShardImpl implements Storage.Shard {
   private Histogram histogram;
   private Storage.Type nativeType;
   private int shardCount;
+  private String storageRevision;
+  private transient Publication publication;
+  private transient volatile String stagedReceipt;
+
+  /** Only the immutable root is transported. A restored descriptor carries no publication authority. */
+  public String getStorageRevision() { return storageRevision; }
+  public void setStorageRevision(String revision) { storageRevision = revision; }
+  public record Publication(String context, String parent, String operation, long expiresAt) {
+    public void checkActive(boolean cancelled) {
+      if (cancelled || System.currentTimeMillis() >= expiresAt)
+        throw new IllegalStateException("Cancelled or expired storage publication " + operation);
+    }
+  }
+  public Publication publication() { return publication; }
+  public void preparePublication(Publication grant) { publication = grant; }
+  public String stagedReceipt() { return stagedReceipt; }
+  public synchronized void acceptReceipt(String digest) {
+    if (stagedReceipt != null && !stagedReceipt.equals(digest))
+      throw new IllegalStateException("Conflicting receipt for shard " + urn);
+    stagedReceipt = digest;
+  }
   private String keyDictionaryHash;
   private org.integratedmodelling.klab.api.data.mediation.classification.KeyedData.CategoryHistogram categoryHistogram;
   public String getKeyDictionaryHash() { return keyDictionaryHash; }

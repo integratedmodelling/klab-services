@@ -76,7 +76,7 @@ export default defineConfig({
     quasar(),
   ],
   resolve: {
-    dedupe: ["vue", "quasar"],
+    dedupe: ["vue", "quasar", "leaflet"],
     alias: { "@klab-dashboard": path.resolve(rootDirectory, "src") },
   },
   build: {

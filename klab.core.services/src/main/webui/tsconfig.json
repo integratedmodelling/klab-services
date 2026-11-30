@@ -27,6 +27,9 @@
       ],
       "quasar": [
         "node_modules/quasar"
+      ],
+      "leaflet": [
+        "node_modules/@types/leaflet"
       ]
     },
     "skipLibCheck": true

@@ -82,6 +82,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private static final Set<String> OBSERVATION_PROPERTIES =
       Set.of(
           Queries.OWNER_CONTEXT,
+          "storageRevision",
           "perceptionRevision",
           "semanticRevision",
           // Neo4j Spatial Constants.PROP_TYPE, injected by spatial.addNode for WKB observations.
@@ -352,6 +353,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     private final Set<RuntimeAsset> stored = new HashSet<>();
     private final Map<Long, RuntimeAsset> idCache = new HashMap<>();
     private final Set<Long> semanticUpdates = new HashSet<>();
+    private final RevisionPublication revisions = new RevisionPublication();
     private final List<Pair<Long, Long>> links = new ArrayList<>();
     private boolean closed;
     private boolean sessionClosed;
@@ -1650,6 +1652,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           if (owner.size() != 1)
             throw new KlabStorageException("Membership writes require the owning context cohort");
         }
+        if (relationship == GraphModel.Relationship.HAS_DATA && destination instanceof ShardImpl shard
+            && (shard.getStorageRevision() != null || shard.publication() != null))
+          revisions.include(rootContextId, source.getId(), shard);
         KnowledgeGraphNeo4j.this.link(
             transaction, source, destination, relationship, userScope, additionalProperties);
         if (relationship == GraphModel.Relationship.HAS_CHILD
@@ -1742,8 +1747,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         return;
       }
       try {
+        if (!revisions.owners().isEmpty()) revisions.publish(transaction, rootContextId, contextScope::isInterrupted);
         transaction.commit();
         stored.forEach(asset -> assetCache.put(asset.getId(), asset));
+        revisions.owners().forEach(assetCache::invalidate);
         semanticUpdates.forEach(assetCache::invalidate);
         if (!semanticUpdates.isEmpty()) SEMANTIC_CACHE_REVISION.incrementAndGet();
       } finally {
@@ -1802,6 +1809,13 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             row.get("labels").asList(org.neo4j.driver.Value::asString),properties,null,null));
       }
       return List.copyOf(result);
+    }
+  }
+
+  @Override
+  public String committedStorageRevision(String operation) {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> RevisionPublication.committed(tx, rootContextId, operation));
     }
   }
 
@@ -2124,6 +2138,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private void ensureRuntimeIndexes(Scope scope) {
     for (var statement :
         List.of(
+            "CREATE INDEX storage_revision_operation IF NOT EXISTS FOR (r:StorageRevision) ON (r.ownerContextId,r.operation)",
             ("CREATE INDEX observation_id IF NOT EXISTS FOR (n:"
                 + GraphModel.Labels.OBSERVATION
                 + ") ON (n."
@@ -2571,6 +2586,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         instance.setUrn(node.get(GraphModel.Fields.URN).asString());
         instance.setId(node.get(GraphModel.Fields.ID).asLong());
         instance.setShardCount(node.get(GraphModel.Fields.SHARD_COUNT).asInt());
+        instance.setStorageRevision(node.get("storageRevision").asString(null));
         if (!node.get("keyDictionaryHash").isNull())
           instance.setKeyDictionaryHash(node.get("keyDictionaryHash").asString());
         if (!node.get("categoryHistogram").isNull())
@@ -2650,6 +2666,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     instance.setParentId(node.get(GraphModel.Fields.PARENT_ID).asLong());
     instance.setEventTimestamps(
         node.get(GraphModel.Fields.EVENT_TIMESTAMPS).asList(value -> value.asLong()));
+    instance.setStorageRevision(node.get("storageRevision").asString(null));
     instance.setSubstantialQuality(node.get(GraphModel.Fields.SUBSTANTIAL).asBoolean(false));
     // Older records contain no resolution receipt. Missing evidence remains unknown (zero).
     instance.setResolvedCoverage(node.get(GraphModel.Fields.RESOLVED_COVERAGE).asDouble(0));
@@ -3296,7 +3313,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             .replace("{fromLabel}", getLabel(source))
             .replace("{toLabel}", getLabel(destination));
 
-    query(
+    var result = query(
         transaction,
         query,
         Map.of(
@@ -3307,6 +3324,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             GraphModel.Fields.PROPERTIES,
             props),
         scope);
+    if (relationship == GraphModel.Relationship.HAS_DATA && destination instanceof ShardImpl shard
+        && shard.publication() != null && (result == null || !result.hasNext()))
+      throw new KlabStorageException("Shared storage descriptor could not be linked to its owner");
     if (source instanceof Cohort
         && destination instanceof Observation
         && relationship == GraphModel.Relationship.HAS_MEMBER)
@@ -4305,6 +4325,166 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   public record DashboardTwin(
       String id, String name, String description, Persistence persistence, String owner,
       String federationId, Long lastUpdate) {}
+
+  public record TwinTreeRow(String id, String parentId, String name, String kind) {}
+
+  public record TwinObservationFootprint(String name, String definition, boolean quality) {}
+
+  public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
+
+  /** Lightweight outgoing containment edges, without materializing observations or their data. */
+  public List<TwinTreeRow> getTwinTree(String twinId, Long parentId, Scope scope) {
+    var params = new HashMap<String, Object>();
+    params.put("id", twinId);
+    params.put("parent", parentId);
+    var result = executeStandaloneQuery(
+        (parentId == null
+                ? "MATCH (parent:Context {id:$id}) "
+                : """
+                  MATCH (ctx:Context {id:$id}), (parent {id:$parent})
+                  WHERE (parent:Cohort OR parent:Observation)
+                    AND coalesce(parent.ownerContextId,parent.`im:context-id`,$id)=$id
+                    AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(parent) }
+                  """)
+            + """
+              MATCH (parent)-[:HAS_CHILD|HAS_MEMBER]->(child)
+              WHERE (child:Cohort OR child:Observation) AND coalesce(child.klabCurrent,true)
+                AND coalesce(child.ownerContextId,child.`im:context-id`,$id)=$id
+              RETURN DISTINCT toString(child.id) AS id, coalesce(child.name,child.observable,toString(child.id)) AS name,
+                CASE WHEN child:Cohort THEN 'cohort' ELSE 'observation' END AS kind
+              ORDER BY name,id LIMIT 2001
+              """, params, scope);
+    if (result == null) throw new KlabStorageException("The observation tree is unavailable");
+    return result.records().stream().map(row -> new TwinTreeRow(
+        row.get("id").asString(), parentId == null ? null : parentId.toString(),
+        row.get("name").asString(), row.get("kind").asString())).toList();
+  }
+
+  public List<TwinTreeRow> searchTwinTree(String twinId, String text, Scope scope) {
+    var result = executeStandaloneQuery(
+        """
+        MATCH (:Context {id:$id})-[:HAS_CHILD|HAS_MEMBER*1..]->(child)
+        WHERE (child:Cohort OR child:Observation) AND coalesce(child.klabCurrent,true)
+          AND coalesce(child.ownerContextId,child.`im:context-id`,$id)=$id
+          AND (toLower(coalesce(child.name,'')) CONTAINS toLower($text)
+            OR toLower(coalesce(child.observable,'')) CONTAINS toLower($text))
+        RETURN DISTINCT toString(child.id) AS id, coalesce(child.name,child.observable,toString(child.id)) AS name,
+          CASE WHEN child:Cohort THEN 'cohort' ELSE 'observation' END AS kind
+        ORDER BY name,id LIMIT 101
+        """, Map.of("id", twinId, "text", text), scope);
+    if (result == null) throw new KlabStorageException("The observation search is unavailable");
+    return result.records().stream().map(row -> new TwinTreeRow(
+        row.get("id").asString(), null, row.get("name").asString(), row.get("kind").asString())).toList();
+  }
+
+  private static final String TWIN_CURRENT_OBSERVATION = """
+        MATCH (ctx:Context {id:$id}), (observation:Observation {id:$observation})
+        WHERE coalesce(observation.klabCurrent,true)
+          AND coalesce(observation.ownerContextId,observation.`im:context-id`,$id)=$id
+          AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(observation) }
+        """;
+
+  /** Read the current observation's own support without loading observation state or values. */
+  public TwinObservationFootprint getTwinObservationFootprint(String twinId, long observationId, Scope scope) {
+    var result = executeStandaloneQuery(
+        TWIN_CURRENT_OBSERVATION + """
+        OPTIONAL MATCH (observation)-[:HAS_GEOMETRY]->(geometry:Geometry)
+        RETURN DISTINCT coalesce(observation.name,observation.observable,toString(observation.id)) AS name,
+          observation.semantictype AS type, geometry.definition AS definition
+        """, Map.of("id", twinId, "observation", observationId), scope);
+    if (result == null || result.records().size() > 1) {
+      throw new KlabStorageException("The observation geometry is unavailable");
+    }
+    if (result.records().isEmpty()) return null;
+    var row = result.records().getFirst();
+    var semanticType = row.get("type").asString(null);
+    boolean quality = SemanticType.ALL_QUALITY_TYPES.stream().anyMatch(type -> type.name().equals(semanticType));
+    return new TwinObservationFootprint(row.get("name").asString(), row.get("definition").asString(null), quality);
+  }
+
+  /** Load the storage owner only when the requested quality has durable data in this twin. */
+  public Observation getTwinQualityObservation(String twinId, long observationId, Scope scope) {
+    var result = executeStandaloneQuery(
+        TWIN_CURRENT_OBSERVATION + """
+        AND observation.semantictype IN $qualities
+        AND EXISTS { MATCH (observation)-[:HAS_DATA]->() }
+        MATCH (observation)-[:HAS_GEOMETRY]->(geometry:Geometry)
+        RETURN DISTINCT observation, geometry.definition AS definition
+        """, Map.of("id", twinId, "observation", observationId,
+            "qualities", SemanticType.ALL_QUALITY_TYPES.stream().map(SemanticType::name).toList()), scope);
+    if (result == null || result.records().size() > 1) {
+      throw new KlabStorageException("The quality data is unavailable");
+    }
+    if (result.records().isEmpty()) return null;
+    var row = result.records().getFirst();
+    var observation = restoreObservationProperties(row.get("observation"), scope);
+    observation.setGeometry(Geometry.create(row.get("definition").asString()));
+    return observation;
+  }
+
+  /** Read only the descriptors belonging to this observation in the already authorized twin. */
+  public List<Storage.Shard> getTwinQualityShards(String twinId, long observationId, Scope scope) {
+    var result = executeStandaloneQuery(
+        TWIN_CURRENT_OBSERVATION + """
+        MATCH (observation)-[:HAS_DATA]->(shard)
+        WHERE coalesce(shard.ownerContextId,shard.`im:context-id`,$id)=$id
+        RETURN DISTINCT shard
+        """, Map.of("id", twinId, "observation", observationId), scope);
+    if (result == null) throw new KlabStorageException("The quality shards are unavailable");
+    return adapt(result, Storage.Shard.class, scope);
+  }
+
+  private static final String TWIN_OBSERVERS = """
+      MATCH (:Context {id:$id})-[:HAS_CHILD]->(cohort:Cohort)-[:HAS_MEMBER]->(agent:Observation)
+      WHERE agent.semantictype='AGENT' AND coalesce(agent.klabCurrent,true)
+        AND coalesce(agent.ownerContextId,agent.`im:context-id`,$id)=$id
+      """;
+
+  public List<TwinObserver> getTwinObservers(String twinId, String defaultUrn, Scope scope) {
+    var result = executeStandaloneQuery(
+        TWIN_OBSERVERS + """
+        RETURN DISTINCT toString(agent.id) AS id, coalesce(agent.name,agent.observable,toString(agent.id)) AS name,
+          coalesce(cohort.name,cohort.observable,'Observers') AS cohort,
+          coalesce(agent.urn=$defaultUrn,false) AS requesterDefault
+        ORDER BY requesterDefault DESC, name, id
+        """, Map.of("id", twinId, "defaultUrn", defaultUrn), scope);
+    if (result == null) throw new KlabStorageException("The observer catalog is unavailable");
+    return result.records().stream().map(row -> new TwinObserver(row.get("id").asString(),
+        row.get("name").asString(), row.get("cohort").asString(),
+        row.get("requesterDefault").asBoolean())).toList();
+  }
+
+  /** Return the selected agent's perceived geometry only. Null geometry represents an empty view. */
+  public String getTwinObservedGeometry(String twinId, long observer, Scope scope) {
+    var result = executeStandaloneQuery(
+        TWIN_OBSERVERS + """
+        AND agent.id=$observer
+        OPTIONAL MATCH (agent)-[:PERCEIVES_GEOMETRY]->(geometry:Geometry)
+        RETURN DISTINCT geometry.definition AS definition
+        """, Map.of("id", twinId, "observer", observer), scope);
+    if (result == null) throw new KlabStorageException("The observer geometry is unavailable");
+    if (result.records().size() != 1) throw new IllegalArgumentException("Observer is not available in this twin");
+    return result.records().getFirst().get("definition").asString(null);
+  }
+
+  /** Include private children when deciding whether a user can delete a session. */
+  public record SessionTwinOwner(String id, String owner, String federationId) {}
+
+  public List<SessionTwinOwner> getSessionTwinOwners(Collection<String> sessionIds, Scope scope) {
+    if (sessionIds.isEmpty()) return List.of();
+    var result = executeStandaloneQuery(
+        """
+        UNWIND $prefixes AS prefix
+        MATCH (c:Context) WHERE c.id STARTS WITH prefix
+          AND NOT substring(c.id, size(prefix)) CONTAINS '.'
+        RETURN c.id AS id, c.user AS owner, c.sessionFederationId AS federationId
+        """,
+        Map.of("prefixes", sessionIds.stream().map(id -> id + ".").toList()), scope);
+    if (result == null) throw new KlabStorageException("Cannot check the session's digital twins");
+    return result.records().stream().map(row ->
+        new SessionTwinOwner(row.get("id").asString(), row.get("owner").asString(null),
+            row.get("federationId").asString(null))).toList();
+  }
 
   /** A small projection for the web catalog, with the same ACL check as reconnect. */
   public List<DashboardTwin> getDashboardTwins(String id, UserScope user) {

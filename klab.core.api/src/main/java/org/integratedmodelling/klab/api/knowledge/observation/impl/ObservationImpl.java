@@ -581,6 +581,10 @@ public class ObservationImpl implements Observation, Cloneable {
     return this.substantialQuality;
   }
 
+  private volatile String storageRevision;
+  public String getStorageRevision() { return storageRevision; }
+  public void setStorageRevision(String revision) { this.storageRevision = revision; }
+
   public void setSubstantialQuality(boolean substantialQuality) {
     this.substantialQuality = substantialQuality;
   }

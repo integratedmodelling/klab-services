@@ -159,8 +159,10 @@ public class ServiceSessionScope extends ServiceUserScope implements SessionScop
       }
       host = base;
       // This is resource teardown after authorization, not a caller-filtered catalog query.
+      var prefix = getId() + ".";
       for (var context : host.getScopeManager().getScopes(Type.CONTEXT, ContextScope.class)) {
-        if (context.getId().startsWith(getId() + ".")) context.close();
+        if (context.getId().startsWith(prefix)
+            && context.getId().indexOf('.', prefix.length()) < 0) context.close();
       }
     } finally {
       if (host != null) host.getScopeManager().releaseScope(getId());

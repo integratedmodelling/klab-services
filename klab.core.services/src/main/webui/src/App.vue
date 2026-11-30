@@ -22,6 +22,8 @@ const error = ref("");
 let refreshTimer: number | undefined;
 let refreshGeneration = 0;
 const pageName = ref(pageNameFromLocation());
+const query = new URLSearchParams(window.location.search);
+const twinEmbed = pageName.value === "session-monitor" && query.has("twin") && query.get("embed") === "1";
 const applicationUrn = ref(applicationFromLocation());
 const headerRef = ref<{ $el: HTMLElement }>();
 const headerHeight = ref(0);
@@ -110,6 +112,7 @@ onMounted(async () => {
   try {
     config.value = await serviceApi.get<DashboardConfiguration>("public/ui/config");
     document.title = config.value.title;
+    if (twinEmbed) return;
     await initializeAuthentication(config.value.authentication);
     await refresh();
     refreshTimer = window.setInterval(refresh, 10_000);
@@ -192,7 +195,9 @@ watch(() => authState.authenticated, () => {
 </script>
 
 <template>
-  <q-layout view="hHh lpR fFf" class="dashboard-shell" :style="{ '--klab-header-height': `${headerHeight}px` }">
+  <FullPageExtension v-if="twinEmbed && selectedPage" :page="selectedPage" :context="context" embedded />
+  <p v-else-if="twinEmbed" role="status">{{ loading ? "Loading digital twin…" : "Digital twin unavailable." }}</p>
+  <q-layout v-else view="hHh lpR fFf" class="dashboard-shell" :style="{ '--klab-header-height': `${headerHeight}px` }">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <q-header ref="headerRef" class="dashboard-header">
       <q-toolbar class="header-inner">

@@ -148,17 +148,17 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         }
         validateInputBindings(scanners);
         plans.forEach((name, plan) -> StorageReads.record(contextScope, observation.getId() + ":" + name, plan.description()));
+        var localWriters = new LinkedHashMap<String, List<java.util.function.Supplier<Storage.Scanner>>>();
+        int nScanners = partitions.size();
         for (var entry : outputStores.entrySet()) {
           var target = Dataflow.SELF_ID.equals(entry.getKey()) ? observation : secondary.get(entry.getKey());
           var strategy = target.getContextualizationData().getNativeShardingStrategy();
-          scanners.put(entry.getKey(), new ArrayList<>(
-              entry.getValue().scan(event, strategy, strategy.getScannerClass(), false)));
-        }
-        var nScanners = scanners.get(Dataflow.SELF_ID).size();
-        if (nScanners != partitions.size()) throw new IllegalStateException("Native write layout changed after planning");
-        for (var name : outputStores.keySet()) {
-          var outputs = scanners.get(name);
-          if (outputs.size() != nScanners) throw new IllegalStateException("Output shard count changed: " + name);
+          if (entry.getValue() instanceof org.integratedmodelling.klab.runtime.storage.StorageImpl local) {
+            localWriters.put(entry.getKey(), local.partitionWriters(event, strategy, partitions));
+            continue;
+          }
+          var outputs = entry.getValue().scan(event, strategy, strategy.getScannerClass(), false);
+          if (outputs.size() != nScanners) throw new IllegalStateException("Output shard count changed: " + entry.getKey());
           for (int i = 0; i < nScanners; i++) {
             var output = outputs.get(i);
             var expected = partitions.get(i);
@@ -166,6 +166,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
                 || !StorageScan.parseGeometry(output.shard().getGeometry().encode()).encode().equals(expected.geometry()))
               throw new IllegalStateException("Native write partition changed after planning: " + expected.id());
           }
+          scanners.put(entry.getKey(), new ArrayList<>(outputs));
         }
 
         List<Map<String, Storage.Scanner>> allScanners = new ArrayList<>();
@@ -177,11 +178,14 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
           allScanners.add(map);
         }
 
-        for (var scannerMap : allScanners) {
+        for (int i = 0; i < allScanners.size(); i++) {
+          final int partition = i;
+          var scannerMap = allScanners.get(i);
           tasks.add(
               () -> {
                 try {
                   var ok = shardExecution.execute(contextScope::isInterrupted, () -> {
+                    localWriters.forEach((name, factories) -> scannerMap.put(name, factories.get(partition).get()));
                     List<Runnable> checks = List.of();
                     if (!secondary.isEmpty()) {
                       checks = outputStores.entrySet().stream().map(entry ->

@@ -38,12 +38,15 @@ export interface TwinMetrics {
   idleTimeMs: number | null;
 }
 
-export interface Twin extends TwinPage, TwinMetrics {}
+export interface Twin extends TwinPage, TwinMetrics {
+  canDelete: boolean;
+}
 
 export interface Session {
   id: string;
   name: string;
   canCreateTwin: boolean;
+  canDelete: boolean;
   twins: Twin[];
 }
 

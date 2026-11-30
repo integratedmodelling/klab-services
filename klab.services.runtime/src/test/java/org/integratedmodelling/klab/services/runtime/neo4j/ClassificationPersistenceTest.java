@@ -47,6 +47,32 @@ class ClassificationPersistenceTest {
     var ret = new ObservationImpl(); ret.setId(id); ret.setObservable(observable); ret.setName("Stale copy name");
     return ret;
   }
+  @Test void sharedHeadRequiresCompleteNativeDataLinksInSameTransaction() throws Exception {
+    var graph = new Fixture("a");
+    rows("MATCH (o:Observation {id:41}) SET o.ownerContextId='a' CREATE (:Data {id:51})", Map.of());
+    var owner = observation(41,"before");
+    var shard = new org.integratedmodelling.klab.common.data.impl.ShardImpl();
+    shard.setId(51); shard.setShardIndex(0); shard.setShardCount(1);
+    shard.setStorageRevision("root"); shard.acceptReceipt("receipt");
+    shard.preparePublication(new org.integratedmodelling.klab.common.data.impl.ShardImpl.Publication(
+        "a",null,"first",Long.MAX_VALUE));
+    try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+      tx.link(owner,shard,GraphModel.Relationship.HAS_DATA);
+    }
+    assertEquals("root", rows("MATCH (o:Observation {id:41})-[:HAS_DATA]->(:Data {id:51}) "
+        + "RETURN o.storageRevision AS head", Map.of()).getFirst().get("head"));
+    shard.setShardCount(2);
+    shard.preparePublication(new org.integratedmodelling.klab.common.data.impl.ShardImpl.Publication(
+        "a","root","incomplete",Long.MAX_VALUE));
+    assertThrows(RuntimeException.class, () -> {
+      try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+        tx.link(owner,shard,GraphModel.Relationship.HAS_DATA);
+      }
+    });
+    assertEquals(1L, rows("MATCH (:Observation {id:41})-[r:HAS_DATA]->() RETURN count(r) AS n",Map.of()).getFirst().get("n"));
+    assertTrue(rows("MATCH (r:StorageRevision {operation:'incomplete'}) RETURN r.root",Map.of()).isEmpty());
+  }
+
   String observable(long id) {
     return (String) rows("MATCH (n:Observation {id:$id}) RETURN n.observable AS value", Map.of("id", id)).getFirst().get("value");
   }
@@ -284,7 +310,10 @@ class ClassificationPersistenceTest {
   }
 
   static org.neo4j.driver.Transaction embeddedTransaction() {
-    var embedded = database.defaultDatabaseService().beginTx();
+    return embeddedTransaction(database.defaultDatabaseService().beginTx());
+  }
+
+  static org.neo4j.driver.Transaction embeddedTransaction(org.neo4j.graphdb.Transaction embedded) {
     var tx = mock(org.neo4j.driver.Transaction.class);
     var open = new java.util.concurrent.atomic.AtomicBoolean(true);
     when(tx.isOpen()).thenAnswer(ignored -> open.get());

@@ -85,6 +85,30 @@ class StorageScanTest {
     }
   }
 
+  @Test void rewritingAPartitionGroupNeverExposesMixedGenerations() {
+    try (var f = new Fixture(2, Storage.Type.DOUBLE)) {
+      var event = Scheduler.Event.initialization();
+      var request = f.request(Storage.DoubleScanner.class);
+      var old = f.storage.plan(request);
+      var factories = f.storage.partitionWriters(event, f.strategy, f.storage.writeLayout(event));
+      assertTrue(factories.size() > 1);
+      try (var session = f.storage.open(old)) {
+        assertEquals(1.25, session.scanners().getFirst().get());
+        assertThrows(IllegalStateException.class, factories.getFirst()::get);
+      }
+      for (int i = 0; i < factories.size(); i++) {
+        var writer = (Storage.DoubleScanner) factories.get(i).get();
+        while (writer.hasNext()) writer.add(7);
+        f.storage.finalizeRun(writer);
+        if (i + 1 < factories.size()) assertThrows(IllegalStateException.class, () -> f.storage.plan(request));
+      }
+      assertThrows(IllegalStateException.class, () -> f.storage.open(old));
+      try (var session = f.storage.open(f.storage.plan(request))) {
+        for (var reader : session.scanners()) while (reader.hasNext()) assertEquals(7, reader.get());
+      }
+    }
+  }
+
   @Test void sessionsHaveIndependentStrictCursorsAndSeparateViewMetadata() {
     try (var f = new Fixture(1, Storage.Type.FLOAT)) {
       var plan = f.storage.plan(f.request(Storage.DoubleScanner.class));

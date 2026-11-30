@@ -4,9 +4,9 @@
 
 The first investment is **the ability to compute one tile, release its resources, and reopen its committed result after a restart**. That benefits a large context on one host and gives a cluster a unit of work it can safely retry. The first cluster workload should be a single-output numeric quality derived from two aligned, committed grids. Its result can be checked cell for cell against the existing Runtime. A Spark installation alone would leave the current storage and transaction limits in place.
 
-This is a design decision for future capacity. The audit follows the working tree based on `cef1fa7bd` on 30 November 2026. The sizing example below is illustrative. The repository supplies local correctness and I/O evidence. The break-even size, operating cost and throughput of a deployed cluster still require measurement.
+This is a design decision for future capacity. The audit follows the working tree based on `cef1fa7bd` on 30 November 2026. The [Stage 1 measurements](#stage-1-bounded-local-storage) cover bounded local I/O. [Stage 2](#stage-2-recoverable-shared-storage) records shared publication, recovery tests and the remaining deployment check. The sizing example below is illustrative. The repository supplies local correctness and I/O evidence. The break-even size, operating cost and throughput of a deployed cluster still require measurement.
 
-## What the Runtime does today
+## Runtime audit before Stage 1
 
 ### Allocation and layout
 
@@ -48,13 +48,216 @@ Keep point reads and exports for their callers. Give workers an authorized bulk-
 
 **Where scale comes from.** One large gridded quality has relatively few semantic decisions and many cell operations. A collective with a million members may have small individual values and a million membership, identity or dependency decisions. For example, `CollectiveReductionExecutor` collects and verifies member observations. Distributing its final arithmetic leaves that cost in the Runtime. Measure the two workloads independently. Connected twins introduce a third concern, access to data owned and versioned by another Runtime. The origin-aware read contract can serve that work later. The first cluster trial needs only one owning twin. [Collective reduction][CollectiveReductionExecutor] · [Connected twin storage](DISTRIBUTED_TWINS.md#storage)
 
-## Local evidence
+## Local evidence before Stage 1
 
 The storage fixture persisted a 128 × 257 DOUBLE grid and reopened it with the descriptors in reverse order. Four requested splits produced three native shards. Reconstructing the descriptor set allocated **zero** payload buffers. Opening the planned native read raised the allocation counter to **three**. A subsequent native scan verified all 32,896 values, including missing data, with **zero additional** allocations. All four storage tests passed, including the failed-file-replacement cases. The fixture uses real local persistence, in-memory working buffers and a mocked graph. This supplies a reproducible counter for the lazy-reader work. [Storage fixture](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/BulkShardStorageTest.java)
 
 The 11 shard-execution integration tests also passed. With two four-shard observations sharing a two-slot controller, the fixture observed two active and six queued tasks. Cancelling the queued observation invoked and finalized zero of its shards. The other observation finalized four shards and returned all 20 expected values. This exercises compiled executors, storage and cancellation within one JVM, with mocked service and graph infrastructure. [Execution fixture](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/ShardExecutionIntegrationTest.java)
 
 To repeat these checks from the repository root with JDK 21, run `mvnw.cmd -pl klab.services.runtime -am -Dtest=BulkShardStorageTest,ShardExecutionIntegrationTest -Dsurefire.failIfNoSpecifiedTests=false test`.
+
+## Stage 0 baseline on the local Runtime
+
+### Workload and measurement boundary
+
+The reference model estimates daily mean air temperature as the midpoint of daily minimum and maximum temperature on two aligned, rectangular EPSG:3857 grids. Its inexpensive arithmetic makes the cost of getting values into and out of the contextualizer visible. Inputs are generated locally and persisted before execution. The geometry grows from 64 × 64 to 512 × 512 and 2,048 × 2,048 one-metre cells. Each observation has one initialization slice, native FLOAT in kelvin, `D2_YX` traversal (x varies fastest), four requested splits and a shared two-task admission limit.
+
+For integer coordinates starting at the southwest corner, the minimum is `260 + (x % 64)/8 + (y % 32)/4` K. The maximum adds `8 + (y % 8)/2` K to the minimum. The maximum is missing wherever `(x + 3*y) % 257 == 0`. The output is half the sum of both inputs, propagating missing values. These dyadic values admit an exact FLOAT oracle. The benchmark checks every reopened output cell against its coordinate-derived value, verifies aggregate sums separately and hashes the full traversal with canonical NaNs.
+
+The deployment is a single Windows 11 x64 workstation (build 26300.9974), Intel Core i7-9700, eight logical processors, 31.84 GiB physical RAM, OpenJDK 21+35, and local C: storage. The benchmark calls the current `AbstractExecutor.execute`, production admission, planned scanners, histogram finalization, mapped scratch buffers, asynchronous file writer, synchronous flush and restore code in the Runtime Maven module. An isolated descriptor catalog supplies the observation and `HAS_DATA` lookup results. It retains the output shard geometry, order and URNs so a second JVM can read the same durable files. Timings exclude HTTP, model discovery, Resources transport, input synthesis, Neo4j transactions and semantic admission. The local service endpoint was offline. The cost envelope for this experiment was the existing workstation and zero purchased compute. No deployment owner has specified a response-time SLA. A provisional diagnostic budget of 1 MiB transferred for one cold point makes read amplification visible.
+
+### Costs on 30 November 2026
+
+**A single cold point restored the same four files as a full scan at every size.** At 2,048² the Runtime transferred 16,777,312 bytes to return one FLOAT. The repeated point read transferred zero durable-file bytes. The centered 32 × 32 window straddles all four 1,024 × 1,024 shards at that size. Opening only intersecting shards would help a point, but that window also needs reads smaller than a shard.
+
+The table gives wall-clock milliseconds as **median (minimum–maximum)** over three fresh-context trials after warm-up. Execution begins at the quality executor with both inputs on local disk. It includes input reconstruction, planning and opening, output allocation, task admission, arithmetic and finalization. Durable completion adds the wait for all output files to finish syncing and moving into place. The first executions at each size took 971.0, 363.4 and 1,560.9 ms through flush, respectively. Only the first 64² execution was also first in its JVM.
+
+| Operation, ms | 64² | 512² | 2,048² |
+| --- | ---: | ---: | ---: |
+| Execute | 66.0 (63.3–70.5) | 180.9 (152.2–214.8) | 1,600.2 (1,329.8–2,071.8) |
+| Wait for outstanding writes after execute | 26.1 (19.2–26.3) | 46.5 (24.2–115.5) | 158.1 (143.1–746.2) |
+| **Execute through durable flush** | 92.3 (82.4–96.6) | 227.4 (176.4–330.3) | 2,229.9 (1,472.9–2,346.4) |
+| File writer, including sync | 17.1 (14.7–21.6) | 71.9 (55.0–158.7) | 473.6 (321.5–1,357.0) |
+| Sum of task admission waits | 11.3 (10.0–13.0) | 116.1 (101.4–139.1) | 1,331.3 (1,139.5–1,568.0) |
+| Sum of admitted task times | 7.4 (6.7–8.5) | 185.9 (137.9–268.1) | 2,735.6 (2,267.9–2,769.5) |
+
+The file writer overlaps execution. Queue and task times are sums across four tasks, with up to two running concurrently. Only the execute and subsequent flush spans add to wall time within an individual trial. The medians are calculated independently. The 2,048² flush wait ranged from 143 to 746 ms, so the workstation baseline supports an order-of-magnitude estimate rather than a tight latency target.
+
+| Read operation, ms | 64² | 512² | 2,048² |
+| --- | ---: | ---: | ---: |
+| Point, empty buffers | 19.4 (18.0–22.0) | 24.5 (18.9–29.9) | 133.4 (83.6–145.8) |
+| Point, resident | 1.5 (1.1–1.6) | 1.1 (0.8–1.6) | 1.2 (1.0–1.4) |
+| 32 × 32 window, empty buffers | 18.2 (18.0–22.4) | 19.3 (18.8–22.4) | 126.2 (97.2–392.4) |
+| 32 × 32 window, resident | 1.9 (1.9–3.4) | 1.4 (1.4–1.5) | 1.1 (1.0–1.1) |
+| Full scan, empty buffers | 21.0 (17.8–39.0) | 38.4 (37.6–111.5) | 476.1 (307.6–560.5) |
+| Full scan, resident | 2.3 (2.1–4.4) | 30.5 (15.6–43.8) | 259.1 (213.6–275.6) |
+
+| Grid | Cells | Missing outputs | Two inputs read during execution | Output written / read on each empty-buffer access | Mapped compute scratch at flush |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64² | 4,096 | 1 | 32,960 B | 16,480 B | 48 KiB |
+| 512² | 262,144 | 1,020 | 2,097,344 B | 1,048,672 B | 3 MiB |
+| 2,048² | 4,194,304 | 16,320 | 33,554,624 B | 16,777,312 B | 48 MiB |
+
+Counts were identical in all five runs per size. Each execution restored eight input files and wrote four output files. Each empty-buffer read restored four files. Each resident repeat restored zero. Byte counts include the 24-byte header on every durable file. Mapped scratch is the sum of the compute manager's file lengths after flush. OS cache hits, physical disk traffic and peak process RSS were not instrumented. The largest case fits comfortably on this host.
+
+**Stage 1 acceptance case.** The 512² cold point first exceeded the provisional 1 MiB transfer budget, by its 96 header bytes. At 2,048² the point read transferred over four million times the useful four bytes. Reading a whole 1,024² shard would still cost 4 MiB. Repeat the same point and seam-crossing window after introducing bounded reads. Preserve the output digest and missing count, bring both reads within the byte budget, and compare the small-context and full-scan timings against the ranges above. The observed limit is unnecessary I/O on selective reads. These trials establish neither a maximum context size nor a Spark crossover.
+
+**Fresh-JVM restart.** A second Maven invocation opened the persisted 2,048² output from the last trial. Its first point returned 264 K in 1,650.8 ms and the immediate repeat took 4.2 ms. This includes first-use JVM/library initialization within the read call. It excludes JVM launch and keeps the OS file cache intact. With fresh managers later in that process, the window took 90.3 ms and the full scan 306.5 ms. The full scan recovered 16,320 missing values and exactly the same SHA-256 digest as the writer-side verification. All three first opens read four files and 16,777,312 bytes each.
+
+### Reference rasters
+
+The following SHA-256 digests cover the uncompressed, big-endian FLOAT values in global traversal order. They exclude shard headers and URNs. An independent row-wise generator produced the reference hashes for both inputs and the mean, and the benchmark computes the output hash from the restored scanners.
+
+| Grid side | Minimum input | Maximum input | Mean output |
+| ---: | --- | --- | --- |
+| 64 | `b3a203b343313aa09e1e832a731b0bd23edb267f3ef5cf2410932b3689bd49d8` | `381b2e59d2ee308da0ee9be831d7cb10458c3e9c82c270bb6c202bb37aa8df30` | `769399958fc43e19817d0096b6e2dacf312ef7c6a59092d0b2429e98d3e642da` |
+| 512 | `7198ad7a452f83dd1db04bf0221892bc44a87cf28410149716a38a42ee079c0c` | `442d2a27d74876778757a8976aac56fa352fcd45654a251d456635baf21cc147` | `223b9c94c64b2a90e6ebeacf9c0c3dfd1d6cf30bccce87eabe7b2ed528d70691` |
+| 2048 | `bafd19f225b951152f5b37daf3c49a93cf03109fd0682cab0a134ccc9b754054` | `1d40cced9c6394a22b8109a32c1785fbb82d8bb6a4a12cd1c220e54da82e4d98` | `97e78c0d60060d1c8dd8426980d10d762ffbdd86931084cfb638758c2f5fb278` |
+
+### Reproducing the measurements
+
+Run the opt-in benchmark from the repository root with JDK 21. It creates a new directory under `klab.services.runtime/target`, prints its absolute path as `GRID directory`, and reports millisecond timings and file counters for each trial. Allow approximately 1 GiB of local build space for the saved trials and Windows scratch mappings. Run the second command in a fresh process, replacing `<run-directory>` with that path. The suffix preserves the first Surefire report. On Unix use `./mvnw`. [Benchmark workload](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/GridStorageBaselineIT.java) · [File-transfer counters](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/runtime/storage/GridBenchmarkStorage.java)
+
+```text
+mvnw.cmd -pl klab.services.runtime -am -Dtest=GridStorageBaselineIT -Dsurefire.failIfNoSpecifiedTests=false test
+mvnw.cmd -pl klab.services.runtime -am -Dtest=GridStorageBaselineIT -Dsurefire.failIfNoSpecifiedTests=false "-Dklab.grid.reopen=<run-directory>/2048-4" -Dsurefire.reportNameSuffix=restart test
+```
+
+For each grid, round 0 is the first run at that size and round 1 is a discarded warm-up. Rounds 2–4 use fresh context IDs, scopes, directories and storage managers in the same JVM. Every execution starts with both previously persisted inputs absent from the compute manager. Each read operation opens its own manager, runs once with empty buffers, then repeats with the same buffers resident. The centered window seeks once per row in a single planned traversal. The full scan sums every valid value. Closing and recreating a manager does not evict the operating system's file cache. Independent digest verification and test assertions are outside the reported timings.
+
+## Stage 1 bounded local storage
+
+**On the 2,048² temperature grid, a cold point now reads one 16 KiB page and one header.** Bytes transferred fell from 16,777,312 to 16,408. The centered window still touches four files, but transfers only 262,240 bytes. Both meet the 1 MiB selective-read target. Full execution through durable flush fell from a warm median of 2,229.9 ms to 1,243.3 ms.
+
+### What changed
+
+The local storage manager shares 16 KiB pages across input files, output writers and observations in a twin. The default of 256 slots allows **4 MiB of resident page payload**. A positive JVM property `-Dklab.storage.pageSlots=N` sets the capacity when the manager is created. Up to 32 shard handles remain open in the pool. A planned session still leases the input and checks its generation, geometry and semantics. Numeric and boolean readers open a file on first value access, validate its header and length, and fetch the containing page. A keyed partition retains the existing dictionary and whole-shard histogram verification on first use. The local reader also accepts the original native-endian headerless files. [Page pool](../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/LocalPages.java) · [Scan and binding][StorageImpl]
+
+During quality initialization the executor validates all input plans and output descriptors before dispatch. Queued local tasks hold writer factories. An admitted task acquires its partition's writer and first touches scratch when it writes. Eviction spills dirty pages to a private file. Finalization drains the remaining dirty pages, copies the staged payload under the existing version-1 header, syncs and replaces the destination. Rewriting a shard waits for its pending seal. Graph publication, temporal transaction ownership and public scanner contracts continue to use the existing paths. [Executor][AbstractExecutor] · [Persistence][StorageManagerImpl]
+
+### Stage 0 workload rerun
+
+The Stage 1 working tree based on `8b93bc4ee` uses the same workstation, generated values, four shards per layer, two execution slots and trial selection as Stage 0. A cold read starts with an empty Runtime manager. Bytes count durable headers and payload actually read by the provider. Amplification divides those bytes by 4 for a point and by 4,096 for the 32 × 32 window. The OS file cache may serve those requests.
+
+| Grid | Cold point bytes, before → after | Point amplification, before → after | Cold window bytes, before → after | Window amplification, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 64² | 16,480 → 4,120 | 4,120× → 1,030× | 16,480 → 16,480 | 4.02× → 4.02× |
+| 512² | 1,048,672 → 16,408 | 262,168× → 4,102× | 1,048,672 → 65,632 | 256.02× → 16.02× |
+| 2,048² | 16,777,312 → 16,408 | 4,194,328× → 4,102× | 16,777,312 → 262,240 | 4,096.02× → 64.02× |
+
+Every cold point opened one file, down from four. All cold windows and full scans opened four. Repeating a point or window read zero durable bytes at all sizes. At 2,048² a full second pass reread the 16 MiB payload through the four already-open handles. Stage 0 served that pass from its retained mappings. This is the I/O cost of keeping a working set smaller than a complete layer.
+
+| Grid | Stage 0 compute mappings at flush | Stage 1 peak compute page payload | Stage 1 scratch files at flush | Durable input / output bytes in both runs |
+| --- | ---: | ---: | ---: | ---: |
+| 64² | 48 KiB | 192 KiB | 16 KiB | 32,960 / 16,480 |
+| 512² | 3 MiB | 3 MiB | 1 MiB | 2,097,344 / 1,048,672 |
+| 2,048² | 48 MiB | 4 MiB | 16 MiB | 33,554,624 / 16,777,312 |
+
+Stage 0 measured the logical size of all three mapped layers. Stage 1 counts the backing arrays allocated by the compute manager's page pool and separately sums the output scratch files after flush. The small grid uses twelve partially filled slots, so the pool reserves four times the old mapped extent there. At 2,048² it reserves one twelfth of that extent. Input pages come directly from durable files, removing the two input scratch copies at all sizes. These figures exclude cursor and histogram objects, transfer buffers, component allocations, OS cache and process RSS. Metadata can still grow with the number of shards.
+
+| Operation, warm median ms, Stage 0 → Stage 1 | 64² | 512² | 2,048² |
+| --- | ---: | ---: | ---: |
+| Execute | 66.0 → 28.9 | 180.9 → 91.4 | 1,600.2 → 1,127.1 |
+| **Execute through durable flush** | **92.3 → 44.7** | **227.4 → 103.2** | **2,229.9 → 1,243.3** |
+| Cold point | 19.4 → 3.9 | 24.5 → 2.2 | 133.4 → 2.8 |
+| Cold window | 18.2 → 6.1 | 19.3 → 4.8 | 126.2 → 5.1 |
+| Cold full scan | 21.0 → 5.2 | 38.4 → 20.4 | 476.1 → 273.4 |
+| Repeat point | 1.5 → 1.2 | 1.1 → 0.6 | 1.2 → 0.8 |
+| Repeat window | 1.9 → 2.3 | 1.4 → 1.3 | 1.1 → 1.2 |
+| Repeat full scan | 2.3 → 2.1 | 30.5 → 17.3 | 259.1 → 273.5 |
+
+Rounds 2–4 spanned 44.3–49.1, 96.6–178.8 and 1,151.8–1,484.1 ms through flush. Each run read eight input files and wrote four output files. All 15 trials recovered every expected cell, the three Stage 0 output digests and missing counts of 1, 1,020 and 16,320. Use the [same benchmark commands](#reproducing-the-measurements) to repeat this comparison. Round-to-round timings reflect local scheduling and file sync. The byte counts and raster checks are deterministic.
+
+A fresh JVM reopened the last 2,048² output. Its first point returned 264 K from 16,408 bytes. The window transferred 262,240 bytes and the full traversal reproduced the Stage 0 digest and all 16,320 missing values.
+
+### Verification and limits
+
+The provider tests force dirty evictions and reordered access with one page, and traverse 64 scratch partitions with two pages. They check delayed access, a pending seal, retry after a missing or malformed file, native-endian legacy values and a sparse file position above 2³¹. The conformant geometry codec also round-trips global index 9,000,000,007. The codec comparison checks the complete staged version-1 file against the earlier scalar writer for every native type. Version 1 verifies the header and length. Detecting arbitrary same-length payload corruption requires the checksum or content identity planned for Stage 2. [Page tests](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/LocalPagesTest.java) · [Storage fixture](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/BulkShardStorageTest.java) · [Coordinate tests](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/ConformantScanTest.java)
+
+The focused regression run passed 170 core-storage and 65 Runtime tests. These cover scanner leases, delayed acquisition, exporter and point agreement, admission and cancellation, immutable temporal revisions and reconstruction after rollback. A rewrite test verifies that a completed first partition cannot expose the previous generation of its queued siblings. [Scan contracts](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/StorageScanTest.java) · [Export and point reads](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/StorageConsumerIntegrationTest.java) · [Runtime admission](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/ShardExecutionIntegrationTest.java)
+
+The out-of-core test wrote a physical **33 GiB version-1 LONG file** on the same workstation (34,190,172,160 bytes of RAM), then traversed it once through the local indexed block reader in a JVM capped at 128 MiB. Four 16 KiB pages served all 4,429,185,024 values. The reader transferred exactly 35,433,480,216 bytes including the header, and the sum was −2,214,592,512. The timed scan took 140.7 seconds, excluding file generation. This exercises the provider sequentially and independently of the model executor. [Larger-than-memory fixture](../klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/LocalPagedScanIT.java)
+
+To reproduce the physical-file test, allow at least 34 GiB of free temporary disk space. Omitting the scan-size property runs a 256 MiB file against the same heap cap.
+
+```text
+mvnw.cmd -pl klab.core.services -am -Dtest=LocalPagedScanIT -Dsurefire.failIfNoSpecifiedTests=false -DargLine=-Xmx128m -Dklab.storage.scanMiB=33792 test
+```
+
+The byte limit applies per twin. Cache misses and dirty evictions share a manager lock. A running JVM can also hold multiple twins, component state, transaction overlays and OS-cached scratch and durable files. Full histogram reconstruction and existing-shard rewrites can still visit every value. These measurements cover the local storage and execution paths with an isolated descriptor catalog.
+
+## Stage 2 recoverable shared storage
+
+**Deployment choice.** The default remains the Stage 1 local provider and the executor still runs inside the Runtime. A site can install endpoint settings while its Spark cluster is offline. Configuring the endpoint alone does not redirect new writes or open a network connection on startup. Set these JVM properties on the Runtime and reopen the twin to change the selection.
+
+| Property | Meaning |
+| --- | --- |
+| `klab.storage.provider` | `local` by default. Select `shared` explicitly to write persistent numeric and BOOLEAN shards to shared storage. |
+| `klab.storage.shared.uri` | Immutable object namespace, e.g. `s3://klab-pilot/revisions-v1` or a `file:` URI on a shared filesystem that supports cross-process file locks and atomic moves. Required for shared writes and for reading a committed shared revision. |
+| `klab.storage.s3.endpoint` | Optional S3-compatible service URL, e.g. `https://objects.example.org`. An override uses path-style bucket addressing. Without it the AWS SDK resolves the service endpoint for the region. |
+| `klab.storage.s3.region` | Signing region, e.g. `us-east-1`. When omitted the SDK resolves the region using the deployment configuration. Supply credentials through the service's AWS credential chain. |
+| `klab.storage.publicationMillis` | Publication grant lifetime, default 3,600,000 ms. A grant that expires during preparation or before graph commit cannot advance the head. |
+
+The S3 client uses conditional single-object PUT and bounded GET. Give the Runtime read/create access to its data prefixes. Give the offline maintenance identity list/delete access separately. The service derives a namespace from the owning twin ID and accepts only SHA-256 object keys within it. This implementation has one trusted coordinator. Worker credential issuance and Spark submission belong to Stage 3. For Stage 3, reserve `klab.compute.backend=local|spark` (default `local`) and `klab.spark.master` for the deployment’s `spark-submit --master` value. Supply authentication through the cluster’s service identity. These two settings are proposed. Leave them unset until the submission adapter is ready. A Spark master URL cannot serve as the storage endpoint. [S3 implementation](../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/S3RevisionObjects.java) · [Conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+
+**Publication and recovery.** Before writing a slice, the Runtime records its operation UUID, observation, expected predecessor and expiry in the twin's durable `storage-operations` directory. Each partition stages its version-1 native representation, splits its payload into 16 KiB chunks and records a receipt. Each receipt binds the partition ordinal, native type, layout, geometry, time and value count to its payload index. A 128-way index bounds each metadata page to 4 KiB. The coordinator verifies the ordered receipts against the planned shards and seals a versioned manifest. Repeating an identical upload reuses its content address after verification. Readers verify every object they fetch and report missing or damaged data. Existing local descriptors continue to use local files. KEYED shards and transient twins keep their existing storage paths. [Manifest implementation](../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/SharedRevisionStore.java)
+
+Neo4j publishes the head, descriptors, operation receipt and the transaction's other effects together. The transaction checks the owning observation, expected predecessor, expiry, cancellation and completeness of the partition set. An upload alone has no reader-visible effect. After an uncertain commit, look up `KnowledgeGraph.committedStorageRevision(operation)` in the owning context. A matching receipt identifies the committed root even after a newer publication. After fencing an uncommitted writer, start a new operation against the current head. A retry must not blindly replay scientific or scheduler effects. The receipt ledger and per-shard graph nodes currently grow with committed history. [Graph publication](../klab.services.runtime/src/main/java/org/integratedmodelling/klab/services/runtime/neo4j/RevisionPublication.java)
+
+**Backup and reclamation.** Take a consistent Neo4j backup and retain the ordinary Runtime storage directory, including legacy shard files, dictionaries, worldview information and operation journals. From the **backup's** graph export one root per line using `MATCH (r:StorageRevision {ownerContextId:$context}) RETURN DISTINCT r.root`. Run the following class on the Runtime classpath. Copy traverses all supplied roots, verifies object hashes and writes each manifest last. An interrupted copy can be repeated. Restore the graph and local directory together and point the restored Runtime at the copied namespace. Keep the original namespace available to older snapshots.
+
+```text
+org.integratedmodelling.klab.runtime.storage.SharedStorageMaintenance copy SOURCE_URI CONTEXT ROOTS_FILE DEST_URI
+org.integratedmodelling.klab.runtime.storage.SharedStorageMaintenance collect-offline URI CONTEXT ROOTS_FILE CUTOFF_ISO MAX_DELETES
+```
+
+For collection, stop writers and fence new admissions, wait for readers to finish or pin their roots, then include all live, historical and retained backup roots that rely on this namespace. Use a cutoff older than the longest outstanding grant and a positive deletion limit. Collection verifies every retained tree before deleting anything, stores its marks on local disk and limits removals per invocation. It can scan the complete twin namespace. It refuses an empty root inventory. Keep bucket version retention and dangling multipart cleanup under the site's lifecycle policy. This provider uses single PUTs. [Maintenance implementation](../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/SharedStorageMaintenance.java)
+
+### Stage 2 workstation results
+
+On 30 November 2026 the Stage 0 temperature workload ran five fresh 512 × 512 contexts per provider on the same Windows workstation, with four FLOAT shards and two execution slots. The shared provider used a dedicated `file:` namespace on the workstation disk. Each run checked all 262,144 values and reproduced 1,020 missing cells and SHA-256 `223b9c94c64b2a90e6ebeacf9c0c3dfd1d6cf30bccce87eabe7b2ed528d70691`. A separate JVM reopened the shared output with the **local write provider** and the shared URI configured and reproduced that digest.
+
+| Measurement, rounds 2–4 | Default local | Immutable chunks on filesystem |
+| --- | ---: | ---: |
+| Compute through flush/seal, median (range) | 122.7 ms (121.8–171.1) | 1,352.5 ms (1,215.9–1,413.9) |
+| Execute / subsequent wait, independent medians | 111.1 / 18.4 ms | 240.0 / 1,112.5 ms |
+| Compute read operations / bytes, including seal verification | 8 opens / 2,097,344 B | 164 GETs / 2,109,284 B |
+| Cold point operations / bytes / median time | 1 / 16,408 B / 4.1 ms | 5 / 17,750 B / 8.4 ms |
+| Cold 32 × 32 seam window operations / bytes / median time | 4 / 65,632 B / 5.7 ms | 20 / 70,992 B / 24.5 ms |
+| Cold full scan operations / bytes / median time | 4 / 1,048,672 B / 26.0 ms | 80 / 1,054,032 B / 104.3 ms |
+| Resident point and window, additional bytes | 0 | 0 |
+| Peak compute page payload / scratch at flush | 3 MiB / 1 MiB | 3 MiB / 1 MiB |
+
+An open counts a local file handle. A GET counts one verified object including index, receipt and manifest reads. The cold point fetched the root, a partition index page, the selected receipt, a chunk index page and one payload chunk. Amplification was 4,102× local and 4,437.5× shared for the four-byte point, and 16.02× and 17.33× for the 4,096-byte window. Both remained below the 1 MiB selective-read budget. The page-payload counter excludes transfer and metadata buffers, the OS cache and process RSS. The longer shared publication time includes content hashing, verified reuse and individually synced new files. These workstation timings exclude Neo4j commit and cluster/network latency. The request count gives the deployment pilot a reason to evaluate larger independently readable objects before enabling remote computation.
+
+To reproduce, run `GridStorageBaselineIT` using the [Stage 0 Maven command](#reproducing-the-measurements) with `-Dklab.grid.side=512`. Repeat with `-Dklab.storage.provider=shared -Dklab.storage.shared.uri=file:///.../pilot` or the candidate S3 namespace. Use `-Dklab.grid.reopen=<printed-directory>/512-4` and retain the shared URI in a fresh JVM for the restart check. Directory-specific context IDs isolate repeated runs against the same bucket. [Grid workload](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/GridStorageBaselineIT.java)
+
+### Failure and restart results
+
+| Drill | Observed result |
+| --- | --- |
+| Halt the writer JVM after uploading the partition receipt, after uploading the manifest, and after issuing the Neo4j publication query but before native commit | Each following JVM reopened the same on-disk Neo4j database and read the original value (8,193) through its committed root. Lookup of the interrupted update returned no receipt. |
+| Halt immediately after native commit, before acknowledgment | The next JVM found the update by operation ID and read 8,194. The original operation remained queryable. The graph contained exactly two committed receipts and two data effects across all four halts. |
+| Race two writers expecting the same predecessor | Exactly one committed. The loser could not advance the head. Expired, cancelled and duplicate operations left the winner in place. A lookup in another twin returned no receipt. |
+| Retry an upload, cross a twin boundary, corrupt a same-length chunk | An identical upload and seal reproduced the same keys. Conflicting receipts and incomplete seals were rejected. Another twin could not read the root. A four-byte overwrite of the terminal FLOAT chunk failed checksum verification on read and on attempted reuse. |
+| Collect and restore | A grace cutoff preserved recent orphans. Two passes capped at one deletion removed two eligible orphans and preserved the live revision. A damaged retained tree aborted collection before deletion. A snapshot of the stopped database plus a verified copy of both reachable object trees reopened in a new directory and a new JVM with the expected head and value. |
+| Use a custom S3-compatible URL | The AWS SDK sent signed requests to a loopback HTTP fixture. Both PUTs carried `If-None-Match: *`. An existing key was read and checked, a foreign-prefix GET returned 403, and a modified response failed verification. |
+
+The process tests use `Runtime.halt` and disk-backed Neo4j. The graph adapter executes the production publication Cypher through embedded transactions. These tests cover process death. Power loss, WAN faults, bucket replication, multi-host filesystem locking and the selected site's S3 service are deployment checks. For backup, check local journals, dictionaries and legacy data alongside the graph if the twin contains them. The fixture's restored revision is numeric. [Crash/restart tests](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/neo4j/StorageRevisionRecoveryIT.java) · [Provider, index and collection tests](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/runtime/storage/SharedRevisionStoreTest.java) · [S3 wire fixture](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/runtime/storage/S3RevisionObjectsTest.java)
+
+The final publication and recovery suite passed all 26 tests, including the ordinary graph transaction that links a sealed shard and rolls back incomplete publication. A separate Maven regression run passed 60 storage, execution and recovery checks, including KEYED and temporal storage. The two selections overlap.
+
+Run the publication and recovery checks from the repository root with JDK 21. The S3 fixture binds to loopback, and the hard-stop drill starts child JVMs in temporary directories.
+
+```text
+mvnw.cmd -pl klab.services.runtime -am -Dtest=StorageRevisionRecoveryIT,SharedRevisionStoreTest,S3RevisionObjectsTest,ClassificationPersistenceTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+**Spark endpoint verified on 30 November 2026.** The standalone master UI at `http://192.168.250.140:8080/` reported Spark 3.5.3, master status ALIVE, and two live workers with 16 cores and 61.8 GiB each. It advertised `spark://im-spark-1:7077` for submission. Use that value for the proposed Stage 3 `klab.spark.master` after checking DNS, driver connectivity and JDK compatibility from the submission host and workers. The UI check was read-only. No Spark application was submitted. [Local Spark master UI](http://192.168.250.140:8080/)
+
+Spark 3.5.3 documents support for Java 8, 11 and 17. The Runtime targets Java 21. For this pilot, build the driver, pure numeric kernel and manifest reader as Java 17 artifacts with a versioned wire contract to the Runtime. Confirm the installed Spark distribution and worker JDKs before packaging. [Spark 3.5.3 release documentation](https://github.com/apache/spark/blob/v3.5.3/docs/index.md#downloading) · [Runtime build](../pom.xml)
+
+**Deployment storage test pending.** The pilot still needs a disposable shared filesystem URI or an S3 service URL, bucket/prefix and signing region. Once provisioned, repeat the grid with the **local executor** against that namespace and reopen the result from a second Runtime host using the same graph and namespace. Repeat the crash, competing-writer, access-revocation, backup and corruption drills in a disposable twin. Record request counts, transfer bytes, throttling, latency and the output digest. Then run Stage 3 with the same inputs and kernel on one and multiple Spark executors. Keep the write provider local through qualification. To switch new writes back to `local`, drain outstanding grants first and retain the shared URI so published revisions stay readable.
 
 ## A capacity case for choosing partitions
 
@@ -103,9 +306,9 @@ The provider must also honor the twin's persistence policy. Job scratch needs a 
 
 | Stage | Deliverable | Evidence required to advance |
 | --- | --- | --- |
-| 0. Establish demand and a baseline | Select a representative numeric model, dataset and deployment with its owner. Record geometry, native layouts, input residency, precision, hardware, latency target and cost ceiling. Run local point, window, full scan, persist/reopen and two-input initialization at increasing sizes. Include the small interactive case and a cold restart. | Save exact reference outputs and counts. Find the first limit reached (offset, memory, disk, time or graph metadata). Revisit the engine choice if the limiting workload is member resolution or Python array processing. |
-| 1. Bound the local path | Introduce partition-scoped lazy readers and staged writers behind the existing API. Validate all bindings on metadata, grant a byte budget, then open the admitted partitions. Retain the current local layout reader. Exercise the provider interface with delayed, missing, reordered and corrupt blocks. | Local component, point and export results agree with the current provider. A cold point read opens only intersecting data. Peak open bytes follow the configured budget as the number of tiles grows. Run a synthetic global index beyond 2³¹ and a real larger-than-memory scan. |
-| 2. Make shared storage recoverable | Add immutable native chunks, paged manifests, a scoped data-access mechanism and a graph revision pointer. Run identical computations with the local executor against files and the actual deployment object store, including after restart. | Kill the writer before and after manifest upload and graph commit. Race two writers, expire a grant, cancel a job and corrupt one chunk. Show one committed result or the previous revision, safe retry, bounded cleanup and successful graph-plus-object backup restoration. |
+| 0. Establish demand and a baseline | The [local measurement record](#stage-0-baseline-on-the-local-runtime) covers the workstation reference. For a production deployment, select a representative numeric model, dataset and deployment with its owner. Record geometry, native layouts, input residency, precision, hardware, latency target and cost ceiling. Run local point, window, full scan, persist/reopen and two-input initialization at increasing sizes. Include the small interactive case and a cold restart. | Save exact reference outputs and counts. Find the first limit reached (offset, memory, disk, time or graph metadata). Revisit the engine choice if the limiting workload is member resolution or Python array processing. |
+| [1. Bound the local path](#stage-1-bounded-local-storage) | Introduce partition-scoped lazy readers and staged writers behind the existing API. Validate all bindings on metadata, grant a byte budget, then open the admitted partitions. Retain the current local layout reader. Exercise the provider interface with delayed, missing, reordered and corrupt blocks. | Local component, point and export results agree with the current provider. A cold point read opens only intersecting data. Peak open bytes follow the configured budget as the number of tiles grows. Run a synthetic global index beyond 2³¹ and a real larger-than-memory scan. |
+| [2. Make shared storage recoverable](#stage-2-recoverable-shared-storage) | Add immutable native chunks, paged manifests, scoped data access and a graph revision pointer. Run identical computations with the local executor against files and the deployment object store, including after restart. | Kill the writer around manifest and graph publication. Race two writers, expire a grant, cancel a job and corrupt one chunk. Verify safe retry, bounded cleanup and graph-plus-object restoration. Qualify the deployment endpoint when available. |
 | 3. Pilot Spark on two or more hosts | Package one deterministic JVM kernel and a driver that consumes manifest pages. Start from an ordinary observation request. The Runtime chooses the backend before allocating local output buffers. Workers perform reads and writes. Provide per-job status, cancellation and failure details to the owning activity. | Match local outputs and provenance. Kill an executor, duplicate an attempt, lose the driver's acknowledgement and restart the Runtime. Compare local files, local executor over shared storage, one Spark executor and multiple hosts on the same inputs. Enable opt-in use only for a demonstrated capacity, cost or latency benefit. |
 | 4. Expand the supported operations | Qualify mergeable reductions first, followed by masks and halos, categorical data, multiple outputs and temporal copy-on-write. Add Zarr or tabular snapshots when a named consumer warrants the format. | Each capability passes local differential tests through the normal component, query, export and restore paths. Verify event replay, dictionary mismatch, provenance, rollback and sparse-update write amplification before enabling those capabilities. |
 | 5. Roll out per deployment | Enable by capability and tenant. Use measured input bytes, compute cost and locality to select local or remote execution. Keep local as the default below the observed crossover. Add quotas, retention, cleanup and operational dashboards. | Demonstrate mixed-version restart and a rollback drill. Stopping new remote submissions leaves committed remote revisions readable. Capacity and cost remain inside the workload owner's limits under concurrent use. |

@@ -29,6 +29,8 @@ import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.runtime.language.ScannerAdapters;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.ojalgo.array.BufferArray;
+import org.ojalgo.structure.Access1D;
+import org.ojalgo.structure.Mutate1D;
 
 public class StorageImpl implements Storage {
 
@@ -78,7 +80,7 @@ public class StorageImpl implements Storage {
     private final Shard shard;
     private final StorageManagerImpl storage;
     private com.dynatrace.dynahist.Histogram histogram;
-    private final BufferArray data;
+    private final Access1D<?> data;
     private long coveredSize = -1;
 
     long coveredSize() {
@@ -93,11 +95,18 @@ public class StorageImpl implements Storage {
       this(shard, storage, false);
     }
 
+    ShardStorage(Shard shard, StorageManagerImpl storage, LocalPages.Buffer immutable) {
+      this.shard = shard;
+      this.storage = storage;
+      this.data = Objects.requireNonNull(immutable);
+    }
+
     ShardStorage(Shard shard, StorageManagerImpl storage, boolean provisional) {
       this.shard = shard;
       this.storage = storage;
       resetHistogram();
-      this.data =
+      var scratch = storage.scratchBuffer(shard);
+      this.data = scratch != null ? scratch :
           provisional
               ? (BufferArray)
                   StorageManagerImpl.bufferFactory(shard.getNativeType())
@@ -142,10 +151,12 @@ public class StorageImpl implements Storage {
     }
 
     public void close() {
-      this.data.close();
+      if (data instanceof LocalPages.Buffer pages) pages.close();
+      else ((BufferArray) data).close();
     }
   }
 
+  private final Map<String, LocalPages.Buffer> durableReaders = new ConcurrentHashMap<>();
   private final Map<String, ShardStorage> shardStorage = new ConcurrentHashMap<>();
 
   /*
@@ -174,6 +185,15 @@ public class StorageImpl implements Storage {
       Data.ShardingStrategy shardingStrategy,
       ContextScope contextScope,
       StorageManagerImpl storageManager) {
+    this(observation, shardingStrategy, contextScope, storageManager, null);
+  }
+
+  StorageImpl(
+      Observation observation,
+      Data.ShardingStrategy shardingStrategy,
+      ContextScope contextScope,
+      StorageManagerImpl storageManager,
+      List<Shard> committedShards) {
     this.observation = observation;
     this.scope = contextScope;
     this.storageManager = storageManager;
@@ -199,14 +219,11 @@ public class StorageImpl implements Storage {
         temporalShards.put(revision.event(), new ArrayList<>());
         for (var urn : revision.shards()) versionByUrn.put(urn, revision.event());
       }
-      for (var shard :
-          contextScope
-              .getDigitalTwin()
-              .getKnowledgeGraph()
-              .query(Shard.class, contextScope)
-              .source(observation)
-              .along(GraphModel.Relationship.HAS_DATA)
-              .run(contextScope)) {
+      var descriptors = committedShards == null
+          ? contextScope.getDigitalTwin().getKnowledgeGraph().query(Shard.class, contextScope)
+              .source(observation).along(GraphModel.Relationship.HAS_DATA).run(contextScope)
+          : committedShards;
+      for (var shard : descriptors) {
         if (shard.getGeometry() == null) {
           throw new KlabIllegalStateException(
               "Cannot reconstruct storage without shard geometry: " + shard.getUrn());
@@ -412,6 +429,7 @@ public class StorageImpl implements Storage {
   private synchronized List<Shard> createShards(Scale scale, long timeStart) {
 
     var shards = new ArrayList<Shard>();
+    var publication = storageManager.beginPublication(observation, getNativeType());
     int index = 0; // TODO do we need this to change with the time slice?
     var geometries =
         scale.size() == 1
@@ -433,12 +451,58 @@ public class StorageImpl implements Storage {
               scope.getConfiguration().getPersistence(),
               getNativeType());
 
+      shard.preparePublication(publication);
       shardStorage.put(shard.getUrn(), new ShardStorage(shard, storageManager));
 
       shards.add(shard);
     }
 
     return shards;
+  }
+
+  /** Validate every native descriptor now. A queued task holds only its writer factory. */
+  public List<java.util.function.Supplier<Scanner>> partitionWriters(
+      Scheduler.Event event, Data.ShardingStrategy strategy, List<StorageScan.Partition> partitions) {
+    synchronized (scanLock) {
+      assertOpen();
+      assertUnleased();
+      if (!strategy.equals(nativeShardingStrategy))
+        throw new IllegalArgumentException("Expected native output layout");
+      var descriptors = getNativeShards(event, true);
+      if (descriptors.size() != partitions.size())
+        throw new IllegalStateException("Native write partition count changed after planning");
+      class WriteGroup {
+        boolean started;
+
+        Scanner open(Shard shard) {
+          synchronized (scanLock) {
+            if (!started) {
+              assertOpen();
+              assertUnleased();
+              // A completed first task must not expose a mixture of old and new partitions.
+              if (descriptors.stream().anyMatch(s -> readableShards.contains(s.getUrn()))) {
+                storageManager.flushPendingPersistence();
+                descriptors.forEach(s -> readableShards.remove(s.getUrn()));
+                scanGeneration++;
+              }
+              started = true;
+            }
+            return getNativeScanner(shard, false, true);
+          }
+        }
+      }
+      var group = new WriteGroup();
+      var writers = new ArrayList<java.util.function.Supplier<Scanner>>();
+      for (int i = 0; i < descriptors.size(); i++) {
+        var shard = descriptors.get(i);
+        var expected = partitions.get(i);
+        if (frozenShard(shard) || shard.getGeometry().size() != expected.size()
+            || !StorageScan.parseGeometry(shard.getGeometry().encode()).encode().equals(expected.geometry()))
+          throw new IllegalStateException("Invalid native write partition " + expected.id());
+        writers.add(() -> group.open(shard));
+      }
+      return List.copyOf(writers);
+    }
   }
 
   @Override
@@ -481,6 +545,7 @@ public class StorageImpl implements Storage {
    * Publishing any revision freezes both the new version and its original initialization baseline.
    */
   private boolean frozenShard(Shard shard) {
+    if (shard instanceof ShardImpl d && d.getStorageRevision() != null) return true;
     return history.revisions().stream().anyMatch(r -> r.shards().contains(shard.getUrn()))
         || stateHistory.revisions().stream().anyMatch(r -> r.shards().contains(shard.getUrn()))
         || ((!history.revisions().isEmpty() || !stateHistory.revisions().isEmpty())
@@ -506,15 +571,23 @@ public class StorageImpl implements Storage {
       if (getNativeType() == Type.KEYED) storageManager.currentWorldview();
 
       var st = shardStorage.get(shard.getUrn());
-
-      if (st == null) {
-        st = shardStorage.computeIfAbsent(shard.getUrn(), urn -> restore(shard));
+      if (!readOnly && scanLeases == 0) {
+        var previous = durableReaders.remove(shard.getUrn());
+        if (previous != null) previous.close();
       }
+
+      Access1D<?> data = st == null && readOnly ? durableSource(shard) : null;
+      if (data == null) {
+        if (st == null) st = shardStorage.computeIfAbsent(shard.getUrn(), urn -> restore(shard));
+        data = st.data;
+      }
+      var histogram = st == null ? null : st.histogram;
 
       if (resetForWrite) {
         // Do not let an asynchronous persistence task observe a buffer while a new run mutates it.
-        storageManager.flushPendingPersistence();
+        if (readableShards.contains(shard.getUrn())) storageManager.flushPendingPersistence();
         st.resetHistogram();
+        histogram = st.histogram;
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -526,13 +599,13 @@ public class StorageImpl implements Storage {
       Storage.Scanner scanner =
           switch (shard.getShardingStrategy().getDataType()) {
             case DOUBLE ->
-                new LocalDoubleScanner((ShardImpl) shard, st.data, st.histogram, readOnly);
-            case FLOAT -> new LocalFloatScanner((ShardImpl) shard, st.data, st.histogram, readOnly);
-            case INTEGER -> new LocalIntScanner((ShardImpl) shard, st.data, st.histogram, readOnly);
-            case LONG -> new LocalLongScanner((ShardImpl) shard, st.data, st.histogram, readOnly);
+                new LocalDoubleScanner((ShardImpl) shard, data, histogram, readOnly);
+            case FLOAT -> new LocalFloatScanner((ShardImpl) shard, data, histogram, readOnly);
+            case INTEGER -> new LocalIntScanner((ShardImpl) shard, data, histogram, readOnly);
+            case LONG -> new LocalLongScanner((ShardImpl) shard, data, histogram, readOnly);
             case BOOLEAN ->
-                new LocalBooleanScanner((ShardImpl) shard, st.data, st.histogram, readOnly);
-            case KEYED -> new LocalKeyScanner((ShardImpl) shard, st.data, readOnly);
+                new LocalBooleanScanner((ShardImpl) shard, data, histogram, readOnly);
+            case KEYED -> new LocalKeyScanner((ShardImpl) shard, data, readOnly);
           };
       ((BaseScanner) scanner).inheritedProjection = observationProjection();
       // A scanner acquired before publication must lose its write authority at publication too.
@@ -551,43 +624,57 @@ public class StorageImpl implements Storage {
     }
   }
 
-  /**
-   * TODO next obvious step is to keep these cached and offload buffers dynamically when things get
-   * big. Could use a Buffer proxy with file associated and set it into a cache linked to overall
-   * size.
-   *
-   * @param shard
-   * @return
-   */
+  List<String> unpublishedPartitions() {
+    return shardStorage.values().stream().map(state -> state.shard)
+        .filter(shard -> shard instanceof ShardImpl d && d.publication() != null)
+        .map(Shard::getUrn).toList();
+  }
+
+  private LocalPages.Buffer durableSource(Shard shard) {
+    if (shard.getNativeType() == Type.KEYED) return null;
+    return durableReaders.computeIfAbsent(shard.getUrn(), ignored -> storageManager.durableBuffer(shard));
+  }
+
   private ShardStorage restore(Shard shard) {
+    if (shard instanceof ShardImpl d && d.getStorageRevision() != null) {
+      var source = durableSource(shard);
+      var state = new ShardStorage(shard, storageManager, source);
+      state.rebuildHistogram();
+      d.setHistogram(Utils.Data.adaptHistogram(state.histogram, state.coveredSize()));
+      return state;
+    }
     var file = storageManager.getStorageFile(shard);
     if (!file.isFile()) {
       throw new KlabIllegalStateException("Cannot restore missing shard storage " + file);
     }
     var ret = new StorageImpl.ShardStorage(shard, storageManager);
-    if (!storageManager.loadBufferArray(ret.data, file, shard.getNativeType())) {
-      ret.close();
-      throw new KlabIllegalStateException("Cannot read shard data from local storage: " + file);
-    }
-    if (shard.getNativeType() == Type.KEYED) {
-      var dictionary = storageManager.readDictionary(shard.getKeyDictionaryHash());
-      for (long i = 0; i < ret.data.count(); i++)
-        if (ret.data.intValue(i) < 0 || ret.data.intValue(i) > dictionary.entries().size()) {
-          ret.close();
-          throw new IllegalStateException("Unknown code in keyed shard " + shard.getUrn());
-        }
-      var expected = shard.getCategoryHistogram();
-      if (expected == null
-          || !expected.equals(categoryHistogram(shard, ret.data, dictionary.fingerprint()))) {
-        ret.close();
-        throw new IllegalStateException("Keyed histogram/dictionary mismatch " + shard.getUrn());
+    try {
+      if (!(ret.data instanceof BufferArray mapped
+          ? storageManager.loadBufferArray(mapped, file, shard.getNativeType())
+          : storageManager.loadWorkingBuffer((LocalPages.Buffer) ret.data, file, shard.getNativeType()))) {
+        throw new KlabIllegalStateException("Cannot read shard data from local storage: " + file);
       }
+      if (shard.getNativeType() == Type.KEYED) {
+        var dictionary = storageManager.readDictionary(shard.getKeyDictionaryHash());
+        for (long i = 0; i < ret.data.count(); i++)
+          if (ret.data.intValue(i) < 0 || ret.data.intValue(i) > dictionary.entries().size()) {
+            throw new IllegalStateException("Unknown code in keyed shard " + shard.getUrn());
+          }
+        var expected = shard.getCategoryHistogram();
+        if (expected == null
+            || !expected.equals(categoryHistogram(shard, ret.data, dictionary.fingerprint()))) {
+          throw new IllegalStateException("Keyed histogram/dictionary mismatch " + shard.getUrn());
+        }
+      }
+      ret.rebuildHistogram();
+      if (shard instanceof ShardImpl shardImpl) {
+        shardImpl.setHistogram(Utils.Data.adaptHistogram(ret.histogram, ret.coveredSize()));
+      }
+      return ret;
+    } catch (RuntimeException | Error failure) {
+      try { ret.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+      throw failure;
     }
-    ret.rebuildHistogram();
-    if (shard instanceof ShardImpl shardImpl) {
-      shardImpl.setHistogram(Utils.Data.adaptHistogram(ret.histogram, ret.coveredSize()));
-    }
-    return ret;
   }
 
   /**
@@ -882,7 +969,6 @@ public class StorageImpl implements Storage {
       if (getNativeType() == Type.KEYED) storageManager.currentWorldview();
       scanLeases++;
       var readers = new ArrayList<IndexedStorageReader>();
-      var previouslyLoaded = Set.copyOf(shardStorage.keySet());
       try {
         for (var shard : nativePlan.shards())
           readers.add(openReader(shard, plan.description().budget().blockValues()));
@@ -903,18 +989,6 @@ public class StorageImpl implements Storage {
             failure.addSuppressed(cleanup);
           }
         }
-        for (var shard : nativePlan.shards()) {
-          if (!previouslyLoaded.contains(shard.getUrn())) {
-            var state = shardStorage.remove(shard.getUrn());
-            if (state != null) {
-              try {
-                state.close();
-              } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
-              }
-            }
-          }
-        }
         releaseScan();
         throw failure;
       }
@@ -922,12 +996,18 @@ public class StorageImpl implements Storage {
   }
 
   IndexedStorageReader openReader(Shard shard, int blockValues) {
-    var state = shardStorage.computeIfAbsent(shard.getUrn(), ignored -> restore(shard));
-    return new LocalIndexedReader(
-        state.data,
-        shard.getNativeType(),
-        blockValues,
-        getNativeType() == Type.KEYED ? key().readOnly() : null);
+    var dictionary = getNativeType() == Type.KEYED ? key().readOnly() : null;
+    var state = shardStorage.get(shard.getUrn());
+    if (state != null)
+      return new LocalIndexedReader(state.data, shard.getNativeType(), blockValues, dictionary);
+    var source = durableSource(shard);
+    if (source != null) return new LocalIndexedReader(source, shard.getNativeType(), blockValues);
+    // A keyed shard needs its dictionary and whole-shard histogram checked before first use.
+    return new LocalIndexedReader(shard.getGeometry().size(), () -> {
+      synchronized (scanLock) {
+        return shardStorage.computeIfAbsent(shard.getUrn(), ignored -> restore(shard)).data;
+      }
+    }, shard.getNativeType(), blockValues, dictionary);
   }
 
   Runnable pinReads() {
@@ -1003,7 +1083,9 @@ public class StorageImpl implements Storage {
   }
 
   Object nativeValue(Shard shard, long index) {
-    var data = shardStorage.computeIfAbsent(shard.getUrn(), urn -> restore(shard)).data;
+    var state = shardStorage.get(shard.getUrn());
+    Access1D<?> data = state == null ? durableSource(shard) : state.data;
+    if (data == null) data = shardStorage.computeIfAbsent(shard.getUrn(), urn -> restore(shard)).data;
     return switch (getNativeType()) {
       case DOUBLE -> data.doubleValue(index);
       case FLOAT -> data.floatValue(index);
@@ -1067,6 +1149,7 @@ public class StorageImpl implements Storage {
             }
           }
         });
+    var publication = storageManager.beginPublication(observation, getNativeType());
     for (int partition = 0; partition < layout.size(); partition++) {
       var shard =
           new ShardImpl(
@@ -1078,6 +1161,7 @@ public class StorageImpl implements Storage {
               timed ? event.getTime().getEnd().getMilliseconds() : 0L,
               scope.getConfiguration().getPersistence(),
               getNativeType());
+      shard.preparePublication(publication);
       var buffer = new ShardStorage(shard, storageManager, true);
       buffers.add(buffer);
       pending.add(shard);
@@ -1086,15 +1170,18 @@ public class StorageImpl implements Storage {
       for (long index = 0; index < buffer.data.count(); index++) {
         if (cursor != null && (index = cursor.next(index)) == buffer.data.count()) break;
         var nativeValue = value.apply(partition, index);
-        if (nativeValue instanceof Boolean b) buffer.data.set(index, b ? 1 : 0);
-        else if (nativeValue instanceof Long l) buffer.data.set(index, l.longValue());
-        else if (nativeValue instanceof Integer i) buffer.data.set(index, i.intValue());
-        else buffer.data.set(index, ((Number) nativeValue).doubleValue());
+        if (nativeValue instanceof Boolean b) ((Mutate1D) buffer.data).set(index, b ? 1 : 0);
+        else if (nativeValue instanceof Long l) ((Mutate1D) buffer.data).set(index, l.longValue());
+        else if (nativeValue instanceof Integer i) ((Mutate1D) buffer.data).set(index, i.intValue());
+        else ((Mutate1D) buffer.data).set(index, ((Number) nativeValue).doubleValue());
       }
       buffer.rebuildHistogram();
       shard.setHistogram(Utils.Data.adaptHistogram(buffer.histogram, buffer.coveredSize()));
       if (getNativeType() == Type.KEYED) finalizeKeyed(shard, buffer.data);
       storageManager.persistTemporalShard(shard, buffer.data);
+    }
+    storageManager.sealRevision(observation, event.toKey(), pending, transaction);
+    for (var shard : pending) {
       if (timed)
         transaction.link(
             observation,
@@ -1343,7 +1430,7 @@ public class StorageImpl implements Storage {
   }
 
   private org.integratedmodelling.klab.api.data.mediation.classification.KeyedData.CategoryHistogram
-      categoryHistogram(Shard shard, BufferArray data, String hash) {
+      categoryHistogram(Shard shard, Access1D<?> data, String hash) {
     var counts = new TreeMap<Integer, Long>();
     long missing = 0;
     var coverage = shardCoverage(shard);
@@ -1362,7 +1449,7 @@ public class StorageImpl implements Storage {
         .CategoryHistogram(hash, counts, missing);
   }
 
-  private void finalizeKeyed(ShardImpl shard, BufferArray data) {
+  private void finalizeKeyed(ShardImpl shard, Access1D<?> data) {
     var dictionary = key().snapshot();
     storageManager.persistDictionary(dictionary);
     shard.setKeyDictionaryHash(dictionary.fingerprint());
@@ -1387,6 +1474,8 @@ public class StorageImpl implements Storage {
         if (getNativeType() == Type.KEYED) finalizeKeyed(baseScanner.shard, storage.data);
       }
       if (scope.getConfiguration().getPersistence().survivesShutdown) {
+        var previous = durableReaders.remove(scanner.shard().getUrn());
+        if (previous != null) previous.close();
         storageManager.persistShard(scanner);
       }
       readableShards.add(scanner.shard().getUrn());
@@ -1415,6 +1504,17 @@ public class StorageImpl implements Storage {
     };
   }
 
+  /** Seal outside the graph transaction, after every partition has finalized. */
+  public void sealInitialization(Scheduler.Event event, org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction tx) {
+    if (storageManager.sharedWritesEnabled()) {
+      var group = getNativeShards(event, false);
+      if (!group.isEmpty() && group.getFirst() instanceof ShardImpl d && d.publication() != null) {
+        tx.afterRollback(() -> storageManager.discardSharedInitialization(observation));
+        storageManager.sealRevision(observation, event.toKey(), group, tx);
+      }
+    }
+  }
+
   @Override
   public void flush() {
     storageManager.flushPendingPersistence();
@@ -1428,6 +1528,8 @@ public class StorageImpl implements Storage {
       flush();
       shardStorage.values().forEach(shardStorage1 -> shardStorage1.close());
       shardStorage.clear();
+      durableReaders.values().forEach(LocalPages.Buffer::close);
+      durableReaders.clear();
       scanPlans.clear();
       closed = true;
     }
@@ -1447,8 +1549,10 @@ public class StorageImpl implements Storage {
 
     protected final ShardImpl shard;
     protected final long size;
-    // BufferArray is shared by the typed scanners, which exclusively use its primitive accessors.
+    /** Backing array for subclasses using the public, array-backed constructor. */
     protected final BufferArray data;
+    final Access1D<?> values;
+    protected final Mutate1D writer;
     protected final com.dynatrace.dynahist.Histogram histogram;
     protected final boolean readOnly;
     private java.util.function.BooleanSupplier writeAuthority = () -> true;
@@ -1456,14 +1560,21 @@ public class StorageImpl implements Storage {
     private SpatialCoverage spatial;
     private String inheritedProjection;
 
-    public BaseScanner(
+    public BaseScanner(ShardImpl shard, BufferArray data,
+        com.dynatrace.dynahist.Histogram histogram, boolean readOnly) {
+      this(shard, (Access1D<?>) data, histogram, readOnly);
+    }
+
+    BaseScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       this.shard = shard;
       this.size = shard.getGeometry().size();
-      this.data = data;
+      this.data = data instanceof BufferArray array ? array : null;
+      this.values = data;
+      this.writer = (Mutate1D) data;
       this.histogram = histogram;
       this.readOnly = readOnly;
     }
@@ -1499,11 +1610,11 @@ public class StorageImpl implements Storage {
     public boolean isValid() {
       if (!hasNext()) throw new NoSuchElementException("Scanner exhausted");
       return switch (shard.getNativeType()) {
-        case DOUBLE -> !Double.isNaN(data.doubleValue(index));
-        case FLOAT -> !Float.isNaN(data.floatValue(index));
-        case INTEGER -> data.intValue(index) != Integer.MIN_VALUE;
-        case LONG -> data.longValue(index) != Long.MIN_VALUE;
-        case KEYED -> data.intValue(index) != 0;
+        case DOUBLE -> !Double.isNaN(values.doubleValue(index));
+        case FLOAT -> !Float.isNaN(values.floatValue(index));
+        case INTEGER -> values.intValue(index) != Integer.MIN_VALUE;
+        case LONG -> values.longValue(index) != Long.MIN_VALUE;
+        case KEYED -> values.intValue(index) != 0;
         case BOOLEAN -> true;
       };
     }
@@ -1547,7 +1658,7 @@ public class StorageImpl implements Storage {
       implements Storage.KeyScanner<org.integratedmodelling.klab.api.knowledge.Concept> {
     private final ConceptDataKey key;
 
-    LocalKeyScanner(ShardImpl shard, BufferArray data, boolean readOnly) {
+    LocalKeyScanner(ShardImpl shard, Access1D<?> data, boolean readOnly) {
       super(shard, data, null, readOnly);
       key = StorageImpl.this.key();
     }
@@ -1562,7 +1673,7 @@ public class StorageImpl implements Storage {
 
     public org.integratedmodelling.klab.api.knowledge.Concept peek() {
       if (!hasNext()) throw new NoSuchElementException();
-      return key.lookup(data.intValue(index));
+      return key.lookup(values.intValue(index));
     }
 
     public org.integratedmodelling.klab.api.knowledge.Concept get() {
@@ -1577,7 +1688,7 @@ public class StorageImpl implements Storage {
         assertWritable();
         if (!hasNext()) throw new NoSuchElementException();
         int code = key.code(value);
-        data.set(index++, code);
+        writer.set(index++, code);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -1588,7 +1699,7 @@ public class StorageImpl implements Storage {
 
     public LocalDoubleScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       super(shard, data, histogram, readOnly);
@@ -1596,12 +1707,12 @@ public class StorageImpl implements Storage {
 
     @Override
     public double get() {
-      return data.doubleValue(index++);
+      return values.doubleValue(index++);
     }
 
     @Override
     public double peek() {
-      return data.doubleValue(index);
+      return values.doubleValue(index);
     }
 
     @Override
@@ -1610,7 +1721,7 @@ public class StorageImpl implements Storage {
         assertUnleased();
         assertWritable();
         addToHistogram(histogram, value);
-        data.set(index++, value);
+        writer.set(index++, value);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -1621,7 +1732,7 @@ public class StorageImpl implements Storage {
 
     public LocalFloatScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       super(shard, data, histogram, readOnly);
@@ -1629,12 +1740,12 @@ public class StorageImpl implements Storage {
 
     @Override
     public float get() {
-      return data.floatValue(index++);
+      return values.floatValue(index++);
     }
 
     @Override
     public float peek() {
-      return data.floatValue(index);
+      return values.floatValue(index);
     }
 
     @Override
@@ -1643,7 +1754,7 @@ public class StorageImpl implements Storage {
         assertUnleased();
         assertWritable();
         addToHistogram(histogram, value);
-        data.set(index++, value);
+        writer.set(index++, value);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -1654,7 +1765,7 @@ public class StorageImpl implements Storage {
 
     public LocalIntScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       super(shard, data, histogram, readOnly);
@@ -1662,12 +1773,12 @@ public class StorageImpl implements Storage {
 
     @Override
     public int get() {
-      return data.intValue(index++);
+      return values.intValue(index++);
     }
 
     @Override
     public int peek() {
-      return data.intValue(index);
+      return values.intValue(index);
     }
 
     @Override
@@ -1676,7 +1787,7 @@ public class StorageImpl implements Storage {
         assertUnleased();
         assertWritable();
         addToHistogram(histogram, value);
-        data.set(index++, value);
+        writer.set(index++, value);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -1687,7 +1798,7 @@ public class StorageImpl implements Storage {
 
     public LocalLongScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       super(shard, data, histogram, readOnly);
@@ -1695,12 +1806,12 @@ public class StorageImpl implements Storage {
 
     @Override
     public long get() {
-      return data.longValue(index++);
+      return values.longValue(index++);
     }
 
     @Override
     public long peek() {
-      return data.longValue(index);
+      return values.longValue(index);
     }
 
     @Override
@@ -1709,7 +1820,7 @@ public class StorageImpl implements Storage {
         assertUnleased();
         assertWritable();
         addToHistogram(histogram, value);
-        data.set(index++, value);
+        writer.set(index++, value);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
@@ -1720,7 +1831,7 @@ public class StorageImpl implements Storage {
 
     LocalBooleanScanner(
         ShardImpl shard,
-        BufferArray data,
+        Access1D<?> data,
         com.dynatrace.dynahist.Histogram histogram,
         boolean readOnly) {
       super(shard, data, histogram, readOnly);
@@ -1728,12 +1839,12 @@ public class StorageImpl implements Storage {
 
     @Override
     public boolean get() {
-      return data.byteValue(index++) != 0;
+      return values.byteValue(index++) != 0;
     }
 
     @Override
     public boolean peek() {
-      return data.byteValue(index) != 0;
+      return values.byteValue(index) != 0;
     }
 
     @Override
@@ -1742,7 +1853,7 @@ public class StorageImpl implements Storage {
         assertUnleased();
         assertWritable();
         addToHistogram(histogram, value ? 1 : 0);
-        data.set(index++, (byte) (value ? 1 : 0));
+        writer.set(index++, (byte) (value ? 1 : 0));
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }

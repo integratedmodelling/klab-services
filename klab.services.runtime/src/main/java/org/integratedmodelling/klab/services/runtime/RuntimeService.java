@@ -68,6 +68,7 @@ import org.integratedmodelling.klab.runtime.kactors.RuntimeAgentBase;
 import org.integratedmodelling.klab.runtime.kactors.compiler.AgentCompiler;
 import org.integratedmodelling.klab.runtime.kactors.compiler.runtime.AgentRegistry;
 import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
+import org.integratedmodelling.klab.runtime.storage.StoragePreview;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.RuntimeConfiguration;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
@@ -434,6 +435,10 @@ public class RuntimeService extends BaseService
     }
 
     if (contextScope instanceof ServiceContextScope serviceContextScope) {
+      if (sessionScope instanceof ServiceSessionScope
+          && getScopeManager().getScope(sessionScope.getId(), ServiceSessionScope.class) == null) {
+        throw new KlabIllegalArgumentException("The parent session is no longer available");
+      }
 
       boolean isNew = serviceContextScope.getConfiguration().getId() == null;
       String scopeId =
@@ -782,7 +787,7 @@ public class RuntimeService extends BaseService
     return view;
   }
 
-  static String observerGeoJson(Geometry geometry) {
+  public static String observerGeoJson(Geometry geometry) {
     if (geometry == null || geometry.isUniversal() || geometry.isEmpty()) return null;
     var space = GeometryRepository.INSTANCE.scale(geometry).getSpace();
     if (space == null || space.getGeometricShape() == null) return null;
@@ -794,6 +799,35 @@ public class RuntimeService extends BaseService
                     "EPSG:4326"));
     return org.integratedmodelling.klab.runtime.scale.space.ShapeImpl.promote(shape)
         .asGeoJSONString();
+  }
+
+  /** Render a selected quality after the web endpoint has checked the twin's read privileges. */
+  public StoragePreview.Image getTwinQualityImage(
+      String twinId, long observationId, ServiceUserScope requester) {
+    var active = getScopeManager().getScope(twinId, ServiceContextScope.class);
+    if (active != null && active.getDigitalTwin() != null) {
+      var observation = knowledgeGraph.getTwinQualityObservation(twinId, observationId, active);
+      return observation == null ? null : StoragePreview
+          .render(observation, active.getDigitalTwin().getStorageManager().getStorage(observation));
+    }
+
+    // Persistent twins can be browsed before anyone reconnects to their session.
+    var reader = requester;
+    if (reader == null) {
+      var identity = new org.integratedmodelling.common.authentication.UserIdentityImpl();
+      identity.setUsername("anonymous");
+      reader = new ServiceUserScope(identity, this);
+    }
+    var scope = new ServiceContextScope(new ServiceSessionScope(reader),
+        DigitalTwin.Configuration.builder().id(twinId).build(), reader.getUser());
+    scope.setId(twinId);
+    scope.addService(this);
+    serviceScope().getServices(Reasoner.class).forEach(scope::addService);
+    var observation = knowledgeGraph.getTwinQualityObservation(twinId, observationId, scope);
+    if (observation == null) return null;
+    var shards = knowledgeGraph.getTwinQualityShards(twinId, observationId, scope);
+    return shards.isEmpty() ? null : StorageManagerImpl.withCommittedStorage(
+        this, scope, observation, shards, storage -> StoragePreview.render(observation, storage));
   }
 
   /**
@@ -5020,7 +5054,8 @@ public class RuntimeService extends BaseService
   }
 
   @Override
-  public ContextScope connectContext(DigitalTwin.Configuration configuration, UserScope userScope) {
+  public synchronized ContextScope connectContext(
+      DigitalTwin.Configuration configuration, UserScope userScope) {
     if (configuration == null || configuration.getId() == null || userScope == null) return null;
     configuration = getConfiguration(configuration.getId(), userScope);
     if (configuration == null) return null;
@@ -5249,6 +5284,22 @@ public class RuntimeService extends BaseService
       // shut up
     }
     return false;
+  }
+
+  /** Delete an inactive twin using the same graph and storage cleanup as orphan maintenance. */
+  public synchronized void deleteInactiveTwin(DigitalTwin.Configuration configuration) {
+    var id = configuration.getId();
+    if (id == null || id.lastIndexOf('.') <= 0 || id.endsWith(".") || !id.equals(id.strip())
+        || id.indexOf('/') >= 0 || id.indexOf('\\') >= 0 || id.indexOf(':') >= 0) {
+      throw new KlabIllegalArgumentException("Invalid digital twin identifier");
+    }
+    if (getScopeManager().getScope(id, ContextScope.class) != null) {
+      throw new KlabIllegalArgumentException("The digital twin is active");
+    }
+    var context = new ContextInfo();
+    context.setConfiguration(configuration);
+    knowledgeGraph.deleteContext(context, serviceScope());
+    StorageManagerImpl.removeStorage(context, this);
   }
 
   @Override

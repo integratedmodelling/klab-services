@@ -61,18 +61,17 @@ independently of the production block codec. It is also the benchmark comparator
 
 1. Persist a 32,896-cell observation with multiple native shards, including missing data;
    close its manager, reconstruct from descriptors in reversed order, and verify every
-   value through planned readers and native scanners. Opening planned readers restores
-   native buffers; subsequent native scans reuse them.
+   value through planned readers and native scanners. Opening the planned readers allocates zero payload pages. The first value access opens its
+   shard file. A subsequent native scan reuses the resident pages.
 2. Fail an asynchronous replacement after one complete payload block. Verify the existing
    destination bytes remain intact, partial temporary output is removed, and a retry succeeds.
 3. Fail temporal file preparation after a complete block. Verify the existing file and
    pending-file cleanup.
 4. Verify the public boolean save/load methods report file failures through the scope.
+5. Compare each primitive type's staged file byte for byte with the scalar reference writer.
 
 The integration fixture uses real `StorageImpl`, `StorageManagerImpl`, maintenance tasks
-and durable files. Scope/graph descriptors are mocked. Native buffers are in memory to
-avoid coupling these tests to ojAlgo's mapped-file cleanup behavior on Windows. This is
-not a live service-stack or power-loss test.
+and durable files. Scope/graph descriptors are mocked. The reopen fixture uses local file-backed pages. Codec and injected-failure fixtures also exercise the legacy buffer entry points.
 
 ### Correctness commands
 

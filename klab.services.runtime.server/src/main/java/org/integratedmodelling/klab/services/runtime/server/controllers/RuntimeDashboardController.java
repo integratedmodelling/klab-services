@@ -11,20 +11,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.identities.Federation;
+import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.DashboardTwin;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinParticipation;
+import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ScopeManager;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.services.scopes.ServiceSessionScope;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.springframework.http.HttpStatus;
@@ -47,11 +51,13 @@ public class RuntimeDashboardController {
   }
 
   public record Twin(
-      String id, String name, Persistence persistence, Long contributors, Long active, Long idleTimeMs) {}
+      String id, String name, Persistence persistence, Long contributors, Long active, Long idleTimeMs,
+      boolean canDelete) {}
 
-  public record Session(String id, String name, boolean canCreateTwin, List<Twin> twins) {
+  public record Session(
+      String id, String name, boolean canCreateTwin, List<Twin> twins, boolean canDelete) {
     Session(String id, String name, boolean canCreateTwin) {
-      this(id, name, canCreateTwin, new ArrayList<>());
+      this(id, name, canCreateTwin, new ArrayList<>(), false);
     }
   }
 
@@ -123,9 +129,11 @@ public class RuntimeDashboardController {
     var runtime = server.klabService();
     var graph = runtime.getMainKnowledgeGraph();
     boolean canCreate = user != null && runtime.status().isOperational();
+    boolean graphOnline = graph != null && graph.isOnline();
     var known = new LinkedHashMap<String, ServiceSessionScope>();
     var sessions = new LinkedHashMap<String, Session>();
     if (user != null) {
+      var personalId = personalSessionId(user);
       for (var session : runtime.getScopeManager().getScopes(Scope.Type.SESSION, ServiceSessionScope.class)) {
         known.put(session.getId(), session);
       }
@@ -134,10 +142,12 @@ public class RuntimeDashboardController {
           .filter(session -> ScopeManager.allowsManagedScope(session, user))
           .sorted(Comparator.comparing(RuntimeDashboardController::sessionName).thenComparing(ServiceSessionScope::getId))
           .forEach(session -> sessions.putIfAbsent(session.getId(),
-              new Session(session.getId(), sessionName(session), canCreate)));
+              new Session(session.getId(), sessionName(session), canCreate, new ArrayList<>(),
+                  canCreate && graphOnline && !session.getId().equals(personalId)
+                      && !ScopeManager.isSharedDefaultSession(session))));
     }
 
-    if (graph != null && graph.isOnline()) {
+    if (graphOnline) {
       var contexts = graph.getDashboardTwins(null, user).stream()
           .filter(twin -> parentId(twin.id()) != null)
           .toList();
@@ -152,16 +162,45 @@ public class RuntimeDashboardController {
         if (canCreate && !session.canCreateTwin() && !known.containsKey(id)
             && ownsParent(twin, user) && checkedParents.add(id)
             && runtime.getScopeManager().getScope(id, ServiceUserScope.class) == null) {
-          session = new Session(id, id, true, session.twins());
+          session = new Session(id, id, true, session.twins(), !isLegacyPersonalSession(id, user));
           sessions.put(id, session);
         }
         var metrics = twinMetrics(
             twin.lastUpdate() == null ? null : Math.max(0, now - twin.lastUpdate()),
             counts.get(twin.id()), activeViewers.getOrDefault(twin.id(), Set.of()));
         session.twins().add(new Twin(twin.id(), twin.name(), twin.persistence(),
-            metrics.contributors(), metrics.active(), metrics.idleTimeMs()));
+            metrics.contributors(), metrics.active(), metrics.idleTimeMs(),
+            canCreate && ownsTwin(twin.owner(), user)));
       }
     }
+    var candidates = new HashSet<String>();
+    var confirmedTwins = new HashSet<String>();
+    for (var session : sessions.values()) {
+      if (session.canDelete() && session.twins().stream().allMatch(Twin::canDelete)) {
+        candidates.add(session.id());
+        session.twins().forEach(twin -> confirmedTwins.add(twin.id()));
+      }
+    }
+    if (!candidates.isEmpty()) {
+      for (var stored : graph.getSessionTwinOwners(candidates, user)) {
+        var parent = parentId(stored.id());
+        if (!ownsTwin(stored.owner(), user) || !confirmedTwins.contains(stored.id())
+            || stored.federationId() != null) {
+          candidates.remove(parent);
+        }
+      }
+      for (var live : runtime.getScopeManager().getScopes(Scope.Type.CONTEXT, ContextScope.class)) {
+        var parent = parentId(live.getId());
+        if (candidates.contains(parent)
+            && (!confirmedTwins.contains(live.getId()) || live.getConfiguration() == null
+                || !ownsTwin(live.getConfiguration().getOwner(), user))) {
+          candidates.remove(parent);
+        }
+      }
+    }
+    sessions.replaceAll((id, session) -> session.canDelete() && !candidates.contains(id)
+        ? new Session(id, session.name(), session.canCreateTwin(), session.twins(), false)
+        : session);
     return new Workspace(canCreate, List.copyOf(sessions.values()));
   }
 
@@ -182,7 +221,7 @@ public class RuntimeDashboardController {
     var id = "session-" + java.util.UUID.randomUUID();
     var session = newSession(user, id, name);
     server.klabService().declareSessionScope(session, user, null);
-    return new Session(id, name, true);
+    return new Session(id, name, true, List.of(), true);
   }
 
   @PostMapping("/runtime-dashboard/sessions/{id}/twins")
@@ -209,9 +248,106 @@ public class RuntimeDashboardController {
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }
-    var session = sessionForCreation(id, user);
-    var context = session.forRequest(user).createContext(builder.build());
-    return page(context.getConfiguration());
+    var runtime = server.klabService();
+    synchronized (runtime) {
+      var session = sessionForCreation(id, user);
+      var context = session.forRequest(user).createContext(builder.build());
+      return page(context.getConfiguration());
+    }
+  }
+
+  @DeleteMapping("/runtime-dashboard/twins/{id}")
+  @Secured(Role.USER)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteTwin(@PathVariable("id") String id, Principal principal) {
+    var user = requester(principal);
+    requireTwinIdentifier(id);
+    requireOperational();
+    var runtime = server.klabService();
+    synchronized (runtime) {
+      var config = runtime.getConfiguration(id, user);
+      if (config == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+      if (!ownsTwin(config.getOwner(), user)) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the owner can delete this digital twin.");
+      }
+      deleteOwnedTwin(runtime, id);
+    }
+  }
+
+  @DeleteMapping("/runtime-dashboard/sessions/{id}")
+  @Secured(Role.USER)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteSession(
+      @PathVariable("id") String id, @RequestBody(required = false) List<String> confirmedTwins,
+      Principal principal) {
+    var user = requester(principal);
+    requireOperational();
+    var runtime = server.klabService();
+    synchronized (runtime) {
+      var manager = runtime.getScopeManager();
+      var managed = manager.getScope(id, ServiceUserScope.class);
+      if (managed != null && (!(managed instanceof ServiceSessionScope) || managed.getType() != Scope.Type.SESSION)) {
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+      }
+      var session = (ServiceSessionScope) managed;
+      if ((session != null && (!ScopeManager.allowsManagedScope(session, user)
+              || ScopeManager.isSharedDefaultSession(session)))
+          || isLegacyPersonalSession(id, user)
+          || defaults(user, Map.of(), true).containsKey(id)) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This session cannot be deleted by the requester.");
+      }
+      var graph = runtime.getMainKnowledgeGraph();
+      if (graph == null || !graph.isOnline()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+      var twinIds = new TreeSet<String>();
+      var storedTwins = graph.getSessionTwinOwners(List.of(id), user);
+      if (session == null && storedTwins.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+      for (var stored : storedTwins) {
+        if (stored.federationId() != null) {
+          throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This session cannot be deleted by the requester.");
+        }
+        requireOwnedSessionTwin(stored.id(), stored.owner(), user);
+        twinIds.add(stored.id());
+      }
+      for (var live : manager.getScopes(Scope.Type.CONTEXT, ContextScope.class)) {
+        if (id.equals(parentId(live.getId()))) {
+          var configuration = live.getConfiguration();
+          requireOwnedSessionTwin(live.getId(), configuration == null ? null : configuration.getOwner(), user);
+          twinIds.add(live.getId());
+        }
+      }
+      if (!twinIds.equals(confirmedTwins == null ? Set.of() : new HashSet<>(confirmedTwins))) {
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "The session's digital twins changed.");
+      }
+      for (var twinId : twinIds) {
+        deleteOwnedTwin(runtime, twinId);
+      }
+      if (session != null && !runtime.releaseSession(session.forRequest(user))) {
+        throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "The runtime could not delete the session.");
+      }
+    }
+  }
+
+  private static void requireTwinIdentifier(String id) {
+    if (parentId(id) == null || id.endsWith(".") || !id.equals(id.strip())
+        || id.indexOf('/') >= 0 || id.indexOf('\\') >= 0 || id.indexOf(':') >= 0) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid digital twin identifier.");
+    }
+  }
+
+  private static void requireOwnedSessionTwin(String id, String owner, ServiceUserScope user) {
+    requireTwinIdentifier(id);
+    if (!ownsTwin(owner, user)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You must own every twin in this session to delete it.");
+    }
+  }
+
+  private static void deleteOwnedTwin(RuntimeService runtime, String id) {
+    var scope = runtime.getScopeManager().getScope(id, ServiceContextScope.class);
+    if (scope == null) {
+      runtime.deleteInactiveTwin(DigitalTwin.Configuration.builder().id(id).build());
+    } else if (!runtime.releaseContext(scope)) {
+      throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "The runtime could not delete the twin.");
+    }
   }
 
   @GetMapping("/runtime-dashboard/twins/{id}")
@@ -296,8 +432,7 @@ public class RuntimeDashboardController {
     var personal = legacy != null && !ret.containsKey(legacy.getId())
         && ScopeManager.allowsManagedScope(legacy, user)
         ? legacy.getId()
-        : "personal-" + Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(username.getBytes(StandardCharsets.UTF_8));
+        : personalSessionId(user);
     addDefault(ret, known, personal, "Personal session", user, canCreate);
     return ret;
   }
@@ -309,7 +444,7 @@ public class RuntimeDashboardController {
     }
   }
 
-  private static ServiceUserScope requester(Principal principal) {
+  static ServiceUserScope requester(Principal principal) {
     if (principal instanceof EngineAuthorization authorization
         && authorization.isAuthenticated()
         && authorization.getRoles().contains(Role.ROLE_USER)
@@ -332,12 +467,25 @@ public class RuntimeDashboardController {
     return separator > 0 ? id.substring(0, separator) : null;
   }
 
+  private static boolean isLegacyPersonalSession(String id, ServiceUserScope user) {
+    return id.equals(user.getUser().getUsername().replace('.', '_'));
+  }
+
+  private static String personalSessionId(ServiceUserScope user) {
+    return "personal-" + Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(user.getUser().getUsername().getBytes(StandardCharsets.UTF_8));
+  }
+
   private static String sessionName(ServiceSessionScope session) {
     return Objects.requireNonNullElse(optional(session.getName()), session.getId());
   }
 
   private static boolean ownsParent(DashboardTwin twin, ServiceUserScope user) {
-    return twin.federationId() == null && twin.owner().equals(user.getUser().getUsername());
+    return twin.federationId() == null && ownsTwin(twin.owner(), user);
+  }
+
+  private static boolean ownsTwin(String owner, ServiceUserScope user) {
+    return user != null && owner != null && owner.equals(user.getUser().getUsername());
   }
 
   private static TwinPage page(DigitalTwin.Configuration config) {

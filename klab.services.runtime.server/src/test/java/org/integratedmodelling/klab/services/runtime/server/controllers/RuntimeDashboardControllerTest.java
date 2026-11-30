@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.DashboardTwin;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.SessionTwinOwner;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinParticipation;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ScopeManager;
@@ -60,7 +61,7 @@ class RuntimeDashboardControllerTest {
     assertFalse(workspace.canCreateSession());
     var session = workspace.sessions().getFirst();
     assertFalse(session.canCreateTwin());
-    assertEquals(new RuntimeDashboardController.Twin("team.open", "Open", Persistence.EXPLICIT_ACTION, 3L, 1L, 0L),
+    assertEquals(new RuntimeDashboardController.Twin("team.open", "Open", Persistence.EXPLICIT_ACTION, 3L, 1L, 0L, false),
         session.twins().getFirst());
     assertEquals("Open", controller.publicTwin("team.open").name());
     assertEquals(404, assertThrows(ResponseStatusException.class,
@@ -84,6 +85,74 @@ class RuntimeDashboardControllerTest {
     assertEquals(Map.of("team.open", new RuntimeDashboardController.TwinMetrics(12L, 4L, 3L)),
         controller.publicTwinMetrics(requested));
     verify(graph, never()).getTwinParticipation(eq(requested), any());
+  }
+
+  @Test
+  void deletionChecksEveryOwnerAndRejectsAChangedConfirmation() {
+    var alice = authorization("alice");
+    var bob = authorization("bob");
+    var session = controller.createSession(new RuntimeDashboardController.NewSession("Field notes"), alice);
+    var id = session.id() + ".twin";
+    var config = org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Configuration.builder()
+        .id(id).owner("alice").build();
+    when(runtime.getConfiguration(eq(id), any())).thenReturn(config);
+    assertEquals(403, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteTwin(id, bob)).getStatusCode().value());
+    assertEquals(403, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteTwin(id, null)).getStatusCode().value());
+    verify(runtime, never()).deleteInactiveTwin(any());
+    assertEquals(403, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteSession(session.id(), List.of(id), bob)).getStatusCode().value());
+    var federation = new ServiceSessionScope(alice.getScope(ServiceUserScope.class));
+    federation.setId("verified_federation");
+    manager.registerScope(federation);
+    assertEquals(403, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteSession(federation.getId(), List.of(), alice)).getStatusCode().value());
+    var otherId = session.id() + ".private";
+    var own = new SessionTwinOwner(id, "alice", null);
+    when(graph.getSessionTwinOwners(eq(List.of(session.id())), any()))
+        .thenReturn(List.of(own, new SessionTwinOwner(otherId, "bob", null)), List.of(own));
+    assertEquals(403, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteSession(session.id(), List.of(id), alice)).getStatusCode().value());
+    assertEquals(409, assertThrows(ResponseStatusException.class,
+        () -> controller.deleteSession(session.id(), List.of(), alice)).getStatusCode().value());
+    verify(runtime, never()).deleteInactiveTwin(any());
+    verify(runtime, never()).releaseSession(any());
+    var liveId = session.id() + ".live";
+    var liveConfig = org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Configuration.builder()
+        .id(liveId).owner("alice").build();
+    var live = mock(ServiceContextScope.class);
+    when(live.getId()).thenReturn(liveId);
+    when(live.getConfiguration()).thenReturn(liveConfig);
+    when(live.getType()).thenReturn(org.integratedmodelling.klab.api.scope.Scope.Type.CONTEXT);
+    manager.registerScope(live);
+    when(runtime.releaseContext(live)).thenAnswer(call -> manager.releaseScope(liveId));
+    when(runtime.releaseSession(any())).thenReturn(true);
+    controller.deleteSession(session.id(), List.of(id, liveId), alice);
+    var order = inOrder(runtime);
+    order.verify(runtime).releaseContext(live);
+    order.verify(runtime).deleteInactiveTwin(argThat(candidate -> id.equals(candidate.getId())));
+    order.verify(runtime).releaseSession(argThat(scope -> session.id().equals(scope.getId())));
+  }
+
+  @Test
+  void catalogHidesSessionDeletionWhenAStoredTwinIsPrivateToAnotherOwner() {
+    var alice = authorization("alice");
+    var scope = alice.getScope(ServiceUserScope.class);
+    var session = controller.createSession(new RuntimeDashboardController.NewSession("Field notes"), alice);
+    var id = session.id() + ".twin";
+    var own = new DashboardTwin(id, "Open", "", Persistence.EXPLICIT_ACTION, "alice", null, null);
+    when(graph.getDashboardTwins(null, scope)).thenReturn(List.of(own));
+    when(graph.getSessionTwinOwners(Set.of(session.id()), scope)).thenReturn(
+        List.of(new SessionTwinOwner(id, "alice", null),
+            new SessionTwinOwner(session.id() + ".hidden", "bob", null)),
+        List.of(new SessionTwinOwner(id, "alice", null)));
+    var first = controller.workspace(alice).sessions().stream()
+        .filter(item -> item.id().equals(session.id())).findFirst().orElseThrow();
+    assertFalse(first.canDelete());
+    assertTrue(first.twins().getFirst().canDelete());
+    assertTrue(controller.workspace(alice).sessions().stream()
+        .filter(item -> item.id().equals(session.id())).findFirst().orElseThrow().canDelete());
   }
 
   @Test

@@ -31,6 +31,7 @@ class ObservationViewExportTest {
     var twin=mock(org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl.class,RETURNS_DEEP_STUBS);
     when(scope.getDigitalTwin()).thenReturn(twin);when(scope.getId()).thenReturn("view-export");
     when(scope.getCurrentTransaction()).thenReturn(null);when(scope.getConsequenceCause()).thenReturn(null);
+    when(scope.getServices(org.integratedmodelling.klab.api.services.Reasoner.class)).thenReturn(List.of());
     when(scope.getResolutionCycleBinding()).thenReturn(null);
     when(scope.getResolutionCycle()).thenReturn(null);
     when(scope.getConsequenceSubmissionAdmission()).thenReturn(null);

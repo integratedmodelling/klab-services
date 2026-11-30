@@ -154,7 +154,7 @@ storage by observation ID within the twin:
   data and knowledge-graph shard descriptors;
 - `finalizeStorage(temporaryId, finalId)` rekeys storage when transaction commit assigns the
   persistent observation ID;
-- `clear()` and `deleteStorage(...)` close mapped buffers and remove the context's persisted files.
+- `clear()` and `deleteStorage(...)` close the local page pool and remove the context's persisted files.
 
 Exiting a client or the IDE disconnects local scope peers only. It must not call runtime
 `releaseContext` or `releaseSession`: those operations close server scopes and can delete
@@ -177,10 +177,12 @@ First native allocation splits event-local geometry. Physical shard descriptors 
 index/count, timestamp, strategy, persistence policy, and native type. Splitting uses plain geometry
 rather than reconstructing service-local scales. No scanner mediation is implied by native splitting.
 
-`ShardStorage` allocates an ojAlgo mapped `BufferArray` of the exact primitive width. Scratch buffer
-files live in the storage manager workspace. They are closed when the manager closes; on Windows,
-ojAlgo may retain mappings until garbage collection, so deterministic deletion of every scratch
-file is not currently guaranteed.
+The local manager shares a pool of 16 KiB heap pages across observations, readers and writers in
+one twin. The default is 256 slots (4 MiB), configurable at manager creation with the JVM property
+`klab.storage.pageSlots`. Numeric and boolean readers open the file on first access. Writers stage
+pages in private workspace files and spill dirty pages on eviction. Shard closure releases pages,
+closes file handles and deletes mutable scratch. Persistence still syncs a version-1 file before
+moving it into place. [Measurements and limits](BIG_DATA_STORAGE.md#stage-1-bounded-local-storage)
 
 ## Scanning and contextualizer binding
 
@@ -195,7 +197,7 @@ It must never return a scanner of another type and defer failure to reflection.
 
 During a quality contextualization, `AbstractExecutor` previews native output partitions and plans
 read-only dependency sessions against those exact partitions before opening writable output scanners.
-It constructs one task per output shard and binds
+For each local output shard it validates the descriptor before dispatch and obtains the writer after task admission. It binds
 component method parameters by the declared input/output name. Parameters may request:
 
 - the `Observation` itself;
@@ -357,8 +359,8 @@ Opening rechecks generation, observation geometry, semantics and source descript
 explicit replanning. An open session leases its source, blocking initialization writes (including
 previously obtained writers), writer resets and storage closure. Concurrent sessions have
 independent task-local cursors. Close/cancel is idempotent and invalidates scanners, closes reader
-handles and releases the lease. Storage owns mapped buffers. Partial opening failure closes acquired
-handles and newly restored buffers before releasing the lease. Always use try-with-resources.
+handles and releases the lease. The manager retains reusable pages within its byte budget. Partial opening failure closes acquired
+handles before releasing the lease. Always use try-with-resources.
 
 ### Consumer view, cursor and precision
 

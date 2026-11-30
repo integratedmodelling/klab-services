@@ -9,7 +9,8 @@ const props = withDefaults(defineProps<{
   api: ServiceApi;
   authorities?: { localId: string; provider?: { searchable?: boolean } }[];
   disabled?: boolean;
-}>(), { authorities: () => [] });
+  submitLabel?: string;
+}>(), { authorities: () => [], submitLabel: "Explore confirmed expression" });
 const emit = defineEmits<{ select: [SemanticResponse]; change: [SemanticResponse]; error: [Error] }>();
 const id = useId(), root = ref<HTMLElement>(), input = ref<HTMLInputElement>();
 const query = ref(""), opened = ref(false), busy = ref(false), uncertain = ref(false), error = ref("");
@@ -198,7 +199,7 @@ defineExpose({ focus: () => input.value?.focus(), submit });
       <button type="button" class="semantic-copy" aria-label="Copy to clipboard" :aria-busy="copying" :title="copyState === 'copied' ? 'Observable URN copied' : 'Copy full observable URN to clipboard'" :disabled="!canCopy" @click="copyObservableUrn">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="copyState === 'copied'" d="m5 12 4 4L19 6" /><template v-else><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></template></svg>
       </button>
-      <button type="button" aria-label="Explore confirmed expression" title="Explore confirmed expression (Ctrl+Enter)" :disabled="!canSubmit" @click="submit">{{ busy ? '…' : '→' }}</button>
+      <button type="button" :aria-label="submitLabel" :title="`${submitLabel} (Ctrl+Enter)`" :disabled="!canSubmit" @click="submit">{{ busy ? '…' : '→' }}</button>
     </div>
     <div v-if="copyState !== 'idle'" role="status" :class="copyState === 'failed' ? 'knowledge-error' : 'semantic-copy-status'">{{ copyState === 'copied' ? 'Observable URN copied to clipboard.' : 'Could not copy the observable URN. Check clipboard permissions and try again.' }}</div>
     <div v-if="error" role="alert" class="knowledge-error">{{ error }}</div>

@@ -1285,6 +1285,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
               () -> {
                 if (!ledgerOwnsTimestamps) concrete.setEventTimestamps(previousTimestamps);
                 concrete.setHistograms(previousHistograms);
+                if (scope.getDigitalTwin().getStorageManager() instanceof org.integratedmodelling.klab.runtime.storage.StorageManagerImpl manager)
+                  manager.discardSharedInitialization(concrete);
               });
     }
     if (executor.apply(geometry, event, scope)) {
@@ -1293,6 +1295,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         if (storage != null) {
           // A shard descriptor must never be committed before its durable data file is complete.
           storage.flush();
+          if (storage instanceof org.integratedmodelling.klab.runtime.storage.StorageImpl local)
+            local.sealInitialization(event, scope.getCurrentTransaction());
           if (observation instanceof ObservationImpl observationImpl) {
             observationImpl.setHistograms(storage.getHistograms());
             scope.getCurrentTransaction().update(observationImpl);

@@ -64,6 +64,13 @@ class DashboardTwinCatalogTest {
         return query;
       });
       var graph = new Fixture(driver);
+      db.executeTransactionally("CREATE (:Context {id:'alice.nested.other', user:'other'})");
+      int beforeSessionChecks = calls.get();
+      var ownership = graph.getSessionTwinOwners(List.of("alice", "ali"), null);
+      assertEquals(Set.of("alice.open", "alice.private", "alice.shared"),
+          Set.copyOf(ownership.stream().map(KnowledgeGraphNeo4j.SessionTwinOwner::id).toList()));
+      assertEquals(1, calls.get() - beforeSessionChecks, "One ownership query across the requested sessions");
+      db.executeTransactionally("MATCH (c:Context {id:'alice.nested.other'}) DELETE c");
       var bob = mock(UserScope.class);
       var identity = mock(UserIdentity.class);
       when(bob.getUser()).thenReturn(identity);
@@ -90,6 +97,7 @@ class DashboardTwinCatalogTest {
 
       var times = new ArrayList<Long>();
       var metricsTimes = new ArrayList<Long>();
+      var ownershipTimes = new ArrayList<Long>();
       for (int run = 0; run < 12; run++) {
         int before = calls.get();
         long start = System.nanoTime();
@@ -98,6 +106,12 @@ class DashboardTwinCatalogTest {
         assertEquals(2, counts.get("alice.open").contributors());
         assertEquals(2, calls.get() - before, "One catalog query and one participation query");
         if (run >= 3) times.add(elapsed);
+        before = calls.get();
+        start = System.nanoTime();
+        assertEquals(3, graph.getSessionTwinOwners(List.of("alice"), null).size());
+        elapsed = System.nanoTime() - start;
+        assertEquals(1, calls.get() - before);
+        if (run >= 3) ownershipTimes.add(elapsed);
         before = calls.get();
         start = System.nanoTime();
         var idle = graph.getDashboardIdleTimes(requested, null);
@@ -114,9 +128,87 @@ class DashboardTwinCatalogTest {
       Collections.sort(metricsTimes);
       System.out.printf("Dashboard badge poll warm median (3 requested twins, 9 reads): %.2f ms%n",
           metricsTimes.get(metricsTimes.size() / 2) / 1_000_000.0);
+      Collections.sort(ownershipTimes);
+      System.out.printf("Session ownership batch warm median (3 twins, 9 reads): %.2f ms%n",
+          ownershipTimes.get(ownershipTimes.size() / 2) / 1_000_000.0);
       int before = calls.get();
       assertTrue(graph.getTwinParticipation(List.of(), null).isEmpty());
       assertEquals(before, calls.get());
+
+      db.executeTransactionally("""
+          MATCH (root:Context {id:'alice.open'})
+          CREATE (root)-[:HAS_CHILD]->(group:Cohort{id:10, name:'Surveyors'}),
+            (group)-[:HAS_MEMBER]->(agent:Observation{id:11, name:'Alice', urn:'alice.observer', semantictype:'AGENT'}),
+            (agent)-[:PERCEIVES_GEOMETRY]->(:Geometry{definition:'*'}),
+            (group)-[:HAS_MEMBER]->(:Observation{id:12, name:'Foreign', ownerContextId:'elsewhere', semantictype:'AGENT'})
+          """);
+      before = calls.get();
+      assertEquals(List.of(new KnowledgeGraphNeo4j.TwinTreeRow("10", null, "Surveyors", "cohort")),
+          graph.getTwinTree("alice.open", null, null));
+      assertEquals(List.of(new KnowledgeGraphNeo4j.TwinTreeRow("11", "10", "Alice", "observation")),
+          graph.getTwinTree("alice.open", 10L, null));
+      assertEquals(List.of(new KnowledgeGraphNeo4j.TwinTreeRow("11", null, "Alice", "observation")),
+          graph.searchTwinTree("alice.open", "alice", null));
+      assertEquals(List.of(new KnowledgeGraphNeo4j.TwinObserver("11", "Alice", "Surveyors", true)),
+          graph.getTwinObservers("alice.open", "alice.observer", null));
+      assertEquals("*", graph.getTwinObservedGeometry("alice.open", 11, null));
+      assertEquals(5, calls.get() - before, "One graph read per projection");
+      var stubReads = new ArrayList<Long>();
+      var mapReads = new ArrayList<Long>();
+      for (int run = 0; run < 12; run++) {
+        before = calls.get();
+        long start = System.nanoTime();
+        assertEquals(1, graph.getDashboardTwins("alice.open", null).size());
+        long metadata = System.nanoTime() - start;
+        assertEquals(1, calls.get() - before);
+        assertEquals(1, graph.getTwinObservers("alice.open", "", null).size());
+        assertEquals("*", graph.getTwinObservedGeometry("alice.open", 11, null));
+        assertEquals(3, calls.get() - before);
+        if (run >= 3) {
+          stubReads.add(metadata);
+          mapReads.add(System.nanoTime() - start);
+        }
+      }
+      Collections.sort(stubReads);
+      Collections.sort(mapReads);
+      System.out.printf("Twin metadata / selected-observer map warm medians (9 reads): %.2f / %.2f ms%n",
+          stubReads.get(4) / 1_000_000.0, mapReads.get(4) / 1_000_000.0);
+
+      db.executeTransactionally("""
+          MATCH (agent:Observation {id:11}), (group:Cohort {id:10})
+          CREATE (agent)-[:HAS_GEOMETRY]->(:Geometry {definition:'agent-support'}),
+            (agent)-[:HAS_CHILD]->(quality:Observation {id:13, name:'Elevation', semantictype:'LENGTH'}),
+            (quality)-[:HAS_GEOMETRY]->(:Geometry {definition:'quality-support'}),
+            (group)-[:HAS_MEMBER]->(:Observation {id:14, klabCurrent:false}),
+            (:Observation {id:15, ownerContextId:'alice.open'}),
+            (group)-[:HAS_MEMBER]->(:Observation {id:16, name:'No geometry'})
+          """);
+      assertEquals(new KnowledgeGraphNeo4j.TwinObservationFootprint("Alice", "agent-support", false),
+          graph.getTwinObservationFootprint("alice.open", 11, null));
+      assertEquals(new KnowledgeGraphNeo4j.TwinObservationFootprint("No geometry", null, false),
+          graph.getTwinObservationFootprint("alice.open", 16, null));
+      for (long hidden : List.of(10L, 12L, 14L, 15L)) {
+        assertNull(graph.getTwinObservationFootprint("alice.open", hidden, null));
+      }
+      assertNull(graph.getTwinObservationFootprint("alice.private", 13, null));
+      before = calls.get();
+      assertNull(graph.getTwinQualityObservation("alice.open", 13, null), "A footprint alone cannot produce values");
+      assertTrue(graph.getTwinQualityShards("alice.private", 13, null).isEmpty());
+      assertEquals(2, calls.get() - before, "One targeted graph read per quality projection");
+      var footprintReads = new ArrayList<Long>();
+      for (int run = 0; run < 12; run++) {
+        before = calls.get();
+        long start = System.nanoTime();
+        assertEquals(1, graph.getDashboardTwins("alice.open", null).size());
+        assertEquals(new KnowledgeGraphNeo4j.TwinObservationFootprint("Elevation", "quality-support", true),
+            graph.getTwinObservationFootprint("alice.open", 13, null));
+        long elapsed = System.nanoTime() - start;
+        assertEquals(2, calls.get() - before, "One visibility read and one selected footprint read");
+        if (run >= 3) footprintReads.add(elapsed);
+      }
+      Collections.sort(footprintReads);
+      System.out.printf("Selected footprint warm median (9 selections, 2 graph reads each): %.2f ms%n",
+          footprintReads.get(4) / 1_000_000.0);
     }
   }
 

@@ -113,18 +113,49 @@ class BulkShardStorageTest {
       assertEquals(0, reader.allocations, "Descriptor reconstruction remains lazy");
       long cells = 0;
       try (var session = restored.open(restored.plan(StorageScan.Request.nativeRead(INIT, layout, Storage.DoubleScanner.class)))) {
+        assertEquals(0, reader.durablePageFileOpens());
+        assertEquals(0, reader.peakPageBytes());
         for (var scanner : session.scanners()) cells += verifyValues(scanner);
       }
       assertEquals(128L * 257, cells);
-      assertEquals(descriptors.size(), reader.allocations, "Opening planned readers restores through loadBufferArray and the bulk decoder");
+      assertEquals(descriptors.size(), reader.durablePageFileOpens());
+      assertEquals(0, reader.allocations);
       cells = 0;
       for (var scanner : restored.scan(INIT, layout, Storage.DoubleScanner.class, true)) cells += verifyValues(scanner);
       assertEquals(128L * 257, cells);
-      assertEquals(descriptors.size(), reader.allocations, "Native scans reuse the restored buffers");
+      assertEquals(descriptors.size(), reader.durablePageFileOpens(), "Native scans reuse the same pages");
+      assertEquals(0, reader.allocations);
       System.out.println("BULK SHARD I/O: " + descriptors.size() + " shards / " + cells
           + " cells persisted, closed, reopened and verified through planned and native reads (including missing values).");
     } finally {
       reader.close();
+    }
+  }
+
+  @Test void pagedWritesMatchTheReferenceCodecForEveryPrimitive() throws Exception {
+    var manager = new MemoryManager(scope(), directory.resolve("scratch"), directory.resolve("durable"));
+    try {
+      for (var type : Storage.Type.values()) {
+        int count = LocalPages.PAGE_BYTES / type.size() + 3;
+        var shard = shard(count);
+        shard.setNativeType(type);
+        var original = directory.resolve("reference-" + type);
+        var saved = directory.resolve("paged-" + type);
+        try (var source = ShardBufferIOTest.array(type, count)) {
+          ShardBufferIOTest.fill(source, type);
+          ScalarShardIOReference.write(source, original.toFile(), type);
+          var scratch = manager.scratchBuffer(shard);
+          try {
+            StorageManagerImpl.readBufferArray(scratch, original.toFile(), type);
+            assertTrue(manager.savePagedBuffer(scratch, saved.toFile(), type));
+            assertEquals(-1L, Files.mismatch(original, saved), type.name());
+          } finally {
+            scratch.close();
+          }
+        }
+      }
+    } finally {
+      manager.close();
     }
   }
 

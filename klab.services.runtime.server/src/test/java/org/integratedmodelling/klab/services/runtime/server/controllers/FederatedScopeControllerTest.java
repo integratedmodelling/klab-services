@@ -101,11 +101,16 @@ class FederatedScopeControllerTest {
     when(bobContext.getType()).thenReturn(org.integratedmodelling.klab.api.scope.Scope.Type.CONTEXT);
     admin.runtime.getScopeManager().registerScope(aliceContext);
     admin.runtime.getScopeManager().registerScope(bobContext);
+    var otherSessionContext = mock(ServiceContextScope.class);
+    when(otherSessionContext.getId()).thenReturn("test_federation.other.twin");
+    when(otherSessionContext.getType()).thenReturn(org.integratedmodelling.klab.api.scope.Scope.Type.CONTEXT);
+    admin.runtime.getScopeManager().registerScope(otherSessionContext);
     admin.authorization.setScope(admin.session.forRequest(admin.bob));
     assertTrue(admin.controller.closeSession(admin.authorization));
     verify(admin.session).close();
     verify(aliceContext).close();
     verify(bobContext).close();
+    verify(otherSessionContext, never()).close();
     assertNull(admin.runtime.getScopeManager().getScope("test_federation", ServiceSessionScope.class));
   }
 

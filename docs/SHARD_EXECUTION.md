@@ -46,6 +46,7 @@ work, not a universal optimum for I/O-bound or internally parallel components.
 resolve dependencies / plan and open scanner sessions
     -> queue for the runtime-owned shard controller
     -> check cancellation and acquire an execution slot
+    -> acquire the local initialization writers for this partition
     -> invoke the quality component with its named scanners
     -> check cancellation and finalize a successful initialization shard
     -> release the slot, including on false/exception/cancellation
@@ -99,8 +100,9 @@ reentrant work-stealing for that pattern.
 ### Resource and transaction boundary
 
 The limit bounds **active quality-shard invocations**, not all runtime threads or all
-resource use. Scanner planning/opening and output allocation currently occur before
-admission. Pending tasks retain their cursors and sessions. The controller does not impose
+resource use. Input planning, leases and output descriptor validation occur before
+admission. Queued local initialization tasks retain cursor metadata and writer factories. File access
+starts on demand, and the twin shares one byte budget across the admitted tasks. The controller does not impose
 a queue-size, storage-memory, request-count or cluster-wide limit, and it does not control
 threads started internally by a component.
 
