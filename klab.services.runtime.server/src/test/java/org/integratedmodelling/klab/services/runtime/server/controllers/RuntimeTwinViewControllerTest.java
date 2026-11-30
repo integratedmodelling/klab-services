@@ -23,6 +23,9 @@ import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.DashboardTwin;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraph;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphNode;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObserver;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObservationFootprint;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
@@ -45,11 +48,16 @@ class RuntimeTwinViewControllerTest {
     when(graph.getTwinObservers("field.open", "", null))
         .thenReturn(List.of(new TwinObserver("11", "Observer", "Survey team", false)));
     when(graph.getTwinObservedGeometry("field.open", 11, null)).thenReturn("*");
+    var dataflow = new TwinGraph("root", List.of(new TwinGraphNode("root", "Dataflow", "Dataflow", "")), List.of(), false);
+    when(graph.getTwinGraph("field.open", TwinGraphKind.DATAFLOW, null)).thenReturn(dataflow);
     var controller = new RuntimeTwinViewController(server);
     var view = controller.publicMap("field.open", null);
     assertEquals("11", view.observerId());
     assertNull(view.observedGeoJson());
     assertFalse(view.canObserve());
+    assertSame(dataflow, controller.publicGraph("field.open", "dataflow"));
+    assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.publicGraph("field.private", "provenance"))
+        .getStatusCode().value());
     assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.publicMap("field.private", null))
         .getStatusCode().value());
     assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.publicMap("field.open", 12L))
@@ -58,6 +66,7 @@ class RuntimeTwinViewControllerTest {
         .getStatusCode().value());
     verify(runtime, never()).connectContext(any(), any());
     verify(graph, never()).getTwinObservers(eq("field.private"), any(), any());
+    verify(graph, never()).getTwinGraph(eq("field.private"), any(), any());
   }
 
   @Test

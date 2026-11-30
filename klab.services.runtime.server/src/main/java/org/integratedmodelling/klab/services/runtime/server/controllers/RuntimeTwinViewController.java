@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime.server.controllers;
 
 import java.security.Principal;
 import java.util.List;
+import java.util.Locale;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.DefaultObserver;
@@ -18,6 +19,8 @@ import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.DashboardTwin;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraph;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObserver;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinTreeRow;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
@@ -92,6 +95,24 @@ public class RuntimeTwinViewController {
     return query == null || query.isBlank()
         ? graph.getTwinTree(id, parent, user)
         : graph.searchTwinTree(id, query.strip(), user);
+  }
+
+  @GetMapping("/public/runtime-twin/{id}/graphs/{kind:dataflow|provenance}")
+  public TwinGraph publicGraph(@PathVariable("id") String id, @PathVariable("kind") String kind) {
+    return twinGraph(id, kind, null);
+  }
+
+  @GetMapping("/runtime-twin/{id}/graphs/{kind:dataflow|provenance}")
+  @Secured(Role.USER)
+  public TwinGraph userGraph(@PathVariable("id") String id, @PathVariable("kind") String kind,
+      Principal principal) {
+    return twinGraph(id, kind, RuntimeDashboardController.requester(principal));
+  }
+
+  private TwinGraph twinGraph(String id, String kind, ServiceUserScope user) {
+    var graph = graph();
+    visible(graph, id, user);
+    return graph.getTwinGraph(id, TwinGraphKind.valueOf(kind.toUpperCase(Locale.ROOT)), user);
   }
 
   @GetMapping("/public/runtime-twin/{id}/observations/{observation}/geometry")

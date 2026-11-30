@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
 import type { SemanticResponse } from "@klab-dashboard/knowledge/model";
 import type { DashboardContext } from "@klab-dashboard/types";
 import TwinObservationTree from "./TwinObservationTree.vue";
+
+const TwinGraphView = defineAsyncComponent(() => import("./TwinGraphView.vue"));
 
 interface Observer {
   id: string;
@@ -331,6 +333,7 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   lastGeometry = undefined;
   locationRequest++;
   focus.value = null;
+  graphView.value = null;
   clearObservationLayers();
   submissionStatus.value = "";
   composerOpen.value = false;
@@ -393,11 +396,8 @@ onBeforeUnmount(() => {
   <section class="twin-map" :class="{ embedded }" :aria-label="view?.name || 'Digital twin'">
     <div v-show="!graphView" ref="canvas" class="map-canvas" aria-label="Observed geometry map" />
 
-    <section v-if="graphView" class="graph-page">
-      <q-btn flat no-caps icon="arrow_back" label="Back to map" @click="graphView = null" />
-      <h2>{{ graphView === "dataflow" ? "Dataflow" : "Provenance" }}</h2>
-      <p>{{ graphView === "dataflow" ? "The dataflow graph is under development." : "The activities, agents, and actuators graph is under development." }}</p>
-    </section>
+    <TwinGraphView v-if="graphView" :key="graphView" :api="context.api"
+      :kind="graphView" :url="`${path}/graphs/${graphView}`" @back="graphView = null" />
 
     <template v-else>
       <div class="map-tools" :class="{ 'tools-open': toolsOpen }" @pointerleave="dismissTools">
@@ -407,8 +407,10 @@ onBeforeUnmount(() => {
           <div class="tool-buttons">
             <q-btn flat round dense icon="account_tree" aria-label="Observation tree" :aria-pressed="panel === 'tree'"
               :disable="!view" @click="showPanel('tree')"><q-tooltip>Observation tree</q-tooltip></q-btn>
-            <q-btn flat round dense icon="schema" aria-label="Dataflow" @click="graphView = 'dataflow'"><q-tooltip>Dataflow</q-tooltip></q-btn>
-            <q-btn flat round dense icon="history" aria-label="Provenance" @click="graphView = 'provenance'"><q-tooltip>Provenance</q-tooltip></q-btn>
+            <q-btn flat round dense icon="schema" aria-label="Dataflow" :disable="!view"
+              @click="graphView = 'dataflow'"><q-tooltip>Dataflow</q-tooltip></q-btn>
+            <q-btn flat round dense icon="history" aria-label="Provenance" :disable="!view"
+              @click="graphView = 'provenance'"><q-tooltip>Provenance</q-tooltip></q-btn>
             <q-btn flat round dense icon="people_outline" aria-label="Observers" :aria-pressed="panel === 'observers'"
               :disable="!view" @click="showPanel('observers')"><q-tooltip>Observers</q-tooltip></q-btn>
           </div>
@@ -514,8 +516,6 @@ onBeforeUnmount(() => {
 .map-caption { bottom: 30px; left: 54px; max-width: min(290px, 62%); padding: 5px 9px; font-size: 12px; overflow-wrap: anywhere; }
 .map-caption :is(strong, span, a) { display: block; }
 .map-caption p { margin: 2px 0 0; }
-.graph-page { position: absolute; inset: 0; z-index: 700; padding: 24px; background: var(--klab-surface); }
-.graph-page h2 { font-size: 24px; margin: 15px 0 5px; }
 @media (max-width: 650px) {
   .composer-overlay { top: 57px; }
   .composer-overlay:has(.composer-heading) { width: calc(100% - 24px); }

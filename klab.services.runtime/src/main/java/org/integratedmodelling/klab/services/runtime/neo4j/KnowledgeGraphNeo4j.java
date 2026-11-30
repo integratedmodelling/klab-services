@@ -4332,6 +4332,94 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
 
+  public enum TwinGraphKind {
+    DATAFLOW("Dataflow", "HAS_DATAFLOW", "HAS_CHILD",
+        "(source:Dataflow OR source:Actuator) AND target:Actuator"),
+    PROVENANCE("Provenance", "HAS_PROVENANCE", "HAS_CHILD|TRIGGERED|BY_AGENT|HAS_PLAN", """
+        (source:Provenance AND type(link) = 'HAS_CHILD' AND target:Activity)
+        OR (source:Activity AND (
+          (type(link) IN ['HAS_CHILD','TRIGGERED'] AND target:Activity)
+          OR (type(link) = 'BY_AGENT' AND target:Agent)
+          OR (type(link) = 'HAS_PLAN' AND target:Actuator)
+        ))
+        OR (source:Actuator AND type(link) = 'HAS_CHILD' AND target:Actuator)
+        """);
+
+    private final String rootLabel;
+    private final String rootLink;
+    private final String links;
+    private final String step;
+
+    TwinGraphKind(String rootLabel, String rootLink, String links, String step) {
+      this.rootLabel = rootLabel;
+      this.rootLink = rootLink;
+      this.links = links;
+      this.step = step;
+    }
+  }
+
+  public record TwinGraphNode(String id, String name, String kind, String detail) {}
+
+  public record TwinGraphLink(String id, String source, String target, String kind) {}
+
+  public record TwinGraph(String root, List<TwinGraphNode> nodes, List<TwinGraphLink> links,
+                          boolean truncated) {}
+
+  private static final int TWIN_GRAPH_NODES = 150;
+  private static final int TWIN_GRAPH_LINKS = 400;
+
+  /** A bounded projection of the committed graph. It never reopens a Runtime context. */
+  public TwinGraph getTwinGraph(String twinId, TwinGraphKind kind, Scope scope) {
+    var result = executeStandaloneQuery(
+        """
+        MATCH (:Context {id:$id})-[:%s]->(root:%s)
+        CALL (root) {
+          MATCH path = ANY (root)
+            ((source)-[link:%s]->(target)
+              WHERE (%s)
+                AND (target:Agent OR coalesce(target.ownerContextId,target.`im:context-id`,$id)=$id))+
+            (node)
+          WHERE node <> root
+          WITH node, length(path) AS hops, last(relationships(path)) AS incoming
+          ORDER BY hops, elementId(node)
+          LIMIT $nodeLimit
+          RETURN collect({node:node, incoming:incoming}) AS descendants
+        }
+        WITH root, descendants, descendants[..$nodeLimit - 1] AS visible
+        WITH root, size(descendants) >= $nodeLimit AS moreNodes,
+          [root] + [item IN visible | item.node] AS nodes,
+          [item IN visible | item.incoming] AS treeLinks
+        CALL (nodes, treeLinks) {
+          UNWIND nodes AS source
+          MATCH (source)-[link:%s]->(target)
+          WHERE target IN nodes AND (%s)
+          WITH source, target, link, link IN treeLinks AS primary
+          ORDER BY primary DESC, elementId(source), elementId(target), elementId(link)
+          LIMIT $linkSample
+          RETURN collect({id:elementId(link), source:elementId(source), target:elementId(target),
+            kind:type(link)}) AS links
+        }
+        RETURN elementId(root) AS root,
+          [node IN nodes | {id:elementId(node),
+            name:substring(coalesce(node.name,node.observable,node.type,toString(node.id)),0,100),
+            kind:head([label IN labels(node) WHERE label IN ['Dataflow','Provenance','Actuator','Activity','Agent']]),
+            detail:substring(coalesce(node.type,node.observable,''),0,160)}] AS nodes,
+          links[..$linkLimit] AS links, moreNodes OR size(links) > $linkLimit AS truncated
+        """.formatted(kind.rootLink, kind.rootLabel, kind.links, kind.step, kind.links, kind.step),
+        Map.of("id", twinId, "nodeLimit", TWIN_GRAPH_NODES,
+            "linkLimit", TWIN_GRAPH_LINKS, "linkSample", TWIN_GRAPH_LINKS + 1), scope);
+    if (result == null) throw new KlabStorageException("The twin graph is unavailable");
+    if (result.records().isEmpty()) return new TwinGraph(null, List.of(), List.of(), false);
+    var row = result.records().getFirst();
+    return new TwinGraph(row.get("root").asString(),
+        row.get("nodes").asList(node -> new TwinGraphNode(node.get("id").asString(),
+            node.get("name").asString(node.get("kind").asString()), node.get("kind").asString(),
+            node.get("detail").asString())),
+        row.get("links").asList(link -> new TwinGraphLink(link.get("id").asString(),
+            link.get("source").asString(), link.get("target").asString(), link.get("kind").asString())),
+        row.get("truncated").asBoolean());
+  }
+
   /** Lightweight outgoing containment edges, without materializing observations or their data. */
   public List<TwinTreeRow> getTwinTree(String twinId, Long parentId, Scope scope) {
     var params = new HashMap<String, Object>();

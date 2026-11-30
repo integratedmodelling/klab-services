@@ -4,7 +4,7 @@ import { configureModelElement, configureViewerOptions, loadDefaultModules, Loca
   TYPES, SGraphImpl, SGraphView, SNodeImpl, SPortImpl, SLabelImpl, SLabelView, SEdgeImpl,
   RectangularNodeView, MouseListener, SelectMouseListener, InitializeCanvasBoundsAction, moveFeature, selectFeature, edgeLayoutFeature, svg,
   type IView, type RenderingContext, type SModelElementImpl, type IActionDispatcher } from "sprotty";
-import { BringToFrontAction, FitToScreenAction, type Point, type Selectable } from "sprotty-protocol";
+import { BringToFrontAction, FitToScreenAction, SelectAction, SelectAllAction, type Point, type Selectable } from "sprotty-protocol";
 
 class DiagramSelectMouseListener extends SelectMouseListener {
   protected override handleSelectTarget(target: SModelElementImpl & Selectable,
@@ -81,7 +81,7 @@ export function createViewer(baseDiv: string, inspect: (id: string) => void,
   }));
   const source = container.get<LocalModelSource>(TYPES.ModelSource);
   const dispatcher = container.get<IActionDispatcher>(TYPES.IActionDispatcher);
-  return { source, fit: async () => {
+  const fit = async (elementIds: string[] = []) => {
     // Sprotty tracks window resize, but inspector/sidebar changes resize only this canvas.
     const canvas = document.getElementById(baseDiv);
     if (canvas) {
@@ -89,7 +89,12 @@ export function createViewer(baseDiv: string, inspect: (id: string) => void,
       await dispatcher.dispatch(InitializeCanvasBoundsAction.create({ x: bounds.left + window.scrollX,
         y: bounds.top + window.scrollY, width: bounds.width, height: bounds.height }));
     }
-    await dispatcher.dispatch(FitToScreenAction.create([], { padding: 24, maxZoom: 1 }));
+    await dispatcher.dispatch(FitToScreenAction.create(elementIds, { padding: 24, maxZoom: 1 }));
+  };
+  return { source, fit, focus: async (id: string) => {
+    await dispatcher.dispatch(SelectAllAction.create({ select: false }));
+    await dispatcher.dispatch(SelectAction.create({ selectedElementsIDs: [id] }));
+    await fit([id]);
   },
     dispose: () => container.unbindAll() };
 }

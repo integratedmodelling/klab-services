@@ -140,6 +140,18 @@ test("the twin map browses observations, switches observers and retains map cont
   });
   await context.route("**/jobs/status/19", route => route.fulfill({ json: { status: "FINISHED" } }));
   await context.route("**/jobs/retrieve/19", route => route.fulfill({ json: { id: 35, empty: false } }));
+  const graphRequests: string[] = [];
+  await context.route("**/runtime-twin/public.estuary/graphs/dataflow", route => {
+    graphRequests.push("dataflow");
+    return route.fulfill({ json: {
+      root: "flow", truncated: false,
+      nodes: [
+        { id: "flow", name: "Dataflow", kind: "Dataflow", detail: "" },
+        { id: "actuator", name: "Read elevation", kind: "Actuator", detail: "geo:Elevation" },
+      ],
+      links: [{ id: "output", source: "flow", target: "actuator", kind: "HAS_CHILD" }],
+    } });
+  });
   await page.goto(twinPath);
   await expect(page.locator(".leaflet-overlay-pane svg path")).toHaveCount(1);
   await expect(page.getByText("Field observer", { exact: true })).toBeVisible();
@@ -178,8 +190,24 @@ test("the twin map browses observations, switches observers and retains map cont
   await page.getByRole("button", { name: "Observers", exact: true }).click();
   await page.getByRole("button", { name: "River observer" }).click();
   await expect(page.getByRole("button", { name: "River observer" })).toHaveAttribute("aria-pressed", "true");
+  expect(graphRequests).toEqual([]);
   await page.getByRole("button", { name: "Dataflow" }).click();
-  await expect(page.getByRole("heading", { name: "Dataflow" })).toBeVisible();
+  const flow = page.getByRole("region", { name: "Dataflow explorer" });
+  await expect(flow.getByRole("heading", { name: "Dataflow" })).toBeVisible();
+  await expect(flow.locator(".sprotty-node")).toHaveCount(2);
+  await expect(flow.locator(".sprotty-edge .arrow")).toBeVisible();
+  await flow.getByRole("searchbox", { name: "Filter graph elements" }).fill("elevation");
+  await expect(flow.getByRole("button", { name: "Dataflow", exact: true })).toHaveCount(0);
+  const actuator = flow.getByRole("button", { name: /Read elevation/ });
+  await actuator.click();
+  await expect(actuator).toHaveAttribute("aria-pressed", "true");
+  await expect(flow.locator(".sprotty-node.selected")).toHaveCount(1);
+  await expect(flow.getByLabel("Selected graph element")).toContainText("geo:Elevation");
+  await flow.getByRole("button", { name: "Fit graph" }).click();
+  expect(graphRequests).toEqual(["dataflow"]);
+  await flow.getByRole("button", { name: "Reload graph" }).click();
+  await expect.poll(() => graphRequests).toEqual(["dataflow", "dataflow"]);
+  await expect(flow.locator(".sprotty-edge .arrow")).toBeVisible();
   await page.getByRole("button", { name: "Back to map" }).click();
   await page.getByRole("button", { name: "Options" }).click();
   await page.getByRole("radio", { name: "No base map" }).check();
@@ -205,6 +233,18 @@ test("the embedded twin URL renders the public map without dashboard chrome", as
   await context.route("**/public/runtime-twin/public.estuary/observations", route => route.fulfill({ json: [
     { id: "31", name: "River meadow", kind: "observation" },
   ] }));
+  await context.route("**/public/runtime-twin/public.estuary/graphs/provenance", route => route.fulfill({ json: {
+    root: "provenance", truncated: false,
+    nodes: [
+      { id: "provenance", name: "Provenance", kind: "Provenance", detail: "" },
+      { id: "activity", name: "Observe meadow", kind: "Activity", detail: "RESOLUTION" },
+      { id: "agent", name: "Surveyor", kind: "Agent", detail: "USER" },
+    ],
+    links: [
+      { id: "root-activity", source: "provenance", target: "activity", kind: "HAS_CHILD" },
+      { id: "activity-agent", source: "activity", target: "agent", kind: "BY_AGENT" },
+    ],
+  } }));
   let requests = 0;
   let releaseFirst = () => {};
   const firstResponse = new Promise<void>(resolve => { releaseFirst = resolve; });
@@ -235,6 +275,12 @@ test("the embedded twin URL renders the public map without dashboard chrome", as
   expect(requests).toBe(2);
   await showMeadow.uncheck();
   await expect(paths).toHaveCount(0);
+  await frame.getByRole("button", { name: "Provenance", exact: true }).click();
+  const provenance = frame.getByRole("region", { name: "Provenance explorer" });
+  await expect(provenance.locator(".sprotty-node")).toHaveCount(3);
+  await expect(provenance.locator(".sprotty-edge")).toHaveCount(2);
+  await provenance.getByRole("button", { name: "Back to map" }).click();
+  await expect(frame.getByLabel("Observed geometry map")).toBeVisible();
 });
 
 test("deletion requires confirmation and leaves the other twins and sessions in place", async ({ page, context }) => {

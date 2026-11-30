@@ -21,6 +21,11 @@ export interface DiagramSelection {
     metadata: Metadata
 }
 
+export function diagramId(prefix: string): string {
+    const token = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-");
+    return `${prefix}-${token}`;
+}
+
 /** Work on a copy. ELK and Sprotty must never mutate the fetched transport document. */
 export async function layoutChart(chart: FlowChart, signal?: AbortSignal): Promise<FlowChart> {
     const copy = structuredClone(chart);
@@ -68,7 +73,7 @@ export async function layoutChart(chart: FlowChart, signal?: AbortSignal): Promi
     let abort: (() => void) | undefined;
     try {
         const pending = elk.layout({
-            id: `layout-${crypto.randomUUID()}`,
+            id: diagramId("layout"),
             layoutOptions: {...copy.root.layoutOptions}, children: [copy.root]
         });
         const cancelled = new Promise<never>((_, reject) => {
@@ -101,7 +106,7 @@ export function toSprotty(chart: FlowChart): { model: SGraph; elements: Map<stri
     origin(chart.root, 0, 0);
     let serial = 0;
     // Generated IDs have a per-conversion namespace; transport IDs remain unchanged.
-    const prefix = `flowchart-${crypto.randomUUID()}:`;
+    const prefix = `${diagramId("flowchart")}:`;
     const labels = (items: ElkLabel[] = [], x = 0, y = 0): SModelElement[] => items.map(label => ({
         type: "label", id: prefix + serial++, text: label.text || "",
         position: {x: x + (label.x || 0), y: y + (label.y || 0) + 14},

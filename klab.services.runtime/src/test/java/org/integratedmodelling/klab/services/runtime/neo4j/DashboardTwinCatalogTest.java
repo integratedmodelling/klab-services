@@ -13,6 +13,8 @@ import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphNode;
 import org.junit.jupiter.api.Test;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.EagerResult;
@@ -23,7 +25,7 @@ import org.neo4j.harness.Neo4jBuilders;
 
 class DashboardTwinCatalogTest {
   @Test
-  void catalogRechecksAccessAndBatchesCommittedParticipation() {
+  void catalogRechecksAccessAndBatchesCommittedParticipation() throws Exception {
     try (var database = Neo4jBuilders.newInProcessBuilder().withDisabledServer()
         .withConfig(org.neo4j.configuration.connectors.BoltConnector.enabled, false).build()) {
       var db = database.defaultDatabaseService();
@@ -209,6 +211,61 @@ class DashboardTwinCatalogTest {
       Collections.sort(footprintReads);
       System.out.printf("Selected footprint warm median (9 selections, 2 graph reads each): %.2f ms%n",
           footprintReads.get(4) / 1_000_000.0);
+
+      db.executeTransactionally("""
+          MATCH (ctx:Context {id:'alice.open'})-[:HAS_PROVENANCE]->(prov)-[:HAS_CHILD]->
+            (:Activity {type:'CONTEXT_INITIALIZATION'})-[:TRIGGERED]->(resolve)
+          SET resolve.name='Resolve elevation'
+          CREATE (ctx)-[:HAS_DATAFLOW]->(flow:Dataflow {name:'Dataflow'}),
+            (flow)-[:HAS_CHILD]->(output:Actuator {name:'Elevation output', ownerContextId:'alice.open'}),
+            (output)-[:HAS_CHILD]->(:Actuator {name:'Read elevation', ownerContextId:'alice.open'}),
+            (resolve)-[:HAS_PLAN]->(output),
+            (output)-[:HAS_CHILD]->(foreign:Actuator {name:'Foreign actuator', ownerContextId:'alice.private'}),
+            (foreign)-[:HAS_CHILD]->(:Actuator {name:'Behind foreign actuator'}),
+            (resolve)-[:TRIGGERED]->(:Activity {name:'Foreign activity', ownerContextId:'alice.private'}),
+            (ctx)-[:HAS_CHILD]->(:Actuator {name:'Outside dataflow'})
+          """);
+      var dataflow = graph.getTwinGraph("alice.open", TwinGraphKind.DATAFLOW, null);
+      assertEquals(List.of("Dataflow", "Elevation output", "Read elevation"),
+          dataflow.nodes().stream().map(TwinGraphNode::name).toList());
+      assertEquals(dataflow.nodes().getFirst().id(), dataflow.root());
+      assertEquals(dataflow.nodes().get(1).id(), dataflow.links().stream()
+          .filter(link -> link.source().equals(dataflow.root())).findFirst().orElseThrow().target());
+      assertEquals(2, dataflow.links().size());
+
+      var provenance = graph.getTwinGraph("alice.open", TwinGraphKind.PROVENANCE, null);
+      assertEquals(10, provenance.nodes().size());
+      assertEquals(1, provenance.nodes().stream().filter(node -> node.name().equals("bob")).count());
+      assertEquals(Set.of("HAS_CHILD", "TRIGGERED", "BY_AGENT", "HAS_PLAN"),
+          Set.copyOf(provenance.links().stream().map(KnowledgeGraphNeo4j.TwinGraphLink::kind).toList()));
+      assertFalse(provenance.nodes().stream().anyMatch(node -> node.name().contains("Foreign")));
+      assertTrue(graph.getTwinGraph("alice.private", TwinGraphKind.PROVENANCE, null).nodes().isEmpty());
+
+      db.executeTransactionally("""
+          CREATE (:Context {id:'alice.large', name:'Large twin', user:'alice', rights:'*', expiration:'EXPLICIT_ACTION'})
+            -[:HAS_DATAFLOW]->(flow:Dataflow {name:'Dataflow'})
+          WITH flow
+          UNWIND range(1,180) AS number
+          CREATE (flow)-[:HAS_CHILD]->(:Actuator {name:'Actuator ' + toString(number), ownerContextId:'alice.large'})
+          """);
+      var graphReads = new ArrayList<Long>();
+      var limited = graph.getTwinGraph("alice.large", TwinGraphKind.DATAFLOW, null);
+      for (int run = 0; run < 12; run++) {
+        before = calls.get();
+        long start = System.nanoTime();
+        assertEquals(1, graph.getDashboardTwins("alice.large", null).size());
+        assertEquals(limited, graph.getTwinGraph("alice.large", TwinGraphKind.DATAFLOW, null));
+        if (run >= 3) graphReads.add(System.nanoTime() - start);
+        assertEquals(2, calls.get() - before, "One visibility read and one bounded graph read");
+      }
+      assertTrue(limited.truncated());
+      assertEquals(150, limited.nodes().size());
+      assertEquals(149, limited.links().size());
+      assertTrue(limited.links().stream().allMatch(link -> link.source().equals(limited.root())));
+      Collections.sort(graphReads);
+      System.out.printf("Twin graph warm median (180 actuators, 9 selections): %.2f ms, %d JSON bytes%n",
+          graphReads.get(4) / 1_000_000.0,
+          new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(limited).length);
     }
   }
 
