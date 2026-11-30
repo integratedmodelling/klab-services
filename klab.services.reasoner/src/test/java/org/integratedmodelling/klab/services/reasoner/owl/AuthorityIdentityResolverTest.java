@@ -161,6 +161,16 @@ class AuthorityIdentityResolverTest {
     return identity;
   }
 
+  @Test void fullLengthAuthorityDefinitionsRoundTripAsSingleTerminals() {
+    var code = ("landcover:CoverPatch[soil\\water],").repeat(250);
+    var terminal = org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax.encode("LAND", code);
+    var parts = QualifiedName.splitIdentifier(terminal);
+    assertNotNull(parts);
+    assertEquals("LAND", parts[0]);
+    assertEquals(code, org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax.decode(parts[1]));
+    assertFalse(QualifiedName.validate(terminal + " of landcover:CoverPatch"));
+  }
+
   @Test void compoundAuthorityExpressionsAreNotDispatchedAsIdentityCodes() {
     var owl = new TestOWL();
     owl.setAuthorityResolver((authority, code) -> {

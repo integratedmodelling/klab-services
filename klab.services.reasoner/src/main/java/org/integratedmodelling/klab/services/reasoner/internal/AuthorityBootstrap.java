@@ -391,7 +391,8 @@ public final class AuthorityBootstrap {
       }
     }
   }
-  private static CapturedAuthorityCatalog captureConfigured(ReasonerService actor, Path state,
+  /** Freeze a successfully configured producer before handing ownership to a fresh actor. */
+  static CapturedAuthorityCatalog captureConfigured(ReasonerService actor, Path state,
       Worldview source, Map<String, CapturedAuthorityCatalog.ProviderEvidence> evidence) throws Exception {
     var versions = actor.successfulAuthorityConfigurations();
     if (source.getAuthorityBindings().stream().anyMatch(b -> !versions.containsKey(b.localId()))

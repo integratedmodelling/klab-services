@@ -448,8 +448,9 @@ For each valid `requires authority NAME {...}` declaration, the Reasoner:
 
 1. Verify that the declaring concept is an identity and that `urn` names an available provider.
 2. Resolve or install the provider according to its embeddable policy.
-3. Calls `configure()` with the worldview, name, anchor URN, and complete parameter map, including
-   `urn`, and rejects empty IDs or an incompatible worldview.
+3. Calls `configure()`, or `prepareConfiguration()` for a `WorldviewBoundAuthority`, with the
+   worldview, name, anchor URN and provider parameters, including `urn`. The host rejects an empty
+   configuration ID.
 4. Registers the resulting configuration under `(worldview, NAME)` independently of every other
    binding, even when provider URNs match.
 5. Make `NAME:<identifier>` available to semantic parsing and resolve it lazily through
@@ -465,6 +466,15 @@ For each valid `requires authority NAME {...}` declaration, the Reasoner:
    preserving labels, descriptions, local authority name, and locator. Identity error notifications
    prevent graph materialization. Explicit parent relationship properties currently fail with a
    diagnostic instead of being silently translated as subclass links.
+8. After staging the ontology, calls `WorldviewBoundAuthority.validateConfiguration(id, reasoner)`
+   with the actor that owns the binding. At this point the provider can check units, satisfiability
+   and inferred relationships. The host releases the binding and its aliases if validation fails.
+
+LAND uses this lifecycle in `RULES` mode. Preparation supplies stable codelist values while the
+ontology compiles. Validation checks each catalog rule and binds its proof to the current actor.
+The producer captures the rule definitions, catalog revisions and mediation parameters. A fresh
+actor restores the verified snapshot and validates the rules against its own worldview before
+admission. Callers use the normal concept resolution and semantic distance operations.
 
 Ontology reload removes affected bridges and their materialized ontologies; full worldview reload
 and shutdown release provider configurations. This initial lifecycle does not atomically stage a

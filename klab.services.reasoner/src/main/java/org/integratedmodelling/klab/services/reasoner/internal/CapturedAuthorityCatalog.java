@@ -507,7 +507,7 @@ public final class CapturedAuthorityCatalog {
     String liveId;
     CapturedLoader loader;
   }
-  private final class Snapshot implements Authority {
+  private final class Snapshot implements org.integratedmodelling.klab.api.services.WorldviewBoundAuthority {
     private final Provider provider; private final ConfigurationRequest original;
     private final String prefix, view; private final Path assets; private final BridgeState bridge;
     private final java.util.function.BooleanSupplier interactive;
@@ -546,6 +546,15 @@ public final class CapturedAuthorityCatalog {
               JacksonConfiguration.newObjectMapper().getTypeFactory().constructType(method.getGenericReturnType()));
         });
       } catch (IOException failure) { throw new IllegalStateException(failure); }
+    }
+    @Override public String prepareConfiguration(ConfigurationRequest request) { return configure(request); }
+    @Override public void validateConfiguration(String id, org.integratedmodelling.klab.api.services.Reasoner reasoner) {
+      synchronized (bridge) {
+        check(id);
+        // Only a restored, owned implementation participates. Never awaken an interactive provider.
+        if (configuredSnapshots.containsKey(original.name()))
+          org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.validate(bridge.live, bridge.liveId, reasoner);
+      }
     }
     @Override public synchronized String configure(ConfigurationRequest request) {
       if (!AuthorityBindings.providerRequest(original).equals(request)) throw unresolved("provider parameters changed since capture: " + original.name());

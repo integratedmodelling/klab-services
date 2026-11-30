@@ -55,17 +55,20 @@ forwards every comparison. Distance is deliberately neither persisted nor cached
 distance caching is bypassed while authorities are configured because a comparison policy can change
 without changing OWL knowledge revision. A future policy-revision contract can narrow that cost.
 
-Accepted captured environments can call the owned live provider when interactive authority access
-is enabled. Candidate compilation remains replay-only: a provider advertising distance returns
-UNKNOWN there until distance capture/replay is specified. Legacy providers retain UNSUPPORTED.
-This boundary prevents candidate compilation from consulting mutable live providers.
+An admitted configured snapshot can supply distance from its verified implementation and frozen
+configuration. For a worldview-bound provider the actor first validates the restored definitions
+against its compiled ontology. LAND reports UNKNOWN during preparation. Providers without a
+configured snapshot can supply live distance in an accepted environment with interactive access.
+During candidate compilation those providers report UNKNOWN for an uncaptured distance, or
+UNSUPPORTED when the operation is unavailable.
 
 ## Provider policy and remaining work
 
 Tolerances and thresholds belong to each provider configuration, not global Reasoner settings.
 Providers must retain definition thresholds separately from decision/uncertainty policies and explain
-their decisions. LAND currently supplies exact structural/interval entailment only. Unknown fuzzy
-quantity relationships are not assigned an invented score.
+their decisions. LAND checks structural and interval entailment, contradictory criteria and
+configured fuzzy quantity policies. Its land-cover prototypes use the source legends' absolute
+criteria and the `PROVEN_ONLY` admission policy.
 
 Still to specify: cross-binding mediation, policy-revision cache fingerprints, captured distance
 replay, remote standalone provider transport, cancellation/timeouts and richer explanation transport

@@ -73,7 +73,8 @@ public final class CachedAuthority implements Authority {
     policy = Objects.requireNonNull(source.getCachePolicy(), "Authority cache policy is required");
     String fingerprint = digest(canonical(List.of("authority-cache-v2", request.worldview(), request.name(),
         request.rootIdentity(), request.parameters(), getUrn(), revision, policy)));
-    String configured = source.configure(AuthorityBindings.providerRequest(request));
+    String configured = org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.prepare(
+        source, AuthorityBindings.providerRequest(request));
     if (configured == null || configured.isBlank()) return configured;
     this.request = request;
     providerId = configured;
@@ -81,6 +82,11 @@ public final class CachedAuthority implements Authority {
     cache = new AuthorityCache(root.resolve(segment("wv", request.worldview()))
         .resolve(segment("configuration", request.name())).resolve(fingerprint), clock);
     return stableId;
+  }
+
+  synchronized void validateWorldview(String id, org.integratedmodelling.klab.api.services.Reasoner reasoner) {
+    check(id);
+    org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.validate(source, providerId, reasoner);
   }
 
   @Override public synchronized void releaseConfiguration(String id) {

@@ -4,6 +4,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.WorldviewBoundAuthority;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 
 /** Configured bridges owned by one Reasoner's loaded worldview. Provider state stays in the provider. */
@@ -47,7 +49,7 @@ public final class AuthorityBindings {
         && !request.worldview().equals(capabilities.getWorldview()))
       throw new KlabValidationException("Authority is incompatible with worldview " + request.worldview());
     Authority hosted = cacheRoot == null ? provider : new CachedAuthority(provider, cacheRoot, true);
-    String id = hosted.configure(cacheRoot == null ? providerRequest(request) : request);
+    String id = WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request);
     if (id == null || id.isBlank())
       throw new KlabValidationException("Authority returned an empty configuration ID: " + request.name());
     var binding = new Binding(request, hosted, id);
@@ -60,6 +62,24 @@ public final class AuthorityBindings {
       bindings.put(request.name(), binding);
     } catch (RuntimeException failure) { hosted.releaseConfiguration(id); throw failure; }
     return id;
+  }
+
+  public synchronized void validateWorldview(Reasoner reasoner) {
+    for (var binding : bindings.values()) validateWorldview(binding, reasoner);
+  }
+
+  public synchronized void validateWorldview(Binding binding, Reasoner reasoner) {
+    try {
+      if (binding.provider() instanceof CachedAuthority cached)
+        cached.validateWorldview(binding.id(), reasoner);
+      else WorldviewBoundAuthority.validate(binding.provider(), binding.id(), reasoner);
+    } catch (RuntimeException failure) {
+      codelists.remove(binding.request().name());
+      bindings.remove(binding.request().name());
+      try { binding.provider().releaseConfiguration(binding.id()); }
+      catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+      throw failure;
+    }
   }
 
   public synchronized Map<String, org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot> configuredSnapshots() {

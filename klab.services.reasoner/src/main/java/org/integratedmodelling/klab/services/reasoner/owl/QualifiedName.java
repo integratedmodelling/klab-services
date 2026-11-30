@@ -25,6 +25,7 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.io.UnsupportedEncodingException;
 import java.util.Objects;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax;
 
 /**
  * All relevant knowledge objects accessed through the Knowledge Manager are identified by a
@@ -88,12 +89,18 @@ public class QualifiedName implements Serializable {
     if (ss.length != 2 || ss[0].trim().equals("") || ss[1].trim().equals("")) {
       return null;
     }
-    if (Character.isUpperCase(ss[0].charAt(0))
-        && !ss[1].matches("[A-Za-z0-9_]+|\\[(?:[^\\]\\\\]|\\\\[\\]\\\\])*\\]")) {
-      // Only a complete authority terminal is atomic. In particular, a trait followed by
-      // its observable head must go through expression compilation, not provider lookup.
-      // Spaces and colons remain legal inside a bracketed code, with escaped ] and \\.
-      return null;
+    if (Character.isUpperCase(ss[0].charAt(0))) {
+      // A compound expression goes to the observable parser. Check a bracketed terminal
+      // with the same iterative decoder used by lookup, including for full LAND rule codes.
+      if (ss[1].startsWith("[")) {
+        try {
+          AuthorityIdentitySyntax.decode(ss[1]);
+        } catch (IllegalArgumentException malformed) {
+          return null;
+        }
+      } else if (!ss[1].matches("[A-Za-z0-9_]+")) {
+        return null;
+      }
     }
     return ss;
   }

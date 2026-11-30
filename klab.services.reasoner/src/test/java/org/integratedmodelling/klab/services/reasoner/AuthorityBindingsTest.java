@@ -9,6 +9,30 @@ import org.integratedmodelling.klab.services.reasoner.internal.AuthorityBindings
 import org.junit.jupiter.api.Test;
 
 class AuthorityBindingsTest {
+  @Test void stagedProviderValidatesOncePerBatchAndReleasesAFailedBridge() {
+    var provider = mock(org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.class);
+    var reasoner = mock(org.integratedmodelling.klab.api.services.Reasoner.class);
+    var request = request("LAND", "cover:Type");
+    when(provider.prepareConfiguration(request)).thenReturn("staged");
+    var bindings = new AuthorityBindings();
+    var legacy = mock(Authority.class);
+    var taxa = request("TAXA", "life:TaxonomicIdentity");
+    when(legacy.configure(taxa)).thenReturn("existing");
+    bindings.configure(taxa, legacy);
+    assertEquals("staged", bindings.configure(request, provider));
+    assertEquals("staged", bindings.configure(request, provider));
+    verify(provider).prepareConfiguration(request);
+    verify(provider, never()).validateConfiguration(any(), any());
+    bindings.validateWorldview(reasoner);
+    verify(provider).validateConfiguration("staged", reasoner);
+    doThrow(new IllegalArgumentException("Removed observable")).when(provider).validateConfiguration("staged", reasoner);
+    assertThrows(IllegalArgumentException.class, () -> bindings.validateWorldview(reasoner));
+    assertNull(bindings.get("LAND"));
+    verify(provider).releaseConfiguration("staged");
+    assertEquals("existing", bindings.get("TAXA").id());
+    verify(legacy).configure(taxa);
+    verify(legacy, never()).releaseConfiguration(any());
+  }
   @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
 
   private static final class StrictProvider implements Authority {

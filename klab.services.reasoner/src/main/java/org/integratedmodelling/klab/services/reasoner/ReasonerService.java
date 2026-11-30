@@ -279,7 +279,9 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       throw new UnsupportedOperationException(
           "Authority configuration is unavailable while the accepted semantic runtime is active. Configure the provider in the worldview and reload it.");
     semanticContentFingerprint = null;
+    var existing = authorityBindings.get(request.name());
     var result = configureAuthorityBinding(request, scope);
+    if (existing == null) authorityBindings.validateWorldview(authorityBindings.get(request.name()), this);
     if (semanticValidationState.ready()) publishSemanticCapabilities();
     return result;
   }
@@ -5238,6 +5240,9 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     // Compilation may resolve names before description-derived bearer closure is
     // complete. Do not publish those provisional eligibility/subsumption views.
     invalidateSemanticCaches();
+    // Worldview-bound providers need the final OWL hierarchy, traits, units and negations.
+    // Validate once per staged ontology batch, outside declaration and resolution loops.
+    authorityBindings.validateWorldview(this);
     // Capture once from source while compiling the private actor, not by rescanning declarations
     // or restoring syntax through Resources during each post-commit candidate query.
     consequenceRuleIndex = null;
