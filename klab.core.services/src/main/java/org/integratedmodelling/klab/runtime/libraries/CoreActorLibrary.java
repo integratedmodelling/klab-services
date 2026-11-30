@@ -22,6 +22,7 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Observable;
+import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
@@ -3021,6 +3022,16 @@ public class CoreActorLibrary {
             Observation events) {
       var scope = contextScope(context);
       NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      // A failed submission is a non-null empty observation. Do not enumerate it or hide its
+      // original diagnostics behind a member-lookup exception.
+      if (events == null || events.isEmpty() || events.getObservable() == null
+          || events.getObservable().getSemantics() == null
+          || !events.getObservable().is(SemanticType.EVENT)
+          || !events.getObservable().getSemantics().isCollective()) {
+        Console.println(caller, "Cannot check event boundaries: expected a non-empty collective event",
+            events == null ? "" : events.getNotifications());
+        return false;
+      }
       var members = scope.getService(RuntimeService.class).getMembers(events, scope);
       int outliving = 0;
       int paired = 0;

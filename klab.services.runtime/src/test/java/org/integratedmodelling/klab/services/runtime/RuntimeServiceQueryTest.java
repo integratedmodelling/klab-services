@@ -32,6 +32,35 @@ import org.junit.jupiter.api.Test;
 
 class RuntimeServiceQueryTest {
 
+  @Test
+  void invalidMemberInputsFailBeforeAnyScopeOrReasonerLookup() {
+    var runtime = org.mockito.Mockito.mock(RuntimeService.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    var scope = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+    var failed = Observation.empty(org.integratedmodelling.klab.api.services.runtime.Notification.error(
+        "Component synchronization did not install service implementation klab.generators.random.events"));
+    for (Observation invalid : java.util.Arrays.asList(null, Observation.empty(), failed, new ObservationImpl())) {
+      var error = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+          () -> runtime.getMembers(invalid, scope));
+      assertTrue(error.getMessage().contains("non-empty observation with semantics"));
+    }
+    var error = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        () -> runtime.getMembers(failed, scope));
+    assertTrue(error.getMessage().contains("klab.generators.random.events"));
+    org.mockito.Mockito.verifyNoInteractions(scope);
+  }
+
+  @Test
+  void singularMemberEnumerationStillNeedsNoScopeOrReasonerLookup() {
+    var runtime = org.mockito.Mockito.mock(RuntimeService.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    var scope = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+    var observation = new ObservationImpl();
+    var observable = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    observation.setObservable(observable);
+    org.mockito.Mockito.when(observable.getSemantics()).thenReturn(new ConceptImpl());
+    assertEquals(List.of(observation), runtime.getMembers(observation, scope));
+    org.mockito.Mockito.verifyNoInteractions(scope);
+  }
+
   @BeforeAll
   static void configureKlab() {
     ServiceConfiguration.injectInstantiators();

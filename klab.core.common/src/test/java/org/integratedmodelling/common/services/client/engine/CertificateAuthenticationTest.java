@@ -2,9 +2,14 @@ package org.integratedmodelling.common.services.client.engine;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.configuration.*;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
@@ -32,7 +37,9 @@ class CertificateAuthenticationTest {
     var engine = spy(new EngineImpl(null, null) {
       @Override protected Path certificateDirectory() { return directory; }
     });
-    var settings = mock(Settings.class);
+    var settings = mock(Settings.class, invocation ->
+        invocation.getMethod().getName().equals("get") && invocation.getArgument(0) instanceof Setting setting
+            ? setting.defaultValue : RETURNS_DEFAULTS.answer(invocation));
     when(settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class)).thenReturn(false);
     when(settings.set(eq(Setting.LOGIN_ANONYMOUSLY), anyBoolean())).thenReturn(CompletableFuture.completedFuture(false));
     field(engine, "settings", settings);
@@ -53,10 +60,89 @@ class CertificateAuthenticationTest {
     var target = Files.writeString(directory.resolve("klab.cert"), "original");
     try {
       assertThrows(IllegalStateException.class, () -> engine.installCertificate(download().toFile()));
+      assertThrows(IllegalStateException.class, () -> engine.importCertificate(download().toFile()));
+      assertThrows(IllegalStateException.class, () -> engine.switchCertificateUser("other"));
+      assertFalse(engine.canChangeCertificate());
       assertEquals("original", Files.readString(target));
       verify(old, never()).close();
       assertSame(old, engine.authenticate());
     } finally { engine.shutdown(); }
+  }
+
+  @Test void importsAndSwitchesBetweenTwoCertificates() throws Exception {
+    var requests = new AtomicInteger();
+    var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    hub.createContext(ServicesAPI.HUB.AUTHENTICATE_ENGINE, exchange -> {
+      requests.incrementAndGet();
+      try (exchange) {
+        var request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        var username = request.contains("second-user") ? "second-user" : "first-user";
+        var response = ("""
+            {"userData":{"identity":{"id":"%s","email":"user@example.test"},
+              "token":"token-%s","expiry":"2099-01-01T00:00:00Z"}}
+            """).formatted(username, username).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, response.length);
+        exchange.getResponseBody().write(response);
+      }
+    });
+    hub.start();
+    var address = "http://127.0.0.1:" + hub.getAddress().getPort();
+    var old = user();
+    var monitor = mock(ServiceMonitor.class);
+    var engine = engine(old, monitor);
+    // Exercise real Hub authentication without probing services on the developer's local stack.
+    try (var monitors = mockConstruction(ServiceMonitor.class)) {
+      var first = certificate("klab.cert", "first-user", address);
+      var second = certificate("klab.cert (2)", "second-user", address);
+      assertEquals("second-user", engine.importCertificate(second.toFile()));
+      assertEquals(0, requests.get());
+      assertSame(old, engine.getOwner());
+      Files.delete(second);
+      var switched = engine.switchCertificateUser("second-user");
+      assertEquals("second-user", switched.getUser().getUsername());
+      assertSame(switched, engine.getOwner());
+      verify(old).close();
+      verify(monitor).disconnect();
+      assertTrue(Files.readString(first).contains("klab.username=second-user"));
+      assertEquals(List.of("first-user", "second-user"), engine.getCertificateUsers());
+      assertEquals("first-user", engine.switchCertificateUser("first-user").getUser().getUsername());
+      assertTrue(Files.readString(first).contains("klab.username=first-user"));
+      assertEquals(2, requests.get());
+      assertEquals(2, monitors.constructed().size());
+      verify(monitors.constructed().getFirst()).setLocalAuthenticationResponse(argThat(
+          response -> response.getUserData().getIdentity().getId().equals("second-user")));
+    } finally {
+      engine.shutdown();
+      hub.stop(0);
+    }
+  }
+
+  @Test void rejectedAuthenticationKeepsThePreviousScopeAndCertificate() throws Exception {
+    var old = user();
+    var monitor = mock(ServiceMonitor.class);
+    var engine = engine(old, monitor);
+    try {
+      var target = certificate("klab.cert", "first-user", "");
+      var original = Files.readString(target);
+      var rejected = certificate("klab.cert (2)", "other", "");
+      assertEquals("other", engine.importCertificate(rejected.toFile()));
+      assertThrows(IllegalStateException.class, () -> engine.switchCertificateUser("other"));
+      assertEquals(original, Files.readString(target));
+      assertSame(old, engine.getOwner());
+      verify(old, never()).close();
+      verify(monitor, never()).disconnect();
+      assertTrue(engine.canChangeCertificate());
+    } finally {
+      engine.shutdown();
+    }
+  }
+
+  private Path certificate(String filename, String username, String hub) throws Exception {
+    var properties = "klab.certificate.type=ENGINE\nklab.certificate=opaque-test-data\n"
+        + "klab.username=" + username + "\n";
+    if (!hub.isBlank()) properties += "klab.partner.hub=" + hub + "\n";
+    return Files.writeString(directory.resolve(filename), properties);
   }
 
   @Test void replacementClosesOldIdentityAndRejectsReentryAndLocalStartup() throws Exception {

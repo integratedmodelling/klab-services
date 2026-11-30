@@ -228,6 +228,12 @@ public class ScopeManager {
     }
   }
 
+  /** Keep the registered scope when a browser and another client create the same default. */
+  public ServiceUserScope registerScopeIfAbsent(ServiceSessionScope session) {
+    var previous = scopes.putIfAbsent(session.getId(), session);
+    return previous == null ? session : previous;
+  }
+
   public synchronized ServiceUserScope login(UserIdentity user) {
 
     ServiceUserScope ret = scopes.get(user.getUsername());

@@ -43,6 +43,21 @@ public interface Modeler extends UIController {
    */
   UserScope authenticate();
 
+  /** Usernames with a locally saved engine certificate, including the configured default. */
+  default List<String> getCertificateUsers() {
+    return List.of();
+  }
+
+  /** Save a certificate under its declared username. Returns that username. Blocking. */
+  default String importCertificate(java.io.File certificateFile) {
+    throw new UnsupportedOperationException("Certificate import is not supported");
+  }
+
+  /** Authenticate with a saved certificate and activate that user. Blocking. */
+  default UserScope switchCertificateUser(String username) {
+    throw new UnsupportedOperationException("Certificate switching is not supported");
+  }
+
   /** Install a certificate and replace the authenticated user, reconnecting UI listeners. Blocking. */
   default UserScope installCertificate(File certificateFile) {
     throw new UnsupportedOperationException("Certificate replacement is not supported");

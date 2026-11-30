@@ -1815,8 +1815,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return executeStandaloneQuery(query, parameters, scope);
   }
 
-  // Only nextKey's Statistics queries use this path without the graph monitor. Allocation
-  // retains its own per-instance serialization, independent of observation/native locks.
+  // Allocation retains its own per-instance serialization, independent of observation/native
+  // locks.
   private EagerResult queryStatistics(String query, Map<String, Object> parameters, Scope scope) {
     return executeStandaloneQuery(query, parameters, scope);
   }
@@ -4300,6 +4300,107 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     //    }
 
     return contextInfos;
+  }
+
+  public record DashboardTwin(
+      String id, String name, String description, Persistence persistence, String owner,
+      String federationId, Long lastUpdate) {}
+
+  /** A small projection for the web catalog, with the same ACL check as reconnect. */
+  public List<DashboardTwin> getDashboardTwins(String id, UserScope user) {
+    var params = dashboardVisibilityParameters(user);
+    if (id != null) params.put("id", id);
+    var result = executeStandaloneQuery(
+        (id == null ? "MATCH (c:Context) " : "MATCH (c:Context {id: $id}) ")
+            + """
+              WHERE c.user = $user OR any(grant IN $grants WHERE grant IN split(coalesce(c.rights, ''), ','))
+              RETURN c.id AS id, c.name AS name, c.description AS description,
+                c.expiration AS persistence, c.user AS user, c.rights AS rights,
+                c.sessionFederationId AS federationId, c.lastUpdate AS lastUpdate
+              ORDER BY name, id
+              """, params, user);
+    if (result == null) throw new KlabStorageException("Digital twin catalog is unavailable");
+    var twins = new ArrayList<DashboardTwin>();
+    for (var row : result.records()) {
+      var properties = row.asMap();
+      if (dashboardVisible(properties, user)) {
+        var lastUpdate = row.get(GraphModel.Fields.LAST_UPDATE);
+        twins.add(new DashboardTwin(row.get("id").asString(), row.get("name").asString(""),
+            row.get("description").asString(""), Persistence.valueOf(row.get("persistence").asString()),
+            row.get("user").asString(), row.get("federationId").asString(null),
+            lastUpdate.isNull() ? null : lastUpdate.asLong()));
+      }
+    }
+    return twins;
+  }
+
+  /** Read only the idle timestamps for the requested twins, and recheck their current ACLs. */
+  public Map<String, Long> getDashboardIdleTimes(List<String> ids, UserScope user) {
+    if (ids.isEmpty()) return Map.of();
+    var params = dashboardVisibilityParameters(user);
+    params.put("ids", ids);
+    var result = executeStandaloneQuery(
+        """
+        MATCH (c:Context) WHERE c.id IN $ids
+          AND (c.user = $user OR any(grant IN $grants WHERE grant IN split(coalesce(c.rights, ''), ',')))
+        RETURN c.id AS id, c.user AS user, c.rights AS rights, c.lastUpdate AS lastUpdate
+        """, params, user);
+    if (result == null) throw new KlabStorageException("Digital twin idle times are unavailable");
+    long now = System.currentTimeMillis();
+    var idleTimes = new HashMap<String, Long>();
+    for (var row : result.records()) {
+      if (dashboardVisible(row.asMap(), user)) {
+        var lastUpdate = row.get(GraphModel.Fields.LAST_UPDATE);
+        idleTimes.put(row.get("id").asString(), lastUpdate.isNull() ? null : Math.max(0, now - lastUpdate.asLong()));
+      }
+    }
+    return idleTimes;
+  }
+
+  private static Map<String, Object> dashboardVisibilityParameters(UserScope user) {
+    var grants = new ArrayList<String>();
+    grants.add("*");
+    var params = new HashMap<String, Object>();
+    params.put("user", null);
+    if (user != null) {
+      params.put("user", user.getUser().getUsername());
+      grants.add(user.getUser().getUsername());
+      user.getUser().getGroups().forEach(group -> grants.add(group.getName()));
+    }
+    params.put("grants", grants);
+    return params;
+  }
+
+  private static boolean dashboardVisible(Map<String, Object> properties, UserScope user) {
+    return user == null ? persistedContextRights(properties).isPublic()
+        : authorizesPersistedContext(properties, user);
+  }
+
+  public record TwinParticipation(long contributors, Set<String> recentUsers) {}
+
+  /** Aggregate committed provenance for the caller's already authorized context IDs. */
+  public Map<String, TwinParticipation> getTwinParticipation(List<String> contextIds, UserScope scope) {
+    if (contextIds.isEmpty()) return Map.of();
+    var result = executeStandaloneQuery(
+        """
+        MATCH (ctx:Context) WHERE ctx.id IN $ids
+        OPTIONAL MATCH (ctx)-[:HAS_PROVENANCE]->(:Provenance)
+          -[:HAS_CHILD|TRIGGERED*1..]->(a:Activity)-[:BY_AGENT]->(u:Agent {type: 'USER'})
+        RETURN ctx.id AS id,
+          count(DISTINCT CASE WHEN a.outcome = 'SUCCESS' OR a.type = 'CONTEXT_INITIALIZATION'
+                             THEN u.name END) AS contributors,
+          collect(DISTINCT CASE WHEN coalesce(a.end, a.start) >= $since THEN u.name END) AS active
+        """,
+        Map.of("ids", contextIds, "since", System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)),
+        scope);
+    if (result == null) return Map.of();
+    var counts = new HashMap<String, TwinParticipation>();
+    for (var row : result.records()) {
+      counts.put(row.get("id").asString(),
+          new TwinParticipation(row.get("contributors").asLong(),
+              Set.copyOf(row.get("active").asList(org.neo4j.driver.Value::asString))));
+    }
+    return counts;
   }
 
   static ResourcePrivileges persistedContextRights(Map<?, ?> context) {

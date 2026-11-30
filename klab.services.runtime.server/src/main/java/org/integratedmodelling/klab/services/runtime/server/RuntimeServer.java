@@ -39,18 +39,18 @@ public class RuntimeServer extends ServiceNetworkedInstance<RuntimeService> {
         .subtitle("Digital-twin execution and runtime telemetry")
         .panel(
             "runtime-overview",
-            "Runtime workspace",
-            "A protected starter panel contributed by the runtime server module.",
+            "Digital twins",
+            "Browse sessions and manage their digital twins.",
             "runtime-overview",
             100,
-            true)
+            false)
         .page(
             "session-monitor",
-            "Session monitor",
-            "Inspect digital-twin sessions and runtime activity.",
+            "Digital twins",
+            "Browse sessions and manage their digital twins.",
             "runtime-workspace",
             100,
-            true);
+            false);
   }
 
   @Autowired private HealthContributorRegistry healthContributorRegistry;

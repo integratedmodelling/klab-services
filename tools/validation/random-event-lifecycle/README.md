@@ -25,6 +25,25 @@ individual whose END is later than the producing interval recorded in its identi
 requires the testcase's live fixture permit. Both
 recorded instants must equal that same individual's modeled endpoints.
 
+If resolution reports `Component synchronization did not install service implementation
+klab.generators.random.events`, check the installed generators archive in both Resources and
+Runtime. An older archive can have the same `1.0-SNAPSHOT` version while lacking the event
+generator. The November 30 failing stack had the October 30 archive, which exposed only
+random relationships, random categories and terrain. `inspector.present` only checks for null;
+an empty failed submission passes it. The boundary inspector now fails that assertion with the
+submission notifications, before enumerating members. `RuntimeService.getMembers` also rejects
+empty or semantically incomplete inputs explicitly.
+
+The focused checks are `NativeTestFixturesTest` and `RuntimeServiceQueryTest`. They exercise the
+inspector and runtime entry points, including an event that outlives its generating interval,
+missing END evidence, and an empty submission with the missing-component diagnostic. The valid
+inspector path retains one member enumeration per invocation and zero additional Reasoner or
+graph lookups; the new validation runs once before enumeration, outside the member loop.
+Invalid inspector inputs reach no member lookup after evidence authorization; invalid runtime
+inputs reach no scope or Reasoner lookup. This changes input validation only;
+the November 29 live timing below is retained as the known-good event workload, not a timing
+measurement of this guard change.
+
 In the local stack run on November 29, 2026, each of the three warm runs passed all four
 assertions and committed both callbacks for all 12 storms. Before the resolver fix, the
 same workload produced 12 `NO_MODEL` outcomes and zero callback pairs. The warm action

@@ -1755,6 +1755,12 @@ public class RuntimeService extends BaseService
   /** Enumerate the completed member binding, including transaction-local instantiations. */
   @Override
   public List<Observation> getMembers(Observation collective, ContextScope scope) {
+    if (collective == null || collective.isEmpty() || collective.getObservable() == null
+        || collective.getObservable().getSemantics() == null) {
+      throw new IllegalArgumentException(
+          "Member enumeration requires a non-empty observation with semantics"
+              + (collective == null ? "" : ": " + collective.getNotifications()));
+    }
     if (!collective.getObservable().getSemantics().isCollective()) return List.of(collective);
     if (!(scope instanceof ServiceContextScope serviceScope))
       throw new IllegalArgumentException("Member enumeration requires a runtime context");

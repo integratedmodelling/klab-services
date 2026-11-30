@@ -1,5 +1,9 @@
 package org.integratedmodelling.common.services.client.engine;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Executors;
@@ -8,6 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.integratedmodelling.common.authentication.Authentication;
+import org.integratedmodelling.common.authentication.CertificateCatalog;
+import org.integratedmodelling.common.authentication.CertificateInstallation;
+import org.integratedmodelling.common.authentication.KlabCertificateImpl;
 import org.integratedmodelling.common.authentication.scope.MessagingChannelImpl;
 import org.integratedmodelling.common.distribution.DistributionTagCodec;
 import org.integratedmodelling.common.logging.Logging;
@@ -440,11 +447,17 @@ public class EngineImpl implements Engine, PropertyHolder {
       return this.defaultUser;
     }
 
-    this.authData =
+    var data =
         certificate == null
             ? Authentication.INSTANCE.authenticate(settings)
             : Authentication.INSTANCE.authenticate(certificate, settings);
-    this.authenticationResponse = Authentication.INSTANCE.getLastEngineAuthenticationResponse();
+    return activateAuthentication(data, Authentication.INSTANCE.getLastEngineAuthenticationResponse());
+  }
+
+  private UserScope activateAuthentication(
+      Pair<Identity, List<ServiceReference>> data, EngineAuthenticationResponse response) {
+    this.authData = data;
+    this.authenticationResponse = response;
     if (this.authenticationResponse == null
         && authData.getFirst() instanceof UserIdentity user
         && user.isAuthenticated()
@@ -503,20 +516,150 @@ public class EngineImpl implements Engine, PropertyHolder {
   }
 
   @Override
-  public UserScope installCertificate(java.io.File file) {
+  public boolean canChangeCertificate() {
+    return !replacingCertificate.get() && !localServiceActivity();
+  }
+
+  private boolean localServiceActivity() {
+    var monitor = serviceMonitor;
+    return localServiceStartupRunning.get() || runtimeAuxiliaryCheckRunning.get()
+        || (monitor != null && monitor.hasActiveLocalServices());
+  }
+
+  private void requireStoppedLocalServices() {
+    if (localServiceActivity()) {
+      throw new IllegalStateException("Stop all local services before changing certificates");
+    }
+  }
+
+  private CertificateCatalog certificateCatalog() {
+    return new CertificateCatalog(certificateDirectory());
+  }
+
+  @Override
+  public List<String> getCertificateUsers() {
+    try {
+      return List.copyOf(certificateCatalog().entries().keySet());
+    } catch (IOException e) {
+      throw new IllegalStateException("Cannot read the certificate catalog", e);
+    }
+  }
+
+  @Override
+  public String importCertificate(File file) {
+    beginCertificateChange();
+    try {
+      synchronized (this) {
+        requireStoppedLocalServices();
+        return certificateCatalog().importCertificate(file == null ? null : file.toPath());
+      }
+    } catch (IOException e) {
+      throw new IllegalStateException("Cannot save the certificate", e);
+    } finally {
+      replacingCertificate.set(false);
+    }
+  }
+
+  @Override
+  public UserScope switchCertificateUser(String username) {
+    beginCertificateChange();
+    try {
+      synchronized (this) {
+        requireStoppedLocalServices();
+        var catalog = certificateCatalog();
+        var source = username == null ? null : catalog.entries().get(username);
+        if (source == null) throw new IllegalArgumentException("No saved certificate for " + username);
+        var certificate = KlabCertificateImpl.createFromFile(source.toFile());
+        if (!certificate.isValid()) {
+          throw new IllegalArgumentException("The certificate for " + username + " is invalid or expired");
+        }
+        var candidate = Authentication.INSTANCE.authenticateCertificate(certificate, settings);
+        var response = Authentication.INSTANCE.getLastEngineAuthenticationResponse();
+        if (!(candidate.getFirst() instanceof UserIdentity identity)
+            || !identity.isAuthenticated() || identity.isAnonymous()
+            || !username.equals(identity.getUsername())) {
+          throw new IllegalStateException("Could not authenticate " + username + " with the saved certificate");
+        }
+        requireStoppedLocalServices();
+        return switchAuthentication(catalog, source, candidate, response);
+      }
+    } catch (IOException e) {
+      throw new IllegalStateException("Cannot activate the saved certificate", e);
+    } finally {
+      replacingCertificate.set(false);
+    }
+  }
+
+  private UserScope switchAuthentication(CertificateCatalog catalog, Path source,
+      Pair<Identity, List<ServiceReference>> candidate, EngineAuthenticationResponse response)
+      throws IOException {
+    var previousData = authData;
+    var previousResponse = authenticationResponse;
+    boolean anonymous = settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class);
+    var directory = certificateDirectory();
+    catalog.retainActiveCertificate();
+    var installation = source.equals(directory.resolve("klab.cert"))
+        ? null : CertificateInstallation.install(source, directory);
+    boolean disconnecting = false;
+    UserScope result;
+    try {
+      if (anonymous) settings.set(Setting.LOGIN_ANONYMOUSLY, false).get();
+      disconnecting = true;
+      disconnectAuthentication();
+      result = activateAuthentication(candidate, response);
+      setupUserMessaging();
+    } catch (Exception failure) {
+      try {
+        if (installation != null) installation.restore();
+      } catch (IOException recovery) {
+        failure.addSuppressed(recovery);
+      }
+      try {
+        if (disconnecting) {
+          disconnectAuthentication();
+          if (previousData != null) {
+            activateAuthentication(previousData, previousResponse);
+            setupUserMessaging();
+          }
+        }
+      } catch (Exception recovery) {
+        failure.addSuppressed(recovery);
+      }
+      try {
+        if (anonymous) settings.set(Setting.LOGIN_ANONYMOUSLY, true).get();
+      } catch (Exception recovery) {
+        failure.addSuppressed(recovery);
+      }
+      if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Could not activate the authenticated user", failure);
+    }
+
+    if (installation != null && installation.backup() != null) {
+      try {
+        Files.deleteIfExists(installation.backup());
+      } catch (IOException e) {
+        Logging.INSTANCE.warn("Could not remove the temporary certificate backup", e);
+      }
+    }
+    return result;
+  }
+
+  private void beginCertificateChange() {
     if (!replacingCertificate.compareAndSet(false, true)) {
       throw new IllegalStateException("Certificate authentication is already in progress");
     }
+  }
+
+  @Override
+  public UserScope installCertificate(File file) {
+    beginCertificateChange();
     try {
       synchronized (this) {
-        if (localServiceStartupRunning.get() || runtimeAuxiliaryCheckRunning.get()
-            || (serviceMonitor != null && serviceMonitor.hasActiveLocalServices())) {
-          throw new IllegalStateException("Stop all local services before replacing the certificate; their authentication would be compromised");
-        }
-        if (file == null || !org.integratedmodelling.common.authentication.CertificateInstallation.accepts(file.toPath())) {
+        requireStoppedLocalServices();
+        if (file == null || !CertificateInstallation.accepts(file.toPath())) {
           throw new IllegalArgumentException("Drop one readable file named klab.cert or starting with klab.cert");
         }
-        var certificate = org.integratedmodelling.common.authentication.KlabCertificateImpl.createFromFile(file);
+        var certificate = KlabCertificateImpl.createFromFile(file);
         try {
           if (!certificate.isValid() || certificate.getType() != KlabCertificate.Type.ENGINE
               || certificate.getProperty(KlabCertificate.KEY_CERTIFICATE) == null) {
@@ -525,7 +668,7 @@ public class EngineImpl implements Engine, PropertyHolder {
         } catch (RuntimeException invalid) {
           throw new IllegalArgumentException("The file is not a valid k.LAB engine certificate", invalid);
         }
-        var installation = org.integratedmodelling.common.authentication.CertificateInstallation.install(
+        var installation = CertificateInstallation.install(
             file.toPath(), certificateDirectory());
         boolean anonymous = settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class);
         try {
@@ -547,14 +690,14 @@ public class EngineImpl implements Engine, PropertyHolder {
           throw new IllegalStateException("Certificate authentication failed; the previous certificate was retained as a backup", failure);
         }
       }
-    } catch (java.io.IOException e) {
+    } catch (IOException e) {
       throw new IllegalStateException("Cannot install the certificate", e);
     } finally {
       replacingCertificate.set(false);
     }
   }
 
-  protected java.nio.file.Path certificateDirectory() {
+  protected Path certificateDirectory() {
     return Configuration.INSTANCE.getDataPath().toPath();
   }
 

@@ -44,7 +44,7 @@ public record CertificateInstallation(Path target, Path backup) {
     }
   }
 
-  private static void replace(Path source, Path target) throws IOException {
+  static void replace(Path source, Path target) throws IOException {
     try {
       Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } catch (AtomicMoveNotSupportedException e) {

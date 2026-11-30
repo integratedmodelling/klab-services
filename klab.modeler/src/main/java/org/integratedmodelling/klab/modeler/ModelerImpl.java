@@ -7,6 +7,7 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
@@ -102,24 +103,44 @@ public class ModelerImpl extends AbstractUIController implements Modeler, Proper
   }
 
   @Override
+  public List<String> getCertificateUsers() {
+    return engine() == null ? List.of() : engine().getCertificateUsers();
+  }
+
+  @Override
+  public String importCertificate(File file) {
+    if (engine() == null) authenticate();
+    return engine().importCertificate(file);
+  }
+
+  @Override
+  public UserScope switchCertificateUser(String username) {
+    return changeAuthenticatedUser(engine -> engine.switchCertificateUser(username));
+  }
+
+  @Override
   public UserScope installCertificate(File file) {
+    return changeAuthenticatedUser(engine -> engine.installCertificate(file));
+  }
+
+  private UserScope changeAuthenticatedUser(Function<Engine, UserScope> action) {
     if (!replacingCertificate.compareAndSet(false, true)) {
       throw new IllegalStateException("Certificate authentication is already in progress");
     }
     try {
       if (engine() == null) authenticate();
-      return listenToUser(engine().installCertificate(file));
-    } finally {
-      // Failed installation may have restored the old identity into a new scope.
+      var engine = engine();
+      var previousOwner = engine.getOwner();
       try {
-        if (engine() != null) {
-          listenToUser(engine().getOwner());
-          var owner = engine().getOwner();
-          contexts.entrySet().removeIf(e -> owner == null || e.getValue().getUser() != owner.getUser());
-        }
+        return action.apply(engine);
       } finally {
-        replacingCertificate.set(false);
+        // A failed activation may have restored the previous identity into a new scope.
+        var owner = engine.getOwner();
+        if (owner != previousOwner) contexts.clear();
+        listenToUser(owner);
       }
+    } finally {
+      replacingCertificate.set(false);
     }
   }
 

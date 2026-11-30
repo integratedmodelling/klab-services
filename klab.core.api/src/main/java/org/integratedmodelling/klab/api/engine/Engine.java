@@ -143,6 +143,26 @@ public interface Engine /*extends KlabService*/ {
    */
   UserScope authenticate();
 
+  /** Whether local service and authentication activity allow a certificate change. */
+  default boolean canChangeCertificate() {
+    return areLocalServicesStopped();
+  }
+
+  /** Usernames with a locally saved engine certificate, including the configured default. */
+  default List<String> getCertificateUsers() {
+    return List.of();
+  }
+
+  /** Save a certificate under its declared username. Returns that username. Blocking. */
+  default String importCertificate(java.io.File certificateFile) {
+    throw new UnsupportedOperationException("Certificate import is not supported");
+  }
+
+  /** Authenticate with a saved certificate and activate that user. Blocking. */
+  default UserScope switchCertificateUser(String username) {
+    throw new UnsupportedOperationException("Certificate switching is not supported");
+  }
+
   UserScope authenticate(KlabCertificate certificate);
 
   /**

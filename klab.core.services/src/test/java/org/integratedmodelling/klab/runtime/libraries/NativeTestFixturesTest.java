@@ -49,6 +49,49 @@ class NativeTestFixturesTest {
     void grant() { assertTrue(NativeTestFixtures.grant(owner, context)); }
   }
 
+  @Test void eventBoundaryCheckRejectsFailedSubmissionsBeforeEnumeratingMembers() {
+    var f = new Fixture();f.grant();
+    when(f.agent.sendToConsole(any(RuntimeAgent.Scope.class), any(), anyString())).thenReturn(true);
+    // Use the actual owning testcase scope: evidence authorization must run before validation.
+    when(f.agent.getName()).thenReturn("event-boundary-test");
+    var failed = Observation.empty(org.integratedmodelling.klab.api.services.runtime.Notification.error(
+        "Missing klab.generators.random.events"));
+    assertFalse(CoreActorLibrary.Inspector.eventboundarycheck(f.owner, f.context, failed));
+    assertFalse(CoreActorLibrary.Inspector.eventboundarycheck(f.owner, f.context, null));
+    assertFalse(CoreActorLibrary.Inspector.eventboundarycheck(f.owner, f.context,
+        new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl()));
+    verify(f.agent).sendToConsole(eq(f.owner), eq(RuntimeAgent.ConsoleMessageType.STDOUT),
+        contains("Missing klab.generators.random.events"));
+    verify(f.runtime, never()).getMembers(any(), any());
+    verify(f.twin, never()).getKnowledgeGraph();
+  }
+
+  @Test void eventBoundaryCheckStillEnumeratesOnceAndRequiresBothCommittedCallbacks() {
+    var f = new Fixture();f.grant();
+    when(f.agent.sendToConsole(any(RuntimeAgent.Scope.class), any(), anyString())).thenReturn(true);
+    var events = new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl();
+    events.setId(42);
+    var observable = mock(Observable.class);
+    var semantics = mock(Concept.class);
+    events.setObservable(observable);
+    when(observable.getSemantics()).thenReturn(semantics);
+    when(observable.is(SemanticType.EVENT)).thenReturn(true);
+    when(semantics.isCollective()).thenReturn(true);
+    var member = new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl();
+    member.setUrn("random:event/42/1000/2000/0");
+    member.setGeometry(Geometry.create("T0(1){tstart=1500,tend=3000,ttype=PHYSICAL}"));
+    member.getMetadata().put(NativeTestFixtures.EVENT_START, 1500L);
+    member.getMetadata().put(NativeTestFixtures.EVENT_END, 3000L);
+    member.getMetadata().put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.STARTED, true);
+    when(f.runtime.getMembers(events, f.context)).thenReturn(List.of(member));
+    assertFalse(CoreActorLibrary.Inspector.eventboundarycheck(f.owner, f.context, events));
+    member.getMetadata().put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.ENDED, true);
+    assertTrue(CoreActorLibrary.Inspector.eventboundarycheck(f.owner, f.context, events));
+    verify(f.runtime, times(2)).getMembers(events, f.context);
+    verify(f.context, never()).getService(Reasoner.class);
+    verify(f.twin, never()).getKnowledgeGraph();
+  }
+
   @Test void nonTestCallersAndMetadataFlagsCannotGrantOrExecuteFixtures() {
     var invalidContext = new Object();
     assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.fixtures(mock(RuntimeAgent.Scope.class), invalidContext));

@@ -170,11 +170,22 @@ public enum Authentication {
    */
   public Pair<Identity, List<ServiceReference>> authenticate(
       KlabCertificate certificate, Settings settings) {
+    return authenticateCertificate(certificate, settings,
+        settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class));
+  }
+
+  /** Authenticate an explicitly selected certificate even if anonymous login is configured. */
+  public Pair<Identity, List<ServiceReference>> authenticateCertificate(
+      KlabCertificate certificate, Settings settings) {
+    return authenticateCertificate(certificate, settings, false);
+  }
+
+  private Pair<Identity, List<ServiceReference>> authenticateCertificate(
+      KlabCertificate certificate, Settings settings, boolean anonymous) {
 
     lastEngineAuthenticationResponse.set(null);
 
-    if (certificate instanceof AnonymousEngineCertificate
-        || settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class)) {
+    if (certificate instanceof AnonymousEngineCertificate || anonymous) {
       // no partner, no node, no token, no nothing. REST calls automatically accept
       // the anonymous user when secured as Roles.PUBLIC.
       if (settings.get(Setting.LOG_EVENTS, Boolean.class)) {

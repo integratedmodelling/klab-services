@@ -121,6 +121,21 @@ class HubWebAuthenticationTest {
         ((ServiceUserScope) authorization.getScope()).getPermissions());
   }
 
+  @Test void federationMetadataIsLimitedToGroupsGrantedByTheHubToken() throws Exception {
+    when(clock.instant()).thenReturn(now);
+    var jwt = token("alice", "im", "engine", now.plusSeconds(900).getEpochSecond(), List.of("ROLE_USER"));
+    var property = Map.of("key", "federation.id", "value", "true");
+    var bridge = new HubWebAuthentication(new StandardEnvironment(), clock, (endpoint, access) ->
+        new ObjectMapper().valueToTree(Map.of("jwtToken", jwt, "name", "alice", "groupEntries", List.of(
+            Map.of("group", Map.of("name", "researchers", "customProperties", List.of(property))),
+            Map.of("group", Map.of("name", "expired", "customProperties", List.of(property)))))));
+    bridge.configureHub("https://hub.example/hub/", "im");
+    var login = bridge.exchange("keycloak-access-token", instance(false));
+    var scope = (ServiceUserScope) bridge.authorize(login.token(), Map.of()).getScope();
+    assertEquals("researchers", org.integratedmodelling.klab.api.Klab.INSTANCE
+        .getFederationData(scope.getUser()).getId());
+  }
+
   @Test void expirationAndLogoutInvalidateCredentials() throws Exception {
     var bridge = bridge(token("alice", "im", "engine", now.plusSeconds(900).getEpochSecond(), List.of("ROLE_USER")), "alice");
     var first = bridge.exchange("keycloak-access-token", instance(true));
