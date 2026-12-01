@@ -42,6 +42,67 @@ class GridStorageBaselineIT {
   private static final int[] SIZES = {64, 512, 2048};
 
   private ServiceContextScope scope;
+  private PilotSiloFixture silo;
+  private boolean pilot;
+  private boolean legacyInputs;
+  private boolean localFiles;
+  private enum Fault { NONE, ROLLBACK, CANCEL, CORRUPT }
+  private Fault fault = Fault.NONE;
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="klab.grid.sparkHome", matches=".+")
+  void sparkPilot() throws Exception {
+    ServiceConfiguration.injectInstantiators();
+    Path root = Files.createTempDirectory(Path.of("target"), "spark-grid-").toAbsolutePath();
+    int side = Integer.getInteger("klab.grid.side",512);
+    try (var fixture = new PilotSiloFixture()) {
+      silo = fixture;
+      for (String engine : List.of("local-files","local-shared","spark")) {
+        pilot = engine.equals("spark");
+        localFiles = engine.equals("local-files");
+        for (int round = 0; round < Integer.getInteger("klab.grid.rounds",4); round++) {
+          int gets = silo.gets.get(), puts = silo.puts.get(), requests = silo.requests.get();
+          // Lose the first acknowledgement after storing a tile page. Spark must retry safely.
+          silo.loseAcknowledgement.set(pilot && round == 0);
+          System.out.printf("GRID engine=%s round=%d%n",engine,round);
+          trial(Files.createDirectory(root.resolve(engine + "-" + round)),side,round);
+          if (localFiles) assertEquals(requests,silo.requests.get(),"Disabled storage must perform no S3 requests");
+          int pages = SPLITS * Math.toIntExact(1 + (((long) side * side / SPLITS) * Float.BYTES - 1) / 16384);
+          int retries = pilot && round == 0 ? 1 : 0;
+          assertEquals(pilot ? 2 * (pages + retries) : 0, silo.gets.get() - gets);
+          assertEquals(pilot ? pages + retries : 0, silo.puts.get() - puts);
+          System.out.printf("GRID workers gets=%d puts=%d%n",silo.gets.get()-gets,silo.puts.get()-puts);
+        }
+      }
+      int previousReads = silo.gets.get(), previousWrites = silo.puts.get();
+      legacyInputs = true;
+      trial(Files.createDirectory(root.resolve("local-inputs")),64,0);
+      assertEquals(previousReads,silo.gets.get());
+      assertEquals(previousWrites,silo.puts.get());
+      legacyInputs = false;
+      for (var injected : List.of(Fault.ROLLBACK,Fault.CANCEL,Fault.CORRUPT)) {
+        fault = injected;
+        trial(Files.createDirectory(root.resolve(fault.name())),64,0);
+      }
+    }
+  }
+
+  private ContextualizerExecutor gridExecutor(Observation output, Observation low, Observation high,
+                                              ShardExecution admission) throws Exception {
+    var registry = mock(org.integratedmodelling.klab.components.ComponentRegistry.class,CALLS_REAL_METHODS);
+    var libraries = new ArrayList<org.integratedmodelling.klab.api.services.runtime.extension.Extensions.LibraryDescriptor>();
+    var type = org.integratedmodelling.klab.runtime.libraries.GridLibrary.class;
+    var register = org.integratedmodelling.klab.components.ComponentRegistry.class.getDeclaredMethod("registerLibrary",
+        org.integratedmodelling.klab.api.services.runtime.extension.Library.class,Class.class,List.class);
+    register.setAccessible(true);
+    register.invoke(registry,type.getAnnotation(org.integratedmodelling.klab.api.services.runtime.extension.Library.class),
+        type,libraries);
+    var descriptor = libraries.getFirst().services().getFirst().getSecond();
+    assertEquals("klab.grid.mean",descriptor.serviceInfo.getName());
+    return new ContextualizerExecutor(registry,new CompiledDataflow.CallDescriptors(null,descriptor,null,null),
+        output,Map.of("low",low,"high",high),new org.integratedmodelling.common.lang.ServiceCallImpl("klab.grid.mean"),
+        scope,admission);
+  }
 
   @Test
   void baseline() throws Exception {
@@ -108,7 +169,10 @@ class GridStorageBaselineIT {
   }
 
   private GridBenchmarkStorage open(Path directory, String scratch) {
-    var manager = new GridBenchmarkStorage(scope, directory, scratch);
+    // Reopen committed outputs with both switches off, using only the shared namespace for reads.
+    boolean writing = !localFiles && ((scratch.equals("seed") && !legacyInputs) || scratch.equals("compute"));
+    var manager = silo == null ? new GridBenchmarkStorage(scope, directory, scratch)
+        : new GridBenchmarkStorage(scope,directory,scratch,silo.endpoint(),writing && pilot,writing);
     when(scope.getDigitalTwin().getStorageManager()).thenReturn(manager);
     return manager;
   }
@@ -177,7 +241,7 @@ class GridStorageBaselineIT {
     when(scope.getCurrentTransaction().getActivity().getMetadata()).thenReturn(metadata);
     try (var manager = open(directory, "compute"); var admission = new ShardExecution(() -> 2)) {
       var store = manager.createStorage(output);
-      var executor = new AbstractExecutor(null, output, scope, Map.of("low", low, "high", high), admission) {
+      AbstractExecutor executor = silo != null ? gridExecutor(output,low,high,admission) : new AbstractExecutor(null, output, scope, Map.of("low", low, "high", high), admission) {
         @Override public boolean validate() { return true; }
 
         @Override protected boolean run(Scheduler.Event event, Map<String, Storage.Scanner> scanners,
@@ -189,24 +253,65 @@ class GridStorageBaselineIT {
           return true;
         }
       };
+      boolean dispatched = pilot && !legacyInputs;
+      int workerReads = silo == null ? 0 : silo.gets.get();
+      if (fault == Fault.CANCEL) when(scope.isInterrupted()).thenAnswer(inv -> silo.gets.get() > workerReads);
+      if (fault == Fault.CORRUPT) silo.corruptWorkerReads = true;
+      var committed = new ArrayList<Runnable>();
+      var rollback = new ArrayList<Runnable>();
+      if (dispatched) {
+        var transaction = scope.getCurrentTransaction();
+        doAnswer(inv -> { committed.add(inv.getArgument(0)); return null; }).when(transaction).afterCommit(any());
+        doAnswer(inv -> { rollback.add(inv.getArgument(0)); return null; }).when(transaction).afterRollback(any());
+      }
       long start = System.nanoTime();
       boolean ok = executor.execute(INIT, scope, null);
+      if (fault == Fault.ROLLBACK) {
+        assertTrue(ok, () -> String.valueOf(executor.getCause()));
+        assertEquals("sealed",pilotEvidence(metadata).get("state"));
+        assertTrue(store.getNativeShards(INIT).stream().allMatch(s -> ((ShardImpl)s).getStorageRevision() != null));
+        rollback.reversed().forEach(Runnable::run);
+        assertNull(output.getStorageRevision());
+        assertTrue(((org.integratedmodelling.klab.runtime.storage.StorageImpl) store).allShards().isEmpty());
+        System.out.println("GRID injected ROLLBACK discarded sealed private output");
+        return;
+      }
+      if (fault != Fault.NONE) {
+        assertFalse(ok);
+        assertTrue(silo.gets.get() > workerReads);
+        assertTrue(((org.integratedmodelling.klab.runtime.storage.StorageImpl) store).allShards().isEmpty());
+        assertNull(output.getStorageRevision());
+        assertTrue(committed.isEmpty());
+        assertEquals(0,manager.writes.sum());
+        assertEquals(fault == Fault.CANCEL ? "cancelled" : "failed", pilotEvidence(metadata).get("state"));
+        System.out.printf("GRID injected %s unpublished, local writes=0%n",fault);
+        return;
+      }
       long executed = System.nanoTime();
+      assertTrue(ok, () -> String.valueOf(executor.getCause()));
       manager.flushPendingPersistence();
       seal(manager, store);
       long persisted = System.nanoTime();
-      assertTrue(ok, () -> String.valueOf(executor.getCause()));
       var shards = store.getNativeShards(INIT);
       if (!manager.sharedWritesEnabled()) assertEquals(lows.size() + highs.size(), manager.readCount());
-      assertEquals(shards.size(), manager.writes.sum());
+      assertEquals(dispatched ? 0 : shards.size(), manager.writes.sum());
       long layerBytes = 4L * side * side + 24L * shards.size();
       if (!manager.sharedWritesEnabled()) assertEquals(layerBytes * 2, manager.bytesRead());
-      assertEquals(layerBytes, manager.writtenBytes.sum());
+      assertEquals(dispatched ? 0 : layerBytes, manager.writtenBytes.sum());
       assertTrue(manager.peakPageBytes() <= 16_384L * Integer.getInteger("klab.storage.pageSlots", 256));
       var evidence = metadata.entrySet().stream().filter(e -> e.getKey().startsWith("im:shard-execution:"))
           .map(e -> Utils.Json.parseObject(e.getValue().toString(), ShardExecution.Evidence.class))
           .findFirst().orElseThrow();
-      assertEquals(shards.size(), evidence.succeeded());
+      assertEquals(dispatched ? 1 : shards.size(), evidence.succeeded());
+      if (dispatched) {
+        var job = pilotEvidence(metadata);
+        assertNull(output.getStorageRevision());
+        committed.forEach(Runnable::run);
+        assertEquals(((ShardImpl) shards.getFirst()).getStorageRevision(),output.getStorageRevision());
+        assertEquals("sealed",job.get("state"));
+        assertNotNull(job.get("application"));
+        assertEquals(List.of(low.getStorageRevision(),high.getStorageRevision()),job.get("inputs"));
+      }
       long scratchBytes = 0;
       try (var files = Files.list(directory.resolve("compute"))) {
         for (var file : files.filter(p -> p.toString().endsWith(".bin")).toList()) {
@@ -325,6 +430,12 @@ class GridStorageBaselineIT {
     }
     System.out.printf("GRID oracle %d %s missing=%d sha256=%s%n",
         side, round, missing, HexFormat.of().formatHex(digest.digest()));
+  }
+
+  private static Map<?,?> pilotEvidence(Metadata metadata) {
+    var value = metadata.entrySet().stream().filter(entry -> entry.getKey().startsWith("im:spark-pilot:"))
+        .findFirst().orElseThrow().getValue();
+    return Utils.Json.parseObject(value.toString(),Map.class);
   }
 
   private static double ms(long nanos) { return nanos / 1_000_000.0; }

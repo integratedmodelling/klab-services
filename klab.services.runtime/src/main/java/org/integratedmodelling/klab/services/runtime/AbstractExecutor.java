@@ -12,6 +12,8 @@ import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.data.TemporalWriteSet;
+import org.integratedmodelling.klab.runtime.storage.StorageImpl;
+import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
 import org.integratedmodelling.klab.runtime.storage.StorageReads;
 import org.integratedmodelling.klab.runtime.language.ScanResources;
 import org.integratedmodelling.klab.api.data.mediation.classification.LookupTable;
@@ -62,6 +64,9 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
     this.shardExecution = Objects.requireNonNull(shardExecution, "Runtime shard execution controller");
   }
 
+  /** Only a contextualizer with the exact installed pilot kernel can request remote execution. */
+  protected List<String> gridMeanInputs() { return List.of(); }
+
   @Override
   public boolean execute(
       Scheduler.Event event,
@@ -100,7 +105,8 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         /*
          * Created by the main execution sequence before calling execute()
          */
-        var storage = contextScope.getDigitalTwin().getStorageManager().getStorage(observation);
+        var storageManager = contextScope.getDigitalTwin().getStorageManager();
+        var storage = storageManager.getStorage(observation);
 
         /*
          * Guaranteed to be there by the dataflow compilation process.
@@ -114,7 +120,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
             ? Map.of(Dataflow.SELF_ID, storage) : new LinkedHashMap<>();
         if (!secondary.isEmpty()) outputStores.put(Dataflow.SELF_ID, storage);
         for (var entry : secondary.entrySet()) {
-          var store = contextScope.getDigitalTwin().getStorageManager().getStorage(entry.getValue());
+          var store = storageManager.getStorage(entry.getValue());
           if (store == null || !partitions.equals(store.writeLayout(event)))
             throw new IllegalStateException("Initialization output has incompatible partitions: "
                 + entry.getKey());
@@ -130,7 +136,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
           if (name.equals(Dataflow.SELF_ID) || !input.getObservable().is(SemanticType.QUALITY)) continue;
           try {
             var source = StorageReads.source(input, contextScope);
-            var store = contextScope.getDigitalTwin().getStorageManager().getStorage(source);
+            var store = storageManager.getStorage(source);
             var layout = new Data.ShardingStrategy(shardingStrategy.getCurve(), partitions.size(), 0, 0, null);
             var plan = store.plan(StorageReads.request(input, event, layout, partitions, inputScannerClass(name), StorageReads.spatialSupport(observation)));
             if (!plan.description().partitions().equals(partitions))
@@ -140,6 +146,20 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
           } catch (RuntimeException e) {
             throw new IllegalStateException("Cannot bind input " + name + " from " + input.getUrn()
                 + " to output " + observation.getUrn() + " with " + shardingStrategy + ": " + e.getMessage(), e);
+          }
+        }
+        if (secondary.isEmpty() && event.getType() == Scheduler.Event.Type.INITIALIZATION
+            && storage instanceof StorageImpl output
+            && storageManager instanceof StorageManagerImpl manager
+            && manager.sparkPilotEnabled()) {
+          var ports = gridMeanInputs();
+          if (ports.size() == 2 && plans.keySet().equals(Set.copyOf(ports))
+              && manager.executeGridMean(output, event, contextScope, partitions,
+                  ports.stream().map(plans::get).map(StorageScan.Plan::description).toList(),
+                  ports.stream().map(stores::get).toList(),
+                  job -> shardExecution.execute(contextScope::isInterrupted, job, metrics))) {
+            plans.forEach((name, plan) -> StorageReads.record(contextScope, observation.getId() + ":" + name, plan.description()));
+            return true;
           }
         }
         for (var entry : plans.entrySet()) {

@@ -34,6 +34,19 @@ final class SharedRevisionStore implements AutoCloseable {
         shard.getGeometry().size(), shard.getTimestamp(), payload);
   }
 
+  RevisionIndex.Cursor inputChunks(String revision, Storage.Shard shard) throws IOException {
+    var root = readRoot(revision);
+    if (root.partitions() != shard.getShardCount()) throw new IOException("Wrong revision partition count");
+    var parts = new RevisionIndex.Cursor(objects, root.index(), root.partitions());
+    var part = read(parts.at(shard.getShardIndex()), Part.class);
+    if (!part.equals(describe(shard, part.payload()))) throw new IOException("Revision descriptor mismatch " + revision);
+    return new RevisionIndex.Cursor(objects, part.payload(), chunkCount(Math.multiplyExact(part.count(), shard.getNativeType().size())));
+  }
+
+  String finishPartition(Storage.Shard shard, String payload) throws IOException {
+    return objects.put(json(describe(shard, payload)));
+  }
+
   String stage(Storage.Shard shard, File nativeFile) throws IOException {
     if (shard.getNativeType() == Storage.Type.KEYED)
       throw new IOException("Shared format v1 requires a numeric or boolean shard");
@@ -51,7 +64,7 @@ final class SharedRevisionStore implements AutoCloseable {
         remaining -= size;
       }
     }
-    return objects.put(json(describe(shard, chunks.finish())));
+    return finishPartition(shard,chunks.finish());
   }
 
   String seal(Observation observation, String slice, String operation, String parent,
@@ -81,15 +94,7 @@ final class SharedRevisionStore implements AutoCloseable {
       }
 
       private void readVerified(long page, byte[] target, int size) throws IOException {
-        if (chunks == null) {
-          var root = readRoot(revision);
-          if (root.partitions() != shard.getShardCount()) throw new IOException("Wrong revision partition count");
-          var parts = new RevisionIndex.Cursor(objects, root.index(), root.partitions());
-          var part = SharedRevisionStore.this.read(parts.at(shard.getShardIndex()), Part.class);
-          if (!part.equals(describe(shard, part.payload()))) throw new IOException("Revision descriptor mismatch " + revision);
-          long length = Math.multiplyExact(part.count(), shard.getNativeType().size());
-          chunks = new RevisionIndex.Cursor(objects, part.payload(), chunkCount(length));
-        }
+        if (chunks == null) chunks = inputChunks(revision, shard);
         byte[] data = objects.get(chunks.at(page));
         if (data.length != size) throw new IOException("Invalid revision chunk length in " + revision);
         System.arraycopy(data, 0, target, 0, size);

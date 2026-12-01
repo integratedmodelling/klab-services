@@ -15,6 +15,16 @@ const pending = ref("");
 const feedback = ref<Record<string, { text: string; error?: boolean; result?: Record<string, unknown> }>>({});
 const securityModes = ["STARTTLS", "SSL", "NONE"];
 const labels: Record<string, string> = {
+  SPARK_PILOT_ENABLED: "Enable Spark grid pilot",
+  SILO_SHARED_WRITES: "Use SILO storage with local execution",
+  SILO_ENDPOINT: "SILO service URL",
+  SILO_NAMESPACE: "S3 bucket and prefix",
+  SILO_REGION: "Signing region",
+  SILO_CREDENTIAL: "S3 credential set",
+  SPARK_MASTER: "Spark master",
+  SPARK_HOME_DIRECTORY: "Spark installation directory",
+  SPARK_JAVA_HOME: "Spark Java 17 directory",
+  SPARK_DRIVER_HOST: "Spark driver hostname",
   EMAIL_ENABLED: "Outgoing email",
   EMAIL_SMTP_HOST: "SMTP server",
   EMAIL_SMTP_PORT: "SMTP port",
@@ -35,9 +45,11 @@ const labels: Record<string, string> = {
 const sections = computed(() => {
   const visible = fields.value.filter(field => (field.page === "EMAIL") === (props.section === "email"));
   const values = visible.filter(field => field.kind !== "action");
+  const pilot = (field: SettingField) => /^(SILO_|SPARK_)/.test(field.name);
   const actions = visible.filter(field => field.kind === "action");
   return [
-    { title: props.section === "email" ? "SMTP configuration" : "Service configuration", fields: values },
+    { title: props.section === "email" ? "SMTP configuration" : "Service configuration", fields: values.filter(field => !pilot(field)) },
+    { title: "SILO storage and Spark pilot", fields: values.filter(pilot) },
     { title: "Service actions", fields: actions },
   ].filter(group => group.fields.length);
 });

@@ -11,21 +11,43 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 /** Service-owned S3 client. Only the configured bucket and twin prefix can be addressed. */
 final class S3RevisionObjects extends RevisionObjects {
   private final S3Client client;
-  private final String bucket, prefix;
+  private final software.amazon.awssdk.services.s3.presigner.S3Presigner.Builder signing;
+  private software.amazon.awssdk.services.s3.presigner.S3Presigner signer;
+  private final String bucket, prefix, attempts;
 
   S3RevisionObjects(URI location, String scope) {
+    this(location,scope,System.getProperty("klab.storage.s3.endpoint",""),System.getProperty("klab.storage.s3.region",""),
+        software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider.builder().build());
+  }
+
+  S3RevisionObjects(URI location, String scope, String endpoint, String region,
+                    software.amazon.awssdk.auth.credentials.AwsCredentialsProvider credentials) {
     bucket = location.getHost();
     if (bucket == null || location.getUserInfo() != null || location.getPort() != -1
         || location.getQuery() != null || location.getFragment() != null)
       throw new IllegalArgumentException("Expected s3://bucket[/prefix]");
     String path = location.getPath().replaceAll("^/+|/+$", "");
-    prefix = (path.isEmpty() ? "" : path + "/") + scope + "/";
+    String base = path.isEmpty() ? "" : path + "/";
+    prefix = base + scope + "/";
+    attempts = base + "attempts/" + scope + "/";
     var builder = S3Client.builder().httpClientBuilder(UrlConnectionHttpClient.builder());
-    String region = System.getProperty("klab.storage.s3.region");
-    if (region != null) builder.region(Region.of(region));
-    String endpoint = System.getProperty("klab.storage.s3.endpoint");
-    if (endpoint != null) builder.endpointOverride(URI.create(endpoint)).forcePathStyle(true);
+    signing = software.amazon.awssdk.services.s3.presigner.S3Presigner.builder().credentialsProvider(credentials);
+    builder.credentialsProvider(credentials);
+    if (!region.isBlank()) {
+      builder.region(Region.of(region));
+      signing.region(Region.of(region));
+    }
+    if (!endpoint.isBlank()) {
+      builder.endpointOverride(URI.create(endpoint)).forcePathStyle(true);
+      signing.endpointOverride(URI.create(endpoint)).serviceConfiguration(
+          software.amazon.awssdk.services.s3.S3Configuration.builder().pathStyleAccessEnabled(true).build());
+    }
     client = builder.build();
+  }
+
+  private synchronized software.amazon.awssdk.services.s3.presigner.S3Presigner signer() {
+    if (signer == null) signer = signing.build();
+    return signer;
   }
 
   @Override boolean create(String key, byte[] bytes) {
@@ -56,5 +78,31 @@ final class S3RevisionObjects extends RevisionObjects {
     }
     return removed;
   }
-  @Override public void close() { client.close(); }
+  String inputGrant(String digest, java.time.Duration ttl) {
+    return signer().presignGetObject(r -> r.signatureDuration(ttl).getObjectRequest(
+        b -> b.bucket(bucket).key(prefix + checkKey(digest)))).url().toString();
+  }
+
+  private String attemptKey(java.util.UUID job, int partition, int page) {
+    return attempts + job + "/" + partition + "/" + page;
+  }
+
+  String outputGrant(java.util.UUID job, int partition, int page, java.time.Duration ttl) {
+    return signer().presignPutObject(r -> r.signatureDuration(ttl).putObjectRequest(
+        b -> b.bucket(bucket).key(attemptKey(job,partition,page)))).url().toString();
+  }
+
+  byte[] staged(java.util.UUID job, int partition, int page, int length, String digest) throws java.io.IOException {
+    try (var stream = client.getObject(b -> b.bucket(bucket).key(attemptKey(job,partition,page)))) {
+      byte[] data = stream.readNBytes(length + 1);
+      if (data.length != length || !hash(data).equals(checkKey(digest))) throw new java.io.IOException("Spark output receipt failed verification");
+      reads.increment();
+      bytesRead.add(data.length);
+      return data;
+    }
+  }
+
+  @Override public void close() {
+    try { if (signer != null) signer.close(); } finally { client.close(); }
+  }
 }

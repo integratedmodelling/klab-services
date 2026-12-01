@@ -7,10 +7,14 @@ import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.digitaltwin.StorageManager;
 import org.integratedmodelling.klab.api.exceptions.KlabIOException;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
@@ -49,7 +53,28 @@ public class StorageManagerImpl implements StorageManager {
         shard.getGeometry().size(), false);
   }
 
+  private final SparkPilotSettings pilotSettings;
+  private final BaseService configurationOwner;
   private final java.net.URI sharedUri;
+
+  public boolean sparkPilotEnabled() { return pilotSettings != null && pilotSettings.pilot() && sharedWrites; }
+
+  /** Returns false before submission when this initialization requires the local executor. */
+  public boolean executeGridMean(StorageImpl output, Scheduler.Event event, ServiceContextScope scope,
+      List<StorageScan.Partition> layout, List<StorageScan.Description> inputs, List<Storage> stores,
+      Predicate<BooleanSupplier> admission) {
+    if (!sparkPilotEnabled() || scope.getCurrentTransaction() == null
+        || !contextScope.getConfiguration().getPersistence().survivesShutdown) return false;
+    var pilot = SparkGridPilot.admit(output,event,layout,inputs,stores);
+    if (pilot == null) return false;
+    return admission.test(() -> {
+      var grant = beginPublication(output.temporalOwner(), Storage.Type.FLOAT);
+      try {
+        pilot.execute(pilotSettings,sharedStore(),workspace.toPath(),output,event,scope,grant);
+        return true;
+      } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    });
+  }
   private final boolean sharedWrites;
   private volatile SharedRevisionStore shared;
 
@@ -58,7 +83,7 @@ public class StorageManagerImpl implements StorageManager {
     return location == null || location.isBlank() ? null : java.net.URI.create(location);
   }
 
-  private static boolean sharedWrites(java.net.URI location) {
+  static boolean sharedWrites(java.net.URI location) {
     return switch (System.getProperty("klab.storage.provider", "local")) {
       case "local" -> false;
       case "shared" -> {
@@ -70,7 +95,13 @@ public class StorageManagerImpl implements StorageManager {
   }
 
   private synchronized SharedRevisionStore sharedStore() {
-    if (shared == null) shared = new SharedRevisionStore(RevisionObjects.open(sharedUri, contextScope.getId()), contextScope.getId());
+    if (shared == null) {
+      var objects = pilotSettings != null && "s3".equals(sharedUri.getScheme())
+          ? new S3RevisionObjects(sharedUri, RevisionObjects.hash(contextScope.getId().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+              pilotSettings.endpoint(), pilotSettings.region(), pilotSettings.credentials(configurationOwner))
+          : RevisionObjects.open(sharedUri, contextScope.getId());
+      shared = new SharedRevisionStore(objects,contextScope.getId());
+    }
     return shared;
   }
 
@@ -178,8 +209,11 @@ public class StorageManagerImpl implements StorageManager {
       boolean committedRead) {
     // choose the mm files, parallelism level and the floating point representation
     this.workspace = committedRead ? null : ServiceConfiguration.INSTANCE.getScratchDataDirectory(scope.getId());
-    this.sharedUri = sharedLocation();
-    this.sharedWrites = !committedRead && sharedWrites(sharedUri);
+    this.configurationOwner = (BaseService) service;
+    var settings = service.settings();
+    this.pilotSettings = settings == null ? null : SparkPilotSettings.from(settings);
+    this.sharedUri = pilotSettings == null ? sharedLocation() : pilotSettings.namespace();
+    this.sharedWrites = !committedRead && (pilotSettings == null ? sharedWrites(sharedUri) : pilotSettings.write());
     this.persistentSpace =
         BaseService.getConfigurationSubdirectory(
             ((BaseService) service).startupOptions(), "storage");
@@ -201,8 +235,14 @@ public class StorageManagerImpl implements StorageManager {
   }
 
   StorageManagerImpl(ServiceContextScope scope, File workspace, File persistentSpace, java.net.URI location) {
+    this(scope,workspace,persistentSpace,location,null);
+  }
+
+  StorageManagerImpl(ServiceContextScope scope, File workspace, File persistentSpace, java.net.URI location, SparkPilotSettings settings) {
+    this.configurationOwner = null;
+    this.pilotSettings = settings;
     this.sharedUri = location;
-    this.sharedWrites = sharedWrites(location);
+    this.sharedWrites = settings == null ? sharedWrites(location) : settings.write();
     this.contextScope = scope;
     this.workspace = workspace;
     this.persistentSpace = persistentSpace;

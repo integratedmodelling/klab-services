@@ -38,6 +38,7 @@ public class StorageImpl implements Storage {
   private final ContextScope scope;
   private final Data.ShardingStrategy nativeShardingStrategy;
   private final Object scanLock = new Object();
+  private ShardImpl.Publication sealedPilot;
   private final String scanInstance = UUID.randomUUID().toString();
   private long scanGeneration;
   private int scanLeases;
@@ -342,7 +343,11 @@ public class StorageImpl implements Storage {
     return getNativeShards(event, event.getType() == Scheduler.Event.Type.INITIALIZATION);
   }
 
-  private List<Shard> getNativeShards(Scheduler.Event event, boolean create) {
+  List<Shard> getNativeShards(Scheduler.Event event, boolean create) {
+    return getNativeShards(event,create,null);
+  }
+
+  private List<Shard> getNativeShards(Scheduler.Event event, boolean create, ShardImpl.Publication external) {
 
     if (!event.hasTime()) {
       if (create)
@@ -409,7 +414,7 @@ public class StorageImpl implements Storage {
       }
       return existing;
     }
-    return shards.computeIfAbsent(storageKey, k -> createShards(scale, timeStart));
+    return shards.computeIfAbsent(storageKey, k -> createShards(scale, timeStart, external));
   }
 
   @Override
@@ -426,10 +431,10 @@ public class StorageImpl implements Storage {
     return List.copyOf(result);
   }
 
-  private synchronized List<Shard> createShards(Scale scale, long timeStart) {
+  private synchronized List<Shard> createShards(Scale scale, long timeStart, ShardImpl.Publication external) {
 
     var shards = new ArrayList<Shard>();
-    var publication = storageManager.beginPublication(observation, getNativeType());
+    var publication = external == null ? storageManager.beginPublication(observation, getNativeType()) : external;
     int index = 0; // TODO do we need this to change with the time slice?
     var geometries =
         scale.size() == 1
@@ -452,7 +457,7 @@ public class StorageImpl implements Storage {
               getNativeType());
 
       shard.preparePublication(publication);
-      shardStorage.put(shard.getUrn(), new ShardStorage(shard, storageManager));
+      if (external == null) shardStorage.put(shard.getUrn(), new ShardStorage(shard, storageManager));
 
       shards.add(shard);
     }
@@ -1504,11 +1509,66 @@ public class StorageImpl implements Storage {
     };
   }
 
+  com.dynatrace.dynahist.Histogram pilotHistogram() {
+    return storageManager.isRecordHistogram() ? com.dynatrace.dynahist.Histogram.createDynamic(histogramLayout(observation.getObservable())) : null;
+  }
+
+  void installPilotResult(Scheduler.Event event, ShardImpl.Publication grant, List<String> payloads,
+      List<com.dynatrace.dynahist.Histogram> histograms, List<StorageScan.Partition> layout,
+      org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction tx, SharedRevisionStore shared) throws java.io.IOException {
+    synchronized (scanLock) {
+      assertOpen();
+      assertUnleased();
+      grant.checkActive(scope.isInterrupted());
+      if (!allShards().isEmpty()) throw new IllegalStateException("Output changed during Spark execution");
+      var group = getNativeShards(event,true,grant);
+      Runnable discard = () -> {
+        synchronized (scanLock) {
+          if (!shards.values().removeIf(value -> value == group)) return;
+          if (grant.equals(sealedPilot)) sealedPilot = null;
+          scanGeneration++;
+          for (var shard : group) {
+            var urn = shard.getUrn();
+            readableShards.remove(urn);
+            shardStorage.remove(urn);
+            var buffer = durableReaders.remove(urn);
+            if (buffer != null) buffer.close();
+          }
+          scanPlans.clear();
+        }
+      };
+      try {
+        tx.afterRollback(discard);
+        if (group.size() != layout.size()) throw new IllegalStateException("Output partition count changed");
+        for (int i = 0; i < group.size(); i++) {
+          var shard = (ShardImpl) group.get(i);
+          if (!StorageScan.parseGeometry(shard.getGeometry().encode()).encode().equals(layout.get(i).geometry())
+              || shard.getGeometry().size() != layout.get(i).size()) throw new IllegalStateException("Output grid changed");
+          shard.acceptReceipt(shared.finishPartition(shard,payloads.get(i)));
+        }
+        storageManager.sealRevision(observation,event.toKey(),group,tx);
+        sealedPilot = grant;
+        for (int i = 0; i < group.size(); i++) {
+          var shard = (ShardImpl) group.get(i);
+          var state = new ShardStorage(shard,storageManager,durableSource(shard));
+          state.histogram = histograms.get(i);
+          shard.setHistogram(Utils.Data.adaptHistogram(state.histogram,shard.getGeometry().size()));
+          shardStorage.put(shard.getUrn(),state);
+          readableShards.add(shard.getUrn());
+        }
+      } catch (java.io.IOException | RuntimeException failure) {
+        discard.run();
+        throw failure;
+      }
+    }
+  }
+
   /** Seal outside the graph transaction, after every partition has finalized. */
   public void sealInitialization(Scheduler.Event event, org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction tx) {
     if (storageManager.sharedWritesEnabled()) {
       var group = getNativeShards(event, false);
-      if (!group.isEmpty() && group.getFirst() instanceof ShardImpl d && d.publication() != null) {
+      if (!group.isEmpty() && group.getFirst() instanceof ShardImpl d && d.publication() != null
+          && !d.publication().equals(sealedPilot)) {
         tx.afterRollback(() -> storageManager.discardSharedInitialization(observation));
         storageManager.sealRevision(observation, event.toKey(), group, tx);
       }

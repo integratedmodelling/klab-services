@@ -31,6 +31,34 @@ async function dashboard(page: Page, administrator: boolean, importSchemata = {}
   }));
 }
 
+test("Runtime administrator configures SILO and explicitly enables the Spark pilot", async ({ page }) => {
+  await dashboard(page, true);
+  await page.route("**/settings?view=editor", route => route.fulfill({ json: [
+    { name: "SPARK_PILOT_ENABLED", page: "RUNTIME", kind: "boolean", value: false },
+    { name: "SILO_ENDPOINT", page: "RUNTIME", kind: "string", value: "" },
+    { name: "SILO_CREDENTIAL", page: "RUNTIME", kind: "string", value: "" },
+  ] }));
+  const writes: [string, string | null][] = [];
+  await page.route("**/set/*", route => {
+    writes.push([new URL(route.request().url()).pathname.split("/").pop()!, route.request().postData()]);
+    return route.fulfill({ json: writes.length });
+  });
+  await page.route("**/jobs/status/*", route => route.fulfill({ json: { status: "FINISHED" } }));
+  await page.goto("/ui/administration");
+  await expect(page.getByRole("heading", { name: "SILO storage and Spark pilot" })).toBeVisible();
+  const toggle = page.getByLabel("Enable Spark grid pilot", { exact: true });
+  await expect(toggle).toHaveAttribute("aria-checked","false");
+  await page.getByLabel("SILO service URL", { exact: true }).fill("https://impstore.integratedmodelling.org/");
+  await page.getByRole("button", { name: "Save SILO service URL" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked","false");
+  await toggle.click();
+  await page.getByRole("button", { name: "Save Enable Spark grid pilot" }).click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes).toEqual([["SILO_ENDPOINT","https://impstore.integratedmodelling.org/"],
+    ["SPARK_PILOT_ENABLED","true"]]);
+});
+
 test("service settings save through jobs, leave SMTP passwords write-only, and read logs by cursor", async ({ page }) => {
   test.setTimeout(60_000);
   await dashboard(page, true);

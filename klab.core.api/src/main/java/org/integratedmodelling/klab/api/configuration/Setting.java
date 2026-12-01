@@ -216,6 +216,22 @@ public enum Setting {
       "Maximum memory for the local reasoner in MB",
       Integer.class,
       Distribution.Product.Type.REASONER_SERVICE.defaultMaxMemoryLimitMB()),
+  SPARK_PILOT_ENABLED(Page.RUNTIME, "Enable the gridded mean pilot and shared numeric storage for newly opened twins", Boolean.class, false),
+  SILO_SHARED_WRITES(Page.RUNTIME, "Stage persistent numeric inputs on SILO while computing locally", Boolean.class, false),
+  SILO_ENDPOINT(Page.RUNTIME, "S3 service URL reachable by the Runtime and Spark workers", String.class, "") {
+    @Override public boolean validate(Object value) { return endpoint(value, Set.of("https", "http"), true); }
+  },
+  SILO_NAMESPACE(Page.RUNTIME, "Dedicated namespace, e.g. s3://klab-pilot/revisions", String.class, "") {
+    @Override public boolean validate(Object value) { return endpoint(value, Set.of("s3"), true); }
+  },
+  SILO_REGION(Page.RUNTIME, "S3 signing region assigned by the SILO service", String.class, "us-east-1"),
+  SILO_CREDENTIAL(Page.RUNTIME, "S3 credential set name or ID from Administration credentials. Leave blank for the AWS provider chain", String.class, ""),
+  SPARK_MASTER(Page.RUNTIME, "Spark standalone submission address", String.class, "spark://im-spark-1:7077") {
+    @Override public boolean validate(Object value) { return endpoint(value, Set.of("spark"), false); }
+  },
+  SPARK_HOME_DIRECTORY(Page.RUNTIME, "Spark 3.5.3 distribution directory on the Runtime host (or set SPARK_HOME)", String.class, ""),
+  SPARK_DRIVER_HOST(Page.RUNTIME, "Optional driver hostname reachable from every worker", String.class, ""),
+  SPARK_JAVA_HOME(Page.RUNTIME, "Java 17 installation for the standalone Spark driver (or set SPARK_JAVA_HOME)", String.class, ""),
   MAX_RUNTIME_SERVICE_MEMORY(
       Page.RUNTIME,
       "Maximum memory for the local runtime in MB",
@@ -580,6 +596,19 @@ public enum Setting {
     this.defaultValue = defaultValue;
     this.page = page;
     this.serviceTypes = Set.of();
+  }
+
+  private static boolean endpoint(Object value, Set<String> schemes, boolean optional) {
+    if (!(value instanceof String text)) return false;
+    if (text.isEmpty()) return optional;
+    try {
+      var uri = java.net.URI.create(text);
+      if (uri.getScheme() == null || !schemes.contains(uri.getScheme()) || uri.getHost() == null
+          || uri.getUserInfo() != null || uri.getPort() == 0 || uri.getPort() > 65535
+          || uri.getQuery() != null || uri.getFragment() != null) return false;
+      if ("spark".equals(uri.getScheme())) return uri.getPort() > 0 && uri.getPort() <= 65535 && uri.getPath().isEmpty();
+      return !"s3".equals(uri.getScheme()) || uri.getPort() == -1;
+    } catch (IllegalArgumentException ex) { return false; }
   }
 
   public boolean validate(Object value) {

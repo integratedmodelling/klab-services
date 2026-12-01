@@ -20,6 +20,32 @@ class SettingsImplTest {
   @TempDir Path temporaryDirectory;
 
   @Test
+  void siloCanBeConfiguredWithoutEnablingSparkOrSharedWrites() throws Exception {
+    var file = Files.createFile(temporaryDirectory.resolve("runtime.properties")).toFile();
+    var settings = new SettingsImpl(file);
+    settings.set(Setting.SILO_ENDPOINT, "https://impstore.integratedmodelling.org/").get(2, TimeUnit.SECONDS);
+    settings.set(Setting.SILO_NAMESPACE, "s3://spark-klab/pilot/revisions-v1").get(2, TimeUnit.SECONDS);
+    settings.set(Setting.SILO_CREDENTIAL, "spark-klab-silo").get(2, TimeUnit.SECONDS);
+    var saved = new SettingsImpl(file);
+    assertEquals(false,saved.get(Setting.SPARK_PILOT_ENABLED,Boolean.class));
+    assertEquals(false,saved.get(Setting.SILO_SHARED_WRITES,Boolean.class));
+    assertEquals("spark://im-spark-1:7077",saved.get(Setting.SPARK_MASTER,String.class));
+    assertEquals("spark-klab-silo",saved.get(Setting.SILO_CREDENTIAL,String.class));
+    assertEquals(false, Setting.SILO_ENDPOINT.validate("impstore.integratedmodelling.org"));
+    assertEquals("s3://spark-klab/pilot/revisions-v1",saved.get(Setting.SILO_NAMESPACE,String.class));
+    for (var type : org.integratedmodelling.klab.api.services.KlabService.Type.values()) {
+      assertEquals(type == org.integratedmodelling.klab.api.services.KlabService.Type.RUNTIME,
+          Setting.SPARK_PILOT_ENABLED.appliesTo(type));
+    }
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException.class,
+        () -> settings.set(Setting.SILO_ENDPOINT, "https://name:key@host/"));
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException.class,
+        () -> settings.set(Setting.SPARK_MASTER, "http://im-spark-1:8080/"));
+    settings.set(Setting.SPARK_PILOT_ENABLED,true).get(2,TimeUnit.SECONDS);
+    assertEquals(true,new SettingsImpl(file).get(Setting.SPARK_PILOT_ENABLED,Boolean.class));
+  }
+
+  @Test
   void reloadWorldviewIsAnActionOnlyForReasonerServices() {
     var action = Setting.RELOAD_WORLDVIEW;
     assertEquals(Map.class, action.valueClass);

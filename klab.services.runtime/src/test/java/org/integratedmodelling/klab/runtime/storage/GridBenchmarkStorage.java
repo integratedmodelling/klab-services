@@ -19,6 +19,15 @@ public final class GridBenchmarkStorage extends StorageManagerImpl implements Au
     super(scope, directory.resolve(scratch).toFile(), directory.resolve("durable").toFile());
   }
 
+  public GridBenchmarkStorage(ServiceContextScope scope, Path directory, String scratch,
+                              String endpoint, boolean pilot, boolean write) {
+    super(scope, directory.resolve(scratch).toFile(), directory.resolve("durable").toFile(),
+        java.net.URI.create("s3://storage-test/pilot"),
+        new SparkPilotSettings(pilot, write, java.net.URI.create("s3://storage-test/pilot"), endpoint,
+            "us-east-1", "", "local[2,2]", System.getProperty("klab.grid.sparkHome"),
+            System.getProperty("klab.grid.javaHome"), "127.0.0.1"));
+  }
+
   public long readCount() { return reads.sum() + durablePageFileOpens() + sharedReads(); }
   public long bytesRead() { return readBytes.sum() + durablePageBytesRead() + sharedBytesRead(); }
 

@@ -74,6 +74,18 @@ public class ContextualizerExecutor extends AbstractExecutor
     signature = prepare(implementation == null ? null : implementation.method);
   }
 
+  @Override
+  protected List<String> gridMeanInputs() {
+    var method = signature.method();
+    if (method == null || method.getDeclaringClass() != org.integratedmodelling.klab.runtime.libraries.GridLibrary.class
+        || !method.getName().equals("mean") || !memberQualityInputs().isEmpty()) return List.of();
+    var installed = componentRegistry.implementation(callInfo.serviceInfo());
+    if (installed == null || !method.equals(installed.method)) return List.of();
+    var inputs = signature.inputs();
+    String low = inputs.get(signature.parameters()[0]), high = inputs.get(signature.parameters()[1]);
+    return low == null || high == null || low.equals(high) ? List.of() : List.of(low,high);
+  }
+
   private Signature prepare(Method method) {
     if (method == null)
       return new Signature(null, new Parameter[0], false, Map.of(), Map.of(), Map.of(), List.of(), Map.of());
