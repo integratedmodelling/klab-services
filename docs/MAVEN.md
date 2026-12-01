@@ -36,7 +36,7 @@ mvn clean install
 Generate a component from that local installation:
 
 ```shell
-mvn archetype:generate \
+mvn org.apache.maven.plugins:maven-archetype-plugin:3.4.1:generate \
   -DarchetypeGroupId=org.integratedmodelling \
   -DarchetypeArtifactId=klab.component.archetype \
   -DarchetypeVersion=1.0.0-SNAPSHOT \
@@ -109,9 +109,10 @@ From the generated project:
 mvn clean verify
 ```
 
-The normal JAR is a Maven artifact. The `package-component` goal also creates the importable k.LAB
-archive with classifier `component` and type `kar`. The component registry resolves that archive
-as:
+The normal JAR is a Maven artifact. The `package-component` goal also writes
+`target/<artifactId>-component-<version>.jar` by default. It attaches those bytes to the Maven
+project with classifier `component` and type `kar`. After `mvn install`, the local repository
+contains `<artifactId>-<version>-component.kar`. The component registry resolves that archive as:
 
 ```text
 groupId:artifactId:version:component:kar
