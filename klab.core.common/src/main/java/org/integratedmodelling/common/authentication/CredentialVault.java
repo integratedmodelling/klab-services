@@ -19,11 +19,16 @@ import org.integratedmodelling.klab.api.scope.*;
 public final class CredentialVault {
   private static final byte[] MAGIC = { 'K', 'L', 'C', 1 };
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final CredentialSchema DEFAULT_GIT_TOKEN = new CredentialSchema(
+      ExternalAuthenticationCredentials.TOKEN, "Git access token", ExternalAuthenticationCredentials.BASIC,
+      List.of(new CredentialSchema.Field("username", "Username", false, true),
+          new CredentialSchema.Field("token", "Personal access token", true, true)));
   private static final Map<Path, java.util.concurrent.locks.ReentrantLock> LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
   private final Path file;
   private final Path keyFile;
   private final Predicate<Scope> administrator;
   private final Map<String, CredentialSchema> schemas = new LinkedHashMap<>();
+  private final CredentialSchema gitTokenSchema;
   private final SecureRandom random = new SecureRandom();
 
   public record Entry(String endpoint, ExternalAuthenticationCredentials credentials) {}
@@ -33,7 +38,7 @@ public final class CredentialVault {
     this.keyFile = keyFile;
     this.administrator = administrator;
     builtin("basic", "Username and password", "basic", "username", "password");
-    builtin("token", "Git access token", "basic", "username", "password");
+    schemas.put(DEFAULT_GIT_TOKEN.id(), DEFAULT_GIT_TOKEN);
     builtin("key", "API key / bearer token", "bearer", "key");
     builtin("oidc", "OAuth / OpenID Connect client", "oauth2", "grant_type", "client_id", "client_secret", "token_endpoint");
     builtin("s3", "S3 access keys", "s3", "accessKey", "secretKey", "sessionToken");
@@ -48,6 +53,13 @@ public final class CredentialVault {
         }
       } catch (Exception e) { throw new IllegalStateException("Invalid credential schema configuration"); }
     }
+    // Installations can relabel the Git fields or replace the schema with a different protocol.
+    var tokenSchema = schemas.get(DEFAULT_GIT_TOKEN.id());
+    var fields = tokenSchema.fields();
+    boolean usesGitTokenFields = DEFAULT_GIT_TOKEN.mechanism().equals(tokenSchema.mechanism())
+        && fields.size() == 2 && "username".equals(fields.getFirst().name())
+        && "token".equals(fields.getLast().name()) && fields.getLast().secret();
+    gitTokenSchema = usesGitTokenFields ? tokenSchema : null;
   }
 
   private void builtin(String id, String label, String mechanism, String... fields) {
@@ -83,15 +95,27 @@ public final class CredentialVault {
     return read().values().stream().map(this::info).toList();
   }
 
+  /** Older vaults and clients use "password" for the Git token. */
+  private Map<String, String> schemaParameters(CredentialSchema schema, ExternalAuthenticationCredentials credentials) {
+    var parameters = credentials.getParameters();
+    if (parameters == null) return Map.of();
+    if (gitTokenSchema == null || schema != gitTokenSchema || !parameters.containsKey("password")) return parameters;
+    if (parameters.containsKey("token")) throw new IllegalArgumentException("Specify the access token only once");
+    var normalized = new LinkedHashMap<>(parameters);
+    normalized.put("token", normalized.remove("password"));
+    return normalized;
+  }
+
   private ExternalAuthenticationCredentials.CredentialInfo info(Entry entry) {
     var c = entry.credentials();
     var visible = new LinkedHashMap<String, String>();
     var schema = schemas.get(c.getScheme());
+    var parameters = schemaParameters(schema, c);
     if (schema != null) for (var field : schema.fields()) {
-      if (!field.secret() && c.getParameters().containsKey(field.name())) visible.put(field.name(), c.getParameters().get(field.name()));
+      if (!field.secret() && parameters.containsKey(field.name())) visible.put(field.name(), parameters.get(field.name()));
     }
     return new ExternalAuthenticationCredentials.CredentialInfo(entry.endpoint(), c.description(), c.getScheme(),
-        c.getId(), visible, List.copyOf(c.getParameters().keySet()), c.getPrivileges());
+        c.getId(), visible, List.copyOf(parameters.keySet()), c.getPrivileges());
   }
 
   /** Missing fields preserve their previous value on update; an explicit empty value clears optional fields. */
@@ -117,8 +141,8 @@ public final class CredentialVault {
           && entry.credentials().getName().equalsIgnoreCase(input.getName().trim()))
         throw new IllegalArgumentException("Credential set name already exists");
       var values = new LinkedHashMap<String, String>();
-      if (old != null) values.putAll(old.credentials().getParameters());
-      if (input.getParameters() != null) values.putAll(input.getParameters());
+      if (old != null) values.putAll(schemaParameters(schema, old.credentials()));
+      values.putAll(schemaParameters(schema, input));
       // Compatibility with existing callers. Positional values never appear in returned metadata.
       if (input.getCredentials() != null && !input.getCredentials().isEmpty()) {
         if (input.getCredentials().size() != schema.fields().size()) throw new IllegalArgumentException("Incorrect credential field count");
@@ -183,9 +207,15 @@ public final class CredentialVault {
     if (schema == null) throw new IllegalStateException("Credential schema is no longer configured");
     result.setScheme(schema.mechanism());
     result.setEndpoint(entry.endpoint());
+    var parameters = schemaParameters(schema, result);
     var positional = new ArrayList<String>();
-    for (var field : schema.fields()) positional.add(result.getParameters().getOrDefault(field.name(), ""));
+    for (var field : schema.fields()) positional.add(parameters.getOrDefault(field.name(), ""));
     result.setCredentials(positional);
+    if (schema == gitTokenSchema && parameters.containsKey("token")) {
+      // Git over HTTPS sends the token in the HTTP Basic password slot.
+      parameters.put("password", parameters.remove("token"));
+      result.setParameters(parameters);
+    }
     return result;
   }
 

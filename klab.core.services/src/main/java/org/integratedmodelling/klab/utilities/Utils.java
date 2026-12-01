@@ -1815,7 +1815,7 @@ public class Utils extends org.integratedmodelling.common.utils.Utils {
                   new EndpointCredentialsProvider(credentials);
               case "bearer" ->
                   throw new IllegalArgumentException(
-                      "Git requires a basic/token schema with username and password fields");
+                      "Git over HTTPS requires a username and a password or personal access token");
               case "ssh" ->
                   throw new IllegalArgumentException(
                       "Stored SSH keys require an SSH transport adapter; use HTTPS tokens for Git");

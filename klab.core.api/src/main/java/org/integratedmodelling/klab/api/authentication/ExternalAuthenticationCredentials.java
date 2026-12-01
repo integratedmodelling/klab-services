@@ -9,6 +9,7 @@ import java.util.Map;
 public class ExternalAuthenticationCredentials {
 
     public final static String BASIC = "basic";
+    public final static String TOKEN = "token";
     public final static String OIDC = "oidc";
     public final static String S3 = "s3";
     public final static String KEY = "key";
@@ -43,7 +44,7 @@ public class ExternalAuthenticationCredentials {
         parameterKeys.put(S3, new String[]{"accessKey", "secretKey", "sessionToken"});
         parameterKeys.put(KEY, new String[]{"key"});
         parameterKeys.put(SSH, new String[]{"username", "privateKey", "passphrase"});
-        parameterKeys.put("token", new String[]{"username", "password"});
+        parameterKeys.put(TOKEN, new String[]{"username", "token"});
     }
 
     private ResourcePrivileges privileges;

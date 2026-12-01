@@ -58,16 +58,23 @@ class GitCredentialProviderTest {
   }
   @Test void blocksAnActualRedirectAfterHttpAuthentication(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
     var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    String expectedAuthorization = "Basic " + java.util.Base64.getEncoder().encodeToString(
+        "git:private-token".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var challenges = new java.util.concurrent.atomic.AtomicInteger();
     var authorizedRequests = new java.util.concurrent.atomic.AtomicInteger();
     var escapedRequests = new java.util.concurrent.atomic.AtomicInteger();
     server.createContext("/org/", exchange -> {
-      if (exchange.getRequestHeaders().getFirst("Authorization") == null) {
+      String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+      if (authorization == null) {
+        challenges.incrementAndGet();
         exchange.getResponseHeaders().set("WWW-Authenticate", "Basic realm=repository");
         exchange.sendResponseHeaders(401, -1);
-      } else {
+      } else if (expectedAuthorization.equals(authorization)) {
         authorizedRequests.incrementAndGet();
         exchange.getResponseHeaders().set("Location", "/other/repo.git/info/refs?service=git-upload-pack");
         exchange.sendResponseHeaders(302, -1);
+      } else {
+        exchange.sendResponseHeaders(403, -1);
       }
       exchange.close();
     });
@@ -80,13 +87,14 @@ class GitCredentialProviderTest {
       var service = org.mockito.Mockito.mock(org.integratedmodelling.klab.services.base.BaseService.class);
       var vault = new org.integratedmodelling.common.authentication.CredentialVault(root, root.resolve("key"), scope -> scope == caller);
       org.mockito.Mockito.when(service.credentialVault()).thenReturn(vault);
-      var c = new ExternalAuthenticationCredentials(); c.setName("Redirect fixture"); c.setScheme("basic");
-      c.setParameters(Map.of("username", "git", "password", "private-token"));
+      var c = new ExternalAuthenticationCredentials(); c.setName("Redirect fixture"); c.setScheme("token");
+      c.setParameters(Map.of("username", "git", "token", "private-token"));
       String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/org";
       String id = vault.save(endpoint, c, caller).key();
       assertThrows(RuntimeException.class, () -> Utils.Git.withCredentials(service, caller, id,
           () -> Utils.Git.clone(endpoint + "/repo.git", root.resolve("checkout").toFile(), false, caller)));
-      assertTrue(authorizedRequests.get() > 0, "The fixture must reach authenticated HTTP before redirecting");
+      assertEquals(1, challenges.get());
+      assertEquals(1, authorizedRequests.get(), "Git must send the username and access token");
       assertEquals(0, escapedRequests.get(), "No request may escape the credential endpoint");
     } finally { server.stop(0); }
   }

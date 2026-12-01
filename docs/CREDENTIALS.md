@@ -21,7 +21,7 @@ inputs in either editor preserve stored values. Optional secrets have an explici
 The existing positional Java write API remains accepted for compatibility, but new integrations
 should use named parameters and schema discovery.
 
-Built-in schemas are `basic`, `token` (Git HTTPS username and access token in the `password` field),
+Built-in schemas are `basic`, `token` (Git HTTPS username and personal access token),
 `key` (bearer/API key), `oidc` (OAuth client configuration), `s3`, and `ssh` (private key and optional
 passphrase). A schema describes storage and validation. Its mechanism identifies the protocol
 adapter implemented by the consuming component; defining a schema does not implement a protocol,
@@ -64,11 +64,11 @@ Example write (send through HTTPS and do not store request bodies in logs):
 
 ```json
 {
-  "host": "https://gitlab.com/my-organization",
+  "host": "https://github.com/my-organization",
   "credentials": {
-    "name": "Organization GitLab access",
+    "name": "Organization GitHub access",
     "scheme": "token",
-    "parameters": {"username": "oauth2", "password": "<access-token>"},
+    "parameters": {"username": "<github-username>", "token": "<personal-access-token>"},
     "privileges": {"allowedUsers": ["alice"], "allowedGroups": ["MODELLERS"]}
   }
 }
@@ -85,6 +85,11 @@ redirects or selects a different endpoint.
 ## Git repositories
 
 HTTPS username/password and access-token authentication are implemented by the Git adapter.
+For GitHub, choose **Git access token** in the service dashboard or IDE and fill in **Username**
+and **Personal access token**. Both fields are required. Git sends the token as the HTTP Basic
+password. When editing a set, leave the token blank to keep it or enter a replacement to rotate it.
+Existing `token` sets keep their IDs and grants. Tokens previously stored or submitted under
+`password` are accepted, as are positional writes in username, token order.
 Use the `basic` or `token` schema (or a custom schema with mechanism `basic` and fields `username`
 and `password`). Other mechanisms, including stored SSH private keys, require a transport adapter;
 they fail explicitly instead of silently falling back to unauthenticated Git.

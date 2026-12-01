@@ -132,8 +132,8 @@ class CredentialAdminSecurityTest {
       }
       assertEquals(401, mvc.perform(get("/credentials").header("Authorization", "Bearer webui_invalid")).andReturn().getResponse().getStatus());
       String request = """
-          {"host":"https://github.com/org","credentials":{"name":"GitHub","scheme":"basic",
-          "parameters":{"username":"git","password":"private-fixture-secret"},"privileges":{"allowedUsers":["alice"]}}}
+          {"host":"https://github.com/org","credentials":{"name":"GitHub","scheme":"token",
+          "parameters":{"username":"git","token":"private-fixture-secret"},"privileges":{"allowedUsers":["alice"]}}}
           """;
       var created = mvc.perform(post("/credentials").header("Authorization", "Bearer admin-token")
           .contentType("application/json").content(request)).andReturn().getResponse();
@@ -144,7 +144,7 @@ class CredentialAdminSecurityTest {
       var listed = mvc.perform(get("/credentials").header("Authorization", "Bearer admin-token")).andReturn().getResponse();
       assertEquals(200, listed.getStatus()); assertFalse(listed.getContentAsString().contains("private-fixture-secret"));
       var edited = mvc.perform(post("/credentials").header("Authorization", "Bearer admin-token").contentType("application/json")
-          .content("{\"host\":\"https://github.com/org\",\"credentials\":{\"id\":\"" + id + "\",\"name\":\"Renamed\",\"scheme\":\"basic\",\"parameters\":{}}}"))
+          .content("{\"host\":\"https://github.com/org\",\"credentials\":{\"id\":\"" + id + "\",\"name\":\"Renamed\",\"scheme\":\"token\",\"parameters\":{}}}"))
           .andReturn().getResponse();
       assertEquals(200, edited.getStatus(), edited.getContentAsString());
       assertEquals("private-fixture-secret", vault.resolve(id, "https://github.com/org/repo", admin.getScope()).getParameters().get("password"));

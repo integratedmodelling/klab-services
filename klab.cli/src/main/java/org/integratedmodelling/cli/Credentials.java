@@ -5,13 +5,11 @@ import org.integratedmodelling.klab.api.authentication.ExternalAuthenticationCre
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
-import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
-import org.integratedmodelling.klab.api.utils.Utils;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 
-import java.io.PrintWriter;
+import java.util.TreeMap;
 
 @Command(
     name = "credentials",
@@ -79,20 +77,13 @@ public class Credentials {
     @Override
     public void run() {
 
-      /*
-      FIXME these should come from the schemata in ExternalAuthenticationCredentials
-       */
-
-      PrintWriter out = commandSpec.commandLine().getOut();
-      out.println("Currently accepted schemata:");
-      out.println(
-          CommandLine.Help.Ansi.AUTO.string(
-              "[-s basic] -h <absolute-endpoint-URL> <username> " + "<password>"));
-      out.println(
-          CommandLine.Help.Ansi.AUTO.string(
-              "-s oidc -h <absolute-endpoint-URL> <grant_type> "
-                  + "<client_id> <client_secret> <token_endpoint>"));
-      out.println(CommandLine.Help.Ansi.AUTO.string("-s key -h <absolute-endpoint-URL> <key>"));
+      var out = commandSpec.commandLine().getOut();
+      out.println("Use credentials set --name <name> --host <endpoint-URL> with one of the following:");
+      new TreeMap<>(ExternalAuthenticationCredentials.parameterKeys).forEach((scheme, fields) -> {
+        out.print("  --scheme " + scheme);
+        for (String field : fields) out.print(" <" + field + ">");
+        out.println();
+      });
     }
   }
 
@@ -144,7 +135,7 @@ public class Credentials {
     @CommandLine.Option(
         names = {"-s", "--scheme"},
         defaultValue = "basic",
-        description = {"The authentication scheme: one of basic (default), oidc, s3 or key"},
+        description = {"Authentication scheme (default basic). See 'credentials describe' for fields."},
         required = false)
     private String scheme;
 
@@ -168,8 +159,7 @@ public class Credentials {
     /** */
     @CommandLine.Parameters(
         description = {
-          "Credentials arguments matching the chosen scheme. Use "
-              + "'credentials <scheme>' to list the argument types."
+          "Credential values in the order shown by 'credentials describe'."
         })
     private java.util.List<String> arguments;
 

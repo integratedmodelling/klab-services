@@ -50,6 +50,82 @@ class CredentialVaultTest {
     assertThrows(SecurityException.class, () -> vault().resolve(info.key(), "https://github.com/org/repo.git", alice));
   }
 
+  @Test void gitSchemaRequiresAWriteOnlyTokenAndResolvesHttpBasicCredentials() {
+    var vault = vault();
+    var schema = vault.schemas(admin).stream().filter(s -> s.id().equals("token")).findFirst().orElseThrow();
+    assertEquals("basic", schema.mechanism());
+    assertEquals(List.of(new CredentialSchema.Field("username", "Username", false, true),
+        new CredentialSchema.Field("token", "Personal access token", true, true)), schema.fields());
+    assertArrayEquals(new String[]{"username", "token"}, ExternalAuthenticationCredentials.parameterKeys.get("token"));
+
+    String endpoint = "https://github.com/org";
+    var input = credential("GitHub");
+    input.setScheme("token");
+    for (var incomplete : List.of(Map.of("username", "git"), Map.of("token", "fixture-pat"))) {
+      input.setParameters(incomplete);
+      assertThrows(IllegalArgumentException.class, () -> vault.save(endpoint, input, admin));
+    }
+    input.setParameters(Map.of("username", "git", "token", "fixture-pat"));
+    var created = vault.save(endpoint, input, admin);
+    assertEquals(Map.of("username", "git"), created.parameters());
+    assertEquals(Set.of("username", "token"), Set.copyOf(created.configuredFields()));
+    assertFalse(vault.list(admin).toString().contains("fixture-pat"));
+    var resolved = vault().resolve(created.key(), endpoint, alice);
+    assertEquals("basic", resolved.getScheme());
+    assertEquals(Map.of("username", "git", "password", "fixture-pat"), resolved.getParameters());
+    assertEquals(List.of("git", "fixture-pat"), resolved.getCredentials());
+
+    input.setId(created.key());
+    input.setParameters(Map.of("token", " "));
+    assertThrows(IllegalArgumentException.class, () -> vault.save(endpoint, input, admin));
+    input.setParameters(Map.of("password", "old-name", "token", "new-name"));
+    assertThrows(IllegalArgumentException.class, () -> vault.save(endpoint, input, admin));
+    input.setParameters(Map.of());
+    input.setCredentials(List.of("git", "rotated-pat"));
+    vault.save(endpoint, input, admin);
+    assertEquals("rotated-pat", vault().resolve(created.key(), endpoint, alice).getParameters().get("password"));
+  }
+
+  @Test void opensAnExistingPasswordBackedTokenAndPreservesItAcrossMetadataEdits() throws Exception {
+    String endpoint = "https://github.com/org";
+    var configuration = root.resolve("credential-schemas.json");
+    Files.writeString(configuration, """
+        [{"id":"token","label":"Git access token","mechanism":"basic","fields":[
+          {"name":"username","label":"username","secret":false,"required":true},
+          {"name":"password","label":"password","secret":true,"required":true}]}]
+        """);
+    var legacy = credential("Existing GitHub set");
+    legacy.setScheme("token");
+    var original = vault().save(endpoint, legacy, admin);
+    assertTrue(original.configuredFields().contains("password"));
+    Files.delete(configuration);
+
+    var reopened = vault();
+    var listed = reopened.list(admin).getFirst();
+    assertEquals(original.key(), listed.key());
+    assertEquals(Map.of("username", "git"), listed.parameters());
+    assertEquals(Set.of("username", "token"), Set.copyOf(listed.configuredFields()));
+    assertEquals("very-private-token", reopened.resolve(original.key(), endpoint, alice).getParameters().get("password"));
+
+    var edit = new ExternalAuthenticationCredentials();
+    edit.setId(listed.key()); edit.setName("Renamed GitHub set"); edit.setScheme("token");
+    edit.setParameters(Map.of("username", "renamed-user"));
+    reopened.save(endpoint, edit, admin);
+    assertEquals(List.of("renamed-user", "very-private-token"), vault().resolve(listed.key(), endpoint, alice).getCredentials());
+    edit.setParameters(Map.of("password", "legacy-client-rotation"));
+    reopened.save(endpoint, edit, admin);
+    assertEquals(List.of("renamed-user", "legacy-client-rotation"), vault().resolve(listed.key(), endpoint, alice).getCredentials());
+
+    Files.writeString(configuration, """
+        [{"id":"token","label":"GitHub","mechanism":"basic","fields":[
+          {"name":"username","label":"GitHub account","secret":false,"required":true},
+          {"name":"token","label":"GitHub PAT","secret":true,"required":true}]}]
+        """);
+    var relabelled = vault();
+    assertEquals(Map.of("username", "renamed-user"), relabelled.list(admin).getFirst().parameters());
+    assertEquals("legacy-client-rotation", relabelled.resolve(listed.key(), endpoint, alice).getParameters().get("password"));
+  }
+
   @Test void rejectsUnauthorizedAdministrationAndUsageIncludingNullScopes() {
     var vault = vault();
     assertThrows(SecurityException.class, () -> vault.save("https://github.com", credential("test"), bob));
