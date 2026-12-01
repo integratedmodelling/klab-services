@@ -2,7 +2,7 @@
 import "../styles/theme.css";
 import "../knowledge/knowledge.css";
 import { computed } from "vue";
-import { conceptLabel, conceptDocumentation, conceptMetadata, semanticColor, type Concept } from "../knowledge/model";
+import { authorityDisplaySource, conceptLabel, conceptDocumentation, conceptMetadata, semanticColor, type Concept } from "../knowledge/model";
 import { documentationMarkdown } from "../knowledge/markdown";
 const props = withDefaults(defineProps<{
   concept: Concept;
@@ -23,7 +23,8 @@ const metadata = computed(() => Object.entries(conceptMetadata(props.concept)).f
 </script>
 <template>
   <article class="observable-card knowledge-ui" aria-label="Observable details">
-    <header><h2 :style="{ color: `var(--semantic-${semanticColor(concept.type)})` }">{{ conceptLabel(concept) }}</h2><span>{{ qualifiers }}</span><code>{{ concept.urn }}</code></header>
+    <header><h2 :style="{ color: `var(--semantic-${semanticColor(concept.type)})` }">{{ conceptLabel(concept) }}</h2><span>{{ qualifiers }}</span>
+      <details v-if="authorityDisplaySource(concept)"><summary>Canonical identifier</summary><code>{{ concept.urn }}</code></details><code v-else>{{ concept.urn }}</code></header>
     <div v-if="documentation" class="concept-documentation" v-html="documentation" />
     <p v-for="(notification, index) in concept.notifications || []" :key="index" class="observable-notification">{{ notification.message }}</p>
     <dl v-if="metadata.length" class="observable-metadata"><template v-for="[key, value] in metadata" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></template></dl>

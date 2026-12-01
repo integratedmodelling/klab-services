@@ -531,6 +531,20 @@ public final class CapturedAuthorityCatalog {
           new com.fasterxml.jackson.core.type.TypeReference<Map<String, CodelistDefinition>>() {}); }
       catch (IOException failure) { throw new IllegalStateException(failure); }
     }
+    @Override public EntryEditor codelistEntryEditor(String id, String list, String code) {
+      synchronized (bridge) {
+        check(id);
+        if (!interactive.getAsBoolean()) throw new UnsupportedOperationException("Entry editing requires an accepted provider");
+        return live().codelistEntryEditor(bridge.liveId, list, code);
+      }
+    }
+    @Override public String validateCodelistEntry(String id, String list, String code, String json) {
+      synchronized (bridge) {
+        check(id);
+        if (!interactive.getAsBoolean()) throw new UnsupportedOperationException("Entry editing requires an accepted provider");
+        return live().validateCodelistEntry(bridge.liveId, list, code, json);
+      }
+    }
     @Override public Map<String, org.integratedmodelling.klab.api.knowledge.Codelist> getCodelists(String id) {
       var result = new LinkedHashMap<String, org.integratedmodelling.klab.api.knowledge.Codelist>();
       getCodelistDefinitions(id).forEach((name, definition) -> result.put(name, definition.codelist())); return result;

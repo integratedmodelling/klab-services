@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.indexing;
 
 import java.math.BigDecimal;
 import java.util.*;
+import org.integratedmodelling.common.knowledge.SemanticLabels;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticRole;
@@ -697,6 +698,7 @@ public final class SemanticSearchSession {
     if (token instanceof AuthoritySelection identity) {
       var styled = StyledKimToken.create(identity.concept());
       styled.setValue(identity.declaration());
+      styled.setDisplayLabel(SemanticLabels.annotatedLabel(identity.concept()));
       styled.setAliases(identity.aliases());
       return styled;
     }
@@ -720,6 +722,7 @@ public final class SemanticSearchSession {
   }
 
   private String declaration(List<Object> input) {
-    return String.join(" ", input.stream().map(t -> styled(t).getValue()).toList());
+    return String.join(" ", input.stream().map(t -> t instanceof AuthoritySelection identity
+        ? identity.declaration() : styled(t).getValue()).toList());
   }
 }

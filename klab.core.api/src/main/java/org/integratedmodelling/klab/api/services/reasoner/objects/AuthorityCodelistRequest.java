@@ -4,8 +4,16 @@ package org.integratedmodelling.klab.api.services.reasoner.objects;
 public record AuthorityCodelistRequest(
     Operation operation, String authority, String namespace, String alias, String identity,
     String proposalId, long expectedRevision, Decision decision, String approvedAlias,
-    String message, Source source) {
-  public enum Operation { LIST, SUBMIT, REVIEW, CREATE, UPDATE, DELETE }
+    String message, Source source, String definition) {
+  public AuthorityCodelistRequest(Operation operation, String authority, String namespace, String alias, String identity,
+      String proposalId, long expectedRevision, Decision decision, String approvedAlias, String message, Source source) {
+    this(operation, authority, namespace, alias, identity, proposalId, expectedRevision, decision, approvedAlias, message, source, null);
+  }
+  public enum Operation {
+    LIST, SUBMIT, REVIEW, CREATE, UPDATE, DELETE, CREATE_LIST, DELETE_LIST, GET_DEFINITION, UPDATE_DEFINITION;
+
+    public boolean requiresAdministrator() { return this != LIST && this != SUBMIT && this != GET_DEFINITION; }
+  }
   public enum Decision { ACCEPT, REJECT }
   /** Hash binds a marker to the parsed source; offsets alone are not stable identities. */
   public record Source(String document, String sourceHash, int offset, int length) {}

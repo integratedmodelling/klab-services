@@ -37,6 +37,11 @@ public final class AuthorityBindings {
   }
 
   public synchronized String configure(Authority.ConfigurationRequest request, Authority provider) {
+    return configure(request, provider, null);
+  }
+
+  public synchronized String configure(Authority.ConfigurationRequest request, Authority provider,
+                                       RepositoryCodelists frozen) {
     if (!request.semanticBoundaries().isEmpty()) request.requireSupportedBoundaries(provider.getSemanticBoundaries());
     var previous = bindings.get(request.name());
     if (previous != null) {
@@ -54,7 +59,8 @@ public final class AuthorityBindings {
       throw new KlabValidationException("Authority returned an empty configuration ID: " + request.name());
     var binding = new Binding(request, hosted, id);
     try {
-      var lists = new AuthorityCodelists(binding, cacheRoot == null ? null : cacheRoot.resolveSibling("authority-codelists"));
+      var lists = new AuthorityCodelists(binding, cacheRoot == null || frozen != null ? null
+          : cacheRoot.resolveSibling("authority-codelists"), frozen);
       for (var existing : codelists.values())
         for (var namespace : lists.namespaces())
           if (existing.namespaces().contains(namespace)) throw new KlabValidationException("Duplicate codelist namespace " + namespace);
@@ -118,6 +124,8 @@ public final class AuthorityBindings {
   public static Authority.ConfigurationRequest providerRequest(Authority.ConfigurationRequest request) {
     var parameters = new LinkedHashMap<>(request.parameters());
     parameters.remove("codelists");
+    parameters.remove("repository");
+    parameters.remove("credentialSet");
     return new Authority.ConfigurationRequest(request.worldview(), request.name(),
         request.rootIdentity(), parameters);
   }

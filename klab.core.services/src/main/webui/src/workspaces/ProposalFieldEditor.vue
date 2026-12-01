@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { record, recordId } from "./project-review";
-import { fieldLabel, initialField, resolveField, type ProposalEditorConfig, type ProposalField } from "./proposal-schema";
+import { fieldLabel, initialField, resolveField, type FieldEditorConfig, type ProposalField } from "./proposal-schema";
+import { RuleNumber } from "./rule-numbers";
 
 const props = defineProps<{
   modelValue: unknown;
   label: string;
-  config: ProposalEditorConfig;
+  config: FieldEditorConfig;
   field?: ProposalField;
   statement?: string;
   locked?: boolean;
@@ -14,9 +15,14 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ "update:modelValue": [unknown]; locate: [string] }>();
 const shape = computed(() => resolveField(props.config, props.field, props.modelValue));
-const object = computed(() => record(props.modelValue) ? props.modelValue : undefined);
+function fieldObject(value: unknown): value is Record<string, unknown> {
+  return !(value instanceof RuleNumber) && record(value);
+}
+const object = computed(() => fieldObject(props.modelValue) ? props.modelValue : undefined);
 const items = computed(() => Array.isArray(props.modelValue) ? props.modelValue : undefined);
-const variants = computed(() => shape.value.items?.oneOf ?? []);
+const variants = computed(() => resolveField(props.config, shape.value.items).oneOf ?? []);
+const objectVariants = computed(() => props.config.selectVariants ? resolveField(props.config, props.field).oneOf ?? [] : []);
+const activeVariant = computed(() => objectVariants.value.findIndex(option => resolveField(props.config, option) === shape.value));
 const variant = ref(0);
 const optional = ref("");
 const available = computed(() => Object.keys(shape.value.properties ?? {}).filter(key =>
@@ -48,7 +54,12 @@ function removeProperty(key: string) {
   emit("update:modelValue", Object.fromEntries(Object.entries(object.value ?? {}).filter(([name]) => name !== key)));
 }
 function changeNumber(event: Event) {
-  const number = (event.target as HTMLInputElement).valueAsNumber;
+  const input = event.target as HTMLInputElement;
+  if (props.config.exactNumbers && input.value) {
+    const text = input.value.replace(/^(-?)\./, (_, sign: string) => sign + "0.").replace(/^(-?)0+(?=\d)/, "$1");
+    emit("update:modelValue", new RuleNumber(text)); return;
+  }
+  const number = input.valueAsNumber;
   emit("update:modelValue", Number.isFinite(number) ? number : null);
 }
 </script>
@@ -56,9 +67,14 @@ function changeNumber(event: Event) {
 <template>
   <div class="proposal-field">
     <div v-if="object" class="proposal-field-group">
+      <label v-if="editable && objectVariants.length">Criterion type
+        <select :value="activeVariant" @change="emit('update:modelValue', initialField(config, objectVariants[Number(($event.target as HTMLSelectElement).value)]))">
+          <option v-for="(choice, index) in objectVariants" :key="index" :value="index">{{ variantLabel(choice, index) }}</option>
+        </select>
+      </label>
       <button v-if="qualifiedName && canLocate" type="button" class="proposal-locate" @click="emit('locate', qualifiedName)">Show in editor</button>
       <div v-for="(value, key) in object" :key="key" class="proposal-field-row">
-        <details v-if="record(value) || Array.isArray(value)">
+        <details v-if="fieldObject(value) || Array.isArray(value)">
           <summary>{{ fieldLabel(key) }} <span v-if="Array.isArray(value)">({{ value.length }})</span></summary>
           <ProposalFieldEditor :model-value="value" :label="fieldLabel(key)" :config="config"
                                :field="shape.properties?.[key]" :statement="statement" :locked="!editable" :can-locate="canLocate"
@@ -83,7 +99,7 @@ function changeNumber(event: Event) {
     <div v-else-if="items" class="proposal-field-group">
       <p v-if="!items.length" class="proposal-muted">No entries.</p>
       <div v-for="(item, index) in items" :key="recordId(item) ?? index" class="proposal-field-row">
-        <details v-if="record(item) || Array.isArray(item)">
+        <details v-if="fieldObject(item) || Array.isArray(item)">
           <summary>{{ record(item) ? item.label || item.qualified_name || recordId(item) || 'Entry ' + (index + 1) : 'Entry ' + (index + 1) }}</summary>
           <ProposalFieldEditor :model-value="item" :label="'Entry ' + (index + 1)" :config="config"
                                :field="shape.items" :statement="statement" :locked="!editable" :can-locate="canLocate"
@@ -120,7 +136,7 @@ function changeNumber(event: Event) {
         <label v-else-if="typeof modelValue === 'number' || shape.type === 'integer' || shape.type === 'number'
           || Array.isArray(shape.type) && shape.type.some(type => type === 'integer' || type === 'number')">
           {{ label }}
-          <input type="number" :value="modelValue as number" :min="shape.minimum"
+          <input type="number" :value="modelValue instanceof RuleNumber ? modelValue.text : modelValue as number" :min="shape.minimum"
                  :step="shape.type === 'integer' || Array.isArray(shape.type) && shape.type.includes('integer') ? 1 : 'any'"
                  @change="changeNumber"/>
         </label>

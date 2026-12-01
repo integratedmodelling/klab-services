@@ -1758,7 +1758,7 @@ public class Utils extends org.integratedmodelling.common.utils.Utils {
       }
     }
 
-    private static void secureTransport(
+    public static void secureTransport(
         org.eclipse.jgit.transport.Transport transport, CredentialsProvider provider) {
       if (!(provider instanceof EndpointCredentialsProvider bound)) return;
       if (!(transport instanceof org.eclipse.jgit.transport.TransportHttp http))

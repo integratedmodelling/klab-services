@@ -70,19 +70,21 @@ public final class AuthorityBootstrap {
 
   static String key(Worldview source, Scope owner) {
     try {
-      var value=Arrays.asList(CONTRACT, new TreeMap<>(SemanticEnvironmentFactory.sources(source)),
+      var value=new ArrayList<Object>(Arrays.asList(CONTRACT, new TreeMap<>(SemanticEnvironmentFactory.sources(source)),
           SemanticEnvironmentFactory.sourceOrder(source), source.getAuthorityBindings(),
           source.getMetadata().get(AuthorityComponentResolver.REVISION_METADATA),
           source.getMetadata().get(AuthorityComponentResolver.SELECTION_METADATA),
-          AuthorityComponentResolver.ownerRevision(owner));
+          AuthorityComponentResolver.ownerRevision(owner)));
+      if (source.getMetadata().containsKey(AuthorityRepositories.REVISION))
+        value.add(source.getMetadata().get(AuthorityRepositories.REVISION));
       return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(value));
     } catch (Exception failure) { throw new IllegalArgumentException("Cannot fingerprint authority bootstrap input"); }
   }
   /** Provider configuration and identity lookups do not depend on unrelated worldview source text.
    * Keep the full source key above for candidate cancellation and failed-attempt retry semantics. */
   static String providerInput(Worldview source, Scope owner) {
-    var declarations = source.allConceptStatements().stream()
-        .filter(s -> s.getAuthorityRequired() != null)
+    var roots = source.allConceptStatements().stream().filter(s -> s.getAuthorityRequired() != null).toList();
+    var declarations = roots.stream()
         .map(s -> new org.integratedmodelling.klab.api.services.Authority.ConfigurationRequest(
             source.getUrn(), s.getAuthorityRequired(), s.getNamespace() + ":" + s.getUrn(), s.getAuthorityParameters()))
         .sorted(Comparator.comparing(org.integratedmodelling.klab.api.services.Authority.ConfigurationRequest::name)).toList();
@@ -90,9 +92,12 @@ public final class AuthorityBootstrap {
         .map(b -> List.of(b.localId(), b.rootIdentity(), b.provider(), b.componentUrn(), b.componentVersion())).toList();
     var namespaces = new HashSet<String>();
     source.getAuthorityBindings().forEach(b -> namespaces.add(b.localId()));
-    for (var declaration : declarations) {
-      if (declaration.parameters().get("codelists") instanceof Map<?, ?> lists)
+    var repositoryLists = new HashMap<String, RepositoryCodelists.Definition>();
+    for (var root : roots) {
+      if (root.authorityCodelistNamespaces() instanceof Map<?, ?> lists)
         lists.values().stream().filter(String.class::isInstance).map(String.class::cast).forEach(namespaces::add);
+      if (root.getAuthorityParameters().containsKey("repository"))
+        repositoryLists.putAll(AuthorityRepositories.frozen(root).codelists());
     }
     var references = new TreeSet<String>();
     java.util.function.Consumer<org.integratedmodelling.klab.runtime.language.KimObservableVisitor> collect = visitor -> {
@@ -116,9 +121,20 @@ public final class AuthorityBootstrap {
           new org.integratedmodelling.klab.runtime.language.KimObservationStrategyDocumentVisitor.LenientValidator(), null);
       visitor.visit(document); collect.accept(visitor);
     }
+    // A changed alias used by source may require a new provider answer. Unreferenced changes
+    // publish a new semantic generation while reusing the existing authorized provider capture.
+    var canonicalReferences = new TreeMap<String,String>();
+    for (var reference : references) {
+      int split = reference.indexOf(':');
+      if (split <= 0) continue;
+      var list = repositoryLists.get(reference.substring(0, split));
+      if (list != null) canonicalReferences.put(reference, list.entries().getOrDefault(reference.substring(split + 1), ""));
+    }
     try {
+      var input = new ArrayList<Object>(List.of(source.getUrn(), declarations, bindings, references, AuthorityComponentResolver.ownerRevision(owner)));
+      if (!canonicalReferences.isEmpty()) input.add(canonicalReferences);
       return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-          .writeValueAsBytes(List.of(source.getUrn(), declarations, bindings, references, AuthorityComponentResolver.ownerRevision(owner))));
+          .writeValueAsBytes(input));
     } catch (Exception failure) { throw new IllegalArgumentException("Cannot fingerprint authority provider input"); }
   }
   /** Failed input is remembered too. Only changed input or explicit invalidation retries side effects. */

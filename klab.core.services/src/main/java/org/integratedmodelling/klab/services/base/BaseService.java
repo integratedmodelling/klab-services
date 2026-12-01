@@ -730,9 +730,14 @@ public abstract class BaseService implements KlabService {
     return credentialVault().save(host, credentials, scope);
   }
 
-  private org.integratedmodelling.common.authentication.CredentialVault credentialVault;
+  private volatile org.integratedmodelling.common.authentication.CredentialVault credentialVault;
 
-  public synchronized org.integratedmodelling.common.authentication.CredentialVault credentialVault() {
+  public org.integratedmodelling.common.authentication.CredentialVault credentialVault() {
+    var vault = credentialVault;
+    return vault == null ? initializeCredentialVault() : vault;
+  }
+
+  private synchronized org.integratedmodelling.common.authentication.CredentialVault initializeCredentialVault() {
     if (credentialVault == null) {
       var directory = getConfigurationDirectory(startupOptions).toPath();
       var configuredKey = System.getProperty("klab.credentials.keyFile");

@@ -30,6 +30,9 @@ public final class SemanticEnvironmentFactory
   private final CapturedAuthorityCatalog authorities;
   private final Map<String, String> expectedDocumentHashes;
   private volatile AuthorityBootstrap bootstrap;
+  private AuthorityRepositories repositories;
+
+  public AuthorityRepositories repositories() { return repositories; }
   private OdoImportCapture odoImports;
   private final Map<String, SemanticEnvironmentFactory> importedInputs =
       new java.util.concurrent.ConcurrentHashMap<>();
@@ -46,6 +49,7 @@ public final class SemanticEnvironmentFactory
   public synchronized void enableAuthorityBootstrap() {
     if (bootstrap != null) throw new IllegalStateException("Bootstrap is already enabled");
     bootstrap = new AuthorityBootstrap(assetRoot.resolve("authority-bootstrap"), core);
+    repositories = new AuthorityRepositories(assetRoot.resolve("authority-repositories"));
   }
 
   public boolean authorityBootstrapEnabled() {
@@ -64,6 +68,7 @@ public final class SemanticEnvironmentFactory
       Worldview source, org.integratedmodelling.klab.api.scope.Scope owner) {
     if (bootstrap == null || source.getAuthorityBindings().isEmpty()) return source;
     var snapshot = BeanIngestionPreflight.snapshot(source);
+    repositories.freeze(snapshot);
     snapshot
         .getMetadata()
         .put(
@@ -329,7 +334,10 @@ public final class SemanticEnvironmentFactory
       var selected =
           new SemanticEnvironmentFactory(
               assetRoot, capturedCore, capturedLocators, hashes, authorities);
-      if (bootstrap != null) selected.enableAuthorityBootstrap();
+      if (bootstrap != null) {
+        selected.enableAuthorityBootstrap();
+        selected.repositories = repositories;
+      }
       // Reuse the same capture owner/context map while its frozen dependency bytes are unchanged.
       return importedInputs.values().stream()
           .filter(f -> f.dependencyRevision().equals(selected.dependencyRevision()))

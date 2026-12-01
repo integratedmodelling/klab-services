@@ -23,6 +23,7 @@ import org.integratedmodelling.klab.api.lang.kim.style.KimStyle.FontStyle;
 public class StyledKimToken {
 
     private String value;
+    private String displayLabel;
     private KimStyle.Color color;
     private KimStyle.FontStyle font;
     private String description;
@@ -106,6 +107,9 @@ public class StyledKimToken {
     public String getValue() {
         return value;
     }
+    /** Optional presentation name for an authority identity. The value carries its k.IM spelling. */
+    public String getDisplayLabel() { return displayLabel; }
+    public void setDisplayLabel(String displayLabel) { this.displayLabel = displayLabel; }
     /** Published codelist declarations equivalent to this token's canonical value. */
     public java.util.List<String> getAliases() { return aliases; }
 

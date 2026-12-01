@@ -157,6 +157,9 @@ class CredentialVaultTest {
     assertNotEquals(first.key(), second.key());
     assertThrows(IllegalArgumentException.class, () -> vault.resolve(null, "https://github.com/repo", alice));
     assertNotNull(vault.resolve(second.key(), "https://github.com/repo", alice));
+    assertEquals(second.key(), vault.resolveNamed("SECOND", "https://github.com/repo", alice).getId());
+    assertThrows(SecurityException.class, () -> vault.resolveNamed("second", "https://example.org/repo", alice));
+    assertThrows(SecurityException.class, () -> vault.resolveNamed("missing", "https://github.com/repo", admin));
     var unknown = credential("unknown"); unknown.setId("not-stored");
     assertThrows(IllegalArgumentException.class, () -> vault.save("https://github.com", unknown, admin));
     assertThrows(IllegalArgumentException.class, () -> vault.save("https://github.com", credential("FIRST"), admin));

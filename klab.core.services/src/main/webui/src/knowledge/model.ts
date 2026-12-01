@@ -23,10 +23,11 @@ export interface WorldviewCatalog {
 }
 export interface SemanticMatch {
   id: string; name: string; description?: string; matchType: string; conceptType?: string[];
+  reference?: string;
 }
 export interface SemanticResponse {
   searchId: number; requestId: number; declaration: string;
-  code: { value: string; color?: string; font?: string; description?: string;
+  code: { value: string; displayLabel?: string; aliases?: string[]; color?: string; font?: string; description?: string;
     needsWhitespaceBefore?: boolean; needsWhitespaceAfter?: boolean }[];
   matches: SemanticMatch[]; errors: string[]; description?: string;
   currentConcept?: Concept; observable?: { semantics?: Concept; urn?: string };
@@ -49,7 +50,14 @@ export function conceptLabel(concept: Concept): string {
     const value = metadata[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
-  return concept.name || concept.urn.split(":").pop() || concept.urn;
+  return authorityDisplaySource(concept) ? "Authority identity" : concept.name || concept.urn.split(":").pop() || concept.urn;
+}
+export function authorityDisplaySource(concept: Concept): string | undefined {
+  const source = conceptMetadata(concept)["klab:authorityId"];
+  return typeof source === "string" && source.trim() ? source : concept.type?.includes("AUTHORITY_IDENTITY") ? "Authority" : undefined;
+}
+export function aliasLabel(alias?: string): string | undefined {
+  return alias?.split(":").at(-1)?.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
 }
 export function conceptDocumentation(concept: Concept): string {
   const metadata = conceptMetadata(concept);

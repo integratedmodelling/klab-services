@@ -35,7 +35,8 @@ const configs: Partial<Record<string, ProposalEditorConfig[]>> = {
 export function proposalEditorConfig(documentType?: string, payload?: string) {
   return documentType ? configs[documentType]?.find(config => !payload || config.payload === payload) : undefined;
 }
-export function resolveField(config: ProposalEditorConfig, field?: ProposalField, value?: unknown): ProposalField {
+export type FieldEditorConfig = Pick<ProposalEditorConfig, "definitions" | "managed"> & { selectVariants?: boolean; exactNumbers?: boolean };
+export function resolveField(config: FieldEditorConfig, field?: ProposalField, value?: unknown): ProposalField {
   if (!field) return {};
   const definition = field.$ref ? config.definitions[field.$ref.replace("#/$defs/", "")] : undefined;
   if (definition) return resolveField(config, definition, value);
@@ -53,11 +54,12 @@ export function resolveField(config: ProposalEditorConfig, field?: ProposalField
   return field;
 }
 export function fieldLabel(key: string) {
-  const label = key.replaceAll("_", " ");
+  const label = key.replaceAll("_", " ").replace(/([a-z])([A-Z])/g, "$1 $2");
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
-export function initialField(config: ProposalEditorConfig, field?: ProposalField, statement?: string): unknown {
+export function initialField(config: FieldEditorConfig, field?: ProposalField, statement?: string): unknown {
   const definition = resolveField(config, field);
+  if (definition.oneOf?.length) return initialField(config, definition.oneOf[0], statement);
   if (definition.const !== undefined) return definition.const;
   if (definition.enum?.length) return definition.enum[0];
   const type = Array.isArray(definition.type) ? definition.type[0] : definition.type;

@@ -93,6 +93,18 @@ public interface Authority {
       if (parameters == null || !(parameters.get("urn") instanceof String urn) || urn.isBlank())
         throw new IllegalArgumentException("A nonblank string urn parameter is required");
       var copy = new java.util.LinkedHashMap<>(parameters);
+      if (copy.containsKey("repository")) {
+        if (!(copy.get("repository") instanceof String url))
+          throw new IllegalArgumentException("Authority repository must be a public HTTPS Git URL");
+        var uri = java.net.URI.create(url);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
+            || uri.getQuery() != null || uri.getFragment() != null || uri.getPath().length() < 2
+            || !uri.normalize().equals(uri) || uri.getRawPath().contains("%"))
+          throw new IllegalArgumentException("Authority repository must be a public HTTPS Git URL");
+      }
+      if (copy.containsKey("credentialSet") && (!copy.containsKey("repository")
+          || !(copy.get("credentialSet") instanceof String id) || id.isBlank()))
+        throw new IllegalArgumentException("A credentialSet must name a credential for an authority repository");
       if (copy.get("codelists") instanceof Map<?, ?> lists) copy.put("codelists", Map.copyOf(lists));
       if (copy.containsKey("semanticBoundaries")) {
         if (!(copy.get("semanticBoundaries") instanceof Map<?, ?> boundaries))
@@ -395,7 +407,19 @@ public interface Authority {
   /** Provider-local list IDs and seed data for one configured bridge. Never a mutable service store. */
   default Map<String, Codelist> getCodelists(String configurationId) { return getCodelists(); }
 
-  /** Provider-owned seed data and policy; namespace bindings remain owned by the worldview. */
+  /** Data-only form supplied by a provider. The schema and value are JSON documents. */
+  record EntryEditor(String title, String schema, String value) {}
+
+  default EntryEditor codelistEntryEditor(String configurationId, String listId, String code) {
+    throw new UnsupportedOperationException("This authority does not provide an entry editor");
+  }
+
+  /** Validate and normalize a proposed entry definition before publication. */
+  default String validateCodelistEntry(String configurationId, String listId, String code, String json) {
+    throw new UnsupportedOperationException("This authority does not support entry definitions");
+  }
+
+  /** Provider-owned seed data and proposal policy for a local list. */
   record CodelistDefinition(Codelist codelist, boolean acceptsProposals) {
     public CodelistDefinition {
       java.util.Objects.requireNonNull(codelist, "Codelist seed data is required");

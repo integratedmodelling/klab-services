@@ -3,7 +3,7 @@ import "../styles/theme.css";
 import "../knowledge/knowledge.css";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { ServiceApi } from "../services/api";
-import { conceptLabel, conceptDocumentation, graphRelations, defaultGraphRelations, loadNeighborhood, semanticColor, WorldviewCache,
+import { authorityDisplaySource, conceptLabel, conceptDocumentation, graphRelations, defaultGraphRelations, loadNeighborhood, semanticColor, WorldviewCache,
   type Concept, type Declaration, type Neighborhood, type WorldviewCatalog } from "../knowledge/model";
 import { layoutChart, toSprotty, type FlowChart } from "../flowchart/model";
 import { createViewer } from "../flowchart/viewer";
@@ -149,7 +149,7 @@ async function refresh(discoverRelations = true) {
     // Source declarations can resolve to canonical aliases (e.g. imod:Subject -> odo:Subject).
     focus.value = result.concepts[0].urn;
     const chart: FlowChart = { root: { id: `${id}-root`, children: result.concepts.map(c => ({
-      id: c.urn, labels: [{ text: conceptLabel(c) }, { text: c.urn }], width: 180, height: 64,
+      id: c.urn, labels: [{ text: conceptLabel(c) }, { text: authorityDisplaySource(c) ?? c.urn }], width: 180, height: 64,
     })), edges: result.links.map((edge, index) => ({ id: `${id}-edge-${index}`, sources: [edge.source], targets: [edge.target], labels: [{ text: edge.label }] })) } };
     const laid = await layoutChart(chart, request.signal);
     if (disposed || ticket !== generation) return;
@@ -256,7 +256,7 @@ defineExpose({ center, refresh, fit: () => viewer?.fit() });
           <div class="worldview-inspector-summary">
             <div class="worldview-inspector-text">
               <strong :style="{ color: `var(--semantic-${semanticColor(selected.type)})` }">{{ conceptLabel(selected) }}</strong>
-              <code>{{ selected.urn }}</code><span>{{ selected.type?.join(' · ').toLowerCase() }}</span>
+              <code>{{ authorityDisplaySource(selected) ?? selected.urn }}</code><span>{{ selected.type?.join(' · ').toLowerCase() }}</span>
             </div>
             <button type="button" class="worldview-icon" :disabled="disabled" :aria-label="detailsOpen ? 'Hide details' : 'Show details'" :title="detailsOpen ? 'Hide concept details' : 'Show concept details'" :aria-expanded="detailsOpen" :aria-controls="`${id}-details`" @click="detailsOpen = !detailsOpen">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 14h16" /><path :d="detailsOpen ? 'm9 8 3 3 3-3' : 'm9 11 3-3 3 3'" /></svg>

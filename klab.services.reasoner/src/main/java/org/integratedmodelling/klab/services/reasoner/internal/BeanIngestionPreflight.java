@@ -252,7 +252,7 @@ public final class BeanIngestionPreflight {
       var authority = declaration.getAuthorityRequired();
       if (occupied.add(authority)) result.put(authority, new AuthorityNamespace(ontology.getUrn()));
       else result.remove(authority);
-      if (declaration.getAuthorityParameters().get("codelists") instanceof Map<?, ?> names)
+      if (declaration.authorityCodelistNamespaces() instanceof Map<?, ?> names)
         for (var entry : names.entrySet()) {
           if (!(entry.getKey() instanceof String id) || id.isBlank()
               || !(entry.getValue() instanceof String name)
@@ -304,7 +304,7 @@ public final class BeanIngestionPreflight {
   private static boolean authorityReference(KimConceptStatement declaration, String urn) {
     if (declaration.getAuthorityRequired() == null) return false;
     if (urn.startsWith(declaration.getAuthorityRequired() + ":")) return true;
-    var codelists = declaration.getAuthorityParameters().get("codelists");
+    var codelists = declaration.authorityCodelistNamespaces();
     return codelists instanceof Map<?, ?> map && map.values().stream()
         .anyMatch(namespace -> namespace instanceof String value && urn.startsWith(value + ":"));
   }

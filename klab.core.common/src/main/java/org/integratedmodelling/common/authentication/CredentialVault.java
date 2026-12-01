@@ -187,12 +187,27 @@ public final class CredentialVault {
 
   /** Resolve by ID and verify the actual destination before releasing material to a local component. */
   public synchronized ExternalAuthenticationCredentials resolve(String id, String endpoint, Scope scope) {
+    return resolve(id, endpoint, scope, false);
+  }
+
+  /** Shared configurations may name a credential whose generated key differs between hosts. */
+  public synchronized ExternalAuthenticationCredentials resolveNamed(String id, String endpoint, Scope scope) {
+    if (id == null || id.isBlank()) throw new SecurityException("A named credential is required");
+    return resolve(id, endpoint, scope, true);
+  }
+
+  private ExternalAuthenticationCredentials resolve(String id, String endpoint, Scope scope, boolean allowName) {
     if (scope == null) throw new SecurityException("An authenticated scope is required");
     String destination = normalize(endpoint);
     var entries = read();
     Entry entry;
     if (id != null && !id.isBlank()) {
       entry = entries.get(id);
+      if (entry == null && allowName) {
+        var matches = entries.values().stream().filter(e -> id.equalsIgnoreCase(e.credentials().getName())
+            && matches(e.endpoint(), destination) && authorized(e, scope)).limit(2).toList();
+        if (matches.size() == 1) entry = matches.getFirst();
+      }
       if (entry == null || !matches(entry.endpoint(), destination) || !authorized(entry, scope))
         throw new SecurityException("Credential set is unavailable for this operation");
     } else {

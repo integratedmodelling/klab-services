@@ -41,7 +41,7 @@ public class KimWorldviewValidator extends KimValidator implements KimOntologyVi
       var root = entry.statement();
       if (root.getAuthorityRequired() == null || !authorityErrors(root).isEmpty()
           || root.getType().contains(SemanticType.NOTHING)) continue;
-      if (root.getAuthorityParameters().get("codelists") instanceof java.util.Map<?, ?> names)
+      if (root.authorityCodelistNamespaces() instanceof java.util.Map<?, ?> names)
         for (var binding : names.entrySet())
           if (binding.getKey() instanceof String id && !id.isBlank()
               && binding.getValue() instanceof String namespace

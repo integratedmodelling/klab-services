@@ -160,6 +160,14 @@ public interface KimConceptStatement extends KlabStatement {
     return java.util.Map.of();
   }
 
+  String REPOSITORY_CODELIST_NAMESPACES = "authority.repository.namespaces";
+
+  /** Namespace projection in the accepted worldview, including repository-managed lists. */
+  default Object authorityCodelistNamespaces() {
+    return getMetadata() == null ? getAuthorityParameters().get("codelists")
+        : getMetadata().getOrDefault(REPOSITORY_CODELIST_NAMESPACES, getAuthorityParameters().get("codelists"));
+  }
+
   List<KimConceptStatement> getChildren();
 
   Set<SemanticType> getType();

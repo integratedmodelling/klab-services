@@ -17,10 +17,7 @@ public class AuthorityCodelistController {
   public ResponseEntity<AuthorityCodelistResponse> execute(@RequestBody AuthorityCodelistRequest request, Principal principal) {
     var scope = AuthoritySearchController.authorizedScope(principal);
     try {
-      if ((request.operation() == AuthorityCodelistRequest.Operation.REVIEW
-          || request.operation() == AuthorityCodelistRequest.Operation.DELETE
-          || request.operation() == AuthorityCodelistRequest.Operation.CREATE
-          || request.operation() == AuthorityCodelistRequest.Operation.UPDATE)
+      if (request.operation().requiresAdministrator()
           && (!(principal instanceof EngineAuthorization authorization) || !authorization.isAdministrator()))
         throw new SecurityException("Codelist review requires an administrator");
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reasoner.klabService().authorityCodelists(request, scope));
@@ -34,6 +31,8 @@ public class AuthorityCodelistController {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+    } catch (IllegalStateException e) {
+      throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
     }
   }
 }

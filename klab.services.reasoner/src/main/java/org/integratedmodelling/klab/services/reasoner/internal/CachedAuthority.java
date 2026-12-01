@@ -57,6 +57,12 @@ public final class CachedAuthority implements Authority {
   @Override public synchronized Map<String, CodelistDefinition> getCodelistDefinitions(String id) {
     check(id); return source.getCodelistDefinitions(providerId);
   }
+  @Override public synchronized EntryEditor codelistEntryEditor(String id, String list, String code) {
+    check(id); return source.codelistEntryEditor(providerId, list, code);
+  }
+  @Override public synchronized String validateCodelistEntry(String id, String list, String code, String json) {
+    check(id); return source.validateCodelistEntry(providerId, list, code, json);
+  }
 
   /** Export the exact live configured bridge without changing response-cache lifetimes. */
   synchronized org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot configuredSnapshot(String id) {

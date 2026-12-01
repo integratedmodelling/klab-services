@@ -3,7 +3,8 @@ import "../styles/theme.css";
 import "../knowledge/knowledge.css";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
 import type { ServiceApi } from "../services/api";
-import { post, type SemanticMatch, type SemanticMode, type SemanticResponse } from "../knowledge/model";
+import { aliasLabel, post, type SemanticMatch, type SemanticMode, type SemanticResponse } from "../knowledge/model";
+import { documentationMarkdown } from "../knowledge/markdown";
 
 const props = withDefaults(defineProps<{
   api: ServiceApi;
@@ -62,7 +63,7 @@ function tokenText(token: SemanticResponse["code"][number], index: number): stri
   const code = state.value?.code || [];
   const before = index > 0 && code[index - 1].needsWhitespaceAfter && token.needsWhitespaceBefore ? " " : "";
   const after = index === code.length - 1 && token.needsWhitespaceAfter ? " " : "";
-  return before + token.value + after;
+  return before + (token.displayLabel || aliasLabel(token.aliases?.[0]) || token.value) + after;
 }
 
 function submit() { if (canSubmit.value && state.value) { opened.value = false; emit("select", state.value); } }
@@ -81,11 +82,16 @@ async function search() {
   const controller = new AbortController(); active = controller;
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const result = await post<{ status: string; matches: { id: string; label: string; description: string }[] }>(props.api,
+    const result = await post<{ status: string; matches: { id: string; label?: string; description?: string; aliases?: string[] }[] }>(props.api,
       "authority/search", { authority, query: text, offset: 0, limit: 25 }, controller.signal);
     if (version !== revision || disposed) return;
     if (result.status !== "OK") throw new Error(`Authority search: ${result.status.toLowerCase()}`);
-    matches.value = result.matches.map(m => ({ id: m.id, name: m.label || m.id, description: m.description, matchType: "IDENTITY" }));
+    matches.value = result.matches.map(m => {
+      const alias = m.aliases?.[0];
+      const shortCode = m.id.length <= 48 && !/[\n\r{}]/.test(m.id) ? m.id : undefined;
+      const name = m.label?.trim() && m.label !== m.id ? m.label : aliasLabel(alias) || shortCode || "Authority identity";
+      return { id: m.id, name, reference: alias || shortCode || authority, description: m.description, matchType: "IDENTITY" };
+    });
     ready.value = true;
   } catch (cause) { if (!disposed && version === revision) fail(cause); }
   finally { clearTimeout(timeout); if (!disposed) busy.value = false; }
@@ -216,11 +222,14 @@ defineExpose({ focus: () => input.value?.focus(), submit });
       <div v-else-if="!rows.length" class="semantic-status">{{ state?.acceptsValue ? 'Enter a literal value and press Enter.' : 'No matches. Type a concept name or namespace:name.' }}</div>
       <ul :id="`${id}-results`" role="listbox" aria-label="Semantic suggestions" class="semantic-results">
         <li v-for="(match, index) in rows" :id="`${id}-option-${index}`" :key="match.id" role="option" :aria-selected="index === selected"
+          :aria-describedby="index === selected && match.matchType === 'IDENTITY' && match.description ? id + '-definition' : undefined"
           @mousemove="selected = index" @mousedown.prevent="choose(match)">
-          <strong>{{ match.name }}</strong><span>{{ match.id }}</span><small>{{ match.matchType.toLowerCase().replaceAll('_', ' ') }}</small>
+          <strong>{{ match.name }}</strong><span>{{ match.reference ?? match.id }}</span><small>{{ match.matchType.toLowerCase().replaceAll('_', ' ') }}</small>
         </li>
       </ul>
-      <div v-if="current?.description || state?.description" class="semantic-documentation">{{ current?.description || state?.description }}</div>
+      <div v-if="current?.matchType === 'IDENTITY' && current.description" :id="id + '-definition'" role="tooltip"
+        class="semantic-documentation concept-documentation" v-html="documentationMarkdown(current.description)" />
+      <div v-else-if="current?.description || state?.description" class="semantic-documentation">{{ current?.description || state?.description }}</div>
     </div>
   </div>
 </template>
@@ -247,5 +256,6 @@ defineExpose({ focus: () => input.value?.focus(), submit });
 .semantic-results li span, .semantic-results li small { color: var(--klab-muted); overflow-wrap: anywhere; }
 .semantic-documentation, .semantic-status { padding: 12px; color: var(--klab-muted); white-space: pre-wrap; }
 .semantic-documentation { border-top: 1px solid var(--klab-border); }
+.semantic-documentation[role=tooltip] { max-height: 11rem; overflow: auto; overflow-wrap: anywhere; white-space: normal; }
 @media (max-width: 600px) { .semantic-results li { grid-template-columns: 1fr 1fr; } .semantic-results small { display: none; } .semantic-choosers { gap: 6px; } .semantic-choosers select { max-width: 200px; } }
 </style>

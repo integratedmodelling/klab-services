@@ -403,7 +403,8 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
                   .get(
                       org.integratedmodelling.klab.components.AuthorityComponentResolver
                           .SELECTION_METADATA);
-      key = preflightKey(snapshot, scope, selection);
+      key = preflightKey(snapshot, scope, selection, factory.repositories() == null ? null
+          : factory.repositories().currentRevision());
     } catch (IllegalArgumentException malformed) {
       // Let the normal preflight report malformed inputs; an unreadable key must not hide them.
       synchronized (lifecycle) {
@@ -597,10 +598,10 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
             .getMetadata()
             .get(
                 org.integratedmodelling.klab.components.AuthorityComponentResolver
-                    .SELECTION_METADATA));
+                    .SELECTION_METADATA), snapshot.getMetadata().get(AuthorityRepositories.REVISION));
   }
 
-  private String preflightKey(Worldview snapshot, Scope scope, Object selectionRevision) {
+  private String preflightKey(Worldview snapshot, Scope scope, Object selectionRevision, Object repositoryRevision) {
     try {
       var metadataRevision =
           snapshot
@@ -617,6 +618,7 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
               SemanticEnvironmentFactory.CONFIGURATION_REVISION,
               metadataRevision,
               selectionRevision,
+              repositoryRevision,
               snapshot.getAuthorityBindings().stream()
                   .sorted(Comparator.comparing(Worldview.AuthorityBinding::localId))
                   .toList(),

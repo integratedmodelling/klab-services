@@ -25,7 +25,7 @@ class AuthorityCodelistControllerTest {
         .andExpect(status().isForbidden());
     mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization).contentType("application/json").content(body))
         .andExpect(status().isForbidden());
-    for (var operation : List.of("CREATE", "UPDATE", "DELETE")) {
+    for (var operation : List.of("CREATE", "UPDATE", "DELETE", "CREATE_LIST", "DELETE_LIST")) {
       mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization)
           .contentType("application/json").content(body.replace("REVIEW", operation)))
           .andExpect(status().isForbidden());

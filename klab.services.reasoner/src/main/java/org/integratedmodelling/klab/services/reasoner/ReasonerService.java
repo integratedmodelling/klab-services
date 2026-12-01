@@ -65,6 +65,9 @@ import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration.ProjectConfiguration;
 import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime;
+import org.integratedmodelling.klab.services.reasoner.internal.AuthorityRepositories;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistResponse;
 import org.integratedmodelling.klab.services.reasoner.internal.BeanIngestionPreflight;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace;
@@ -213,43 +216,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   private volatile String consequenceRuleIndexFailure;
   private final org.integratedmodelling.klab.services.reasoner.internal.AuthorityBindings
       authorityBindings;
+  private AuthorityRepositories authorityRepositories;
 
   @Override
-  public synchronized org.integratedmodelling.klab.api.services.reasoner.objects
-          .AuthorityCodelistResponse
-      authorityCodelists(
-          org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-              request,
-          Scope scope) {
-    if (candidateRuntime != null && !semanticOnly) {
-      if (request.operation()
-          != org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-              .Operation.LIST)
-        throw new UnsupportedOperationException(
-            "Authority codelist changes and reviews are unavailable while the accepted semantic runtime is active. Listing is available.");
-      return candidateRuntime.invoke(
-          "authorityCodelists",
-          new Class<?>[] {
-            org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-                .class,
-            Scope.class
-          },
-          new Object[] {request, scope});
-    }
-    authorizedAuthority(request.authority(), scope);
+  public AuthorityCodelistResponse authorityCodelists(AuthorityCodelistRequest request, Scope scope) {
     var operation = request.operation();
-    if (operation
-            == org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-                .Operation.REVIEW
-        || operation
-            == org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-                .Operation.DELETE
-        || operation
-            == org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-                .Operation.CREATE
-        || operation
-            == org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-                .Operation.UPDATE) {
+    if (operation.requiresAdministrator()) {
       if (!(scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope user)
           || !user.getRoles()
               .contains(
@@ -257,19 +229,44 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                       .ROLE_ADMINISTRATOR))
         throw new SecurityException("Codelist review requires an administrator");
     }
+    if (candidateRuntime != null && !semanticOnly) {
+      try (var lease = candidateRuntime.lease()) {
+        var actor = lease.state().actor();
+        actor.authorizedAuthority(request.authority(), scope);
+        if (actor.authorityBindings.get(request.authority()).request().parameters().containsKey("repository")) {
+          // A newly accepted generation may receive an editor request before its first search.
+          if (operation != AuthorityCodelistRequest.Operation.LIST) actor.enableInteractiveAuthorities();
+          return repositoryCodelists(request, scope, actor);
+        }
+        if (operation != AuthorityCodelistRequest.Operation.LIST)
+          throw new UnsupportedOperationException("Configure an authority repository to edit this accepted worldview");
+        return actor.authorityBindings.codelists(request.authority()).snapshot();
+      }
+    }
+    return localAuthorityCodelists(request, scope);
+  }
+
+  private synchronized AuthorityCodelistResponse localAuthorityCodelists(AuthorityCodelistRequest request, Scope scope) {
+    authorizedAuthority(request.authority(), scope);
+    if (!semanticOnly && authorityBindings.get(request.authority()).request().parameters().containsKey("repository"))
+      return repositoryCodelists(request, scope, this);
     var result =
         authorityBindings
             .codelists(request.authority())
             .execute(request, scope.getIdentity().getId());
-    if (operation
-        != org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest
-            .Operation.LIST) {
+    if (request.operation() != AuthorityCodelistRequest.Operation.LIST) {
       semanticContentFingerprint = null;
       concepts.invalidateAll();
       observables.invalidateAll();
       conceptSyntax.clear();
     }
     return result;
+  }
+
+  private AuthorityCodelistResponse repositoryCodelists(AuthorityCodelistRequest request, Scope scope,
+                                                        ReasonerService actor) {
+    return authorityRepositories.execute(request, actor.authorityBindings, actor.worldview, scope, this,
+        BaseService.getConfigurationDirectory(startupOptions).toPath().resolve("authority-codelists"));
   }
 
   @Override
@@ -441,14 +438,23 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                 : Utils.Resources.resolveAuthority(selected, scope, this, worldview);
     if (provider == null)
       throw new KlabValidationException("Authority provider is unavailable: " + urn);
-    if (request.parameters().get("codelists") instanceof Map<?, ?> names) {
+    for (var key : List.of("repository", "credentialSet", "repositoryEntryDefinitions"))
+      if (!Objects.equals(declared.getAuthorityParameters().get(key), request.parameters().get(key)))
+        throw new KlabValidationException("Authority repository must match the worldview configuration");
+    var frozen = request.parameters().containsKey("repository")
+        ? (semanticOnly ? AuthorityRepositories.frozen(declared) : authorityRepositories.publicLists(request)) : null;
+    if (frozen != null) {
+      for (var ontology : worldview.getOntologies())
+        if (frozen.codelists().containsKey(ontology.getUrn()))
+          throw new KlabValidationException("Codelist namespace collides with an ontology: " + ontology.getUrn());
+    } else if (request.parameters().get("codelists") instanceof Map<?, ?> names) {
       for (var namespace : names.values())
         if (worldview.getOntologies().stream().anyMatch(o -> o.getUrn().equals(namespace)))
           throw new KlabValidationException(
               "Codelist namespace collides with an ontology: " + namespace);
     }
     try {
-      var configured = authorityBindings.configure(request, provider);
+      var configured = authorityBindings.configure(request, provider, frozen);
       // Binding a nested identity selects a lexical family even though ordinary nested
       // declarations do not own a restricting property. Prepare its normal identity port
       // during configuration, never as a side effect of lexicalRoot/read-only lookup.
@@ -760,6 +766,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironmentFactory factory) {
     if (candidateRuntime != null)
       throw new IllegalStateException("Candidate publication is already configured");
+    if (factory.repositories() != null) authorityRepositories = factory.repositories();
     candidateRuntime =
         new org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime(
             factory, serviceId());
@@ -1423,6 +1430,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   public ReasonerService(ServiceScope scope, ServiceStartupOptions options) {
     super(scope, Type.REASONER, options);
     this.semanticOnly = false;
+    this.authorityRepositories = new AuthorityRepositories(
+        BaseService.getConfigurationDirectory(options).toPath().resolve("authority-repositories"));
     this.authorityBindings =
         new org.integratedmodelling.klab.services.reasoner.internal.AuthorityBindings(
             BaseService.getConfigurationDirectory(options).toPath().resolve("authority-cache"));

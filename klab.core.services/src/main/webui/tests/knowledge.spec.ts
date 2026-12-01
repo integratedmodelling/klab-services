@@ -277,15 +277,22 @@ test("an uncertain selection recovers the committed state without replaying the 
 });
 
 test("authority choices insert an exact canonical code at the current semantic revision", async ({ page }) => {
+  const code = "entry1:" + "WyJjb3JpbmUi".repeat(12);
+  const label = "Continuous urban fabric";
+  await page.route("**/api/v1/authority/search", route => route.fulfill({ json: {status:"OK", matches:[
+    { id:code, label, aliases:["land.corine.rules:ContinuousUrbanFabric"],
+      description:"**Cover pattern**\n\nImpervious fraction greater than 0.8." }] } }));
   await page.goto("/tests/knowledge.html");
   const input = page.getByRole("combobox", { name: "Compose a concept" });
   await input.fill("Forest"); await expect(page.getByRole("listbox")).toContainText("Forest");
   await page.getByRole("combobox", { name: "Source", exact: true }).selectOption("SPECIES");
-  await input.fill("Oak"); await expect(page.getByRole("listbox")).toContainText("Oak");
+  await input.fill("urban"); await expect(page.getByRole("listbox")).toContainText(label);
+  await expect(page.getByRole("listbox")).not.toContainText(code);
+  await expect(page.getByRole("tooltip")).toContainText("Impervious fraction greater than 0.8.");
   const insertion = page.waitForRequest(r => r.postData()?.includes('"searchMode":"IDENTITY"') === true);
   await input.press("Enter");
   const body = (await insertion).postDataJSON();
-  expect(body.authority).toBe("SPECIES"); expect(body.identityCode).toBe("123");
+  expect(body.authority).toBe("SPECIES"); expect(body.identityCode).toBe(code);
   expect(body.matchesRequestId).toBeGreaterThan(0);
 });
 

@@ -11,6 +11,14 @@ Community alias approval alone does not establish such membership or permit ance
 
 ## Configuration
 
+The current `imod` authority hooks bind their published namespaces and aliases to the
+[shared Git repository](AUTHORITIES.md#shared-codelist-repository). Its main branch also holds
+the interpretation rules for LAND's three version 1 catalogs. An administrator with access
+to the configured Git credential can create or delete lists, edit any published alias and
+open **Edit rule** where the provider supplies an editor. Each successful change produces
+a Git commit. The provider-seeding and local management behavior below applies to bindings
+without a repository.
+
 An authority declares provider-local list IDs, seed entries, and proposal policy through
 `getCodelistDefinitions(configurationId)`. Its default adapts the existing
 `getCodelists(configurationId)` method (which delegates to `getCodelists()`), preserving
@@ -101,6 +109,11 @@ those notifications. Removing an annotation does not delete a community proposal
   alias and a rationale or suggested replacement in `message`.
 - `CREATE` / `UPDATE`: directly add or edit an administrator-managed alias.
 - `DELETE`: remove a directly managed alias, preserving its tombstone.
+- Repository-backed bindings also support `CREATE_LIST` and `DELETE_LIST` for namespaces.
+  Their `CREATE`, `UPDATE` and `DELETE` operations apply to every published alias.
+- `GET_DEFINITION` retrieves the selected entry's provider form and value.
+  `UPDATE_DEFINITION` validates the edited value with the authority and commits it using
+  the revision returned when the form opened.
 
 Authenticated authority access is required. Review, creation, editing and deletion require
 an administrator, checked in both HTTP and service layers. These mutation requests
@@ -110,10 +123,12 @@ publishing changes and refuses to treat unreadable persistence as an empty list.
 
 The Reasoner dashboard exposes **Authority codelists** at `/ui/authority-codelists`.
 Administrators select an authority, review pending proposals, accept with the proposed
-or another alias, or reject with an explanation. Accepted community entries are read-only.
+or another alias, or reject with an explanation. With a service-local ledger, accepted
+community entries are read-only.
 
 Outcomes distinguish `PENDING`, `ACCEPTED`, `REDIRECTED`, `REJECTED`, `DELETED`, and `MANAGED`.
-Accepted community aliases cannot be reassigned or withdrawn. Directly managed aliases remain editable until adopted through community review.
+Service-local ledgers protect accepted community aliases from reassignment or withdrawal.
+Directly managed aliases in those ledgers remain editable until adopted through community review.
 Deleting an alias stops future resolution; it does not delete the canonical authority
 concept or retract previously materialized semantics.
 
@@ -156,7 +171,7 @@ The isolated build is under `target/authority-codelists-verification`, with its 
 This verification uses local fixtures, not a deployed authenticated multi-service session.
 
 
-### Direct code management
+### Direct code management with service-local lists
 
 The dashboard uses worldview authority bindings for its authority selector and the selected
 authority's configured codelist namespaces for its codelist selector. It cannot create either.

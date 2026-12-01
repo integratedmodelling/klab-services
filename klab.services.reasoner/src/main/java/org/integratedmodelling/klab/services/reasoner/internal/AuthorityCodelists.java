@@ -18,13 +18,24 @@ public final class AuthorityCodelists {
   private final Map<String, CodelistPolicy> policies;
   private final Path file;
   private State state;
+  private RepositoryCodelists repositoryLists;
+  private AuthorityGitRepository.Version version;
+  @FunctionalInterface interface Publisher {
+    AuthorityGitRepository.Version publish(RepositoryCodelists lists, String message);
+  }
+  private Publisher publisher;
 
   public AuthorityCodelists(AuthorityBindings.Binding binding, Path directory) {
+    this(binding, directory, null);
+  }
+
+  AuthorityCodelists(AuthorityBindings.Binding binding, Path directory, RepositoryCodelists frozen) {
     this.binding = binding;
+    this.repositoryLists = frozen;
     var configured = binding.request().parameters().get("codelists");
     var result = new LinkedHashMap<String, Codelist>();
     var configuredPolicies = new LinkedHashMap<String, CodelistPolicy>();
-    if (configured != null) {
+    if (frozen == null && configured != null) {
       if (!(configured instanceof Map<?, ?> names)) throw new IllegalArgumentException("codelists must map provider IDs to local namespaces");
       var advertised = Objects.requireNonNull(binding.provider().getCodelistDefinitions(binding.id()),
           "Provider returned no codelist definitions");
@@ -62,13 +73,25 @@ public final class AuthorityCodelists {
       if (state == null || state.proposals() == null) throw new IllegalStateException("Invalid authority proposal ledger");
     }
     // Validate seed shape before making the bridge available.
-    published();
+    if (frozen == null) published();
+  }
+
+  static AuthorityCodelists editing(AuthorityBindings.Binding binding, Path ledger,
+      AuthorityGitRepository.Version version, Publisher publisher) {
+    var lists = new AuthorityCodelists(binding, ledger, version.document());
+    lists.version = version;
+    lists.publisher = publisher;
+    return lists;
   }
 
   private static String requestAuthority(AuthorityBindings.Binding binding) { return binding.request().name(); }
 
-  public Set<String> namespaces() { return seeds.keySet(); }
-  public synchronized long revision() { return state.revision(); }
+  public Set<String> namespaces() { return repositoryLists == null ? seeds.keySet() : repositoryLists.codelists().keySet(); }
+  public synchronized long revision() {
+    // Keep the existing numeric wire contract exactly representable in JavaScript.
+    return version == null ? state.revision() : Long.parseLong(
+        CachedAuthority.digest(version.blob() + "/" + state.revision()).substring(0, 13), 16);
+  }
 
   private String canonical(String code) {
     if (code == null || code.isBlank()) throw new IllegalArgumentException("An authority code is required");
@@ -81,15 +104,19 @@ public final class AuthorityCodelists {
   }
 
   private void namespace(String namespace) {
-    if (namespace == null || !seeds.containsKey(namespace)) throw new IllegalArgumentException("Codelist namespace is not configured");
+    if (namespace == null || !namespaces().contains(namespace)) throw new IllegalArgumentException("Codelist namespace is not configured");
   }
-  private static void alias(String alias) {
+  static void alias(String alias) {
     if (alias == null || !alias.matches("[A-Z][A-Za-z0-9_]*"))
       throw new IllegalArgumentException("Alias must be a concept identifier");
   }
 
   private Map<String, LinkedHashMap<String, String>> published() {
     var result = new LinkedHashMap<String, LinkedHashMap<String, String>>();
+    if (repositoryLists != null) {
+      repositoryLists.codelists().forEach((ns, list) -> result.put(ns, new LinkedHashMap<>(list.entries())));
+      return result;
+    }
     seeds.forEach((namespace, seed) -> {
       var entries = new LinkedHashMap<String, String>();
       for (var key : seed.codes()) {
@@ -125,6 +152,10 @@ public final class AuthorityCodelists {
   }
 
   public synchronized String resolve(String namespace, String alias) {
+    if (repositoryLists != null) {
+      var list = repositoryLists.codelists().get(namespace);
+      return list == null ? null : list.entries().get(alias);
+    }
     var entries = published().get(namespace);
     return entries == null ? null : entries.get(alias);
   }
@@ -148,16 +179,104 @@ public final class AuthorityCodelists {
           binding.request().name(), alias, code, null, true)));
       lists.put(namespace, list);
     });
-    return new AuthorityCodelistResponse(state.revision(), Map.copyOf(lists), List.copyOf(state.proposals()), policies);
+    var effectivePolicies = policies;
+    if (repositoryLists != null) {
+      effectivePolicies = new TreeMap<>();
+      for (var entry : repositoryLists.codelists().entrySet())
+        effectivePolicies.put(entry.getKey(), entry.getValue().policy());
+    }
+    return new AuthorityCodelistResponse(revision(), Map.copyOf(lists), List.copyOf(state.proposals()), effectivePolicies,
+        version == null ? null : new RepositoryStatus(version.blob(), publisher != null), null);
+  }
+
+  private void publish(RepositoryCodelists next, String message) {
+    if (next.equals(repositoryLists)) return;
+    version = publisher.publish(next, message);
+    repositoryLists = version.document();
+  }
+
+  private AuthorityCodelistResponse editPublished(AuthorityCodelistRequest request) {
+    var name = request.namespace();
+    var list = repositoryLists.codelists().get(name);
+    switch (request.operation()) {
+      case UPDATE_DEFINITION -> {
+        namespace(name);
+        String code = definitionCode(request, list);
+        if (request.definition() == null || request.definition().length() > 131072)
+          throw new IllegalArgumentException("Missing or oversized entry definition");
+        var normalized = binding.provider().validateCodelistEntry(binding.id(), list.listId(), code, request.definition());
+        publish(repositoryLists.replace(name, list.withDefinition(code, normalized)),
+            "Update interpretation for " + name + ":" + request.alias());
+      }
+      case CREATE_LIST -> {
+        RepositoryCodelists.requireNamespace(name);
+        if (!name.matches("[a-z][a-z_]*(\\.[a-z][a-z_-]*)*"))
+          throw new IllegalArgumentException("Use lowercase namespace words separated by dots. k.IM concept namespaces do not support digits.");
+        if (list != null) throw new IllegalArgumentException("Codelist already exists");
+        publish(repositoryLists.replace(name, new RepositoryCodelists.Definition(name, false, true, Map.of())),
+            "Create codelist " + name);
+      }
+      case DELETE_LIST -> {
+        namespace(name);
+        publish(repositoryLists.replace(name, null), "Delete codelist " + name);
+      }
+      case CREATE, UPDATE, DELETE -> {
+        namespace(name);
+        alias(request.alias());
+        var entries = new TreeMap<>(list.entries());
+        boolean create = request.operation() == AuthorityCodelistRequest.Operation.CREATE;
+        if (!create && entries.remove(request.alias()) == null)
+          throw new NoSuchElementException("Alias is not published");
+        if (request.operation() != AuthorityCodelistRequest.Operation.DELETE) {
+          String chosen = create ? request.alias() : request.approvedAlias();
+          alias(chosen);
+          if (entries.containsKey(chosen)) throw new IllegalArgumentException("Alias already exists");
+          entries.put(chosen, canonical(request.identity()));
+        }
+        publish(repositoryLists.replace(name, list.withEntries(entries)), request.operation() + " " + name + ":" + request.alias());
+      }
+      default -> throw new IllegalArgumentException("Unsupported codelist operation");
+    }
+    return snapshot();
+  }
+
+  private String definitionCode(AuthorityCodelistRequest request, RepositoryCodelists.Definition list) {
+    var code = list.entries().get(request.alias());
+    if (code == null) throw new NoSuchElementException("Alias is not published");
+    return code;
   }
 
   public synchronized AuthorityCodelistResponse execute(AuthorityCodelistRequest request, String actor) {
     if (request.operation() == AuthorityCodelistRequest.Operation.LIST) return snapshot();
+    if (request.operation() == AuthorityCodelistRequest.Operation.GET_DEFINITION) {
+      if (version == null) throw new UnsupportedOperationException("Configure an authority repository to edit definitions");
+      namespace(request.namespace());
+      var list = repositoryLists.codelists().get(request.namespace());
+      var code = definitionCode(request, list);
+      var form = binding.provider().codelistEntryEditor(binding.id(), list.listId(), code);
+      var value = list.definitions().get(code);
+      var editor = value == null ? form : new org.integratedmodelling.klab.api.services.Authority.EntryEditor(
+          form.title(), form.schema(), value.toString());
+      return new AuthorityCodelistResponse(revision(), Map.of(), List.of(), Map.of(),
+          new RepositoryStatus(version.blob(), publisher != null), editor);
+    }
+    if (repositoryLists != null) {
+      if (version == null) throw new UnsupportedOperationException("This semantic generation is immutable");
+      if (request.operation().requiresAdministrator()) {
+        if (publisher == null) throw new SecurityException("The configured repository credential is unavailable");
+        if (request.expectedRevision() != revision()) throw new ConcurrentModificationException("Codelists changed. Refresh before saving.");
+        if (request.operation() != AuthorityCodelistRequest.Operation.REVIEW) return editPublished(request);
+      }
+    } else if (request.operation() == AuthorityCodelistRequest.Operation.CREATE_LIST
+        || request.operation() == AuthorityCodelistRequest.Operation.DELETE_LIST
+        || request.operation() == AuthorityCodelistRequest.Operation.UPDATE_DEFINITION)
+      throw new UnsupportedOperationException("Configure an authority repository to manage codelists");
     namespace(request.namespace());
     var next = new ArrayList<>(state.proposals());
     long revision = state.revision() + 1;
     if (request.operation() == AuthorityCodelistRequest.Operation.SUBMIT) {
-      if (!policies.get(request.namespace()).acceptsProposals())
+      if (!(repositoryLists == null ? policies.get(request.namespace()).acceptsProposals()
+          : repositoryLists.codelists().get(request.namespace()).acceptsProposals()))
         throw new IllegalArgumentException("Codelist " + request.namespace() + " does not accept proposals");
       alias(request.alias());
       String identity = canonical(request.identity());
@@ -178,7 +297,7 @@ public final class AuthorityCodelists {
             null, null, actor, null, revision, source == null ? List.of() : List.of(source)));
       }
     } else {
-      if (request.expectedRevision() != state.revision()) throw new ConcurrentModificationException("Proposal ledger changed");
+      if (request.expectedRevision() != revision()) throw new ConcurrentModificationException("Proposal ledger changed");
       if (request.operation() == AuthorityCodelistRequest.Operation.CREATE
           || request.operation() == AuthorityCodelistRequest.Operation.UPDATE) {
         boolean update = request.operation() == AuthorityCodelistRequest.Operation.UPDATE;
@@ -232,6 +351,13 @@ public final class AuthorityCodelists {
               && chosen.equals(p.approvedAlias()) && (p.status() == Status.ACCEPTED || p.status() == Status.REDIRECTED) && !p.identity().equals(previous.identity())))
             throw new IllegalArgumentException("A historical alias cannot be reassigned");
           status = approved.equals(previous.alias()) ? Status.ACCEPTED : Status.REDIRECTED;
+          if (repositoryLists != null) {
+            var list = repositoryLists.codelists().get(previous.namespace());
+            var entries = new TreeMap<>(list.entries());
+            entries.put(approved, previous.identity());
+            publish(repositoryLists.replace(previous.namespace(), list.withEntries(entries)),
+                "Accept " + previous.namespace() + ":" + approved);
+          }
         }
         next.set(next.indexOf(previous), new Proposal(previous.id(), previous.namespace(), previous.alias(),
             previous.identity(), status, approved, request.message(), previous.submittedBy(), actor,

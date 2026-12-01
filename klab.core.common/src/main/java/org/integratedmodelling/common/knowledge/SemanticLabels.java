@@ -59,7 +59,8 @@ public final class SemanticLabels {
     return sentence(result.toString());
   }
 
-  public static String singularLabel(Concept concept) {
+  /** The label supplied by the concept's annotations, when present. */
+  public static String annotatedLabel(Concept concept) {
     for (var key : List.of(Metadata.DISPLAY_LABEL, Metadata.DC_LABEL, Metadata.RDFS_LABEL)) {
       if (concept.getMetadata().get(key) instanceof String label && !label.isBlank()) {
         if (Metadata.DISPLAY_LABEL.equals(key) || Metadata.DC_LABEL.equals(key)) return label;
@@ -68,6 +69,12 @@ public final class SemanticLabels {
           return label.contains(" ") ? label : sentence(words(label));
       }
     }
+    return null;
+  }
+
+  public static String singularLabel(Concept concept) {
+    String label = annotatedLabel(concept);
+    if (label != null) return label;
     if ("k.derived".equals(concept.getNamespace()) || concept.getName() == null
         || concept.getName().matches("[A-Z][A-Z0-9_]*_[0-9]{9}"))
       return expression(concept.getUrn() != null && concept.getUrn().startsWith("each ")

@@ -719,6 +719,7 @@ class SemanticSearchSessionTest {
 
   @Test void authorityInsertionIsOneStyledUndoableStepAndRejectsStaleState() {
     var identity = concept("internal:Taxon", SemanticType.IDENTITY, SemanticType.PREDICATE);
+    identity.getMetadata().put(org.integratedmodelling.klab.api.data.Metadata.DISPLAY_LABEL, "English oak");
     valid.put("TAXA:123", valid.get("internal:Taxon"));
     var resolver = mock(SemanticSearchSession.AuthorityResolver.class);
     when(resolver.resolve("TAXA", "123")).thenReturn(new SemanticSearchSession.AuthoritySelection(
@@ -732,6 +733,7 @@ class SemanticSearchSessionTest {
     assertTrue(inserted.getErrors().isEmpty(), inserted.getErrors().toString());
     assertEquals("TAXA:123", inserted.getDeclaration()); assertTrue(inserted.isCanUndo());
     assertEquals("TAXA:123", inserted.getCode().getFirst().getValue());
+    assertEquals("English oak", inserted.getCode().getFirst().getDisplayLabel());
     assertEquals(List.of("taxonomy.species:Oak"), inserted.getCode().getFirst().getAliases());
     assertEquals(List.of("taxonomy.species:Oak"), composing.handle(request(SemanticSearchRequest.Mode.TOKEN), 42)
         .getCode().getFirst().getAliases());

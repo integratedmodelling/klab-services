@@ -45,6 +45,81 @@ reconciled identity directly to the anchor and mapped identity categories, defer
 The authority is responsible for the correctness of its hierarchy. Source validation and ingestion
 require an identity declaration, an uppercase local name, and a nonblank string `urn` parameter.
 
+## Shared codelist repository
+
+The Reasoner reads published codelists from the `main` branch of a public HTTPS Git repository.
+Set the repository URL and the hosting service's credential set ID in each authority hook.
+
+```kwv
+requires authority TAXA {
+    urn: "klab.authority.taxa",
+    repository: "https://github.com/integratedmodelling/klab.configuration.v1",
+    credentialSet: "GITHUB.KLAB.MODELERS",
+    datasetKey: 312578
+}
+```
+
+Each binding owns `authorities/<providerURN>/<worldview>/<localAuthority>/codelists.json`.
+This lets the same provider serve different classifications in one worldview. The version 1
+document maps each namespace to its list ID, proposal policy and published alias-to-code mappings.
+
+```json
+{
+  "format": 1,
+  "codelists": {
+    "taxonomy.species": {
+      "listId": "species",
+      "providerDeclared": true,
+      "acceptsProposals": true,
+      "entries": { "DomesticCat": "3DXV3" }
+    }
+  }
+}
+```
+
+When migrating a binding, export its published mappings and list policies from the Reasoner's
+codelist listing before adding the repository URL. An absent binding document starts empty.
+An authority without a repository continues to use its existing provider and service-local lists.
+
+Administrators can create or delete namespaces and add, rename, reassign or remove aliases in
+the **Authority codelists** panel. A save validates new codes with the configured provider and
+pushes one commit. A competing update returns a conflict so the administrator can refresh and
+review the current contents. Proposal history, source locations and reviewer information stay
+in the hosting service's private ledger.
+
+Use lowercase namespace words separated by dots. For example, the provider catalog
+`corine_2018_rules_v1` is published as `land.corine.rules`, which can be used in k.IM
+as `land.corine.rules:ContinuousUrbanFabric`. Its provider ID retains the edition and version.
+
+A provider can supply a structured entry form with `codelistEntryEditor` and validate its
+submitted value with `validateCodelistEntry`. The dashboard fetches the form for the selected
+alias when it opens. The list stores validated definitions by canonical code, so renaming
+an alias preserves the rule it edits. LAND supplies this form for its CORINE 2018, IGBP MODIS
+6.1 and WorldCover 2021 version 1 catalogs. Open **Edit rule** to edit the composition,
+participants, profiles, nested criteria and provenance. The `imod` LAND bridge retains its
+source-entry identities. A LAND bridge configured in `RULES` mode also validates the rule's
+semantic obligations.
+
+The Worldview Explorer displays the provider's label and a published alias in its search
+results. Selecting an entry uses the canonical authority code. A provider can return a
+human-readable definition in the identity description. LAND's tooltip shows its cover
+pattern and criteria, including threshold inclusivity and duration, from the configured rule.
+
+Bootstrap reads the repository anonymously. A Reasoner can serve its last fetched version
+during an outage. Write operations require a fresh main branch and a matching credential in
+the hosting Reasoner's vault. A service without that credential displays the codelists read-only.
+Worldview discovery checks each distinct repository at most once per 30 seconds during normal
+polling. Publication pins its input and existing semantic cycles retain their original mappings.
+
+On the local `imod` Reasoner, seven sequential administrator listings had a warm median of
+49.2 ms for the 109 aliases before migration. With all 181 aliases and the per-authority
+credential check, the median was 101.1 ms (76.0–122.8 ms across three trials after warm-up).
+The seven responses totaled 58,980 bytes. Opening one CORINE rule fetched its form and
+definition in a separate 11,198-byte response. Displaying its Explorer tooltip issued zero
+additional requests. In the repository regression, two bindings shared one public fetch and
+two document reads across five unchanged polls. A hundred lookups in a published codelist
+made zero Git or provider calls.
+
 ## Java Provider Contract
 
 An authority implementation is a public component class that:

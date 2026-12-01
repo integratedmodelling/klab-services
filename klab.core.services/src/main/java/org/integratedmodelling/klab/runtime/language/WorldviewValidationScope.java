@@ -190,7 +190,7 @@ public class WorldviewValidationScope extends BasicObservableValidationScope
 
   private void loadConcepts(KimConceptStatement statement, String namespace) {
     if (statement.getAuthorityRequired() != null && statement.getAuthorityParameters() != null
-        && statement.getAuthorityParameters().get("codelists") instanceof java.util.Map<?, ?> names)
+        && statement.authorityCodelistNamespaces() instanceof java.util.Map<?, ?> names)
       for (var value : names.values()) if (value instanceof String name) {
         authorityCodelistNamespaces.add(name);
         codelistOwners.computeIfAbsent(namespace, key -> new HashSet<>()).add(name);
