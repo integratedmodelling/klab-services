@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +49,28 @@ class WebUiConfigurationTest {
       assertThrows(IllegalArgumentException.class,
           () -> builder.authorityPage("provider.land", invalid, "Tool", "land-tool", 0));
     }
+  }
+
+  @Test
+  void boundAuthorityToolkitReplacesOnlyItsOwnInstalledTabs() {
+    var dashboard = WebUiConfiguration.builder(KlabService.Type.REASONER)
+        .authorityPage("land", "catalogs", "Installed catalogs", "land-catalogs", 1)
+        .authorityPage("land", "retired", "Retired", "retired", 2)
+        .authorityPage("soil", "catalogs", "Soils", "soil-catalogs", 3)
+        .module("land-catalogs", "installed/catalogs.js")
+        .module("soil-catalogs", "soil/catalogs.js");
+    var catalogs = new WebUiConfiguration.AuthorityPage("land", "catalogs", "Accepted catalogs", "land-catalogs", 1);
+    var crosswalking = new WebUiConfiguration.AuthorityPage("land", "crosswalking", "Crosswalking", "land-crosswalking", 2);
+    dashboard.boundAuthorityPages(Set.of("land"), List.of(catalogs, crosswalking),
+        Map.of("land-catalogs", "accepted/catalogs.js", "land-crosswalking", "accepted/crosswalking.js"));
+    var config = dashboard.build();
+    assertEquals(List.of("Accepted catalogs", "Crosswalking", "Soils"),
+        config.authorityPages().stream().map(WebUiConfiguration.AuthorityPage::title).toList());
+    assertEquals("accepted/catalogs.js", config.modules().get("land-catalogs"));
+    assertEquals("soil/catalogs.js", config.modules().get("soil-catalogs"));
+    dashboard.boundAuthorityPages(Set.of("land"), List.of(), Map.of());
+    assertEquals(List.of("soil"), dashboard.build().authorityPages().stream()
+        .map(WebUiConfiguration.AuthorityPage::providerUrn).toList());
   }
 
   @Test

@@ -83,13 +83,9 @@ public class KlabWebUiController {
       @PathVariable String componentId,
       @PathVariable String version,
       @PathVariable String resourcePath) {
-    var registry = instance.klabService().getComponentRegistry();
-    if (registry == null) {
-      return ResponseEntity.notFound().build();
-    }
     var normalizedResourcePath =
         resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
-    var resource = registry.getWebUiResource(componentId, version, normalizedResourcePath);
+    var resource = instance.componentWebUiResource(componentId, version, normalizedResourcePath);
     if (resource.isEmpty()) {
       return ResponseEntity.notFound().build();
     }

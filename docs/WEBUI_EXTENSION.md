@@ -179,6 +179,14 @@ title, the Vue component ID and the display order. Tab names use lowercase kebab
 unique within a provider. The host supplies **Codelists** and, for searchable providers, **Search**.
 Their names `codelists` and `search` are reserved. Provider tabs follow in display order.
 
+The Reasoner reads a bound provider's declarations and browser modules from the component archive
+accepted with the worldview, including archives supplied by Resources and restored from disk. All
+local authority names bound to that provider share its tools. If another version is installed
+locally, the accepted archive supplies the bound provider's tabs. Other installed components keep
+their dashboard contributions. The public `public/ui/config` manifest lists each tab in
+`authorityPages` and its module URL in `modules`. URLs for captured modules include the archive's
+SHA-256. An open dashboard refreshes its manifest when the Reasoner publishes a new generation.
+
 The module receives Vue props `context` (the dashboard's authenticated API and state), `provider`
 (the public authority descriptor), and `binding` (the selected worldview authority binding).
 An installed provider can display reference material before a worldview binds it. In that case

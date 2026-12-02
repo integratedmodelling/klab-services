@@ -68,6 +68,7 @@ class KlabWebUiControllerTest {
     var registry = mock(ComponentRegistry.class);
     var source = "export default {}".getBytes(StandardCharsets.UTF_8);
     when(instance.klabService()).thenReturn(service);
+    when(instance.componentWebUiResource("test.component", "1.0.0", "catalog.js")).thenCallRealMethod();
     when(service.getComponentRegistry()).thenReturn(registry);
     when(registry.getWebUiResource("test.component", "1.0.0", "catalog.js"))
         .thenReturn(Optional.of(new ComponentRegistry.WebUiResource(source, "catalog.js")));

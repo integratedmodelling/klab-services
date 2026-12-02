@@ -352,15 +352,9 @@ public class ComponentRegistry {
       }
       try {
         for (var module : component.webUiModules().entrySet()) {
-          var resourcePath = normalizeWebUiModulePath(module.getValue());
           dashboard.module(
               module.getKey(),
-              "public/ui/components/"
-                  + encodePathSegment(component.getName())
-                  + "/"
-                  + encodePathSegment(component.getVersion().toString())
-                  + "/"
-                  + encodeResourcePath(resourcePath));
+              webUiModuleUrl(component.getName(), component.getVersion().toString(), module.getValue()));
         }
         component.configureWebUi(dashboard);
       } catch (Throwable failure) {
@@ -406,7 +400,12 @@ public class ComponentRegistry {
     }
   }
 
-  private static String normalizeWebUiModulePath(String resourcePath) {
+  public static String webUiModuleUrl(String componentId, String revision, String resourcePath) {
+    return "public/ui/components/" + encodePathSegment(componentId) + "/" + encodePathSegment(revision)
+        + "/" + encodeResourcePath(normalizeWebUiModulePath(resourcePath));
+  }
+
+  public static String normalizeWebUiModulePath(String resourcePath) {
     if (resourcePath == null || resourcePath.isBlank() || resourcePath.contains("\\")) {
       throw new IllegalArgumentException("A relative Web UI module path is required");
     }

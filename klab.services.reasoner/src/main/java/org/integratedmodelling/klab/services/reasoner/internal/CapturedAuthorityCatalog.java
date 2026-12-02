@@ -239,6 +239,29 @@ public final class CapturedAuthorityCatalog {
     return List.copyOf(result.values());
   }
 
+  /** Include each bound public component once, even when it backs multiple local authorities. */
+  public List<CapturedAuthorityWebUi> webUi(Worldview worldview) {
+    var byComponent = new TreeMap<String, Set<String>>();
+    for (var binding : worldview.getAuthorityBindings()) {
+      if (supports(binding)) {
+        byComponent.computeIfAbsent(binding.componentUrn(), id -> new TreeSet<>()).add(binding.provider().urn());
+      }
+    }
+    var result = new ArrayList<CapturedAuthorityWebUi>();
+    byComponent.forEach((id, urns) -> {
+      var provider = providers.get(urns.iterator().next());
+      String revision = "sha256-" + digest(provider.archive());
+      try {
+        result.add(CapturedAuthorityWebUi.read(id, revision, urns, provider.archive()));
+      } catch (Exception | LinkageError failure) {
+        result.add(CapturedAuthorityWebUi.withoutPages(id, revision, urns));
+        org.integratedmodelling.common.logging.Logging.INSTANCE.warn(
+            "Unable to read the accepted authority dashboard for " + id + " (" + failure.getClass().getSimpleName() + ")");
+      }
+    });
+    return List.copyOf(result);
+  }
+
   /** Read a previously captured local Reasoner data directory, with its original public rights. */
   public static CapturedAuthorityCatalog capture(Path data) throws Exception {
     var sourceFile = data.resolve("captured-authority-state/source.json");

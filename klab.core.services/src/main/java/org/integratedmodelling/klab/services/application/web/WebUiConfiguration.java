@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.integratedmodelling.klab.api.services.KlabService;
 
 /**
@@ -176,6 +177,18 @@ public record WebUiConfiguration(
         throw new IllegalArgumentException("Duplicate authority page: " + providerUrn + "/" + name);
       }
       authorityPages.add(new AuthorityPage(providerUrn, name, title, component, order));
+      return this;
+    }
+
+    /** Use the bound provider's toolkit even if another snapshot is installed locally. */
+    public Builder boundAuthorityPages(Set<String> providers, List<AuthorityPage> pages,
+        Map<String, String> pageModules) {
+      authorityPages.removeIf(page -> providers.contains(page.providerUrn()));
+      for (var page : pages) {
+        authorityPage(page.providerUrn(), page.name(), page.title(), page.component(), page.order());
+        var url = pageModules.get(page.component());
+        if (url != null) modules.put(page.component(), url);
+      }
       return this;
     }
 

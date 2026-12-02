@@ -175,6 +175,15 @@ async function refresh(): Promise<void> {
       serviceApi.get("public/capabilities", authState.authenticated),
     ]);
     if (generation !== refreshGeneration) return;
+    // The shell can open before its first worldview is accepted. Its initial manifest then
+    // contains only locally installed pages. Refresh it when the Reasoner publishes a generation.
+    if (config.value?.serviceType === "REASONER" &&
+        (newCapabilities.knowledgeRevision !== capabilities.value?.knowledgeRevision ||
+         newCapabilities.semanticSessionId !== capabilities.value?.semanticSessionId)) {
+      const manifest = await serviceApi.get<DashboardConfiguration>("public/ui/config");
+      if (generation !== refreshGeneration) return;
+      config.value = manifest;
+    }
     status.value = newStatus;
     capabilities.value = newCapabilities;
     error.value = "";

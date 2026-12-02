@@ -1,6 +1,8 @@
 package org.integratedmodelling.klab.services.reasoner;
 
 import java.util.List;
+import java.util.Optional;
+import org.integratedmodelling.klab.components.ComponentRegistry.WebUiResource;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.services.KlabService;
@@ -23,6 +25,21 @@ import org.springframework.stereotype.Component;
       "org.integratedmodelling.klab.services.reasoner.controllers"
     })
 public class ReasonerServer extends ServiceNetworkedInstance<ReasonerService> {
+
+  @Override
+  protected void configureComponentWebUi(WebUiConfiguration.Builder dashboard) {
+    super.configureComponentWebUi(dashboard);
+    klabService().authorityWebUi().forEach(provider -> provider.configure(dashboard));
+  }
+
+  @Override
+  public Optional<WebUiResource> componentWebUiResource(String componentId, String revision, String path) {
+    if (revision.startsWith("sha256-")) {
+      return klabService().authorityWebUi().stream()
+          .flatMap(provider -> provider.resource(componentId, revision, path).stream()).findFirst();
+    }
+    return super.componentWebUiResource(componentId, revision, path);
+  }
 
   @Override
   protected void configureWebUi(WebUiConfiguration.Builder dashboard) {

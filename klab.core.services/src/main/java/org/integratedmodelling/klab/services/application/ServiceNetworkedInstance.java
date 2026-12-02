@@ -40,6 +40,7 @@ import org.integratedmodelling.klab.rest.ServiceReference;
 import org.integratedmodelling.klab.services.ServiceInstance;
 import org.integratedmodelling.klab.services.application.security.ServiceAuthorizationManager;
 import org.integratedmodelling.klab.services.application.web.WebUiConfiguration;
+import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -329,10 +330,19 @@ public abstract class ServiceNetworkedInstance<T extends BaseService> extends Se
                 environment.getProperty("klab.webui.keycloak.client-id", "k.LAB"))
             .link("OpenAPI", "swagger-ui/index.html", false);
     configureWebUi(builder);
-    if (klabService().getComponentRegistry() != null) {
-      klabService().getComponentRegistry().configureWebUi(builder);
-    }
+    configureComponentWebUi(builder);
     return builder.build();
+  }
+
+  protected void configureComponentWebUi(WebUiConfiguration.Builder builder) {
+    var registry = klabService().getComponentRegistry();
+    if (registry != null) registry.configureWebUi(builder);
+  }
+
+  public Optional<ComponentRegistry.WebUiResource> componentWebUiResource(
+      String componentId, String revision, String path) {
+    var registry = klabService().getComponentRegistry();
+    return registry == null ? Optional.empty() : registry.getWebUiResource(componentId, revision, path);
   }
 
   /** Hook for a concrete Spring service to add dashboard panels, links, and branding. */

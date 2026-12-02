@@ -65,6 +65,7 @@ import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration.ProjectConfiguration;
 import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime;
+import org.integratedmodelling.klab.services.reasoner.internal.CapturedAuthorityWebUi;
 import org.integratedmodelling.klab.services.reasoner.internal.AuthorityRepositories;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistResponse;
@@ -529,6 +530,24 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
               .ComponentDescriptor>
       capturedAuthorityComponents() {
     return capturedAuthorities.components();
+  }
+
+  private List<CapturedAuthorityWebUi> capturedWebUi;
+
+  /** Resolve the dashboard from the same accepted generation as the authority bindings. */
+  public List<CapturedAuthorityWebUi> authorityWebUi() {
+    if (candidateRuntime != null && !semanticOnly) {
+      try (var lease = candidateRuntime.lease()) {
+        return lease.state().actor().authorityWebUi();
+      } catch (IllegalStateException unavailable) {
+        return List.of();
+      }
+    }
+    if (!semanticOnly || authorityBootstrapActor || worldview == null) return List.of();
+    synchronized (capturedAuthorities) {
+      if (capturedWebUi == null) capturedWebUi = capturedAuthorities.webUi(worldview);
+      return capturedWebUi;
+    }
   }
 
   private java.nio.file.Path semanticAssets;
