@@ -12,6 +12,8 @@ import org.integratedmodelling.klab.services.reasoner.owl.OWL;
 
 /** Lazy, rooted materialization. Validate the complete provider graph before adding axioms. */
 public final class AuthorityIdentityResolver {
+  private static final java.util.regex.Pattern CONCEPT_NAME = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+  static boolean validConceptName(String name) { return name != null && CONCEPT_NAME.matcher(name).matches(); }
   /** Authored identity/declaration and bounded provider diagnostics; never configuration values. */
   public static final class LookupFailure extends KlabValidationException {
     private final String authority;
@@ -260,7 +262,7 @@ public final class AuthorityIdentityResolver {
                       .limit(3).map(n -> providerMessage(n.getMessage(), binding.request().parameters())).toList()));
     if (fullHierarchy && identity.getHierarchyStatus() == Authority.HierarchyStatus.DEFERRED)
       throw new KlabValidationException("Authority did not provide complete ancestry");
-    if (identity.getConceptName() == null || !identity.getConceptName().matches("[A-Za-z_][A-Za-z0-9_]*"))
+    if (!validConceptName(identity.getConceptName()))
       throw new KlabValidationException("Invalid authority concept name for " + id);
     var ontology = owl.getOntology(AuthorityBindings.ontologyId(binding));
     var existingConcept = ontology == null ? null : ontology.getConcept(identity.getConceptName());

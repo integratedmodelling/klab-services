@@ -74,6 +74,30 @@ class AcceptedSemanticPortableIdentityTest {
     var c=new ConceptImpl();c.setUrn(urn);c.setType(EnumSet.copyOf(List.of(types)));
     var o=new ObservableImpl();o.setSemantics(c);o.setUrn(urn);return o;
   }
+  @Test void invalidTransferredConceptRejectsOnlyItsRequestInTheAcceptedGeneration() throws Exception {
+    var actor = actor();
+    var invalid = observable("LAND:[retired] odo:Subject", SemanticType.SUBJECT).getSemantics();
+    var valid = observable("test:Subject", SemanticType.SUBJECT).getSemantics();
+    doThrow(new org.integratedmodelling.klab.api.exceptions.KlabValidationException("private provider detail"))
+        .when(actor).resolveConcept(invalid.getUrn());
+    doReturn(valid).when(actor).resolveConcept(valid.getUrn());
+    doReturn(valid).when(actor).describedType(valid);
+    var state = mock(SemanticEnvironment.class);
+    when(state.actor()).thenReturn(actor);
+    var factory = AcceptedSemanticObserverScopeTest.factory(new AtomicReference<>(state));
+    try (var runtime = new AcceptedSemanticRuntime(factory, "public-reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var generation = runtime.status().acceptedGeneration();
+      assertTrue(generation > 0);
+      var signature = new Class<?>[]{Semantics.class};
+      assertThrows(AcceptedSemanticRuntime.InvalidConceptException.class,
+          () -> runtime.invoke("describedType", signature, new Object[]{invalid}));
+      var result = runtime.<Concept>invoke("describedType", signature, new Object[]{valid});
+      assertEquals(valid.getUrn(), result.getUrn());
+      assertEquals(generation, runtime.status().acceptedGeneration());
+    }
+  }
   @Test void bindingCapturedInsideActualInvocationMatchesFacadeAndRejectsOtherGenerations() throws Exception {
     var actor=actor();var scope=mock(ContextScope.class);when(scope.getId()).thenReturn("scope");
     var selected=spy(observable("each test:Reference test:Tree",SemanticType.SUBJECT,SemanticType.COUNTABLE));

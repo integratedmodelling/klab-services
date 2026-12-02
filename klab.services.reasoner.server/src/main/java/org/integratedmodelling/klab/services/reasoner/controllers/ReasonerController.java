@@ -22,8 +22,10 @@ import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resolver.objects.ResolutionRequest;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.reasoner.ReasonerServer;
+import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime.InvalidConceptException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -36,6 +38,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class ReasonerController {
 
   @Autowired private ReasonerServer reasoner;
+
+  @ExceptionHandler(InvalidConceptException.class)
+  public ProblemDetail invalidConcept(InvalidConceptException invalid) {
+    return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, invalid.getMessage());
+  }
 
   private static <T> T traced(String operation, Supplier<T> call) {
     if (SemanticOperationTrace.enabled(operation)
@@ -1090,7 +1097,8 @@ public class ReasonerController {
       description = "Retrieves the described type of the specified concept")
   @ApiResponses(
       value = {
-        @ApiResponse(responseCode = "200", description = "Described type retrieved successfully")
+        @ApiResponse(responseCode = "200", description = "Described type retrieved successfully"),
+        @ApiResponse(responseCode = "400", description = "Concept is invalid in the accepted worldview")
       })
   @PostMapping(ServicesAPI.REASONER.DESCRIBED)
   public Concept describedType(

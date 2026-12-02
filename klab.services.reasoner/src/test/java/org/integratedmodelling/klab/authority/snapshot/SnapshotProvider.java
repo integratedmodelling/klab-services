@@ -31,7 +31,9 @@ public class SnapshotProvider implements SnapshottingAuthority {
   private void check(String configuration){if(id==null||!id.equals(configuration))throw new IllegalStateException("Released bridge");}
   public Identity resolveIdentity(String configuration,String code){return resolveIdentity(configuration,code,ResolutionMode.CONFIGURED);}
   public Identity resolveIdentity(String configuration,String code,ResolutionMode mode){
-    check(configuration);boolean country=code.equals("Spain");
+    check(configuration);
+    if ("retired".equals(code)) return null;
+    boolean country=code.equals("Spain");
     return new CachedAuthority.StoredIdentity(code,code,"UN.M49",null,
         mode==ResolutionMode.FULL_HIERARCHY?List.of("Europe"):List.of(),List.of(),"frozen",code,1,
         "UN.M49:["+code+"]",Map.of(),country?Set.of("COUNTRY"):Set.of(),

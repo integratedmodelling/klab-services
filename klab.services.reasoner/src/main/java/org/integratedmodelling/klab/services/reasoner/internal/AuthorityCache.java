@@ -2,10 +2,14 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.*;
 import java.time.Clock;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Bounded, atomic JSON cache. Cache loss or corruption never prevents provider access. */
 final class AuthorityCache {
@@ -13,6 +17,53 @@ final class AuthorityCache {
   private static final long MAX_DISK_BYTES = 256L * 1024 * 1024;
   private static final int MAX_DISK_ENTRIES = 10000;
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectReader RESPONSE_JSON = JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+  private static final Pattern RESPONSE_KEY = Pattern.compile(
+      "[^/]+/[^/]+/[a-f0-9]{64}/[a-f0-9]{64}\\.json");
+  record Response(String key, byte[] bytes, JsonNode value, long expires) {}
+
+  /** Loose response files are optional inputs to a capture. Only admit complete, current answers. */
+  static Response readForCapture(Path root, Path file, long now) {
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null;
+    try {
+      if (Files.size(file) > MAX_BYTES) return null;
+      return decode(root.relativize(file).toString().replace('\\', '/'), Files.readAllBytes(file), now);
+    } catch (IOException unreadable) {
+      return null;
+    }
+  }
+
+  static Response decode(String key, byte[] bytes, long now) {
+    if (!RESPONSE_KEY.matcher(key).matches() || bytes.length > MAX_BYTES) return null;
+    try {
+      var envelope = RESPONSE_JSON.readTree(bytes);
+      if (envelope == null) return null;
+      var expiry = envelope.path("expires");
+      if (!expiry.isIntegralNumber() || !expiry.canConvertToLong() || expiry.longValue() <= now) return null;
+      var value = envelope.path("value");
+      if (value.isArray()) {
+        for (var identity : value) if (!validIdentity(identity)) return null;
+      } else if (!validIdentity(value)) return null;
+      return new Response(key, bytes, value, expiry.longValue());
+    } catch (IOException | IllegalArgumentException unreadable) {
+      return null;
+    }
+  }
+
+  private static boolean validIdentity(JsonNode identity) {
+    if (!identity.path("id").isTextual() || identity.path("id").textValue().isBlank()
+        || !AuthorityIdentityResolver.validConceptName(identity.path("conceptName").textValue())) return false;
+    var docs = identity.path("documentation");
+    if (docs.isMissingNode() || docs.isNull()) return true;
+    if (!docs.isObject()) return false;
+    for (var location : docs) {
+      if (!location.isTextual()) return false;
+      var uri = URI.create(location.textValue());
+      if (!uri.isAbsolute()) return false;
+      if ("file".equals(uri.getScheme())) Path.of(uri);
+    }
+    return true;
+  }
   private final Path directory;
   private final Clock clock;
   private boolean warned;
@@ -26,6 +77,7 @@ final class AuthorityCache {
   synchronized JsonNode get(String key) {
     var entry = memory.get(key);
     if (entry == null) {
+      if (directory == null) return null;
       try {
         var file = file(key);
         if (!Files.isRegularFile(file) || Files.size(file) > MAX_BYTES) return null;
@@ -53,6 +105,7 @@ final class AuthorityCache {
       byte[] bytes = JSON.writeValueAsBytes(entry);
       if (bytes.length > MAX_BYTES) return;
       memory.put(key, entry);
+      if (directory == null) return;
       Files.createDirectories(directory);
       temporary = Files.createTempFile(directory, "entry-", ".tmp");
       Files.write(temporary, bytes);

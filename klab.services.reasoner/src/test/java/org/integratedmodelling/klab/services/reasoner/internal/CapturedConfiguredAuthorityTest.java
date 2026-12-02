@@ -83,6 +83,37 @@ class CapturedConfiguredAuthorityTest {
     assertFalse(Files.exists(directory.resolve("owned/interactive-authority-cache")));
     provider.releaseConfiguration(id);assertThrows(IllegalStateException.class,()->provider.resolveIdentity(id,"Spain"));
   }
+  @Test void restoredVocabularySupersedesAnOlderCachedIdentityForTheSameLookup() throws Exception {
+    var f = fixture();
+    var catalog = capture(f);
+    var cache = f.data.resolve("authority-cache");
+    var provider = catalog.provider(f.binding, f.request, directory.resolve("seed"));
+    var wrapper = new CachedAuthority(provider, cache, true);
+    var seedId = wrapper.configure(f.request);
+    assertEquals("Spain", wrapper.resolveIdentity(seedId, "Spain").getId());
+    wrapper.releaseConfiguration(seedId);
+    Path file;
+    try (var files = Files.walk(cache)) {
+      file = files.filter(Files::isRegularFile).findFirst().orElseThrow();
+    }
+    var envelope = json.readTree(Files.readAllBytes(file));
+    ((com.fasterxml.jackson.databind.node.ObjectNode) envelope.path("value")).put("id", "retired");
+    Files.write(file, json.writeValueAsBytes(envelope));
+    var retiredFile = file.resolveSibling(CachedAuthority.digest(json.writeValueAsString(List.of("identity", "", "retired"))) + ".json");
+    Files.write(retiredFile, json.writeValueAsBytes(envelope));
+
+    var replay = capture(f).provider(f.binding, f.request, directory.resolve("offline"));
+    var id = replay.configure(AuthorityBindings.providerRequest(f.request));
+    assertEquals("Spain", replay.resolveIdentity(id, "Spain").getId());
+    assertNull(replay.resolveIdentity(id, "retired"));
+    replay.releaseConfiguration(id);
+    var bindings = new AuthorityBindings(cache);
+    var owned = bindings.configure(f.request, replay, null, true);
+    assertNull(bindings.get("UN.M49").provider().resolveIdentity(owned, "retired"));
+    assertEquals("Spain", bindings.get("UN.M49").provider().resolveIdentity(owned, "Spain").getId());
+    assertTrue(bindings.persistentCacheFingerprints().isEmpty());
+    bindings.clear();
+  }
   @Test void configuredSnapshotDistanceUsesFrozenStateBeforeDuringAndAfterInteractiveUse()throws Exception{
     var f=fixture();var catalog=capture(f);Files.delete(f.archive);
     var interactive=new java.util.concurrent.atomic.AtomicBoolean();

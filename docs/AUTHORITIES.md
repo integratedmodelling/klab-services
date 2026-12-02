@@ -80,6 +80,9 @@ document maps each namespace to its list ID, proposal policy and published alias
 When migrating a binding, export its published mappings and list policies from the Reasoner's
 codelist listing before adding the repository URL. An absent binding document starts empty.
 An authority without a repository continues to use its existing provider and service-local lists.
+At bootstrap, the Reasoner verifies the revision recorded by the producer against the frozen
+Git document for each repository-backed binding, including an empty document. A binding that
+uses service-local lists proves its revision against its proposal ledger.
 
 Open **Authorities** at `/ui/authorities` on the Reasoner dashboard. The top tabs use the local
 names from the accepted worldview. An installed provider without a binding appears under its URN.
@@ -384,11 +387,12 @@ this contract. The IDE authority chooser and identity table remain a separate UI
 
 ### Persistent Reasoner cache
 
-Production bindings use a shared Reasoner-side wrapper for every authority. Successful official
-identity answers are read from the cache before contacting a provider. Each resolved ancestor is
-retained too; complete answers can satisfy both configured and full-hierarchy lookups. Deferred
-answers never satisfy full-hierarchy requests. Provider configuration handles are transient and
-are never persisted.
+Production bindings use a shared Reasoner-side cache. In a private worldview compiler or accepted
+generation, a provider with a configured snapshot answers from that vocabulary. The wrapper caches
+these answers for the lifetime of the bridge, so a deleted or reassigned code takes its meaning
+from the current snapshot. Providers that replay individual responses can reuse verified answers
+and ancestry from disk. Complete answers serve both configured and full-hierarchy lookups. A
+deferred answer can serve only a configured lookup.
 
 Authority bootstrap keeps immutable configured captures below
 `semantic-candidates/authority-bootstrap/persistent/catalogs`, with successful identity answers
@@ -398,6 +402,13 @@ verifies its content and archive checksums without constructing a provider. A ch
 first reuses captured answers and lazily activates only a provider needed for an unseen code.
 Successful configurations and answers from a failed batch are retained as partial captures;
 the missing code remains a failed admission and is retried with the normal backoff.
+
+Cold capture and refresh skip malformed or expired response entries individually. On restart
+the Reasoner verifies the stored capture and provider checksums before examining the entries.
+If an older capture contains an unusable answer, its healthy answers remain available for
+refresh. A code required by a worldview declaration must still resolve for publication.
+An Explorer request containing a concept that fails semantic validation in the accepted
+generation receives HTTP 400. Subsequent requests continue using that generation.
 
 Capture partitions include the complete authority declarations, selected provider artifact/rights
 revision, and owner revision. Configuration, provider artifact, permission or owner changes select

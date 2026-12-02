@@ -66,45 +66,62 @@ public final class CapturedAuthorityCatalog {
     return authority instanceof CapturedAuthorityCatalog.Snapshot frozen ? frozen.provider.implementation() : null;
   }
 
+  static boolean replayableConfiguration(Authority authority) {
+    return authority instanceof SnapshottingAuthority
+        || authority instanceof CapturedAuthorityCatalog.Snapshot frozen && frozen.hasConfiguredSnapshot();
+  }
+
   /** Add only successful immutable answers from an owned refresh; original provider proof stays fixed. */
   CapturedAuthorityCatalog refreshed(Path state) throws Exception {
     var answers = new LinkedHashMap<>(records);
     var docs = new LinkedHashMap<>(documentation);
     var cache = state.resolve("authority-cache");
+    long now = Clock.systemUTC().millis();
     if (Files.isDirectory(cache)) try (var files = Files.walk(cache)) {
       for (var file : files.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".json")).toList()) {
-        if (Files.isSymbolicLink(file)) throw new IOException("Authority response is a symbolic link");
-        var bytes = Files.readAllBytes(file);
-        var envelope = JSON.readTree(bytes);
-        if (!envelope.has("value") || envelope.path("expires").asLong() != Long.MAX_VALUE) continue;
-        answers.put(cache.relativize(file).toString().replace('\\', '/'), bytes);
-        var locations = envelope.get("value").path("documentation");
-        if (locations.isObject()) for (var location : locations) {
-          var uri = URI.create(location.asText());
-          if ("file".equals(uri.getScheme())) {
-            boolean optional = CapturedDocumentation.isPubChemGif(uri);
-            var previous = docs.get(location.asText());
-            if (previous != null && (!optional || previous.length > 0)) continue;
-            try {
-              var original = Path.of(uri);
-              var path = original.toRealPath();
-              if ((!path.startsWith(Path.of(System.getProperty("java.io.tmpdir")).toRealPath())
-                  && !path.startsWith(state.toRealPath())
-                  && !CapturedDocumentation.inPubChemCache(original, path))
-                  || Files.size(path) > 4L * 1024 * 1024)
-                throw new IOException("Provider documentation is outside the owned capture boundary");
-              var contents = Files.readAllBytes(path);
-              docs.put(location.asText(), optional && (contents.length == 0
-                  || !CapturedDocumentation.matchesContentAddress(uri, digest(contents))) ? new byte[0] : contents);
-            } catch (NoSuchFileException missing) {
-              if (!optional) throw missing;
-              docs.put(location.asText(), new byte[0]);
-            }
-          }
+        var entry = AuthorityCache.readForCapture(cache, file, now);
+        if (entry == null || entry.expires() != Long.MAX_VALUE) continue;
+        var entryDocs = new LinkedHashMap<String, byte[]>();
+        try {
+          refreshDocuments(entry.value(), state, docs, entryDocs);
+        } catch (IOException | IllegalArgumentException unusable) {
+          continue;
         }
+        answers.put(entry.key(), entry.bytes());
+        docs.putAll(entryDocs);
       }
     }
     return new CapturedAuthorityCatalog(providers, answers, docs, codelists, validatedRequests, configuredSnapshots);
+  }
+
+  private static void refreshDocuments(JsonNode value, Path state, Map<String, byte[]> existing,
+      Map<String, byte[]> result) throws IOException {
+    if (value.isArray()) {
+      for (var item : value) refreshDocuments(item, state, existing, result);
+      return;
+    }
+    for (var location : value.path("documentation")) {
+      String name = location.textValue();
+      var uri = URI.create(name);
+      if (!"file".equals(uri.getScheme()) || result.containsKey(name)) continue;
+      boolean optional = CapturedDocumentation.isPubChemGif(uri);
+      var previous = existing.get(name);
+      if (previous != null && previous.length > 0) continue;
+      try {
+        var original = Path.of(uri);
+        var path = original.toRealPath();
+        if ((!path.startsWith(Path.of(System.getProperty("java.io.tmpdir")).toRealPath())
+            && !path.startsWith(state.toRealPath()) && !CapturedDocumentation.inPubChemCache(original, path))
+            || !Files.isRegularFile(path) || Files.size(path) > 4L * 1024 * 1024)
+          throw new IOException("Provider documentation is outside the owned capture boundary");
+        var contents = Files.readAllBytes(path);
+        result.put(name, optional && (contents.length == 0 || !CapturedDocumentation.matchesContentAddress(uri, digest(contents)))
+            ? new byte[0] : contents);
+      } catch (NoSuchFileException missing) {
+        if (!optional) throw missing;
+        result.put(name, new byte[0]);
+      }
+    }
   }
   private record PersistentSnapshot(int format, String revision, Map<String, Provider> providers,
       Map<String, byte[]> records, Map<String, byte[]> documentation, Map<String, byte[]> codelists,
@@ -125,6 +142,10 @@ public final class CapturedAuthorityCatalog {
   }
 
   static CapturedAuthorityCatalog readPersistent(Path file) throws Exception {
+    return readPersistent(file, false);
+  }
+
+  static CapturedAuthorityCatalog readPersistent(Path file, boolean requireComplete) throws Exception {
     if (Files.size(file) > 256L * 1024 * 1024) throw new IOException("Authority capture exceeds cache limit");
     var mapper = JacksonConfiguration.newObjectMapper().addMixIn(ComponentDescriptor.class, ComponentWireMixin.class);
     var snapshot = mapper.readValue(Files.readAllBytes(file), PersistentSnapshot.class);
@@ -141,7 +162,21 @@ public final class CapturedAuthorityCatalog {
     for (var snapshotEntry : result.configuredSnapshots.values())
       if (!digest(bytes(snapshotEntry.snapshot())).equals(snapshotEntry.contentSha256()))
         throw new IOException("Authority configured snapshot checksum mismatch");
-    return result;
+    return result.usableResponses(Clock.systemUTC().millis(), requireComplete);
+  }
+
+  /** After verifying the whole capture, an older writer's unusable answers can seed a refresh.
+   * Only a complete, verified capture can satisfy an exact input without another compilation. */
+  CapturedAuthorityCatalog usableResponses(long now, boolean requireComplete) {
+    Map<String, byte[]> usable = null;
+    for (var entry : records.entrySet()) {
+      if (AuthorityCache.decode(entry.getKey(), entry.getValue(), now) != null) continue;
+      if (requireComplete) return null;
+      if (usable == null) usable = new LinkedHashMap<>(records);
+      usable.remove(entry.getKey());
+    }
+    return usable == null ? this : new CapturedAuthorityCatalog(
+        providers, usable, documentation, codelists, validatedRequests, configuredSnapshots);
   }
   /** Only deterministic restored providers certify unseen answers across process restarts.
    * Legacy interactive providers remain enabled, but cannot issue a durable content certificate. */
@@ -281,13 +316,13 @@ public final class CapturedAuthorityCatalog {
   private static CapturedAuthorityCatalog captureRaw(Path data) throws Exception {
     return captureRaw(data, null);
   }
-  private static CapturedAuthorityCatalog captureRaw(Path data, Map<String, String> producerHashes) throws Exception {
+  private static Map<String, Provider> readProviders(Path data) throws Exception {
     var mutableComponents = data.resolve("components");
     var immutableComponents = data.resolve("captured-authority-state/provider-components");
     boolean hasImmutableComponents = Files.isRegularFile(immutableComponents.resolve("catalog.json"));
     var components = hasImmutableComponents ? immutableComponents : mutableComponents;
     var metadata = components.resolve("catalog.json");
-    if (!Files.isRegularFile(metadata)) return empty();
+    if (!Files.isRegularFile(metadata)) return Map.of();
     var mapper = JacksonConfiguration.newObjectMapper().addMixIn(ComponentDescriptor.class, ComponentWireMixin.class);
     var descriptors = mapper.readValue(Files.readAllBytes(metadata), ComponentDescriptor[].class);
     if (hasImmutableComponents) verifyRegisteredComponents(mutableComponents, descriptors, mapper);
@@ -333,23 +368,34 @@ public final class CapturedAuthorityCatalog {
       }
       }
     }
+    return providers;
+  }
+
+  private static CapturedAuthorityCatalog captureRaw(Path data, Map<String, String> producerHashes) throws Exception {
+    var providers = readProviders(data);
+    if (providers.isEmpty()) return empty();
     var records = new LinkedHashMap<String, byte[]>(); var documents = new LinkedHashMap<String, byte[]>();
     var ownedDocuments = CapturedDocumentation.read(data.resolve("captured-authority-state"));
     // An immutable transport must never discover replacement bytes through original URLs.
     // Empty means reject any file documentation URI until its owned manifest is supplied.
-    if (ownedDocuments == null && (hasImmutableComponents
+    if (ownedDocuments == null && (Files.isRegularFile(data.resolve("captured-authority-state/provider-components/catalog.json"))
         || Files.exists(data.resolve("captured-authority-state/proof.json")))) ownedDocuments = Map.of();
     var cache = data.resolve("authority-cache"); long total = 0;
+    long now = Clock.systemUTC().millis();
     if (Files.isDirectory(cache)) try (var paths = Files.walk(cache)) {
       for (var file : paths.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".json")).sorted().toList()) {
-        if (Files.size(file) > 4 * 1024 * 1024) throw unresolved("provider response exceeds capture limit");
-        byte[] contents = Files.readAllBytes(file); total += contents.length;
+        var entry = AuthorityCache.readForCapture(cache, file, now);
+        if (entry == null) continue;
+        var entryDocuments = new LinkedHashMap<String, byte[]>();
+        try {
+          captureDocuments(entry.value(), entryDocuments, documents, ownedDocuments);
+        } catch (IOException | IllegalArgumentException | UnsupportedOperationException unusable) {
+          continue;
+        }
+        total += entry.bytes().length;
         if (total > 256L * 1024 * 1024) throw unresolved("provider capture exceeds total limit");
-        var entry = JSON.readTree(contents);
-        if (!entry.has("value") || !entry.path("expires").isIntegralNumber()) throw unresolved("invalid provider cache envelope");
-        if (entry.path("expires").asLong() <= Clock.systemUTC().millis()) continue;
-        records.put(cache.relativize(file).toString().replace('\\', '/'), contents);
-        captureDocuments(entry.get("value"), documents, ownedDocuments);
+        records.put(entry.key(), entry.bytes());
+        documents.putAll(entryDocuments);
       }
     }
     var ledgers = new LinkedHashMap<String, byte[]>(); var ledger = data.resolve("authority-codelists");
@@ -422,7 +468,7 @@ public final class CapturedAuthorityCatalog {
       throw unresolved("configured snapshots differ from successful producer proof");
     if (!source.getAuthorityBindings().stream().map(Worldview.AuthorityBinding::localId).toList()
         .containsAll(captured.configuredSnapshots.keySet())) throw unresolved("unbound configured snapshot");
-    var currentEvidence = captured.providerEvidence();
+    var currentEvidence = providerEvidence(captured.providers);
     for (var binding : source.getAuthorityBindings()) {
       if (!successfullyConfiguredBindings.containsKey(binding.localId())
           || successfullyConfiguredBindings.get(binding.localId()) < 0) throw unresolved("configuration has no successful producer proof: " + binding.localId());
@@ -441,40 +487,44 @@ public final class CapturedAuthorityCatalog {
           || !snapshot.request().equals(AuthorityBindings.providerRequest(request))))
         throw unresolved("configured snapshot is absent or changed: " + binding.localId());
       if (!provider.snapshotCapable() && snapshot != null) throw unresolved("provider cannot restore configured state");
-      String ledgerKey = request.worldview() + "\0" + request.name() + "\0"
-          + request.rootIdentity() + "\0" + request.parameters().get("urn");
-      byte[] ledger = captured.codelists.get(CachedAuthority.digest(ledgerKey) + ".json");
-      long revision = 0;
-      if (ledger != null) {
-        var state = JSON.readValue(ledger, AuthorityCodelists.State.class);
-        if (state == null || state.proposals() == null || state.revision() < 0)
-          throw unresolved("invalid captured authority ledger: " + binding.localId());
-        revision = state.revision();
-      }
+      long revision = request.parameters().containsKey("repository")
+          ? AuthorityCodelists.publishedRevision(AuthorityRepositories.frozen(declaration))
+          : captured.ledgerRevision(request);
       if (revision != successfullyConfiguredBindings.get(binding.localId()))
-        throw unresolved("authority ledger differs from successful producer revision: " + binding.localId());
+        throw unresolved("authority codelists differ from successful producer revision: " + binding.localId());
       requests.put(binding.localId(), bytes(request));
     }
     return new CapturedAuthorityCatalog(captured.providers, captured.records, captured.documentation, captured.codelists, requests, captured.configuredSnapshots);
   }
+
+  private long ledgerRevision(Authority.ConfigurationRequest request) throws IOException {
+    String key = request.worldview() + "\0" + request.name() + "\0"
+        + request.rootIdentity() + "\0" + request.parameters().get("urn");
+    byte[] ledger = codelists.get(CachedAuthority.digest(key) + ".json");
+    if (ledger == null) return 0;
+    var state = JSON.readValue(ledger, AuthorityCodelists.State.class);
+    if (state == null || state.proposals() == null || state.revision() < 0)
+      throw unresolved("invalid captured authority ledger: " + request.name());
+    return state.revision();
+  }
   /** Capture this before the real producer configures providers; retain it with its successful result.
    * Reading current metadata later is not evidence that an earlier producer configured that code. */
   public static Map<String, ProviderEvidence> captureProviderEvidence(Path data) throws Exception {
-    return captureRaw(data).providerEvidence();
+    return providerEvidence(readProviders(data));
   }
-  private Map<String, ProviderEvidence> providerEvidence() {
+  private static Map<String, ProviderEvidence> providerEvidence(Map<String, Provider> providers) {
     var result = new TreeMap<String, ProviderEvidence>();
     providers.forEach((urn, p) -> result.put(urn, new ProviderEvidence(p.implementation(),
         digest(bytes(p.component())), digest(bytes(p.policy())),
         digest(bytes(List.of(p.boundaries().stream().sorted().toList(), canonicalMetadataDigest(p.capabilities()), canonicalMetadataDigest(p.seeds())))))));
     return Map.copyOf(result);
   }
-  private static void captureDocuments(JsonNode value, Map<String, byte[]> result,
-      Map<String, byte[]> ownedDocuments) throws Exception {
-    if (value.isArray()) { for (var item : value) captureDocuments(item, result, ownedDocuments); return; }
+  private static void captureDocuments(JsonNode value, Map<String, byte[]> result, Map<String, byte[]> existing,
+      Map<String, byte[]> ownedDocuments) throws IOException {
+    if (value.isArray()) { for (var item : value) captureDocuments(item, result, existing, ownedDocuments); return; }
     for (var document : value.path("documentation")) {
       var uri = URI.create(document.asText());
-      if ("file".equals(uri.getScheme()) && !result.containsKey(uri.toString())) {
+      if ("file".equals(uri.getScheme()) && !result.containsKey(uri.toString()) && !existing.containsKey(uri.toString())) {
         if (ownedDocuments != null) {
           result.put(uri.toString(), CapturedDocumentation.lookup(ownedDocuments, uri.toString())); continue;
         }
@@ -679,14 +729,14 @@ public final class CapturedAuthorityCatalog {
           var entry = entries.next();
           String location = entry.getValue().asText();
           var bytes = documentation.get(location);
-          boolean optional = "image/gif".equals(entry.getKey())
-              && CapturedDocumentation.isPubChemGif(URI.create(location));
+          var uri = URI.create(location);
+          boolean optional = "image/gif".equals(entry.getKey()) && CapturedDocumentation.isPubChemGif(uri);
           if (optional && (bytes == null || bytes.length == 0)) {
             // A depiction can be absent without changing the verified identity.
             entries.remove();
             continue;
           }
-          if (bytes != null && bytes.length == 0)
+          if ("file".equals(uri.getScheme()) && (bytes == null || bytes.length == 0))
             throw unresolved("captured provider documentation is unavailable: " + location);
           if (bytes != null) try {
             var target = CapturedDocumentation.materialize(assets, location, bytes);
@@ -716,16 +766,20 @@ public final class CapturedAuthorityCatalog {
     }
 
     @Override public synchronized Identity resolveIdentity(String id, String code) { return resolveIdentity(id, code, ResolutionMode.CONFIGURED); }
+    private boolean hasConfiguredSnapshot() { return configuredSnapshots.containsKey(original.name()); }
     @Override public synchronized Identity resolveIdentity(String id, String code, ResolutionMode mode) {
       check(id);
+      if (hasConfiguredSnapshot()) return live().resolveIdentity(bridge.liveId, code, mode);
       var operation = List.of(mode == ResolutionMode.FULL_HIERARCHY ? "identity-full" : "identity", view, code);
       var contents = records.get(prefix + digest(bytes(operation)) + ".json");
       if (contents != null) try {
         var entry = JSON.readTree(contents);
         if (entry.path("expires").asLong() > Clock.systemUTC().millis()) return identity(entry.get("value"));
-      } catch (IOException malformed) { throw new IllegalStateException("Invalid captured identity", malformed); }
-      if (configuredSnapshots.containsKey(original.name()) || interactive.getAsBoolean()) return live().resolveIdentity(bridge.liveId, code, mode);
-      return identity(response(List.of(mode == ResolutionMode.FULL_HIERARCHY ? "identity-full" : "identity", view, code)));
+      } catch (IOException | IllegalStateException | IllegalArgumentException | UnsupportedOperationException unusable) {
+        if (!interactive.getAsBoolean()) throw unresolved("unusable captured provider response for " + original.name());
+      }
+      if (interactive.getAsBoolean()) return live().resolveIdentity(bridge.liveId, code, mode);
+      throw unresolved("no current captured provider response for " + original.name());
     }
     @Override public synchronized List<Identity> search(String query, String filter, String id) {
       check(id); var result = new ArrayList<Identity>();

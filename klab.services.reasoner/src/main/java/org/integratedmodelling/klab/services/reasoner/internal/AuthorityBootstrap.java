@@ -418,9 +418,13 @@ public final class AuthorityBootstrap {
     var capture=Files.createDirectories(state.resolve("captured-authority-state"));
     copy(state.resolve("components"),capture.resolve("provider-components"));
     var documents=new TreeMap<String,Path>();
-    if(Files.isDirectory(state.resolve("authority-cache")))try(var files=Files.walk(state.resolve("authority-cache"))) {
-      for(var file:files.filter(Files::isRegularFile).filter(p->p.toString().endsWith(".json")).toList())
-        documents(JSON.readTree(Files.readAllBytes(file)),documents);
+    var cache = state.resolve("authority-cache");
+    long now = System.currentTimeMillis();
+    if(Files.isDirectory(cache))try(var files=Files.walk(cache)) {
+      for(var file:files.filter(Files::isRegularFile).filter(p->p.toString().endsWith(".json")).toList()) {
+        var answer = AuthorityCache.readForCapture(cache, file, now);
+        if (answer != null) documents(answer.value(), documents);
+      }
     }
     captureDocumentation(capture, documents);
     var snapshotHashes = new TreeMap<String, String>();
@@ -446,7 +450,7 @@ public final class AuthorityBootstrap {
         original=entry.getValue().toRealPath();
         if((!original.startsWith(temp) && !CapturedDocumentation.inPubChemCache(entry.getValue(), original))
             || Files.size(original)>4*1024*1024 || !Files.isRegularFile(original))
-          throw new IllegalStateException("Provider documentation escapes owned supported capture contract");
+          continue;
         bytes=Files.readAllBytes(original);
       }
       catch (NoSuchFileException missing) {
@@ -454,11 +458,12 @@ public final class AuthorityBootstrap {
         ownedDocuments.add(Map.of("originalUri",entry.getKey(),"missingAtCapture",true));
         continue;
       }
+      catch (java.io.IOException unreadable) { continue; }
       var hash=digest(bytes);
       var uri=java.net.URI.create(entry.getKey());
-      if (CapturedDocumentation.isPubChemGif(uri)
-          && (bytes.length == 0 || !CapturedDocumentation.matchesContentAddress(uri, hash))) {
-        ownedDocuments.add(Map.of("originalUri",entry.getKey(),"missingAtCapture",true));
+      if (bytes.length == 0 || !CapturedDocumentation.matchesContentAddress(uri, hash)) {
+        if (CapturedDocumentation.isPubChemGif(uri))
+          ownedDocuments.add(Map.of("originalUri",entry.getKey(),"missingAtCapture",true));
         continue;
       }
       var relative=Path.of("provider-documentation",original.getFileName().toString());
@@ -538,10 +543,10 @@ public final class AuthorityBootstrap {
   private static void documents(com.fasterxml.jackson.databind.JsonNode tree,Map<String,Path> found) {
     if(tree.isObject()) {
       var docs=tree.path("documentation");if(docs.isObject())docs.elements().forEachRemaining(value->{
-        var uri=java.net.URI.create(value.asText());if("file".equals(uri.getScheme()))found.put(uri.toString(),Path.of(uri));
+        var uri=java.net.URI.create(value.asText());if(CapturedDocumentation.supportedOriginal(uri))found.put(uri.toString(),Path.of(uri));
       });
     }
-    if(tree.isContainerNode())tree.elements().forEachRemaining(value->documents(value,found));
+    if(tree.isArray())tree.elements().forEachRemaining(value->documents(value,found));
   }
   static String configurationDigest(List<?> inputs) throws com.fasterxml.jackson.core.JsonProcessingException {
     return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)

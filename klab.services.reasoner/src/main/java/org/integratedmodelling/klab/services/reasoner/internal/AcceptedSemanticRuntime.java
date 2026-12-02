@@ -7,6 +7,7 @@ import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
 import org.integratedmodelling.common.diagnostics.DocumentValidationTrace;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.services.client.SemanticCycleCodec;
+import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -24,6 +25,12 @@ import org.integratedmodelling.klab.services.reasoner.ReasonerService;
 
 /** Production publication owner: one complete actor per accepted generation, one lease per call. */
 public final class AcceptedSemanticRuntime implements AutoCloseable {
+  /** A caller supplied a concept that cannot be rebound to the retained generation. */
+  public static final class InvalidConceptException extends IllegalArgumentException {
+    public InvalidConceptException(Throwable cause) {
+      super("The supplied concept is invalid or unavailable in the accepted worldview", cause);
+    }
+  }
   private static final com.fasterxml.jackson.databind.ObjectMapper SEMANTIC_COPY_MAPPER =
       JacksonConfiguration.newObjectMapper();
   private static final com.fasterxml.jackson.databind.ObjectMapper GENERIC_COPY_MAPPER =
@@ -1500,15 +1507,21 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
           });
     }
     if (value instanceof Concept concept) {
-      var owned = actor.resolveConcept(concept.getUrn());
+      var urn = concept.getUrn();
+      if (urn == null || urn.isBlank()) throw new InvalidConceptException(null);
+      Concept owned;
+      try {
+        owned = actor.resolveConcept(urn);
+      } catch (KlabValidationException invalid) {
+        throw new InvalidConceptException(invalid);
+      }
       // Bottom is a lawful semantic value; unresolved named identities must still be rejected.
       boolean canonicalBottom =
-          "owl:Nothing".equals(concept.getUrn())
+          "owl:Nothing".equals(urn)
               && owned != null
               && "owl:Nothing".equals(owned.getUrn());
       if (owned == null || (owned.is(SemanticType.NOTHING) && !canonicalBottom))
-        throw new IllegalArgumentException(
-            "Semantic identity is unavailable in the accepted generation: " + concept.getUrn());
+        throw new InvalidConceptException(null);
       return owned;
     }
     if (value instanceof Observable observable) {

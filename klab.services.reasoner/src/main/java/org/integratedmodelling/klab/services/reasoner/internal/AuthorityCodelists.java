@@ -105,15 +105,17 @@ public final class AuthorityCodelists {
         CachedAuthority.digest(version.blob() + "/" + state.revision()).substring(0, 13), 16);
     if (repositoryLists == null) return state.revision();
     // IDE validation and proposal feedback subscribe to this binding's accepted codelist revision.
-    if (frozenRevision < 0) {
-      try {
-        var digest = java.security.MessageDigest.getInstance("SHA-256").digest(repositoryLists.bytes());
-        frozenRevision = java.nio.ByteBuffer.wrap(digest).getLong() >>> 12;
-      } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
-        throw new IllegalStateException("Cannot fingerprint the published codelists", e);
-      }
-    }
+    if (frozenRevision < 0) frozenRevision = publishedRevision(repositoryLists);
     return frozenRevision;
+  }
+
+  static long publishedRevision(RepositoryCodelists lists) {
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256").digest(lists.bytes());
+      return java.nio.ByteBuffer.wrap(digest).getLong() >>> 12;
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException("Cannot fingerprint the published codelists", e);
+    }
   }
 
   private String canonical(String code) {

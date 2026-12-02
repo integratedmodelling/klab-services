@@ -501,7 +501,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
               "Codelist namespace collides with an ontology: " + namespace);
     }
     try {
-      var configured = authorityBindings.configure(request, provider, frozen);
+      var configured = authorityBindings.configure(request, provider, frozen, semanticOnly);
       // Binding a nested identity selects a lexical family even though ordinary nested
       // declarations do not own a restricting property. Prepare its normal identity port
       // during configuration, never as a side effect of lexicalRoot/read-only lookup.
@@ -1628,8 +1628,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
 
   public Set<String> activeAuthorityCacheFingerprints() {
     if (!authorityBootstrapActor) throw new IllegalStateException("Not a bootstrap actor");
-    return authorityBindings.snapshot().stream().map(binding -> binding.id().substring(binding.id().lastIndexOf(':') + 1))
-        .filter(value -> value.matches("[a-f0-9]{64}")).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    return authorityBindings.persistentCacheFingerprints();
   }
 
   public Map<String, org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot>

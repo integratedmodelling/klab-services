@@ -2,6 +2,8 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.Reasoner;
@@ -42,6 +44,11 @@ public final class AuthorityBindings {
 
   public synchronized String configure(Authority.ConfigurationRequest request, Authority provider,
                                        RepositoryCodelists frozen) {
+    return configure(request, provider, frozen, false);
+  }
+
+  public synchronized String configure(Authority.ConfigurationRequest request, Authority provider,
+                                       RepositoryCodelists frozen, boolean ownedCapture) {
     if (!request.semanticBoundaries().isEmpty()) request.requireSupportedBoundaries(provider.getSemanticBoundaries());
     var previous = bindings.get(request.name());
     if (previous != null) {
@@ -53,7 +60,7 @@ public final class AuthorityBindings {
     if (capabilities != null && capabilities.getWorldview() != null
         && !request.worldview().equals(capabilities.getWorldview()))
       throw new KlabValidationException("Authority is incompatible with worldview " + request.worldview());
-    Authority hosted = cacheRoot == null ? provider : new CachedAuthority(provider, cacheRoot, true);
+    Authority hosted = cacheRoot == null ? provider : new CachedAuthority(provider, cacheRoot, true, ownedCapture);
     String id = WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request);
     if (id == null || id.isBlank())
       throw new KlabValidationException("Authority returned an empty configuration ID: " + request.name());
@@ -231,6 +238,13 @@ public final class AuthorityBindings {
     var ret = new LinkedHashMap<String, Long>();
     codelists.forEach((name, lists) -> ret.put(name, lists.revision()));
     return Map.copyOf(ret);
+  }
+
+  public synchronized Set<String> persistentCacheFingerprints() {
+    return bindings.values().stream()
+        .filter(b -> b.provider() instanceof CachedAuthority cached && cached.persistsResponses())
+        .map(b -> b.id().substring(b.id().lastIndexOf(':') + 1))
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   public synchronized String[] alias(String namespace, String code) {

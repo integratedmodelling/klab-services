@@ -14,6 +14,12 @@ final class CapturedDocumentation {
 
   private CapturedDocumentation() {}
 
+  static boolean supportedOriginal(URI uri) {
+    var path = uri.getPath();
+    return "file".equals(uri.getScheme()) && path != null
+        && (path.contains("/klab.authority.taxa/documentation/") || path.contains("/klab.authority.pubchem/documentation/"));
+  }
+
   static boolean isPubChemGif(URI uri) {
     String path = uri.getPath();
     return "file".equals(uri.getScheme()) && path != null
@@ -67,9 +73,7 @@ final class CapturedDocumentation {
     var result = new LinkedHashMap<String, byte[]>(); long total = 0;
     for (var entry : entries) {
       String original = entry.path("originalUri").asText(); URI uri = URI.create(original);
-      if (!"file".equals(uri.getScheme()) || uri.getPath() == null
-          || !(uri.getPath().contains("/klab.authority.taxa/documentation/")
-              || uri.getPath().contains("/klab.authority.pubchem/documentation/"))
+      if (!supportedOriginal(uri)
           || result.containsKey(original) || !entry.path("missingAtCapture").isBoolean())
         throw new IllegalArgumentException("Invalid or duplicate original documentation URI");
       if (entry.path("missingAtCapture").asBoolean()) {

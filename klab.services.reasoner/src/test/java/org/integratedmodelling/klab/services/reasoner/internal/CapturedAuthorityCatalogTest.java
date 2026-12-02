@@ -262,13 +262,16 @@ class CapturedAuthorityCatalogTest {
     var responses=Files.createDirectories(data.resolve("authority-cache").resolve(segment("wv","w")).resolve(segment("configuration","TAXA")).resolve(fingerprint));
     return new Fixture(binding,data,artifact,responses);
   }
-  private CapturedAuthorityCatalog captured(Fixture fixture) throws Exception {
+  private org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl source(Fixture fixture) {
     var statement=new org.integratedmodelling.klab.api.lang.kim.impl.KimConceptStatementImpl();
     statement.setUrn("Identity");statement.setNamespace("w");statement.setAuthorityRequired("TAXA");statement.setAuthorityParameters(request().parameters());
     var ontology=new org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl();ontology.setUrn("w");ontology.getStatements().add(statement);
     var source=new org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl();source.setUrn("w");source.setWorldviewId("w");source.setEmpty(false);
     source.setOntologies(new ArrayList<>(List.of(ontology)));source.setAuthorityBindings(new ArrayList<>(List.of(fixture.binding())));
-    return CapturedAuthorityCatalog.captureRecorded(fixture.data(),source,Map.of("TAXA",0L),CapturedAuthorityCatalog.captureProviderEvidence(fixture.data()));
+    return source;
+  }
+  private CapturedAuthorityCatalog captured(Fixture fixture) throws Exception {
+    return CapturedAuthorityCatalog.captureRecorded(fixture.data(),source(fixture),Map.of("TAXA",0L),CapturedAuthorityCatalog.captureProviderEvidence(fixture.data()));
   }
   private void response(Fixture fixture, String view, String id, long expires) throws Exception {
     var envelope=json.createObjectNode();envelope.put("expires",expires);var identity=envelope.putObject("value");
@@ -304,6 +307,81 @@ class CapturedAuthorityCatalogTest {
     assertThrows(UnsupportedOperationException.class,()->captured(fixture));
     Files.write(ledger,json.writeValueAsBytes(new AuthorityCodelists.State(0,List.of())));
     assertTrue(captured(fixture).supports(fixture.binding()));
+  }
+
+  @Test void bootstrapVerifiesThePublishedGitDocumentUsedByTheProducer() throws Exception {
+    var fixture = fixture();
+    var source = source(fixture);
+    var root = (org.integratedmodelling.klab.api.lang.kim.impl.KimConceptStatementImpl) source.allConceptStatements().getFirst();
+    var parameters = Map.<String, Object>of("urn", "klab.authority.taxa", "repository", "https://example.org/codelists.git");
+    root.setAuthorityParameters(parameters);
+    var request = new Authority.ConfigurationRequest("w", "TAXA", "w:Identity", parameters);
+    var published = new RepositoryCodelists(1, Map.of("species",
+        new RepositoryCodelists.Definition("SPECIES", true, false, Map.of("Oak", "1"))));
+    root.getMetadata().put("authority.repository.document", new String(published.bytes(), java.nio.charset.StandardCharsets.UTF_8));
+    var bindings = new AuthorityBindings();
+    bindings.configure(request, new org.integratedmodelling.klab.authority.taxa.TaxaAuthority(), AuthorityRepositories.frozen(root));
+    var versions = bindings.codelistRevisions();
+    assertNotEquals(0L, versions.get("TAXA"));
+    var actor = org.mockito.Mockito.mock(org.integratedmodelling.klab.services.reasoner.ReasonerService.class);
+    org.mockito.Mockito.when(actor.successfulAuthorityConfigurations()).thenReturn(versions);
+    var evidence = CapturedAuthorityCatalog.captureProviderEvidence(fixture.data());
+    assertTrue(AuthorityBootstrap.captureConfigured(actor, fixture.data(), source, evidence).supports(fixture.binding()));
+
+    root.getMetadata().put("authority.repository.document", "{\"format\":1,\"codelists\":{}}");
+    assertThrows(UnsupportedOperationException.class, () ->
+        CapturedAuthorityCatalog.captureRecorded(fixture.data(), source, versions, evidence));
+    root.getMetadata().remove("authority.repository.document");
+    assertThrows(IllegalStateException.class, () ->
+        CapturedAuthorityCatalog.captureRecorded(fixture.data(), source, versions, evidence));
+  }
+
+  @Test void bootstrapAndRefreshKeepHealthyNeighborsOfUnusableCacheEntries() throws Exception {
+    var fixture = fixture();
+    response(fixture, "", "valid", Long.MAX_VALUE);
+    response(fixture, "", "expired", 0);
+    for (var code : List.of("obsolete", "incomplete")) {
+      var file = fixture.responses().resolve(CachedAuthority.digest(json.writeValueAsString(List.of("identity", "", code))) + ".json");
+      Files.writeString(file, code.equals("obsolete") ? "{broken" : "{\"expires\":9223372036854775807,\"value\":{}}");
+    }
+    Files.writeString(fixture.responses().resolve("obsolete-format.json"), "{}");
+    var nested = Files.createDirectories(fixture.responses().resolve("old-format"));
+    var validFile = CachedAuthority.digest(json.writeValueAsString(List.of("identity", "", "valid"))) + ".json";
+    Files.copy(fixture.responses().resolve(validFile), nested.resolve(validFile));
+    var actor = org.mockito.Mockito.mock(org.integratedmodelling.klab.services.reasoner.ReasonerService.class);
+    org.mockito.Mockito.when(actor.successfulAuthorityConfigurations()).thenReturn(Map.of("TAXA", 0L));
+    org.mockito.Mockito.when(actor.activeAuthorityCacheFingerprints()).thenReturn(Set.of(fixture.responses().getFileName().toString()));
+    var evidence = CapturedAuthorityCatalog.captureProviderEvidence(fixture.data());
+    var cold = AuthorityBootstrap.captureConfigured(actor, fixture.data(), source(fixture), evidence);
+    assertDoesNotThrow(() -> cold.semanticContent(source(fixture)));
+    response(fixture, "", "later", Long.MAX_VALUE);
+    var warm = cold.refreshed(fixture.data());
+    var store = new PersistentAuthorityStore(directory.resolve("retained"), "configuration", "1".repeat(64));
+    store.save(warm);
+    for (var catalog : List.of(cold, warm, store.exact())) {
+      var provider = catalog.provider(fixture.binding(), request(), directory.resolve("replay"));
+      var id = provider.configure(AuthorityBindings.providerRequest(request()));
+      for (var code : List.of("expired", "obsolete", "incomplete"))
+        assertThrows(UnsupportedOperationException.class, () -> provider.resolveIdentity(id, code));
+      assertEquals("valid", provider.resolveIdentity(id, "valid").getId());
+      if (catalog != cold) assertEquals("later", provider.resolveIdentity(id, "later").getId());
+      provider.releaseConfiguration(id);
+    }
+  }
+  @Test void expiredAnswerRequiresRefreshAndLeavesOtherVerifiedEntriesAvailable() throws Exception {
+    var fixture = fixture();
+    long expires = System.currentTimeMillis() + 60_000;
+    response(fixture, "", "valid", Long.MAX_VALUE);
+    response(fixture, "", "temporary", expires);
+    var original = captured(fixture);
+    assertSame(original, original.usableResponses(expires - 1, true));
+    assertNull(original.usableResponses(expires, true));
+    var partial = original.usableResponses(expires, false);
+    var provider = partial.provider(fixture.binding(), request(), directory.resolve("offline"));
+    var id = provider.configure(AuthorityBindings.providerRequest(request()));
+    assertThrows(UnsupportedOperationException.class, () -> provider.resolveIdentity(id, "temporary"));
+    assertEquals("valid", provider.resolveIdentity(id, "valid").getId());
+    provider.releaseConfiguration(id);
   }
   @Test void provenanceIgnoresOnlyJsonObjectMemberOrderAndPreservesArrayOrder() {
     byte[] first="{\"b\":{\"x\":1,\"y\":2},\"a\":[1,2]}".getBytes();

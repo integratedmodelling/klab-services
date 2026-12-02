@@ -28,11 +28,19 @@ public final class CachedAuthority implements Authority {
   private AuthorityCache cache;
   private CachePolicy policy;
   private boolean durableIdentities;
+  private boolean bridgeLocalResponses;
 
   public CachedAuthority(Authority source, Path root) { this(source, root, Clock.systemUTC()); }
   CachedAuthority(Authority source, Path root, boolean durableIdentities) {
     this(source, root, Clock.systemUTC(), durableIdentities);
   }
+  CachedAuthority(Authority source, Path root, boolean durableIdentities, boolean ownedCapture) {
+    this(source, root, durableIdentities);
+    // The configuration fingerprint predates the provider's frozen vocabulary. Another capture
+    // can use the same parameters and archive but assign different identifiers.
+    bridgeLocalResponses = ownedCapture && CapturedAuthorityCatalog.replayableConfiguration(source);
+  }
+  boolean persistsResponses() { return !bridgeLocalResponses; }
   CachedAuthority(Authority source, Path root, Clock clock, boolean durableIdentities) {
     this(source, root, clock);
     this.durableIdentities = durableIdentities;
@@ -90,7 +98,7 @@ public final class CachedAuthority implements Authority {
     this.request = request;
     providerId = configured;
     stableId = "authority:" + request.worldview() + ":" + request.name() + ":" + fingerprint;
-    cache = new AuthorityCache(root.resolve(segment("wv", request.worldview()))
+    cache = new AuthorityCache(bridgeLocalResponses ? null : root.resolve(segment("wv", request.worldview()))
         .resolve(segment("configuration", request.name())).resolve(fingerprint), clock);
     return stableId;
   }
@@ -239,7 +247,7 @@ public final class CachedAuthority implements Authority {
   }
   private static boolean clean(Identity identity) {
     return identity != null && identity.getId() != null && !identity.getId().isBlank()
-        && identity.getConceptName() != null && !identity.getConceptName().isBlank()
+        && AuthorityIdentityResolver.validConceptName(identity.getConceptName())
         && (identity.getNotifications() == null || identity.getNotifications().stream()
             .noneMatch(notification -> notification.getLevel() == Notification.Level.Error));
   }

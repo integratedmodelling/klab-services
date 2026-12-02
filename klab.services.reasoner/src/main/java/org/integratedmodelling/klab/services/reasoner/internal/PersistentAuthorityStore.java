@@ -17,7 +17,7 @@ final class PersistentAuthorityStore {
     this.input = input;
   }
 
-  CapturedAuthorityCatalog exact() { return read(configuration.resolve(input)); }
+  CapturedAuthorityCatalog exact() { return read(configuration.resolve(input), true); }
 
   CapturedAuthorityCatalog previous() {
     if (!Files.isDirectory(configuration)) return null;
@@ -25,7 +25,7 @@ final class PersistentAuthorityStore {
       for (var directory : directories.filter(Files::isDirectory)
           .filter(p -> p.getFileName().toString().matches("[a-f0-9]{64}"))
           .sorted(Comparator.comparingLong(PersistentAuthorityStore::modified).reversed()).toList()) {
-        var result = read(directory);
+        var result = read(directory, false);
         if (result != null) return result;
       }
     } catch (Exception unavailable) { /* A missing or damaged cache is a normal miss. */ }
@@ -37,11 +37,10 @@ final class PersistentAuthorityStore {
     catch (Exception ignored) { return 0; }
   }
 
-  private static CapturedAuthorityCatalog read(Path path) {
+  private static CapturedAuthorityCatalog read(Path path, boolean requireComplete) {
     try {
       if (!Files.isRegularFile(path.resolve("catalog.json"))) return null;
-      var catalog = CapturedAuthorityCatalog.readPersistent(path.resolve("catalog.json"));
-      return catalog.hasExpiredResponses() ? null : catalog;
+      return CapturedAuthorityCatalog.readPersistent(path.resolve("catalog.json"), requireComplete);
     } catch (Exception unavailable) { return null; }
   }
 
@@ -78,7 +77,7 @@ final class PersistentAuthorityStore {
   private void save(CapturedAuthorityCatalog catalog, String name) throws Exception {
     Files.createDirectories(configuration);
     Path target = configuration.resolve(name);
-    if (read(target) != null) return;
+    if (read(target, true) != null) return;
     if (Files.exists(target)) SemanticEnvironment.removeAssetsAfterFailure(target, null);
     Path staging = Files.createTempDirectory(configuration, ".capture-");
     try {
