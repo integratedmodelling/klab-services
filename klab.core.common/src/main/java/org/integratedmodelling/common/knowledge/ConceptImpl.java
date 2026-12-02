@@ -26,6 +26,7 @@ public class ConceptImpl implements Concept {
   public static final int NONSEMANTIC_NUMBER_ID = -5;
   public static final int NONSEMANTIC_CATEGORY_ID = -6;
   public static final int NONSEMANTIC_BOOLEAN_ID = -7;
+  public static final int NONSEMANTIC_TABLE_ID = -8;
 
   @Serial private static final long serialVersionUID = -6871573029225503370L;
 

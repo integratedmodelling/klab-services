@@ -968,7 +968,7 @@ public class StorageImpl implements Storage {
               .map(this::scanSource)
               .toList()
               .equals(plan.description().sources()))
-        throw new IllegalStateException("Source changed since scan planning; replan explicitly");
+        throw new StorageScan.StalePlanException("Source changed since scan planning; replan explicitly");
       if (nativePlan.mapping() instanceof SpatialScan && !StorageReads.acceptsLossy(scope))
         throw SpatialScan.disabled("spatial extents differ; previously issued resampling plan");
       if (getNativeType() == Type.KEYED) storageManager.currentWorldview();

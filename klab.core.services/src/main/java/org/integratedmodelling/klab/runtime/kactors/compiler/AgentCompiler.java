@@ -2345,7 +2345,7 @@ public class AgentCompiler {
         if (messageClass == null || messageClass.isBlank()) {
           notifications.add(
               Notification.warning(
-                  "The @handle annotation requires a CONSTANT as its unnamed parameter or 'class' parameter",
+                  "The @handle annotation requires a CONSTANT or an event concept literal",
                   lexicalContext(action, sourceBehavior)));
           continue;
         }

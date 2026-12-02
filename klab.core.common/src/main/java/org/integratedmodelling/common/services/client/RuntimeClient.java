@@ -89,6 +89,13 @@ public class RuntimeClient extends BaseServiceClient
   }
 
   @Override
+  public CompletableFuture<org.integratedmodelling.klab.api.data.table.ObservationTableResult>
+      readTable(long observationId, ContextScope scope) {
+    return client.withScope(scope).postAsync(ServicesAPI.RUNTIME.READ_TABLE, observationId,
+        org.integratedmodelling.klab.api.data.table.ObservationTableResult.class);
+  }
+
+  @Override
   public String readValue(org.integratedmodelling.klab.api.data.StorageScan.Point point, ContextScope scope) {
     return client.withScope(scope).post(ServicesAPI.RUNTIME.READ_VALUE, point, String.class);
   }

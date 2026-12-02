@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.scopes;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
@@ -16,6 +17,7 @@ import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.*;
@@ -146,6 +148,15 @@ public class ServiceSessionScope extends ServiceUserScope implements SessionScop
 
   @Override
   public void close() {
+    close(context -> true);
+  }
+
+  /** End an agent-owned session. Only ONE_OFF twins have the lifetime of their creator. */
+  public void closeAfterAgentTermination() {
+    close(context -> context.getConfiguration().getPersistence() == Persistence.ONE_OFF);
+  }
+
+  private void close(Predicate<ContextScope> disposeChild) {
     BaseService host = null;
     try {
       var runtime =
@@ -162,7 +173,10 @@ public class ServiceSessionScope extends ServiceUserScope implements SessionScop
       var prefix = getId() + ".";
       for (var context : host.getScopeManager().getScopes(Type.CONTEXT, ContextScope.class)) {
         if (context.getId().startsWith(prefix)
-            && context.getId().indexOf('.', prefix.length()) < 0) context.close();
+            && context.getId().indexOf('.', prefix.length()) < 0
+            && disposeChild.test(context)) {
+          context.close();
+        }
       }
     } finally {
       if (host != null) host.getScopeManager().releaseScope(getId());

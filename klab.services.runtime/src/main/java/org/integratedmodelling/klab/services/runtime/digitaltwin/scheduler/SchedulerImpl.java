@@ -214,6 +214,11 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
     observation.getMetadata().put(Scheduler.EXECUTION_METADATA_KEY, true);
   }
 
+  public synchronized void restoreModeledFrontier(long frontier) {
+    committedModeledInstant = Math.max(committedModeledInstant, frontier);
+    requestedThrough.accumulateAndGet(frontier, Math::max);
+  }
+
   @Override
   public synchronized java.util.OptionalLong currentModeledInstant() {
     return committedModeledInstant == Long.MIN_VALUE
@@ -390,11 +395,14 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
     advancePending = true;
     if (draining) return true;
     draining = true;
+    long previous = currentModeledInstant().orElse(hasTimeBounds ? epochStart : until);
     try {
       do {
         advancePending = false;
         if (!drainThrough(requestedThrough.get())) return false;
       } while (advancePending);
+      digitalTwin.publishModeledAdvance(previous, requestedThrough.get());
+      if (digitalTwin.hasContextClock()) committedModeledInstant = Math.max(committedModeledInstant,requestedThrough.get());
       return true;
     } finally {
       draining = false;
@@ -482,8 +490,12 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
                       observation,
                       boundary)));
       }
-      if (queue.isEmpty()) return true;
+      if (queue.isEmpty()) {
+        digitalTwin.releaseContextAlarms(until);
+        return true;
+      }
       var due = queue.remove();
+      digitalTwin.releaseContextAlarms(due.instant());
       if (!dispatch(due.observation(), due.registration(), due.event(), true)) return false;
     }
   }

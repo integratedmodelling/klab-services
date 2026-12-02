@@ -4,6 +4,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.scope.ContextScope;
 
 import org.integratedmodelling.klab.api.authentication.KlabCertificate;
 import org.integratedmodelling.klab.api.configuration.Settings;
@@ -45,6 +48,9 @@ import org.integratedmodelling.klab.api.services.KlabService;
  * categories listed as {@link KlabService.Type}.
  */
 public interface Engine /*extends KlabService*/ {
+
+  /** Resolve a named table definition in the selected bearer and submit its model-constrained observation. */
+  CompletableFuture<Observation> observeTable(String urn, ContextScope scope);
 
   /**
    * Comprehensive engine status is kept up to date by polling or listening to local services.

@@ -25,7 +25,8 @@ public class SerializingDataBuilder implements Data.Builder {
   private Instance.Builder parentBuilder;
   private final List<SerializingDataBuilder> objects = new ArrayList<>();
   private final Geometry geometry;
-  private Data.FillCurve fillCurve;
+  private final Map<String, Object> metadataValues = new LinkedHashMap<>();
+
   private Map<Object, Integer> objectKey;
 //  private int objectCounter = 1;
 //  private String adapter;
@@ -63,11 +64,18 @@ public class SerializingDataBuilder implements Data.Builder {
 
   @Override
   public Data.Builder notification(Notification notification) {
-    var nBuilder = org.integratedmodelling.klab.common.data.Notification.newBuilder();
-    nBuilder.setMessage(notification.getMessage());
-    nBuilder.setLevel(Level.valueOf(notification.getLevel().name()));
-    // TODO more
-    this.builder.getNotifications().add(nBuilder.build());
+    var encoded = org.integratedmodelling.klab.common.data.Notification.newBuilder()
+        .setMessage(notification.getMessage()).setActivityUrn(null).setCode(null).setMetadata(null);
+    var level = switch (notification.getLevel()) {
+      case Debug -> Level.DEBUG;
+      case Info -> Level.INFO;
+      case Warning -> Level.WARNING;
+      case Error, SystemError -> Level.ERROR;
+    };
+    encoded.setLevel(level);
+    builder.getNotifications().add(encoded.build());
+    notifications.add(notification);
+    if (level == Level.ERROR) builder.setEmpty(true);
     return this;
   }
 
@@ -90,7 +98,8 @@ public class SerializingDataBuilder implements Data.Builder {
 
   @Override
   public Data.Builder metadata(String key, Object value) {
-    builder.getMetadata().put(key, Utils.Data.asString(value));
+    metadataValues.put(key, value);
+    builder.getMetadata().put(key, value == null ? "" : Utils.Data.asString(value));
     return this;
   }
 
@@ -117,8 +126,14 @@ public class SerializingDataBuilder implements Data.Builder {
     return this.notifications;
   }
 
-  //  @Override
   public Data build() {
+    return build(instance -> {});
+  }
+
+  public Data build(java.util.function.Consumer<Instance.Builder> writeStates) {
+    String types = WireMetadata.encode(metadataValues);
+    if (types != null) builder.getMetadata().put(WireMetadata.KEY, types);
+    if (!builder.getEmpty()) writeStates.accept(builder);
     if (!objects.isEmpty()) {
       builder.setInstances(objects.stream().map(child -> ((BaseDataImpl) child.build()).asInstance()).toList());
     }
@@ -135,11 +150,6 @@ public class SerializingDataBuilder implements Data.Builder {
       }
       parentBuilder.getInstances().add(instance);
     }
-    //    instance
-    //        .getNotifications()
-    //        .addAll(
-    //            (Collection<? extends org.integratedmodelling.klab.common.data.Notification>)
-    //                notifications);
-    return BaseDataImpl.create(instance, notifications);
+    return BaseDataImpl.create(instance, List.of());
   }
 }

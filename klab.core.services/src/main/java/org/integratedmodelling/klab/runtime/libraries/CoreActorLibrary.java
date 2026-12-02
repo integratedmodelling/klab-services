@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.api.collections.Constant;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
+import org.integratedmodelling.klab.api.data.table.ObservationTableResult;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
@@ -55,6 +56,9 @@ import org.integratedmodelling.klab.api.utils.Utils;
 import org.integratedmodelling.klab.runtime.kactors.AgentScope;
 import org.integratedmodelling.klab.runtime.kactors.RuntimeAgentBase;
 import org.integratedmodelling.klab.runtime.kactors.TestCaseBase;
+import org.integratedmodelling.common.services.client.engine.TableObservation;
+import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
+import org.integratedmodelling.klab.runtime.table.ObservationTableText;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.base.EmailManager;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
@@ -2327,6 +2331,51 @@ public class CoreActorLibrary {
       return context;
     }
 
+    private org.integratedmodelling.klab.runtime.kactors.TwinCommunication communication(RuntimeAgent.Scope scope) {
+      if (!(scope.getAgent() instanceof RuntimeAgentBase runtime))
+        throw new IllegalStateException("Context communication requires a bound actor");
+      return runtime.twinCommunication();
+    }
+
+    @Verb(name = "agents", executionType = Verb.Type.FUNCTION, returns = Map.class,
+        description = "Find currently contactable peers inside the calling binding's perception")
+    public Map<String,Object> agents(RuntimeAgent.Scope scope, Metadata options) {
+      return communication(scope).agents(requireContext(), options);
+    }
+
+    @Verb(name = "agent", executionType = Verb.Type.FUNCTION, producesAgent = "core.agent",
+        description = "Resolve an observation, CONTEXT, or stable peer reference for messaging")
+    public Agent agent(RuntimeAgent.Scope scope, @Verb.Argument(name = "ref", description = "Stable peer reference") Object ref) {
+      var peer = communication(scope).agent(requireContext(), ref);
+      return peer == null ? null : new Agent(peer);
+    }
+
+    @Verb(name = "grantcontact", executionType = Verb.Type.FUNCTION, returns = Void.class,
+        description = "Set the direct message classes this binding accepts from a verified principal")
+    public void grantcontact(RuntimeAgent.Scope scope, @Verb.Argument(name = "principal", description = "Issuer-qualified k.LAB principal ID") String principal,
+        @Verb.Argument(name = "classes", description = "Allowed direct message constants, or an empty list to revoke") Object classes) {
+      communication(scope).grantContact(principal, classes);
+    }
+
+    @Verb(name = "monitor", executionType = Verb.Type.FUNCTION, returns = Void.class,
+        description = "Grant or revoke twin-wide monitoring for a declared handler from the owner's context behavior")
+    public void monitor(RuntimeAgent.Scope scope, @Verb.Argument(name = "ref", description = "Stable binding reference") Object ref,
+        @Verb.Argument(name = "type", description = "Declared event selector") Object type, Metadata options) {
+      communication(scope).monitor(ref, type, options);
+    }
+
+    @Verb(name = "subscribe", executionType = Verb.Type.FUNCTION, returns = Void.class,
+        description = "Enable or narrow a declared context event subscription")
+    public void subscribe(RuntimeAgent.Scope scope, @Verb.Argument(name = "type", description = "Declared event selector") Object type, Metadata options) {
+      communication(scope).subscribe(type, options, true);
+    }
+
+    @Verb(name = "unsubscribe", executionType = Verb.Type.FUNCTION, returns = Void.class,
+        description = "Disable a declared context event subscription")
+    public void unsubscribe(RuntimeAgent.Scope scope, @Verb.Argument(name = "type", description = "Declared event selector") Object type, Metadata options) {
+      communication(scope).subscribe(type, options, false);
+    }
+
     @Verb(
         name = "wrap",
         executionType = Verb.Type.FUNCTION,
@@ -2574,6 +2623,60 @@ public class CoreActorLibrary {
             new java.util.concurrent.CancellationException("Agent submission cancelled"));
       var metadata = ContextActorSupport.metadata(arguments);
       var selectedContext = ContextActorSupport.submissionScope(requireContext(), metadata);
+      return submitObservation(scope, selectedContext, arguments);
+    }
+
+    @Verb(
+        name = "table",
+        executionType = Verb.Type.SUPPLIER,
+        producesAgent = "core.table",
+        description = "Submit a named table, optionally +print its Markdown, and return the computed snapshot")
+    public CompletableFuture<Table> table(
+        AgentScope scope, @Verb.Argument(name = "urn", description = "Qualified define table URN") String urn,
+        Metadata options) {
+      if (scope.isDone()) return CompletableFuture.failedFuture(
+          new java.util.concurrent.CancellationException("Table submission cancelled"));
+      var submissionOptions = ContextActorSupport.metadata(options);
+      var printOption = submissionOptions.getOrDefault("print", false);
+      if (!(printOption instanceof Boolean print))
+        throw new IllegalArgumentException("The table print option requires a Boolean");
+      submissionOptions.remove("print");
+      var selected = ContextActorSupport.submissionScope(requireContext(), submissionOptions);
+      if (selected.getCurrentTransaction() != null)
+        throw new IllegalStateException("Table snapshots require a committed context");
+      var model = TableObservation.model(urn, selected);
+      var agent = selected.getDigitalTwin().getKnowledgeGraph().requireAgent(scope.getAgent().getName());
+      var submissionScope = selected.withResolutionConstraints(
+          ResolutionConstraint.of(ResolutionConstraint.Type.Provenance, agent), TableObservation.constraint(model));
+      var runtime = selected.getService(RuntimeService.class);
+      var submission = runtime.submit(TableObservation.builder(model, submissionScope).make(), submissionScope);
+      var result = new CompletableFuture<Table>();
+      scope.disposeWith(() -> result.cancel(false));
+      result.whenComplete((table, failure) -> { if (result.isCancelled()) submission.cancel(true); });
+      submission.thenCompose(observation -> {
+        if (scope.isDone() || result.isCancelled())
+          throw new java.util.concurrent.CancellationException("Table submission cancelled");
+        if (observation == null || observation.isEmpty() || observation.getId() <= 0
+            || !(observation.getResolvedCoverage() > 0) || !TableObservation.isTable(observation.getObservable()))
+          throw new IllegalArgumentException("Table model was not contextualized: " + urn
+              + (observation == null ? "" : " " + observation.getNotifications()));
+        var read = runtime.readTable(observation.getId(), submissionScope);
+        result.whenComplete((table, failure) -> { if (result.isCancelled()) read.cancel(true); });
+        return read;
+      }).thenApply(report -> {
+        var handle = new Table(report);
+        if (print && !scope.isDone() && !result.isCancelled()) handle.print(scope);
+        return handle;
+      }).whenComplete((table, failure) -> {
+        if (failure != null) result.completeExceptionally(failure);
+        else if (result.complete(table)) selected.info("Computed table " + urn + " from "
+            + table.result().inputs().size() + " model inputs at actuator " + table.result().planId());
+      });
+      return result;
+    }
+
+    private CompletableFuture<Observation> submitObservation(
+        AgentScope scope, ContextScope selectedContext, Object... arguments) {
       var runtimeService = selectedContext.getService(RuntimeService.class);
 
       var provenanceAgent =
@@ -2617,8 +2720,44 @@ public class CoreActorLibrary {
               ResolutionConstraint.of(ResolutionConstraint.Type.Provenance, provenanceAgent));
 
       var submission = runtimeService.submit(target, submissionScope);
-      scope.disposeWith(() -> submission.cancel(true));
-      return submission;
+      var result = submission.thenApply(observation -> {
+        scope.rememberSubmission(observation, selectedContext);
+        return observation;
+      });
+      result.whenComplete((observation, error) -> {
+        if (result.isCancelled()) submission.cancel(true);
+      });
+      scope.disposeWith(() -> result.cancel(true));
+      return result;
+    }
+  }
+
+  @Actor(name = "table", description = "Immutable observation table returned by a context")
+  public static class Table {
+    private final ObservationTableResult result;
+
+    public Table(ObservationTableResult result) {
+      this.result = Objects.requireNonNull(result);
+    }
+
+    @Verb(name = "result", returns = ObservationTableResult.class, description = "Return the typed table structure")
+    public ObservationTableResult result() {
+      return result;
+    }
+
+    @Verb(name = "markdown", returns = String.class, description = "Render this snapshot as Markdown")
+    public String markdown() {
+      return ObservationTableText.markdown(result);
+    }
+
+    @Verb(name = "print", returns = Void.class, description = "Print the table as Markdown to the actor console")
+    public void print(RuntimeAgent.Scope scope) {
+      Console.println(scope, markdown());
+    }
+
+    @Verb(name = "csv", returns = String.class, description = "Export scalar cells and their parent coordinates as CSV text")
+    public String csv() {
+      return ObservationTableText.csv(result);
     }
   }
 

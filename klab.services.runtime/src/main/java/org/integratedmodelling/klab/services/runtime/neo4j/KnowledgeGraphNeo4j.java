@@ -28,8 +28,10 @@ import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.impl.HistogramImpl;
 import org.integratedmodelling.klab.api.data.impl.LinkImpl;
+import org.integratedmodelling.klab.api.digitaltwin.ContextEvent;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
@@ -357,6 +359,68 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
 
 
+    private final java.util.Set<String> eventInterests;
+    private final ContextGraphChanges graphChanges;
+    private long graphChangeCommit;
+
+    @Override public java.util.Set<String> contextEventInterests() { return eventInterests; }
+
+    @Override public Map<Long,Map<String,Object>> contextObservationState(Collection<Long> ids) {
+      if (ids.isEmpty()) return Map.of();
+      var states=new HashMap<Long,Map<String,Object>>();
+      var result=transaction.run("""
+          UNWIND $ids AS id MATCH(o:Observation{ownerContextId:$ctx,id:id})
+          OPTIONAL MATCH(o)-[:HAS_GEOMETRY]->(g:Geometry)
+          RETURN id,o.observable AS observable,g.definition AS geometry,o.storageRevision AS data,
+                 o {.name,.resolvedCoverage,.resolvedGeometry,.resolved,.histogram} AS state,o.metadata AS metadata
+          """,Map.of("ctx",rootContextId,"ids",List.copyOf(ids)));
+      for (var row:result.list()) {
+        var fields=new TreeMap<>(row.asMap());
+        fields.remove("id");
+        var metadata=fields.remove("metadata");
+        if (metadata instanceof String json && !json.isBlank()) {
+          var publicValues=ContextEventJournal.fields(json);
+          publicValues.keySet().removeIf(k -> k.startsWith("klab.scheduler.") || k.startsWith("klab.event."));
+          if (!publicValues.isEmpty()) fields.put("metadata",publicValues);
+        }
+        states.put(row.get("id").asLong(),fields);
+      }
+      return states;
+    }
+
+    @Override public void declareContextHandlers(long observationId, List<String> handlers, long birthCommit) {
+      ContextEventJournal.declare(transaction, rootContextId, observationId, handlers, birthCommit);
+    }
+
+    @Override
+    public void stageStartedEventMemberships(Collection<Long> observationIds) {
+      if (!eventInterests.contains(ContextEvent.MEMBERSHIP) || observationIds.isEmpty()) return;
+      var placements = transaction.run("""
+          UNWIND $ids AS id
+          MATCH (:Context {id:$context})-[:HAS_CHILD]->(c:Cohort)-[:HAS_MEMBER]->(o:Observation {id:id})
+          WHERE coalesce(o.klabCurrent,true) AND NOT coalesce(o.`klab.event.pending`,false)
+            AND coalesce(o.ownerContextId,o.`im:context-id`,$context)=$context
+          OPTIONAL MATCH (o)-[:HAS_GEOMETRY]->(g:Geometry)
+          RETURN DISTINCT c.id AS cohort, o.id AS member, o.observable AS observable,
+                          g.definition AS occupied, c.geometry AS cohortGeometry
+          ORDER BY member, cohort
+          """, Map.of("ids", List.copyOf(observationIds), "context", rootContextId)).list();
+      for (var row : placements) {
+        graphChanges.membership(row.get("cohort").asLong(), row.get("member").asLong(),
+            row.get("observable").asString(null), row.get("occupied").asString(null),
+            row.get("cohortGeometry").asString(null), "ADDED");
+      }
+    }
+
+    @Override public boolean appendContextEvents(long commit, List<ContextEvent.Fact> facts) {
+      if (graphChanges == null) return ContextEventJournal.append(transaction, rootContextId, commit, facts);
+      var changes = graphChanges.drain();
+      if (changes.isEmpty()) return ContextEventJournal.append(transaction, rootContextId, commit, facts);
+      var batch = new ArrayList<>(facts);
+      batch.addAll(changes);
+      return ContextEventJournal.append(transaction, rootContextId, commit, batch);
+    }
+
     private final org.neo4j.driver.Transaction transaction;
     private final org.neo4j.driver.Session session;
     private final Set<RuntimeAsset> stored = new HashSet<>();
@@ -375,7 +439,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           this.session.beginTransaction(
               TransactionConfig.builder().withTimeout(Duration.ZERO).build());
       try {
-        lockContext(transaction, rootContextId);
+        eventInterests = lockContext(transaction, rootContextId);
+        graphChanges = eventInterests.contains(ContextEvent.MEMBERSHIP) || eventInterests.contains(ContextEvent.PERCEPTION)
+            ? new ContextGraphChanges() : null;
       } catch (RuntimeException e) {
         try {
           transaction.close();
@@ -1076,6 +1142,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           if (!current.edges().equals(originalEdges))
             throw new KlabStorageException(
                 "Cessation target acquired a new placement/necessary endpoint after capture; no committed beforeimage exists for that joint change");
+          if (eventInterests.contains(ContextEvent.MEMBERSHIP)
+              && !Boolean.TRUE.equals(prior.properties().get(ObservedEvent.PENDING))) {
+            graphChangeCommit = cessation.commitId();
+            for (var edge : originalEdges) {
+              if (edge.relationship() != GraphModel.Relationship.HAS_MEMBER
+                  || !Objects.equals(edge.target().id(), prior.id())) continue;
+              long cohortId = (Long) edge.source().id();
+              var cohort = prepared.cohorts.get(cohortId);
+              graphChanges.membership(cohortId, prior.id(),
+                  Objects.toString(prior.properties().get(GraphModel.Fields.OBSERVABLE), null),
+                  prior.geometry(), Objects.toString(cohort.properties().get("geometry"), null), "REMOVED");
+            }
+          }
         }
         for (var cessation : prepared.cessations) {
           var history = Utils.Json.asString(cessation);
@@ -1105,6 +1184,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             throw new KlabStorageException("Cessation current-status compare-and-set failed");
           semanticUpdates.add(cessation.observationId());
         }
+        if (!prepared.cessations.isEmpty() && !eventInterests.isEmpty())
+          ContextEventJournal.refreshTypes(transaction, rootContextId);
 
         var result = new ArrayList<CohortMembershipChange>();
         for (var entry : prepared.cohorts.entrySet()) {
@@ -1431,6 +1512,14 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         }
         stored.add(asset);
         idCache.put(id, asset);
+        if (eventInterests.contains(ContextEvent.PERCEPTION) && asset instanceof Observation observer
+            && observer.getObservable().is(SemanticType.AGENT)) {
+          var perceived = observer.geometry(Observation.GeometryRelationship.PERCEIVES);
+          if (perceived != null) {
+            graphChanges.perception(id, observer.getObservable().getUrn(), null, null,
+                GeometryRepository.INSTANCE.scale(perceived).encode(), 1);
+          }
+        }
       } catch (Exception e) {
         closed = true;
         throw storageFailure("storing " + asset.getClass().getSimpleName(), e);
@@ -1467,10 +1556,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (n:Observation {id: $id}) "
-                        + "SET n.perceptionRevision = coalesce(n.perceptionRevision, 0) + 1 "
+                        + "SET n.id = n.id "
                         + "WITH n OPTIONAL MATCH (n)-[:PERCEIVES_GEOMETRY]->(g:Geometry) "
-                        + "RETURN g.definition AS geometry",
-                    Map.of("id", observer.getId()))
+                        + "RETURN g.definition AS geometry, n.perceptionRevision AS revision"
+                        + (eventInterests.contains(ContextEvent.PERCEPTION)
+                            ? ", (coalesce(n.ownerContextId,n.`im:context-id`,'')=$ctx OR "
+                                + "(n.ownerContextId IS NULL AND n.`im:context-id` IS NULL AND EXISTS { "
+                                + "MATCH (:Context {id:$ctx})-[:HAS_CHILD]->(:Cohort)-[:HAS_MEMBER]->(n) })) AS inTwin"
+                            : ""),
+                    eventInterests.contains(ContextEvent.PERCEPTION)
+                        ? Map.of("id", observer.getId(), "ctx", rootContextId) : Map.of("id", observer.getId()))
                 .list();
         if (rows.size() != 1)
           throw new KlabStorageException("Missing or ambiguous observer geometry");
@@ -1479,16 +1574,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 ? null
                 : Geometry.create(rows.getFirst().get("geometry").asString());
         Geometry merged = mergePerceivedGeometry(current, observed);
-        if (merged != null) {
-          transaction
-              .run(
-                  "MATCH (n:Observation {id: $id})-[r:PERCEIVES_GEOMETRY]->() DELETE r",
-                  Map.of("id", observer.getId()))
-              .consume();
-          storeGeometry(merged, observer, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY);
-        }
-        // Reuse the observation-cache revision boundary so all scope caches see the new extent.
-        semanticUpdates.add(observer.getId());
+        if (merged != null) writePerception(observer, rows.getFirst(), merged);
         return merged;
       } catch (RuntimeException e) {
         closed = true;
@@ -1515,8 +1601,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (:Context {id:$context})-[:HAS_CHILD]->(:Cohort)-[:HAS_MEMBER]->(n:Observation {id:$id}) "
-                        + "WITH DISTINCT n SET n.perceptionRevision=coalesce(n.perceptionRevision,0)+1 "
-                        + "WITH n OPTIONAL MATCH (n)-[:PERCEIVES_GEOMETRY]->(g:Geometry) RETURN g.definition AS geometry",
+                        + "WITH DISTINCT n SET n.id=n.id "
+                        + "WITH n OPTIONAL MATCH (n)-[:PERCEIVES_GEOMETRY]->(g:Geometry) "
+                        + "RETURN g.definition AS geometry, n.perceptionRevision AS revision, true AS inTwin",
                     Map.of("context", rootContextId, "id", observer.getId()))
                 .list();
         if (rows.size() != 1)
@@ -1542,17 +1629,27 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 : GeometryRepository.INSTANCE
                     .scale(current)
                     .with(GeometryRepository.INSTANCE.scale(space).getSpace());
-        transaction
-            .run(
-                "MATCH (n:Observation {id:$id})-[r:PERCEIVES_GEOMETRY]->() DELETE r",
-                Map.of("id", observer.getId()))
-            .consume();
-        storeGeometry(
-            replacement, observer, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY);
-        semanticUpdates.add(observer.getId());
+        writePerception(observer, rows.getFirst(), replacement);
       } catch (RuntimeException e) {
         closed = true;
         throw e;
+      }
+    }
+
+    private void writePerception(Observation observer, org.neo4j.driver.Record previous, Geometry replacement) {
+      String before = previous.get("geometry").asString(null);
+      String after = GeometryRepository.INSTANCE.scale(replacement).encode();
+      if (Objects.equals(before, after)) return;
+      long revision = previous.get("revision").asLong(0);
+      transaction.run("""
+          MATCH (n:Observation {id:$id}) SET n.perceptionRevision=$revision
+          WITH n OPTIONAL MATCH (n)-[r:PERCEIVES_GEOMETRY]->() DELETE r
+          """, Map.of("id", observer.getId(), "revision", revision + 1)).consume();
+      storeGeometry(replacement, observer, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY, after);
+      semanticUpdates.add(observer.getId());
+      if (eventInterests.contains(ContextEvent.PERCEPTION) && previous.get("inTwin").asBoolean()) {
+        graphChanges.perception(observer.getId(), observer.getObservable().getUrn(), before,
+            before == null ? null : revision, after, revision + 1);
       }
     }
 
@@ -1662,14 +1759,28 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
               relationship);
         }
         if (relationship == GraphModel.Relationship.HAS_MEMBER) {
-          var owner =
-              transaction
-                  .run(
-                      "MATCH (:Context {id:$context})-[:HAS_CHILD]->(c:Cohort {id:$cohort}) SET c.id=c.id RETURN c.id AS id",
-                      Map.of("context", rootContextId, "cohort", source.getId()))
-                  .list();
+          boolean capture = eventInterests.contains(ContextEvent.MEMBERSHIP)
+              && source instanceof Cohort && destination instanceof Observation;
+          String lock = "MATCH (:Context {id:$context})-[:HAS_CHILD]->(c:Cohort {id:$cohort}) SET c.id=c.id ";
+          var owner = capture
+              ? transaction.run(lock + """
+                  WITH c OPTIONAL MATCH (o:Observation {id:$member})
+                  OPTIONAL MATCH (o)-[:HAS_GEOMETRY]->(g:Geometry)
+                  RETURN c.id AS id, c.geometry AS cohortGeometry, o.observable AS observable,
+                         g.definition AS occupied, o IS NOT NULL AND coalesce(o.klabCurrent,true)
+                         AND NOT coalesce(o.`klab.event.pending`,false)
+                         AND coalesce(o.ownerContextId,o.`im:context-id`,$context)=$context
+                         AND NOT EXISTS { MATCH (c)-[:HAS_MEMBER]->(o) } AS added
+                  """, Map.of("context", rootContextId, "cohort", source.getId(), "member", destination.getId())).list()
+              : transaction.run(lock + "RETURN c.id AS id",
+                  Map.of("context", rootContextId, "cohort", source.getId())).list();
           if (owner.size() != 1)
             throw new KlabStorageException("Membership writes require the owning context cohort");
+          if (capture && owner.getFirst().get("added").asBoolean()) {
+            var row = owner.getFirst();
+            graphChanges.membership(source.getId(), destination.getId(), row.get("observable").asString(null),
+                row.get("occupied").asString(null), row.get("cohortGeometry").asString(null), "ADDED");
+          }
         }
         if (relationship == GraphModel.Relationship.HAS_DATA && destination instanceof ShardImpl shard
             && (shard.getStorageRevision() != null || shard.publication() != null))
@@ -1767,11 +1878,18 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       try {
         if (!revisions.owners().isEmpty()) revisions.publish(transaction, rootContextId, contextScope::isInterrupted);
+        // Explicit perception edits and reuse can commit directly, outside a digital-twin dataflow.
+        var changes = graphChanges == null ? List.<ContextEvent.Fact>of() : graphChanges.drain();
+        boolean wake = !changes.isEmpty() && ContextEventJournal.append(transaction, rootContextId,
+            graphChangeCommit == 0 ? nextKey() : graphChangeCommit, changes);
         transaction.commit();
         stored.forEach(asset -> assetCache.put(asset.getId(), asset));
         revisions.owners().forEach(assetCache::invalidate);
         semanticUpdates.forEach(assetCache::invalidate);
         if (!semanticUpdates.isEmpty()) SEMANTIC_CACHE_REVISION.incrementAndGet();
+        if (wake && contextScope.getDigitalTwin() instanceof org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl twin) {
+          twin.contextEventsCommitted();
+        }
       } finally {
         clearTransactionState();
       }
@@ -2008,6 +2126,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       if (newContext && configuration.getBehaviorUrn() != null) {
         if (contextBinding == null) throw new IllegalStateException("Context behavior has not been admitted");
         ObservationBindingStore.insertContext(transaction, rootContextId, contextBinding);
+        ContextEventJournal.declare(transaction, rootContextId, ObservationBindingStore.CONTEXT,
+            contextBinding.handlers(), 0);
       }
       if (newContext && configuration.getSessionFederationId() != null) {
         transaction
@@ -2173,6 +2293,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         List.of(
             "CREATE CONSTRAINT observation_behavior_identity IF NOT EXISTS FOR (b:ObservationBehavior) REQUIRE (b.ownerContextId,b.observationId) IS UNIQUE",
             "CREATE CONSTRAINT context_behavior_identity IF NOT EXISTS FOR (b:ContextBehavior) REQUIRE b.ownerContextId IS UNIQUE",
+            "CREATE CONSTRAINT context_event_identity IF NOT EXISTS FOR (e:ContextEvent) REQUIRE (e.ownerContextId,e.eventId) IS UNIQUE",
+            "CREATE INDEX context_event_sequence IF NOT EXISTS FOR (e:ContextEvent) ON (e.ownerContextId,e.sequence)",
+            "CREATE CONSTRAINT context_alarm_identity IF NOT EXISTS FOR (a:ContextAlarm) REQUIRE (a.ownerContextId,a.eventId) IS UNIQUE",
+            "CREATE INDEX context_alarm_due IF NOT EXISTS FOR (a:ContextAlarm) ON (a.ownerContextId,a.due)",
             "CREATE INDEX observation_behavior_context IF NOT EXISTS FOR (b:ObservationBehavior) ON (b.ownerContextId)",
             "CREATE INDEX storage_revision_operation IF NOT EXISTS FOR (r:StorageRevision) ON (r.ownerContextId,r.operation)",
             ("CREATE INDEX observation_id IF NOT EXISTS FOR (n:"
@@ -2261,7 +2385,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   /** Lock the durable context for the full write transaction, including commit/rollback. */
-  static void lockContext(org.neo4j.driver.Transaction transaction, String contextId) {
+  static java.util.Set<String> lockContext(org.neo4j.driver.Transaction transaction, String contextId) {
     var result =
         transaction.run(
             "MATCH (ctx:"
@@ -2272,12 +2396,13 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 + GraphModel.Fields.ID
                 + " = ctx."
                 + GraphModel.Fields.ID
-                + " RETURN ctx",
+                + " RETURN ctx.agentEventTypes AS interests",
             Map.of("contextId", contextId));
     if (!result.hasNext()) {
       throw new KlabStorageException("Context no longer exists: " + contextId);
     }
-    result.consume();
+    var interests = result.single().get("interests");
+    return interests.isNull() ? java.util.Set.of() : java.util.Set.copyOf(interests.asList(org.neo4j.driver.Value::asString));
   }
 
   @Override
@@ -2519,9 +2644,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     Utils.Json.parseObject(node.get("operationPlan").asString(), Actuator.class);
         if (!node.get(GraphModel.Fields.OPERATION_OBSERVABLE).isNull()) {
           instance.setOperationObservable(
-              scope
-                  .getService(Reasoner.class)
-                  .resolveObservable(node.get(GraphModel.Fields.OPERATION_OBSERVABLE).asString()));
+              restoreObservable(node.get(GraphModel.Fields.OPERATION_OBSERVABLE).asString(), scope));
         }
         instance.setId(node.get(GraphModel.Fields.ID).asLong());
         instance.setParentId(node.get(GraphModel.Fields.PARENT_ID).asLong(-1));
@@ -2688,14 +2811,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
   }
 
+  private org.integratedmodelling.klab.api.knowledge.Observable restoreObservable(String urn, Scope scope) {
+    var prefix = org.integratedmodelling.common.services.client.engine.TableObservation.PREFIX;
+    return urn.startsWith(prefix)
+        ? org.integratedmodelling.common.services.client.engine.TableObservation.observable(urn.substring(prefix.length()))
+        : scope.getService(Reasoner.class).resolveObservable(urn);
+  }
+
   @SuppressWarnings("unchecked")
   private ObservationImpl restoreObservationProperties(Value node, Scope scope) {
     var instance = new ObservationImpl();
-    var reasoner = scope.getService(Reasoner.class);
 
     instance.setName(node.get(GraphModel.Fields.NAME).asString());
-    instance.setObservable(
-        reasoner.resolveObservable(node.get(GraphModel.Fields.OBSERVABLE).asString()));
+    instance.setObservable(restoreObservable(node.get(GraphModel.Fields.OBSERVABLE).asString(), scope));
     instance.setUrn(node.get(GraphModel.Fields.URN).asString());
     instance.setId(node.get(GraphModel.Fields.ID).asLong());
     instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt());
@@ -3224,6 +3352,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
     var type = getLabel(asset);
     var props = asParameters(asset, additionalProperties);
+    var perceived = asset instanceof Observation observation && observation.getObservable().is(SemanticType.AGENT)
+        ? observation.geometry(Observation.GeometryRelationship.PERCEIVES) : null;
+    if (perceived != null) props.put("perceptionRevision", 1L);
     if (rootContextId != null && !(asset instanceof Agent)) {
       props.put(Queries.OWNER_CONTEXT, rootContextId);
     }
@@ -3299,14 +3430,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       if (geometry != null) {
         storeGeometry(geometry, asset, transaction);
       }
-      if (asset instanceof Observation observation
-          && observation.getObservable().is(SemanticType.AGENT)
-          && observation.geometry(Observation.GeometryRelationship.PERCEIVES) != null) {
-        storeGeometry(
-            observation.geometry(Observation.GeometryRelationship.PERCEIVES),
-            asset,
-            transaction,
-            GraphModel.Relationship.PERCEIVES_GEOMETRY);
+      if (perceived != null) {
+        storeGeometry(perceived, asset, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY);
       }
     } else {
       // KLAB-DEBUG-GUARD: preserve the current no-ID-assignment path when CREATE produces no
@@ -3440,8 +3565,11 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       @Nullable org.neo4j.driver.Transaction transaction,
       GraphModel.Relationship geometryRelationship) {
 
-    // This guarantees processed, stable geometry representation with WBT
-    var encoded = GeometryRepository.INSTANCE.scale(geometry).encode();
+    storeGeometry(geometry, asset, transaction, geometryRelationship, GeometryRepository.INSTANCE.scale(geometry).encode());
+  }
+
+  private void storeGeometry(Geometry geometry, RuntimeAsset asset,
+      @Nullable org.neo4j.driver.Transaction transaction, GraphModel.Relationship geometryRelationship, String encoded) {
     var relationship = geometryRelationship.name();
 
     // Must be called after update() and this may happen more than once, so we must check to avoid
@@ -3632,6 +3760,14 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Scope scope,
       Object... additionalProperties) {
 
+    if (relationship == GraphModel.Relationship.HAS_MEMBER && scope instanceof ContextScope context) {
+      try (var tx = createTransaction(context)) {
+        tx.link(source, destination, relationship, additionalProperties);
+      } catch (IOException failure) {
+        throw new KlabStorageException(failure);
+      }
+      return;
+    }
     if (!consequenceStructuralEndpoints(source, destination, relationship).isEmpty()) {
       try (var session = driver.session();
           var transaction =

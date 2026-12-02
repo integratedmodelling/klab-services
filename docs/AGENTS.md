@@ -313,7 +313,11 @@ action reset(payload):
     set status READY
 ```
 
-The annotation's main unnamed argument, or its named `class` argument, must be a `CONSTANT`.
+For a direct message, the unnamed argument or named `class` argument is a constant. A behavior
+bound to a digital twin or observation can also declare a canonical context event or pass an event
+concept literal. For example, `@handle({{ earth:MeteorologicalEvent }}, phase = BOTH)` receives
+`START` and `END` as k.Actors constants in its `phase` argument. [Context events, subscriptions and peer discovery](AGENT_COMMUNICATION.md)
+
 Agent handles expose the resolved textual constants through `getHandledMessageClasses()`, allowing
 clients and debugging tools to inspect the agent's custom-message API. The list includes inherited
 handlers after override resolution and excludes reserved runtime handlers such as `@stdin`.

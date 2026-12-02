@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import org.integratedmodelling.klab.api.data.Data;
+import org.integratedmodelling.klab.runtime.storage.NumericResourceBuffer;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
@@ -23,7 +24,7 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
   private final ContextScope scope;
   private final String adapterId;
   private final Scheduler.Event event;
-  //  private final Storage.Scanner scanner;
+  private final Storage.Scanner scanner;
   private final List<Notification> notifications = new ArrayList<>();
   private final Urn identity;
 
@@ -39,7 +40,10 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
     this.scope = scope;
     this.adapterId = adapterId;
     this.event = event;
-    //    this.scanner = scanner;
+    this.scanner = scanner;
+    notifications.addAll(data.notifications());
+    if (data.empty() && notifications.stream().noneMatch(n -> n.getLevel().severity >= Notification.Level.Error.severity))
+      notifications.add(Notification.error("Resource returned empty data"));
     this.identity = data.identity();
   }
 
@@ -137,6 +141,10 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
   }
 
   public Data.Builder fillShards() {
+    if (notifications.stream().noneMatch(n -> n.getLevel().severity >= Notification.Level.Error.severity)) {
+      if (scanner != null) NumericResourceBuffer.copyTo(data, scanner);
+      else if (data.hasStates()) throw new IllegalStateException("Numeric resource has no writable destination");
+    }
     return this;
   }
 }

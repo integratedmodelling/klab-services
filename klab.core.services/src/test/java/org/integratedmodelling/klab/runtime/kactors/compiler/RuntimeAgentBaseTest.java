@@ -529,17 +529,14 @@ class RuntimeAgentBaseTest {
       assertTrue(observer.connect(channel));
       sender.addMessageListener(ignored -> senderIncoming.incrementAndGet());
       sender.addSentMessageListener(ignored -> senderOutgoing.incrementAndGet());
-      observer.addMessageListener(
-          message -> {
-            observerIncoming.incrementAndGet();
-            observedMessage.set(message);
-          });
+      observer.addMessageListener(ignored -> observerIncoming.incrementAndGet());
+      assertTrue(AgentEventBus.INSTANCE.subscribe(sender.getUrn(), observedMessage, channel, observedMessage::set));
 
       sender.tell(new RuntimeAgent.CustomMessage(Constant.create("PING"), "payload"));
 
       assertEquals(0, senderIncoming.get());
       assertEquals(1, senderOutgoing.get());
-      assertEquals(1, observerIncoming.get());
+      assertEquals(0, observerIncoming.get(), "A client tell is addressed to the executing actor");
       assertEquals(
           "loopback sender",
           observedMessage
@@ -547,6 +544,7 @@ class RuntimeAgentBaseTest {
               .getPayload(RuntimeAgent.CustomMessage.class)
               .senderName());
     } finally {
+      AgentEventBus.INSTANCE.unsubscribe(sender.getUrn(), observedMessage);
       sender.disconnect();
       observer.disconnect();
     }
@@ -682,6 +680,39 @@ class RuntimeAgentBaseTest {
     } finally {
       requester.closeMessaging();
       recipient.closeMessaging();
+    }
+  }
+
+  @Test
+  void managedHandleDeliversExplicitSelfRequestsOnceWithoutClientEcho() throws Exception {
+    var channel = mock(ConnectedScope.class);
+    var amqp = mock(AMQPChannel.class);
+    when(channel.isConnected()).thenReturn(true);
+    when(channel.getFederation()).thenReturn(new Federation("test-federation", "amqp://test"));
+    when(amqp.isOnline()).thenReturn(true);
+    var host = new RequestReplyRuntimeAgent();
+    var observer = new AgentImpl();
+    var urn = "agent:local-managed-handle";
+    observer.setUrn(urn);
+    observer.setViable(true);
+    var clientCallbacks = new AtomicInteger();
+
+    try (var mocked = mockStatic(AMQPChannel.class)) {
+      mocked.when(() -> AMQPChannel.forAgent(any(), anyString(), any(), any())).thenReturn(amqp);
+      assertTrue(host.initializeMessaging(urn, channel, ignored -> {}));
+      assertTrue(observer.connect(channel));
+      observer.addMessageListener(ignored -> clientCallbacks.incrementAndGet());
+      var question = Constant.create("QUESTION");
+      assertTrue(host.tellFromManagedHandle(new RuntimeAgent.CustomMessage(question, "tell")));
+      assertEquals("reply:ask", host.askAgentMessage(urn,
+          new RuntimeAgent.CustomMessage(question, "ask"), String.class, Duration.ofSeconds(2), true)
+          .get(3, TimeUnit.SECONDS));
+      assertTrue(host.twoCalls.await(2, TimeUnit.SECONDS));
+      assertEquals(2, host.calls.get());
+      assertEquals(0, clientCallbacks.get());
+    } finally {
+      observer.disconnect();
+      host.closeMessaging();
     }
   }
 
@@ -1457,6 +1488,9 @@ class RuntimeAgentBaseTest {
 
   private static class RequestReplyRuntimeAgent extends RuntimeAgentBase {
 
+    private final AtomicInteger calls = new AtomicInteger();
+    private final CountDownLatch twoCalls = new CountDownLatch(2);
+
     private RequestReplyRuntimeAgent() {
       super(null, null);
     }
@@ -1470,6 +1504,8 @@ class RuntimeAgentBaseTest {
 
     @SuppressWarnings("unused")
     private Object action_answer(AgentScope scope, Object... arguments) {
+      calls.incrementAndGet();
+      twoCalls.countDown();
       return "reply:" + arguments[0];
     }
 
@@ -1648,11 +1684,11 @@ class RuntimeAgentBaseTest {
           .when(() -> AMQPChannel.forAgent(any(), anyString(), any(), any()))
           .thenReturn(amqp);
       assertTrue(client.connect(channel));
-      assertTrue(runtime.connect(channel));
-      runtime.addMessageListener(
+      // The host consumes the start command. Client-side observers receive the resulting status.
+      assertTrue(AgentEventBus.INSTANCE.subscribe(runtime.getUrn(), runtime, channel,
           message -> {
             if (message.getMessageType() == Message.MessageType.AgentStartRequested) {
-              runtime.tell(
+              AgentEventBus.INSTANCE.publish(channel, runtime, runtime.getUrn(), client.getUrn(),
                   Message.create(
                       runtime.getUrn(),
                       Message.MessageClass.AgentCommunication,
@@ -1664,13 +1700,13 @@ class RuntimeAgentBaseTest {
                           null,
                           System.currentTimeMillis())));
             }
-          });
+          }));
 
       assertTrue(client.start());
       assertFalse(client.isAlive());
     } finally {
       client.disconnect();
-      runtime.disconnect();
+      AgentEventBus.INSTANCE.unsubscribe(runtime.getUrn(),runtime);
     }
   }
 

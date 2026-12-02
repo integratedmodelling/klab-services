@@ -97,6 +97,7 @@ public final class SemanticCycleCodec {
           "match",
           "matchingResolutionHeads",
           "matchingCandidateOutputs",
+          "matchingObservationSubtypes",
           "negated",
           "observableType",
           "occurrent",

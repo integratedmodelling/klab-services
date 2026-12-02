@@ -15,7 +15,10 @@ import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.data.mediation.classification.LookupTable;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.common.services.client.engine.TableObservation;
+import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
+import org.integratedmodelling.klab.runtime.storage.StorageReads;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
@@ -2053,7 +2056,8 @@ public class CompiledDataflow {
     var ownershipObservation = operationRoot ? scope.getContextObservation() : rootObservation;
     if (ownershipObservation == null)
       throw new IllegalStateException("An UPDATE plan requires a real ownership context");
-    var rootRole = Observation.classifyRole(ownershipObservation);
+    var tablePlan = rootActuator == null ? null : rootActuator.getData().get(TableObservation.PLAN);
+    var rootRole = tablePlan == null ? Observation.classifyRole(ownershipObservation) : Observation.Role.DEPENDENT;
     var qualityBearers = processQualityBearers();
 
     /* Add all missing and unresolved observations. The unresolved ones will be automatically added. */
@@ -2086,12 +2090,14 @@ public class CompiledDataflow {
                         scope.getContextObservation(),
                         dependent,
                         GraphModel.Relationship.HAS_CHILD);
-                    transaction.link(
-                        dependent,
-                        ownershipObservation,
-                        GraphModel.Relationship.AFFECTS,
-                        ProcessPlan.EDGE_ROLE,
-                        ProcessPlan.PREREQUISITE);
+                    if (tablePlan == null) {
+                      transaction.link(
+                          dependent,
+                          ownershipObservation,
+                          GraphModel.Relationship.AFFECTS,
+                          ProcessPlan.EDGE_ROLE,
+                          ProcessPlan.PREREQUISITE);
+                    }
                   }
                   case COLLECTIVE_SUBSTANTIAL -> {
                     var cohort =
@@ -2244,7 +2250,8 @@ public class CompiledDataflow {
                           portableOccurrencePlan(actuator)));
             });
       }
-      if (!actuator.getComputation().isEmpty()
+      if (actuator.getData().containsKey(TableObservation.PLAN)
+          || !actuator.getComputation().isEmpty()
           || collectiveReduction(actuator) != null
           || Boolean.TRUE.equals(actuator.getData().get(InstantiationPlanning.ACKNOWLEDGMENT))
           || actuator.getChildren().stream()
@@ -2265,6 +2272,10 @@ public class CompiledDataflow {
       }
     }
 
+    if (tablePlan instanceof String json) {
+      var plan = Utils.Json.parseObject(json, TableObservation.Plan.class);
+      snapshots.add(bindTable(transaction, ownershipObservation, plan));
+    }
     transaction.link(transaction.getActivity(), rootActuator, GraphModel.Relationship.HAS_PLAN);
     transaction.link(knowledgeGraph.dataflow(), rootActuator, GraphModel.Relationship.HAS_CHILD);
     // Effect-only UPDATE roots have plans and real members, but no resolved result observation.
@@ -2288,6 +2299,7 @@ public class CompiledDataflow {
         source = org.integratedmodelling.klab.runtime.storage.StorageReads.source(source, scope);
       if (source != null
           && target != null
+          && (tablePlan == null || aTarget != rootActuator)
           && source.getId() != Observation.QUERY_ID
           && target.getId() != Observation.QUERY_ID
           && aSource.getDependencyFamilyBinding() == null
@@ -2409,6 +2421,31 @@ public class CompiledDataflow {
   }
 
   /** Persist the actual virtual ports consumed by a model, without inventing observation assets. */
+  /** A referenced input may have no computation edge. Bind every declared terminal port once. */
+  private Runnable bindTable(DigitalTwinImpl.TransactionImpl transaction, Observation table,
+      TableObservation.Plan plan) {
+    var bindings = new HashMap<String, Observation>();
+    for (var child : rootActuator.getChildren()) {
+      var source = actuatorObservations.get(child);
+      if (source == null) source = child.getObservation();
+      if (source == null) throw new IllegalStateException("Unbound table port " + child.getName());
+      if (source.getId() == Observation.QUERY_ID) source = StorageReads.source(source, scope);
+      if (bindings.putIfAbsent(child.getName(), source) != null)
+        throw new IllegalStateException("Ambiguous table port " + child.getName());
+      var edge = dependencyGraph.getEdge(child, rootActuator);
+      int rank = edge == null ? 0 : edge.order;
+      transaction.link(source, table, GraphModel.Relationship.AFFECTS,
+          "rank", rank, ProcessPlan.EDGE_ROLE, ProcessPlan.PREREQUISITE, "readState", "CURRENT",
+          StorageScan.Binding.PROPERTY, Utils.Json.asString(storageBinding(child, source, rank)));
+    }
+    if (!bindings.keySet().equals(new HashSet<>(plan.ports())))
+      throw new IllegalStateException("Table dataflow does not bind its declared model ports");
+    transaction.update(table);
+    return () -> table.getMetadata().put(TableObservation.BINDING, Utils.Json.asString(
+        new TableObservation.Binding(plan, rootActuator.getId(),
+            plan.ports().stream().map(name -> bindings.get(name).getId()).toList())));
+  }
+
   private void recordSelectionInputs(DigitalTwinImpl.TransactionImpl transaction) {
     for (var entry : actuatorObservations.entrySet()) {
       var consumer = entry.getValue();

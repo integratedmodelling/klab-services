@@ -11,19 +11,16 @@ import org.integratedmodelling.klab.common.data.Instance;
 
 public class LongDataImpl extends BaseDataImpl implements PrimitiveIterator.OfLong {
 
-  private /*final*/ OfLong iterator;
+  private int index;
 
   public LongDataImpl(Instance instance, Collection<Notification> notifications) {
     super(instance, notifications);
-//    this.iterator =
-//            fillCurve()
-//                    .cursor(
-//                            GeometryRepository.INSTANCE.get(instance.getGeometry().toString(), Geometry.class));
+
   }
 
   public LongDataImpl(Observable observable, Geometry geometry, String name, Instance instance) {
     super(observable, geometry, name, instance);
-//    this.iterator = fillCurve().cursor(geometry);
+
   }
 
   @Override
@@ -33,11 +30,12 @@ public class LongDataImpl extends BaseDataImpl implements PrimitiveIterator.OfLo
 
   @Override
   public long nextLong() {
-    return instance.getLongData().get((int) iterator.nextLong());
+    if (!hasNext()) throw new java.util.NoSuchElementException();
+    return instance.getLongData().get(index++);
   }
 
   @Override
   public boolean hasNext() {
-    return iterator.hasNext();
+    return index < size();
   }
 }

@@ -11,19 +11,16 @@ import org.integratedmodelling.klab.common.data.Instance;
 
 public class IntDataImpl extends BaseDataImpl implements PrimitiveIterator.OfInt {
 
-  private /*final*/ OfLong iterator;
+  private int index;
 
   public IntDataImpl(Instance instance, Collection<Notification> notifications) {
     super(instance, notifications);
-//    this.iterator =
-//            fillCurve()
-//                    .cursor(
-//                            GeometryRepository.INSTANCE.get(instance.getGeometry().toString(), Geometry.class));
+
   }
 
   public IntDataImpl(Observable observable, Geometry geometry, String name, Instance instance) {
     super(observable, geometry, name, instance);
-//    this.iterator = fillCurve().cursor(geometry);
+
   }
 
   @Override
@@ -33,11 +30,12 @@ public class IntDataImpl extends BaseDataImpl implements PrimitiveIterator.OfInt
 
   @Override
   public int nextInt() {
-    return instance.getIntData().get((int) iterator.nextLong());
+    if (!hasNext()) throw new java.util.NoSuchElementException();
+    return instance.getIntData().get(index++);
   }
 
   @Override
   public boolean hasNext() {
-    return iterator.hasNext();
+    return index < size();
   }
 }

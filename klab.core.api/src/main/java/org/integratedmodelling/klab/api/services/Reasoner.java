@@ -239,6 +239,19 @@ public interface Reasoner extends KlabService {
     return matches;
   }
 
+  /** Match canonical occupied observable URNs against one event or peer concept in this worldview. */
+  default Set<String> matchingObservationSubtypes(String expected, Set<String> candidates) {
+    var parent = resolveConcept(expected);
+    if (parent == null) throw new IllegalArgumentException("Unresolved concept " + expected);
+    var matches = new java.util.HashSet<String>();
+    for (String urn : candidates) {
+      if (expected.equals(urn)) { matches.add(urn); continue; }
+      var observable = resolveObservable(urn);
+      if (observable != null && is(observable.getSemantics(), parent)) matches.add(urn);
+    }
+    return matches;
+  }
+
   /** Returns the indexes of candidate groups with a matching output core. */
   default Set<Integer> matchingCandidateOutputs(Concept requested, List<List<Concept>> candidates) {
     throw new UnsupportedOperationException("Batch candidate filtering is not supported");

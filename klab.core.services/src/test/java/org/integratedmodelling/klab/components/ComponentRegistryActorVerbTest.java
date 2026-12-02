@@ -147,13 +147,14 @@ class ComponentRegistryActorVerbTest {
     verifyNoInteractions(resources);
 
     // Real document URNs still use the Resources transmission contract.
+    var documentUrn = restored.getUrn();
     var resource = new ResourceSet.Resource();
-    resource.setResourceUrn("test.remote");
+    resource.setResourceUrn(documentUrn);
     resource.setKnowledgeClass(KnowledgeClass.BEHAVIOR);
-    when(resources.resolve("test.remote", KnowledgeClass.BEHAVIOR, scope))
+    when(resources.resolve(documentUrn, KnowledgeClass.BEHAVIOR, scope))
         .thenReturn(ResourceSet.of(resource));
-    when(resources.retrieve("test.remote", KActorsBehavior.class, scope)).thenReturn(restored);
-    assertSame(restored, resolver.resolveBehavior("test.remote", scope));
+    when(resources.retrieve(documentUrn, KActorsBehavior.class, scope)).thenReturn(restored);
+    assertSame(restored, resolver.resolveBehavior(documentUrn, scope));
   }
 
   @Test

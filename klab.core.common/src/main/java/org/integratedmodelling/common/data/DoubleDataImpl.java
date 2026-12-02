@@ -23,14 +23,22 @@ public class DoubleDataImpl extends BaseDataImpl implements PrimitiveIterator.Of
   }
 
   @Override
+  public long size() {
+    return size;
+  }
+
+  @Override
   public boolean hasStates() {
     return true;
   }
 
   @Override
   public double nextDouble() {
+    if (!hasNext()) throw new java.util.NoSuchElementException();
+    int position = Math.toIntExact(offset++);
     index++;
-    return instance.getDoubleData().get((int) offset++);
+    return instance.getDoubleData() == null ? instance.getFloatData().get(position)
+        : instance.getDoubleData().get(position);
   }
 
   @Override

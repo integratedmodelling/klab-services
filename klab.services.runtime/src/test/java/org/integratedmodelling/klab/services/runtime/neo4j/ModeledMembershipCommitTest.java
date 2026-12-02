@@ -55,7 +55,15 @@ class ModeledMembershipCommitTest {
   }
    } finally {store.close();}
   }
-  var tokens=new ArrayList<DigitalTwinImpl.CommittedMembershipChange>();var callbackClock=new AtomicBoolean();
+   // Leave the subscriber offline while the real cessation transaction commits its facts.
+   if (cascade) {
+     try (var session = graph.driver.session(); var tx = session.beginTransaction()) {
+       ObservationBindingStore.insertContext(tx,"a",ObservationBindingStore.Binding.initial(0,"monitor","BEHAVIOR","v1","tester"));
+       ContextEventJournal.declare(tx,"a",0,List.of(ContextEvent.CEASED,ContextEvent.MEMBERSHIP),0);
+       tx.commit();
+     }
+   }
+   var tokens=new ArrayList<DigitalTwinImpl.CommittedMembershipChange>();var callbackClock=new AtomicBoolean();
   var immutableBefore=new HashMap<Long,String>();
   if(cascade)for(var item:List.of(first,dependent,relationship)) {
    var row=ClassificationPersistenceTest.rows("MATCH(n:Observation{id:$id}) RETURN properties(n) AS props",Map.of("id",item.getId())).getFirst();
@@ -87,6 +95,28 @@ class ModeledMembershipCommitTest {
    if(forged){assertFalse(executed);assertTrue(tokens.isEmpty());assertTrue(submission.commit()<0);assertTrue(graph.isObservationCurrent(first,scope));assertTrue(graph.getObservationHistory(first.getId(),scope).isEmpty());return;}
    assertTrue(executed,"execute: "+source.getNotifications());assertTrue(tokens.isEmpty(),"Child success does not issue a committed token");long committed=submission.commit();assertTrue(committed>0,"root commit failed: "+source.getNotifications());assertEquals(1,tokens.size());assertEquals(List.of(second.getId()),tokens.getFirst().change().afterMembers());assertEquals(committed,tokens.getFirst().commitId());assertEquals(1,graph.getObservationHistory(first.getId(),scope).size());assertNull(active.getObservation(first.getId()),"A stale scope cache cannot return ceased current identity");assertNotNull(active.getObservation(second.getId()));
    if(cascade) {
+     var reopened = new EmbeddedBindingGraph(ClassificationPersistenceTest.database.defaultDatabaseService(),"a","runtime");
+     var bindings = new ObservationBindingStore(reopened.driver,"a");
+    var consumer = bindings.transition(bindings.recoverable(true).getFirst(),ObservationBindingStore.State.RUNNING,null,null);
+    var events = bindings.events();
+     var ceasedSubjects = new TreeSet<Long>();
+     var removedMembers = new TreeSet<Long>();
+    for (var entry = events.next(consumer); entry != null; entry = events.next(consumer)) {
+       assertEquals(committed,entry.event().commitId());
+       assertEquals(List.of(entry.event().type()),entry.keys());
+       if (entry.event().type().equals(ContextEvent.MEMBERSHIP)) {
+         assertEquals("REMOVED",entry.event().data().get("operation"));
+         assertEquals(cohort.getId(),((Number)entry.event().data().get("cohortId")).longValue());
+         assertTrue(removedMembers.add(entry.subject()));
+       } else {
+         assertEquals(ContextEvent.CEASED,entry.event().type());
+         assertTrue(((Number)entry.event().data().get("activityId")).longValue() > 0);
+         assertTrue(ceasedSubjects.add(entry.subject()));
+       }
+      assertTrue(events.acknowledge(consumer,entry.position(),"checkpoint"));
+    }
+     assertEquals(Set.of(first.getId()),removedMembers);
+     assertEquals(Set.of(first.getId(),dependent.getId(),relationship.getId()),ceasedSubjects);
     for(var inactive:List.of(first,dependent,relationship)) {
      assertFalse(graph.isObservationCurrent(inactive,active));assertNull(active.getObservation(inactive.getId()));
      assertNull(new ModeledCessationPersistenceTest.Graph("a").getAsset(inactive.getId(),active,Observation.class));

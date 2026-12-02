@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -38,6 +39,8 @@ import org.integratedmodelling.klab.api.identities.Identity;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.*;
 
@@ -80,6 +83,17 @@ public class EngineImpl implements Engine, PropertyHolder {
     Configuration.INSTANCE.setDefaults(settings);
     this.serviceStatusMonitor = serviceStatusMonitor;
     this.engineStatusMonitor = engineStatusMonitor;
+  }
+
+  @Override
+  public CompletableFuture<Observation> observeTable(String urn, ContextScope scope) {
+    try {
+      var model = TableObservation.model(urn, scope);
+      var request = scope.withResolutionConstraints(TableObservation.constraint(model));
+      return request.getService(RuntimeService.class).submit(TableObservation.builder(model, request).make(), request);
+    } catch (RuntimeException failure) {
+      return CompletableFuture.failedFuture(failure);
+    }
   }
 
   public ServiceMonitor getServiceMonitor() {

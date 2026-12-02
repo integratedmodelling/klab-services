@@ -113,6 +113,9 @@ public final class ModeledCessations {
   private static void stageWithCycle(
       CompiledDataflow.ModeledCessationAuthority authority, ServiceContextScope execution) {
     var source = authority.require(authority.execution());
+    // The remote authority check may complete after the owning root was canceled.
+    if (authority.root().isFailed() || execution.isInterrupted())
+      throw new java.util.concurrent.CancellationException("Cessation canceled during authority validation");
     if (authority.execution() != execution
         || !(execution.getDigitalTwin() instanceof DigitalTwinImpl twin)
         || !(execution.getCurrentTransaction()

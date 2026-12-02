@@ -97,7 +97,8 @@ public class ResourceManager {
                 adapterNotification = notification;
                 yield notification.getLevel() == Notification.Level.Error;
               }
-              case Boolean booleanResult -> booleanResult;
+              case Boolean booleanResult -> !booleanResult;
+              case Throwable failure -> throw new IllegalArgumentException("Resource validation failed", failure);
               case Resource resourceResult -> {
                 // substitute a 'fixed' resource
                 resource = resourceResult;
@@ -130,6 +131,11 @@ public class ResourceManager {
         }
       }
 
+      // Validators may have replaced the resource or selected a different asset.
+      var type = adapter.resourceType(resource, scope);
+      if (type != null && type != org.integratedmodelling.klab.api.knowledge.Artifact.Type.VOID) {
+        ((org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource).setType(type);
+      }
       // Establish the proper local name and URN for the new resource
       var currentName = resource.getLocalName();
       var currentUrn =

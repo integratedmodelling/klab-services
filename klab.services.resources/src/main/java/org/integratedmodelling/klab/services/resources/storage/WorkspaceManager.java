@@ -216,6 +216,15 @@ public class WorkspaceManager {
     return asset == null ? null : assetClass.cast(asset);
   }
 
+  /** Single namespace lookup for an explicitly named native or projected model. */
+  public KlabStatement modelSource(String urn) {
+    var namespace = getNamespace(Utils.Paths.getLeading(urn, '.'));
+    if (namespace == null) return null;
+    return namespace.getStatements().stream().filter(s -> urn.equals(s.getUrn()))
+        .filter(s -> s instanceof KimModel || s instanceof KimSymbolDefinition d && "table".equals(d.getDefineClass()))
+        .findFirst().orElse(null);
+  }
+
   /** Return all workspace-managed assets assignable to the requested API class. */
   public <T extends KlabAsset> List<T> list(Class<T> assetClass) {
     Collection<? extends KlabAsset> assets;

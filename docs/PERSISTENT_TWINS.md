@@ -23,6 +23,10 @@ deleted. `IDLE_TIMEOUT` and `REINITIALIZED_ON_TIMEOUT` also have `survivesShutdo
 not promise survival. Code implementing restart must test the appropriate flag, not equate all
 non-EXPLICIT_ACTION contexts with disposable data.
 
+When a script, application or testcase finishes, its agent-owned session closes its `ONE_OFF`
+twins and releases the session. Other twins keep running under their configured lifetime.
+Explicitly closing a session still disposes its registered child twins.
+
 The new `DigitalTwinImpl.shutdown()` releases scheduler subscriptions/timers and closes storage
 without deleting graph nodes or durable files. Runtime shutdown uses this for locally hosted
 twins outside the existing SERVICE_SHUTDOWN deletion branch. `dispose()` remains destructive.
@@ -188,7 +192,8 @@ The root actor follows the binding states below. Its durable identity is the twi
 successful restart creates a fresh messaging handle. Fetch it with `context.getAgent()` after
 reconnecting as the original principal. A focused scope resolves its own observation binding.
 A preserving shutdown saves actor globals. An authorized reopen restores them before invoking
-`resume`. Reinstall external subscriptions and timers in that action. A missing principal or
+`resume`. The Runtime restores canonical subscriptions and scheduled semantic event phases.
+Use `resume` to reinstall listeners and timers managed by the behavior itself. A missing principal or
 revoked access leaves the actor waiting. An interrupted startup or a changed source pauses it.
 Direct `@handle` messages address the live incarnation. [Context peer verbs](DIGITALTWINS.md#the-corecontext-kactors-actor)
 
@@ -214,7 +219,7 @@ The durable binding key is the twin ID and the observation's permanent ID. [Auth
 | --- | --- |
 | `PENDING` | The observation and binding committed together. After commit, the Runtime claims the binding before constructing the actor and running its first `init` and `main`. An unclaimed record can still start on reopen. |
 | `RUNNING` | The claim covers construction, startup and subsequent execution. A fresh Runtime that finds this state pauses the binding because an external effect may already have occurred. |
-| `SUSPENDED` | A preserving stop quiesced handlers and saved portable globals and inherited state. An authorized reopen creates a new handle for the same observation, restores the checkpoint and invokes `resume`. Reinstall timers, listeners and subscriptions in that action. |
+| `SUSPENDED` | A preserving stop quiesced handlers and saved portable globals and inherited state. An authorized reopen creates a new handle for the same observation, restores its checkpoint and durable subscriptions, and invokes `resume` before releasing pending events. |
 | `WAITING_AUTHORITY` | The original authenticated principal or its current twin and behavior access could not be established. A later connection by that principal can retry. |
 | `COMPLETED` | The actor finished. Its binding stays completed across restarts. |
 | `PAUSED` | Execution failed, startup was interrupted, or the source or checkpoint could no longer be restored. The record retains the reason. |

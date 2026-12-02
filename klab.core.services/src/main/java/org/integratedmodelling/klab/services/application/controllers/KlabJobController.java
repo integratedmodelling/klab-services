@@ -76,12 +76,15 @@ public class KlabJobController {
         try {
           var ret = serviceSessionScope.getJobManager().getDataResult(id);
           if (ret instanceof BaseDataImpl dataImpl) {
+            response.setContentType("application/octet-stream");
             var output = response.getOutputStream();
             dataImpl.copyTo(output);
             output.flush();
+            return;
           }
+          throw new KlabResourceAccessException("Job " + id + " has no serializable data result");
         } catch (Throwable t) {
-          // fall through to the exception
+          throw new KlabResourceAccessException(t);
         }
       }
     }

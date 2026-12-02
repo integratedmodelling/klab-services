@@ -649,16 +649,29 @@ public class ResourcesProviderController {
               serviceUserScope
                   .getService(Reasoner.class)
                   .resolveObservable(request.getObservable().toString());
-          var event = Scheduler.event(request.getStartTime(), request.getEndTime());
+          var event = request.getStartTime() == 0 && request.getEndTime() == 0 ? null
+              : Scheduler.event(request.getStartTime(), request.getEndTime());
           var geometry =
-              GeometryRepository.INSTANCE.get(request.getGeometry().toString(), Geometry.class);
+              resource.getType() == org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER
+                  ? Geometry.create(request.getGeometry().toString())
+                  : GeometryRepository.INSTANCE.get(request.getGeometry().toString(), Geometry.class);
 
           Data input = null;
           if (request.getInputData() != null) {
             input = BaseDataImpl.create(request.getInputData(), List.of());
           }
 
-          var observation = serviceUserScope.observation(observable).geometry(geometry).register();
+          // A numeric encoding describes the caller's shard. Registering here would create
+          // an additional observation in the twin for every remote partition.
+          org.integratedmodelling.klab.api.knowledge.observation.Observation observation;
+          if (resource.getType() == org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER) {
+            var target = new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl();
+            target.setObservable(observable);
+            target.setGeometry(geometry);
+            observation = target;
+          } else {
+            observation = serviceUserScope.observation(observable).geometry(geometry).register();
+          }
 
           return serviceUserScope
               .getJobManager()

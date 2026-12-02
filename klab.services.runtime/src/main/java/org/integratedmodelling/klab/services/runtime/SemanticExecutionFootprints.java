@@ -140,6 +140,20 @@ final class SemanticExecutionFootprints {
             }))
       return true; // Exact testcase producer only; execution still requires its private live
                    // permit.
+    // The literal ID is part of the compiled model. The modeled output validates the scoped
+    // native input, its unchanged beforeimage, occupied support and semantic dependencies.
+    if (actual.getDeclaringClass() == NativeTestFixtures.class
+        && "ceaseById".equals(actual.getName())
+        && "klab.tests.fixtures.ceaseid".equals(call.getUrn())
+        && actual.getReturnType() == void.class
+        && java.lang.reflect.Modifier.isStatic(actual.getModifiers())
+        && java.util.Arrays.equals(actual.getParameterTypes(), new Class<?>[] {
+          org.integratedmodelling.klab.api.data.Data.Builder.class,
+          org.integratedmodelling.klab.api.scope.ContextScope.class, ServiceCall.class
+        })) {
+      var id = call.getParameters().get("target");
+      return (id instanceof Integer || id instanceof Long) && ((Number) id).longValue() > 0;
+    }
     if (actual.getDeclaringClass() == NativeTestFixtures.class
         && "cease".equals(actual.getName())
         && "klab.tests.fixtures.cease".equals(call.getUrn())

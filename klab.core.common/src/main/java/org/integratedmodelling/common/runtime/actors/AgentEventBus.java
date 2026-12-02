@@ -79,7 +79,7 @@ public enum AgentEventBus {
     }
 
     private void deliverLocal(Message message, Object excludedOwner) {
-      completeResponse(message);
+      if (consumeResponse(key, message)) return;
       for (var subscription : subscriptions) {
         if (subscription.owner() == excludedOwner) {
           continue;
@@ -124,7 +124,8 @@ public enum AgentEventBus {
   private final ConcurrentMap<String, PendingRequest> pendingRequests = new ConcurrentHashMap<>();
 
   private record PendingRequest(
-      Class<? extends Serializable> responseClass, CompletableFuture<Serializable> future) {}
+      TransportKey returnAddress, String responder, Class<? extends Serializable> responseClass,
+      CompletableFuture<Serializable> future) {}
 
   /** Read-only transport diagnostics for runtime inspection and tests. */
   public record TransportStatus(
@@ -210,6 +211,16 @@ public enum AgentEventBus {
       }
     }
     return removed;
+  }
+
+  /** Route a hosting generation's durable-event ticket exclusively to its own receiving queue. */
+  public boolean wakeContextSubscriber(MessagingChannel channel, String urn, String ticket) {
+    if (!canMessage(channel) || urn == null || ticket == null) return false;
+    var recipient = transports.get(new TransportKey(channel.getFederation(), urn));
+    if (recipient == null || !recipient.isOnline() || !recipient.receivesMessages()) return false;
+    var wakeup = new RuntimeAgent.CustomMessage(
+        org.integratedmodelling.klab.api.collections.Constant.create(RuntimeAgent.CONTEXT_EVENT_DELIVERY), ticket);
+    return recipient.amqp.postContextWakeup(agentMessage(urn, Message.MessageType.CustomAgentMessage, wakeup));
   }
 
   /** Publish to the remote peer(s) and local subscribers of the same agent handle. */
@@ -325,10 +336,13 @@ public enum AgentEventBus {
     correlated.setRequestId(requestId);
     correlated.setInResponseTo(null);
     correlated.setFailure(null);
+    var origin = sourceChannel == null ? findTransport(senderUrn)
+        : transports.get(new TransportKey(sourceChannel.getFederation(), senderUrn));
+    if (origin == null) return CompletableFuture.failedFuture(
+        new IllegalStateException("Agent messaging is not connected for " + senderUrn));
     var future = new CompletableFuture<Serializable>();
-    pendingRequests.put(
-        requestId,
-        new PendingRequest((Class<? extends Serializable>) responseClass, future));
+    pendingRequests.put(requestId, new PendingRequest(origin.key, recipientUrn,
+        (Class<? extends Serializable>) responseClass, future));
     if (enforceTimeout) {
       Duration effectiveTimeout =
           timeout == null || timeout.isZero() || timeout.isNegative()
@@ -434,21 +448,18 @@ public enum AgentEventBus {
     }
   }
 
-  private void completeResponse(Message message) {
-    if (message == null || message.getMessageType() != Message.MessageType.CustomAgentMessage) {
-      return;
-    }
+  /** Replies terminate at correlation, including late, duplicate or misaddressed copies. */
+  private boolean consumeResponse(TransportKey destination, Message message) {
+    if (message.getMessageType() != Message.MessageType.CustomAgentMessage) return false;
     var custom = message.getPayload(RuntimeAgent.CustomMessage.class);
-    if (custom == null || custom.inResponseTo() == null) {
-      return;
-    }
-    var pending = pendingRequests.remove(custom.inResponseTo());
-    if (pending == null) {
-      return;
-    }
+    if (custom == null || custom.inResponseTo() == null) return false;
+    var pending = pendingRequests.get(custom.inResponseTo());
+    if (pending == null || !pending.returnAddress().equals(destination)
+        || !pending.responder().equals(message.getDispatchId())
+        || !pendingRequests.remove(custom.inResponseTo(), pending)) return true;
     if (custom.failure() != null) {
       pending.future().completeExceptionally(new IllegalStateException(custom.failure()));
-      return;
+      return true;
     }
     Object payload = custom.payload();
     try {
@@ -466,6 +477,7 @@ public enum AgentEventBus {
     } catch (Throwable failure) {
       pending.future().completeExceptionally(failure);
     }
+    return true;
   }
 
   private boolean isAgentMessage(Message message) {

@@ -1024,8 +1024,7 @@ public enum AgentRegistry {
                   : new RuntimeAgent.CustomMessage(
                       org.integratedmodelling.klab.api.collections.Constant.create("message"),
                       message);
-      if (!runtime.publishAgentMessage(
-          urn, Message.MessageType.CustomAgentMessage, custom)) {
+      if (!runtime.tellFromManagedHandle(custom)) {
         notifications.add(Notification.warning("Agent messaging is not connected for " + urn));
       }
     }

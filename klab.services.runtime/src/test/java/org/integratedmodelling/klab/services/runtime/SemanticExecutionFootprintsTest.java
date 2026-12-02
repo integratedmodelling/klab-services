@@ -55,6 +55,25 @@ class SemanticExecutionFootprintsTest {
     implementation.method = AuditedBase.class.getMethod("category");
     assertTrue(SemanticExecutionFootprints.exactReceiver(implementation), "A static Method has no virtual receiver dispatch");
   }
+  @Test void cessationFixtureRequiresItsExactImplementationAndLiteralInputId() throws Exception {
+    var scope = mock(org.integratedmodelling.klab.services.scopes.ServiceContextScope.class);
+    var call = mock(org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    var parameters = org.integratedmodelling.klab.api.collections.Parameters.<String>create();
+    when(call.getParameters()).thenReturn(parameters);
+    when(call.getUrn()).thenReturn("klab.tests.fixtures.ceaseid");
+    var method = org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures.class.getMethod(
+        "ceaseById", org.integratedmodelling.klab.api.data.Data.Builder.class,
+        org.integratedmodelling.klab.api.scope.ContextScope.class,
+        org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    assertFalse(SemanticExecutionFootprints.function(null, method, null, call, scope));
+    parameters.put("target", -1L);
+    assertFalse(SemanticExecutionFootprints.function(null, method, null, call, scope));
+    parameters.put("target", 42L);
+    assertTrue(SemanticExecutionFootprints.function(null, method, null, call, scope));
+    when(call.getUrn()).thenReturn("different.implementation");
+    assertFalse(SemanticExecutionFootprints.function(null, method, null, call, scope));
+  }
+
   public static class OtherCease {
     public static void cease(org.integratedmodelling.klab.api.data.Data.Builder builder,
         @org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction.Input(name="target",type=org.integratedmodelling.klab.api.knowledge.Artifact.Type.OBJECT)

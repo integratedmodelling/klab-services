@@ -4,6 +4,7 @@ import java.io.Closeable;
 import java.net.URL;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -753,6 +754,29 @@ public interface KnowledgeGraph {
     /** Persist the initial execution intent atomically with a newly stored observation. */
     default void bindObservation(long id, String urn, String kind, String revision, String authority) {
       throw new UnsupportedOperationException("Observation behavior persistence is unavailable");
+    }
+
+    /** Read from the same locked context header as the native write transaction. */
+    default java.util.Set<String> contextEventInterests() { return java.util.Set.of(); }
+
+    /** Observable state inside this native transaction, used to suppress unchanged notifications. */
+    default Map<Long, Map<String,Object>> contextObservationState(java.util.Collection<Long> ids) {
+      return Map.of();
+    }
+
+    default void declareContextHandlers(long observationId, java.util.List<String> handlers, long birthCommit) {
+      if (!handlers.isEmpty()) throw new UnsupportedOperationException("Context subscriptions unavailable");
+    }
+
+    /** Record the existing cohort placements that become visible at a modeled event's committed start. */
+    default void stageStartedEventMemberships(java.util.Collection<Long> observationIds) {
+      throw new UnsupportedOperationException("Context membership publication unavailable");
+    }
+
+    default boolean appendContextEvents(long commitId,
+        java.util.List<org.integratedmodelling.klab.api.digitaltwin.ContextEvent.Fact> facts) {
+      if (facts.isEmpty()) return false;
+      throw new UnsupportedOperationException("Context event journal unavailable");
     }
 
     /** Capture only requested authorized durable assets and exact selected structural edge sets. */

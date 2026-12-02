@@ -28,6 +28,9 @@ public abstract class AgentScope extends ParametersImpl<String> implements Runti
 
   private final RuntimeAgentBase actor;
   private final AgentScope parent;
+  // Identity keys also distinguish detached query results, which share a synthetic ID.
+  private final java.util.concurrent.ConcurrentMap<org.integratedmodelling.klab.api.knowledge.observation.Observation,
+      ContextScope> submittedContexts;
   private final long actionId;
   private String currentAction;
   private UiExecution ui;
@@ -39,17 +42,36 @@ public abstract class AgentScope extends ParametersImpl<String> implements Runti
   public AgentScope(RuntimeAgentBase actor) {
     this.actor = actor;
     this.parent = null;
+    this.submittedContexts = new com.google.common.collect.MapMaker().weakKeys().makeMap();
     this.actionId = 0;
   }
 
   public AgentScope(AgentScope parent, long actionId) {
     this.actor = parent.actor;
     this.parent = parent;
+    this.submittedContexts = parent.submittedContexts;
     this.actionId = actionId;
     this.currentAction = parent.currentAction;
     this.ui = parent.ui;
     this.uiOwner = parent.uiOwner;
     parent.children.add(this);
+  }
+
+  /** Retain the selected, authorized context of a result only for the lifetime of this actor. */
+  public void rememberSubmission(org.integratedmodelling.klab.api.knowledge.observation.Observation observation,
+      ContextScope context) {
+    if (observation != null && !observation.isEmpty() && !isDone()) submittedContexts.put(observation, context);
+  }
+
+  @Override
+  public ContextScope contextFor(org.integratedmodelling.klab.api.knowledge.observation.Observation observation) {
+    if (isDone()) throw new java.util.concurrent.CancellationException("Actor scope has closed");
+    var submitted = submittedContexts.get(observation);
+    if (submitted == null) return RuntimeAgent.Scope.super.contextFor(observation);
+    var caller = getContext();
+    if (caller != null && !java.util.Objects.equals(caller.getId(), submitted.getId()))
+      throw new IllegalArgumentException("Observation belongs to a different digital twin");
+    return submitted;
   }
 
   @Override
@@ -218,6 +240,7 @@ public abstract class AgentScope extends ParametersImpl<String> implements Runti
       }
       disposables.clear();
       if (parent != null) parent.children.remove(this);
+      else submittedContexts.clear();
     }
     synchronized (this) {
       notifyAll();

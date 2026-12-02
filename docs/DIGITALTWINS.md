@@ -358,6 +358,10 @@ Raw scheduler mutators require the scheduler's transaction and lifecycle precond
 k.Actors callers should use `submit`. For stored values, combine `storage` with Inspector's
 `hasdata`, `nodata`, `complete`, and `inrange` checks instead of allocating write scanners.
 
+A bound behavior can subscribe to observation and clock events, discover visible agents with
+`ctx.agents(...)`, and resolve a current message handle with `ctx.agent(ref)`. Membership events and
+cohort messaging are still proposed. [Agent communication contract](AGENT_COMMUNICATION.md)
+
 ### Proposed additions requiring decisions
 
 These are documented contract proposals, **not callable stubs that return placeholder success**.
@@ -366,8 +370,6 @@ These are documented contract proposals, **not callable stubs that return placeh
 | --- | --- |
 | Semantic relationship observations between endpoints | Define one canonical direction for `HAS_RELATIONSHIP_SOURCE` and `HAS_RELATIONSHIP_TARGET`, and align storage and scope relationship helpers. Current `ServiceContextScope` incoming/outgoing helpers do not provide a consistent source/target contract. Then select relationship observations by endpoints plus observable. Existing `query(... :source ... :target ...)` deliberately returns graph Links. |
 | Broader semantic query modes | Specify exact observable identity versus semantic subsumption, compatible units, collective/distributed forms, and coverage requirements. Add explicit modes rather than silently resolving or mediating data during a graph read. |
-| `ctx.agents(:within observation :behavior behaviorUrn)` | List live bindings visible to the caller. The Java API already retrieves the single current binding through `scope.within(observation).getAgent()`. The proposed verb would need paging and a defined traversal scope. `query(AGENT)` returns provenance assets. |
-| `ctx.agent(observation)` | Expose the authorized single-observation lookup as a k.Actors verb. It would return the current handle for `tell` or `ask`, or an empty result if no binding is active. |
 | Messaging a cohort | Decide snapshot membership versus live membership, target behavior selection, delivery/acknowledgement guarantees, timeouts, partial failures, and aggregation of replies. Prefer explicit per-member agent lookup and messaging before introducing broadcast. Querying members must never send messages or start behaviors. |
 | Observe membership or commits | Define a supplier/emitter contract, replay point, cancellation, bounded buffering and subscription cleanup. Use event subscriptions rather than repeatedly fetching all members. |
 | Stable cohort/query iteration | Define a cursor pinned to a commit or immutable capture, including expiration and authorization checks. Then expose bounded pages or a lazy iterable without pretending offset pagination is a snapshot. |
@@ -379,11 +381,10 @@ The Context query regressions cover scope, selectors, links, membership, paginat
 and invalid combinations. A separate live check exercises direct actor messaging across a Runtime
 restart. [Live federation check](PERSISTENT_TWINS.md#live-federation-check)
 
-### Proposed context event handlers
+### Context event handlers
 
-For an initial vocabulary, expose `CONTEXT_OBSERVATION_COMMITTED`,
-`CONTEXT_OBSERVATION_CEASED` and `CONTEXT_TIME_ADVANCED` to the context behavior and to
-bound actors that explicitly subscribe. Publish after the corresponding transaction commits.
-A versioned payload would carry a stable event ID, the twin ID, the commit ID and the affected
-observation ID or modeled time. Evaluate visibility for the subscriber and reuse the event ID
-on redelivery so handlers can deduplicate. Replay and ordering guarantees remain open for discussion.
+The context behavior and bound observation actors can subscribe to observation commits and cessations,
+clock advances, cohort membership changes, perception changes, and individual occurrence boundaries.
+The Runtime journals each fact in its committing transaction and checks visibility for each subscriber.
+On an authorized reopen, delivery continues through the replacement handle with the same event IDs
+and durable cursor. [Canonical events, payloads and delivery](AGENT_COMMUNICATION.md#canonical-event-catalogue)

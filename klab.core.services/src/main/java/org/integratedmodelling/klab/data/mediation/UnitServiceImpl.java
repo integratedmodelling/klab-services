@@ -44,6 +44,7 @@ public class UnitServiceImpl implements UnitService {
     formatter.label(tech.units.indriya.unit.Units.LITRE, "L");
     formatter.label(tech.units.indriya.unit.Units.WEEK, "wk");
     formatter.label(NonSI.DEGREE_ANGLE, "degree_angle");
+    formatter.alias(NonSI.DEGREE_ANGLE, "degree");
 
     // necessary ugliness
     UnitImpl.setService(this);

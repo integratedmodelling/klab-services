@@ -33,7 +33,7 @@ class ContextActorObserverTest {
     var observation = mock(Observation.class);
     when(builder.build()).thenReturn(observation);
     var pending = new java.util.concurrent.CompletableFuture<Observation>();
-    when(runtime.submit(observation, context)).thenReturn(pending);
+    when(runtime.submit(observation, context)).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(observation), pending);
     var options = Metadata.create("observer", false);
     var literal = mock(org.integratedmodelling.klab.api.lang.kim.KimObservable.class);
     var reasoner = mock(org.integratedmodelling.klab.api.services.Reasoner.class);
@@ -44,15 +44,16 @@ class ContextActorObserverTest {
 
     try (var observations = mockStatic(Observation.class)) {
       observations.when(() -> Observation.builder(context)).thenReturn(builder);
-      assertSame(pending, new CoreActorLibrary.Context(context).submit(agentScope, literal, options, Metadata.create("namespace", "test.lexical")));
+      assertSame(observation, new CoreActorLibrary.Context(context).submit(agentScope, literal, options, Metadata.create("namespace", "test.lexical")).join());
+      verify(agentScope).rememberSubmission(observation, context);
     }
     verify(builder).definition(isNull());
     verify(builder).observable(resolved);
     var definition = java.util.Map.of("namespace", "identity.namespace", "name", "identity");
     try (var observations = mockStatic(Observation.class)) {
       observations.when(() -> Observation.builder(context)).thenReturn(builder);
-      assertSame(pending, new CoreActorLibrary.Context(context).submit(agentScope,
-          options, Metadata.create("namespace", "test.lexical"), definition));
+      assertFalse(new CoreActorLibrary.Context(context).submit(agentScope,
+          options, Metadata.create("namespace", "test.lexical"), definition).isDone());
     }
     verify(builder).definition(definition);
     verify(agent, never()).getCreationScope();
@@ -60,7 +61,7 @@ class ContextActorObserverTest {
     verify(runtime, times(2)).submit(observation, context);
     var cleanup=ArgumentCaptor.forClass(reactor.core.Disposable.class);
     verify(agentScope,times(2)).disposeWith(cleanup.capture());
-    cleanup.getAllValues().getFirst().dispose();
+    cleanup.getAllValues().getLast().dispose();
     assertTrue(pending.isCancelled(), "Stopping the action cancels its Runtime submission");
   }
 

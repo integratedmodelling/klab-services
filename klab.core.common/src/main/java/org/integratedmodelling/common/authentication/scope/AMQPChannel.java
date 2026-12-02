@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.Klab;
+import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.identities.Federation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
@@ -180,7 +181,7 @@ public class AMQPChannel {
       // Create connection and channel
       connection = connectionFactory.newConnection();
       amqpChannel = connection.createChannel();
-      channelTag = amqpChannel.hashCode() + "";
+      channelTag = UUID.randomUUID().toString();
       this.props =
           new AMQP.BasicProperties.Builder()
               .headers(Map.of("channelId", channelTag))
@@ -203,20 +204,21 @@ public class AMQPChannel {
         DeliverCallback deliverCallback =
             (consumerTag, delivery) -> {
               try {
-                // Do not process our own messages (identified by channelId header)
-                Map<String, Object> headers =
-                    delivery.getProperties() != null ? delivery.getProperties().getHeaders() : null;
-                if (headers != null) {
-                  Object senderId = headers.get("channelId");
-                  if (senderId != null && channelTag.equals(String.valueOf(senderId))) {
-                    return;
-                  }
-                }
+                // RabbitMQ's default exchange routes a wakeup only to this exclusive queue.
+                // All publications to the shared exchange keep ordinary origin suppression.
+                var envelope = delivery.getEnvelope();
+                boolean privateQueue = envelope.getExchange().isEmpty()
+                    && consumerQueue.equals(envelope.getRoutingKey());
+                var headers = delivery.getProperties() == null ? null : delivery.getProperties().getHeaders();
+                boolean ownOrigin = headers != null && channelTag.equals(String.valueOf(headers.get("channelId")));
+                if (privateQueue != ownOrigin) return;
 
                 // Parse the message from JSON
                 Message message =
                     Utils.Json.parseObject(
                         new String(delivery.getBody(), StandardCharsets.UTF_8), Message.class);
+
+                if (privateQueue != isContextWakeup(message)) return;
 
                 // Filter by subscribed queues if provided
                 if (queues != null && !queues.isEmpty() && !queues.contains(message.getQueue())) {
@@ -275,27 +277,31 @@ public class AMQPChannel {
       Logging.INSTANCE.error("Cannot post message: not connected to broker");
       return;
     }
+    publish(exchangeId, "", message);
+  }
 
-    //    Utils.DebugFile.println(
-    //        klabChannel.getClass().getSimpleName()
-    //            + " POSTING  "
-    //            + message.getMessageType()
-    //            + " TO exchangeId="
-    //            + exchangeId
-    //            + " on "
-    //            + Klab.INSTANCE.getExecutionContext());
+  private static boolean isContextWakeup(Message message) {
+    if (message.getMessageClass() != Message.MessageClass.AgentCommunication
+        || message.getMessageType() != Message.MessageType.CustomAgentMessage) return false;
+    var custom = message.getPayload(RuntimeAgent.CustomMessage.class);
+    return custom != null && custom.type() != null
+        && RuntimeAgent.CONTEXT_EVENT_DELIVERY.equals(custom.type().getValue());
+  }
 
+  /** Send a durable-handler wakeup to this transport's exclusive consumer through the broker. */
+  public boolean postContextWakeup(Message message) {
+    return connected && consumerQueue != null && isContextWakeup(message)
+        && publish("", consumerQueue, message);
+  }
+
+  private boolean publish(String exchange, String routingKey, Message message) {
     try {
-      // Convert message to JSON and send to exchange
-      // START: Method using routingKey parameter
-      amqpChannel.basicPublish(
-          exchangeId,
-          "", // FANOUT exchange ignores routing key; use empty for clarity
-          props,
+      amqpChannel.basicPublish(exchange, routingKey, props,
           Utils.Json.asString(message).getBytes(StandardCharsets.UTF_8));
-      // END: Method using routingKey parameter
+      return true;
     } catch (IOException e) {
-      Logging.INSTANCE.error("Error posting message to exchange: " + e.getMessage());
+      Logging.INSTANCE.error("Error posting AMQP message", e);
+      return false;
     }
   }
 

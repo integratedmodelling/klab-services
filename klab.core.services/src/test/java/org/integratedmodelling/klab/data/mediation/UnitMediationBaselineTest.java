@@ -15,6 +15,14 @@ import org.junit.jupiter.api.Test;
 /** Known gaps are characterized explicitly; passing these tests does not enable scanner mediation. */
 class UnitMediationBaselineTest {
   @Test
+  void authoredSlopeDegreesUseTheExistingAngleUnit() {
+    var service = new UnitServiceImpl();
+    var degree = service.getUnit("degree");
+    assertEquals(180, service.getUnit("degree_angle").convert(180, degree).doubleValue(), 1e-12);
+    assertEquals(Math.PI, service.getUnit("rad").convert(180, degree).doubleValue(), 1e-12);
+  }
+
+  @Test
   void receiverIsDestinationButServiceParameterNamesSuggestTheOpposite() {
     var service = new UnitServiceImpl();
     var meters = service.getUnit("m");

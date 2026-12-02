@@ -41,6 +41,12 @@ import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
  */
 public interface RuntimeService extends KlabService {
 
+  /** Read a resolved table observation from the owning twin, using its committed model input bindings. */
+  default CompletableFuture<org.integratedmodelling.klab.api.data.table.ObservationTableResult>
+      readTable(long observationId, ContextScope scope) {
+    throw new UnsupportedOperationException("Table reads are unavailable");
+  }
+
   /** Native test harness capability. Deliberately absent from clients and HTTP endpoints. */
   interface Testing {
     CompletableFuture<OperationReceipt> applyForTesting(

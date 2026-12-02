@@ -47,7 +47,9 @@ class LocalResourceContextualizerTest {
     var scanner = mock(Storage.Scanner.class, RETURNS_DEEP_STUBS);
     var shard = Geometry.create("T0(1){ttype=PHYSICAL,tstart=2000,tend=3000}");
     when(scanner.shard().getGeometry()).thenReturn(shard);
-    contextualizer.getData(scanner, null, scope, fragment);
+    // A numeric destination requires an actual state payload from the remote service.
+    org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+        () -> contextualizer.getData(scanner, null, scope, fragment));
     verify(service).contextualize(resource, observation, shard, null, null, scope);
   }
 }

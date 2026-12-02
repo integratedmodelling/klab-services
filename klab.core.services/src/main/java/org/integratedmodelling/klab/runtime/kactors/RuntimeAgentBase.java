@@ -750,6 +750,16 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
         messageArguments);
   }
 
+  /** A local holder of the managed handle addresses the executing actor just like a remote client. */
+  public final boolean tellFromManagedHandle(RuntimeAgent.CustomMessage message) {
+    var transport = messagingTransport();
+    if (agentUrn == null || transport == null || !transport.isConnected()) return false;
+    message.setHandlerDirected(true);
+    stampSenderName(message);
+    return AgentEventBus.INSTANCE.publish(transport, null, agentUrn, agentUrn,
+        Message.MessageType.CustomAgentMessage, message);
+  }
+
   /** Send a correlated request through this runtime's exact federation transport. */
   public final <R extends java.io.Serializable> CompletableFuture<R> askAgentMessage(
       String recipientAgentUrn,
@@ -765,7 +775,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     stampSenderName(request);
     return AgentEventBus.INSTANCE.ask(
         messagingChannel,
-        this,
+        agentUrn.equals(recipientAgentUrn) ? null : this,
         agentUrn,
         recipientAgentUrn,
         request,
@@ -954,6 +964,18 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
       return;
     }
     String messageClass = customMessage.type().getValue();
+    if (RuntimeAgent.CONTEXT_EVENT_DELIVERY.equals(messageClass)) {
+      if (agentUrn != null && agentUrn.equals(message.getDispatchId()) && customMessage.payload() instanceof String ticket) {
+        var pending = contextDeliveries.get(ticket);
+        if (pending != null) pending.complete(null);
+      }
+      return;
+    }
+    if (org.integratedmodelling.klab.api.digitaltwin.ContextEvent.isHandler(messageClass)) return;
+    if (customMessage.getContactPermit() != null) {
+      if (observationExecution == null || !twinCommunication().accepts(customMessage.getContactPermit(),message.getDispatchId(),messageClass)) return;
+    } else if (observationExecution != null && observationExecution.communication() != null
+        && !twinCommunication().acceptsDirect(message.getDispatchId())) return;
     if (RuntimeAgent.ConsoleMessageType.CONSOLE_ATTACH.name().equals(messageClass)) {
       List<ConsoleOutput> pending;
       synchronized (consoleOutputLock) {
@@ -1014,6 +1036,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
   public final List<String> getHandledMessageClasses() {
     return agentMessageHandlers().entrySet().stream()
         .filter(entry -> entry.getValue().customApi)
+        .filter(entry -> !org.integratedmodelling.klab.api.digitaltwin.ContextEvent.isHandler(entry.getKey()))
         .filter(entry -> !RuntimeAgent.isReservedMessageClass(entry.getKey()))
         .map(Map.Entry::getKey)
         .sorted()
@@ -1104,6 +1127,67 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     }
     behaviorAdapters.put(
         behaviorUrn, new KActorsBehaviorAdapter(target, action, executionType));
+  }
+
+  private CompletableFuture<?> observationReady = CompletableFuture.completedFuture(null);
+  private final Map<String,CompletableFuture<Void>> contextDeliveries = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** A missing broker acknowledgement leaves the native outbox entry pending. */
+  public static final class ContextTransportUnavailable extends RuntimeException {}
+
+  public final TwinCommunication twinCommunication() {
+    if (observationExecution == null || observationExecution.communication() == null)
+      throw new IllegalStateException("Context communication requires a bound actor");
+    return observationExecution.communication();
+  }
+
+  /** Called by the hosting binding's ordered dispatcher, never by the direct-message transport. */
+  public final void deliverContextEvent(String key, Map<String,Object> payload) throws InterruptedException {
+    observationReady.join();
+    // AMQP routes only the one-use wakeup. The authenticated hosting generation owns the payload,
+    // the pending cursor and the permission to invoke the action after the wakeup arrives.
+    String ticket = java.util.UUID.randomUUID().toString();
+    var delivered = new CompletableFuture<Void>();
+    contextDeliveries.put(ticket, delivered);
+    try {
+      if (!AgentEventBus.INSTANCE.wakeContextSubscriber(messagingTransport(),agentUrn,ticket))
+        throw new ContextTransportUnavailable();
+      delivered.get(3,java.util.concurrent.TimeUnit.SECONDS);
+    } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException unavailable) {
+      throw new ContextTransportUnavailable();
+    } finally {
+      contextDeliveries.remove(ticket);
+    }
+    var handler = agentMessageHandlers().get(key);
+    if (!org.integratedmodelling.klab.api.digitaltwin.ContextEvent.isHandler(key) || handler == null)
+      throw new IllegalArgumentException("Unregistered context handler " + key);
+    var target = handler.target == null ? this : handler.target;
+    var actionScope = target.rootScope.withId(target.nextId.incrementAndGet());
+    // Generated actions interpret a single map as named arguments. Bind the envelope as one value.
+    var frame = new LinkedHashMap<String,Object>();
+    for (String name : handler.argumentNames()) {
+      Object value = payload;
+      if ("sender".equals(name)) value = null;
+      if ("phase".equals(name) && key.startsWith(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.EVENT_LITERAL)) {
+        var data = (Map<?,?>)payload.get("data");
+        value = Constant.create((String)data.get("phase"));
+      }
+      frame.put(name, value);
+    }
+    Object[] args = {frame};
+    try {
+      switch (handler.executionType()) {
+        case FUNCTION -> actionScope.done(target.invokeSelfFunction(handler.action(), actionScope, args));
+        case SUPPLIER -> actionScope.done(target.invokeSelfSupplier(handler.action(), actionScope, args).join());
+        case EMITTER -> {
+          target.invokeSelfEmitter(handler.action(), actionScope, args);
+          actionScope.awaitDone();
+        }
+      }
+    } catch (RuntimeException failure) {
+      actionScope.done(failure);
+      throw failure;
+    }
   }
 
   private void dispatchAgentMessage(
@@ -1265,8 +1349,10 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
 
   /** Implement the base {@code core.agent.tell} verb for an agent handle. */
   protected Object tellAgent(Object recipient, Object type, Object payload) {
-    String recipientUrn = recipientAgentUrn(recipient);
     var message = customAgentMessage(type, payload);
+    if (recipient instanceof TwinCommunication.Peer) message.setHandlerDirected(true);
+    String recipientUrn = recipient instanceof TwinCommunication.Peer peer
+        ? peer.destination(message) : recipientAgentUrn(recipient);
     if (publishAgentMessage(
         recipientUrn, Message.MessageType.CustomAgentMessage, message)) {
       markActivity();
@@ -1287,7 +1373,9 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
   /** Implement the base {@code core.agent.ask} verb and return its correlated response future. */
   protected CompletableFuture<Object> askAgent(
       Object recipient, Object type, Object payload, Object timeout) {
-    String recipientUrn = recipientAgentUrn(recipient);
+    var message = customAgentMessage(type, payload);
+    String recipientUrn = recipient instanceof TwinCommunication.Peer peer
+        ? peer.destination(message) : recipientAgentUrn(recipient);
     if (agentUrn == null) {
       return CompletableFuture.failedFuture(
           new KlabActorException(this, "The requesting runtime agent has no messaging URN"));
@@ -1297,7 +1385,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
         (CompletableFuture)
             askAgentMessage(
                 recipientUrn,
-                customAgentMessage(type, payload),
+                message,
                 java.io.Serializable.class,
                 Boolean.FALSE.equals(timeout) ? null : agentTimeout(timeout),
                 !Boolean.FALSE.equals(timeout));
@@ -3082,6 +3170,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
           if (generatedActionTarget("resume") != null) {
             var resumed = invokeGeneratedAction("resume", rootScope);
             if (resumed instanceof CompletableFuture<?> future) {
+              observationReady = future;
               observationExecution.track(future);
               future.whenComplete((v, error) -> { if (error != null) rootScope.done(error); });
             }

@@ -4202,10 +4202,22 @@ public class ComponentRegistry {
 
     @Override
     public Artifact.Type resourceType(Urn urn) {
-      if (typeAttributor != null) {
-        // TODO
-      }
-      return this.resourceType.isEmpty() ? null : this.resourceType.iterator().next();
+      if (!resourceType.isEmpty()) return resourceType.iterator().next();
+      var resource = Resource.builder(urn.toString()).withAdapterType(name)
+          .withParameters(Parameters.create(urn.getParameters())).build();
+      return resourceType(resource, service.serviceScope());
+    }
+
+    @Override
+    public Artifact.Type resourceType(Resource resource, Scope scope) {
+      if (!resourceType.isEmpty()) return resourceType.iterator().next();
+      if (typeAttributor == null) return null;
+      var urn = Urn.of(resource.getUrn());
+      var result = executeMethod(implementation(typeAttributor), resource, resource.getGeometry(), null,
+          null, null, urn, Parameters.create(urn.getParameters()), null, null, null, null, null, null, null, scope);
+      if (result instanceof Artifact.Type type && type != Artifact.Type.VOID) return type;
+      throw new IllegalArgumentException("Cannot determine type for " + resource.getUrn(),
+          result instanceof Throwable failure ? failure : null);
     }
 
     @Override

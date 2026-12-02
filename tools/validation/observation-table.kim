@@ -1,0 +1,29 @@
+private namespace reports.electrical;
+
+define observation region as {
+  semantics: earth:Region
+  space: { shape: "EPSG:4326 POLYGON((33 -7,33.02 -7,33.02 -7.02,33 -7.02,33 -7))", grid: "1 km" }
+};
+model 600 as physical:Impedance;
+model 5 as physical:Conductance;
+
+define table dependency_counts as {
+  version: 1
+  title: "Measurement coverage"
+  inputs: {
+    impedance: {{ physical:Impedance }}
+    resistance: {{ physical:Impedance }}
+    conductance: {{ physical:Conductance }}
+  }
+  dimensions: { band: { bins: "resistance", cuts: (500), labels: ("Low", "High") } }
+  measures: {
+    readings: { op: "count", source: "impedance" }
+    conductivity: { op: "count", source: "conductance" }
+  }
+  rows: ("band")
+  totals: ("rows")
+  cells: (
+    { id: "n", value: "readings" }
+    { id: "detail", table: { cells: ({ id: "conductance", value: "conductivity" }) } }
+  )
+};

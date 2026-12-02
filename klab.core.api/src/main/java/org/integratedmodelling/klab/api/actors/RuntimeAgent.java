@@ -115,7 +115,10 @@ public interface RuntimeAgent {
    * cannot be declared through {@code @handle}. The dedicated {@code @stdin} annotation remains
    * the only language-level hook for the reserved {@link ConsoleMessageType#STDIN} message.
    */
+  String CONTEXT_EVENT_DELIVERY = "KLAB_CONTEXT_EVENT_DELIVERY";
+
   static boolean isReservedMessageClass(String messageClass) {
+    if (CONTEXT_EVENT_DELIVERY.equals(messageClass)) return true;
     if (messageClass == null || messageClass.isBlank()) {
       return false;
     }
@@ -263,6 +266,16 @@ public interface RuntimeAgent {
     private String inResponseTo;
     private String failure;
 
+    private String contactPermit;
+    private boolean handlerDirected;
+
+    /** A tell addressed to the executing actor. Client listeners observe actor reports separately. */
+    public boolean isHandlerDirected() { return handlerDirected; }
+    public void setHandlerDirected(boolean handlerDirected) { this.handlerDirected = handlerDirected; }
+
+    public String getContactPermit() { return contactPermit; }
+    public void setContactPermit(String permit) { contactPermit = permit; }
+
     public CustomMessage() {}
 
     public CustomMessage(Constant type, Serializable payload) {
@@ -282,6 +295,8 @@ public interface RuntimeAgent {
       this.requestId = other.requestId;
       this.inResponseTo = other.inResponseTo;
       this.failure = other.failure;
+      this.contactPermit = other.contactPermit;
+      this.handlerDirected = other.handlerDirected;
     }
 
     public Constant type() {
@@ -447,6 +462,19 @@ public interface RuntimeAgent {
      * @return the current context scope, or null if not in a digital twin.
      */
     ContextScope getContext();
+
+    /** Authorized producing context of an observation passed to an actor. A session actor may
+     * retain the focused context of its own submission, including a detached query result. */
+    default ContextScope contextFor(Observation observation) {
+      var context = getContext();
+      if (context == null || observation == null || observation.isEmpty() || observation.getId() <= 0)
+        throw new IllegalArgumentException("No producing context for this observation");
+      var visible = context.getObservation(observation.getId());
+      if (visible == null || (visible != observation && (visible.getUrn() == null
+          || !visible.getUrn().equals(observation.getUrn()))))
+        throw new IllegalArgumentException("Observation is not visible in this digital twin");
+      return context;
+    }
 
     /**
      * The agent that runs in this scope.

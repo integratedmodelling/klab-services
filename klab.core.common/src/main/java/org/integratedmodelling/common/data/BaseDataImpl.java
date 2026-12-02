@@ -39,13 +39,29 @@ public class BaseDataImpl implements Data {
     this.instance = instance;
     this.semantics = instance.getObservable().toString();
     this.geometry =
-        GeometryRepository.INSTANCE.get(instance.getGeometry().toString(), Geometry.class);
+        instance.getDoubleData() != null || instance.getFloatData() != null
+                || instance.getIntData() != null || instance.getLongData() != null
+            ? Geometry.create(instance.getGeometry().toString())
+            : GeometryRepository.INSTANCE.get(instance.getGeometry().toString(), Geometry.class);
     this.name = instance.getName().toString();
+    this.empty = instance.getEmpty();
     this.notifications.addAll(notifications);
+    if (instance.getNotifications() != null) {
+      for (var entry : instance.getNotifications()) {
+        var level = switch (entry.getLevel()) {
+          case DEBUG -> Notification.Level.Debug;
+          case INFO -> Notification.Level.Info;
+          case WARNING -> Notification.Level.Warning;
+          case ERROR -> Notification.Level.Error;
+        };
+        this.notifications.add(Notification.of(entry.getMessage().toString(), level));
+      }
+    }
+    this.empty |= this.notifications.stream().anyMatch(n -> n.getLevel().severity >= Notification.Level.Error.severity);
     if (instance.getIdentity() != null && !instance.getIdentity().toString().isBlank())
       this.identity = Urn.of(instance.getIdentity().toString());
     if (instance.getMetadata() != null)
-      instance.getMetadata().forEach((key, value) -> metadata.put(key.toString(), value.toString()));
+      WireMetadata.decode(instance.getMetadata(), metadata);
   }
 
   public BaseDataImpl(Observable observable, Geometry geometry, String name, Instance instance) {
@@ -105,6 +121,10 @@ public class BaseDataImpl implements Data {
 
   @Override
   public long size() {
+    if (instance.getDoubleData() != null) return instance.getDoubleData().size();
+    if (instance.getFloatData() != null) return instance.getFloatData().size();
+    if (instance.getIntData() != null) return instance.getIntData().size();
+    if (instance.getLongData() != null) return instance.getLongData().size();
     return instance.getInstances() == null ? 0 : instance.getInstances().size();
   }
 
@@ -159,13 +179,12 @@ public class BaseDataImpl implements Data {
 
   public static Data create(Instance instance, Collection<Notification> notifications) {
 
-    if (instance.getDoubleData() != null) {
-      // TODO we only use one buffer at this point, the fill strategy may be different. Need a
-      // parameter in the data builder
-      return new DoubleDataImpl(instance, notifications, instance.getDoubleData().size(), 0);
-    } else if (instance.getFloatData() != null) {
-      throw new KlabUnimplementedException("GAAAH");
-      //      return new FloatDataImpl(instance);
+    int types = (instance.getDoubleData() != null ? 1 : 0) + (instance.getFloatData() != null ? 1 : 0)
+        + (instance.getLongData() != null ? 1 : 0) + (instance.getIntData() != null ? 1 : 0);
+    if (types > 1) throw new IllegalArgumentException("Remote data contains multiple numeric arrays");
+    if (instance.getDoubleData() != null || instance.getFloatData() != null) {
+      int count = instance.getDoubleData() == null ? instance.getFloatData().size() : instance.getDoubleData().size();
+      return new DoubleDataImpl(instance, notifications, count, 0);
     } else if (instance.getIntData() != null) {
       if (instance.getDataKey() != null) {
         throw new KlabUnimplementedException("GEEEEH");

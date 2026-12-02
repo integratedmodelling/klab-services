@@ -11,6 +11,9 @@ import java.util.function.Function;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
+import org.integratedmodelling.common.services.client.engine.TableModel;
+import org.integratedmodelling.common.services.client.engine.TableObservation;
+import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.common.view.AbstractUIController;
 import org.integratedmodelling.klab.api.Klab;
@@ -236,6 +239,18 @@ public class ModelerImpl extends AbstractUIController implements Modeler, Proper
       asset = navigableAsset.getDelegate();
     }
 
+    if (asset instanceof Urn urn) asset = urn.getUrn();
+    if (asset instanceof String name && Urn.classify(name) == Urn.Type.KIM_OBJECT) {
+      if (currentContext == null) return CompletableFuture.failedFuture(new IllegalStateException("Select a digital twin first"));
+      try {
+        var resources = currentContext.getService(ResourcesService.class);
+        var definition = resources.retrieve(name, KimSymbolDefinition.class, currentContext);
+        asset = definition == null ? resources.retrieve(name, KimModel.class, currentContext) : definition;
+      } catch (RuntimeException failure) {
+        return CompletableFuture.failedFuture(failure);
+      }
+    }
+
     if (asset instanceof KimSymbolDefinition definition && "grid".equals(definition.getDefineClass())) {
       if (currentContext == null) return CompletableFuture.failedFuture(new IllegalStateException("Create a digital twin before installing its grid"));
       try {
@@ -260,6 +275,12 @@ public class ModelerImpl extends AbstractUIController implements Modeler, Proper
 
     if (asset instanceof KlabStatement statement) {
 
+      KimModel table = null;
+      if (asset instanceof KimSymbolDefinition symbol && "table".equals(symbol.getDefineClass())) {
+        table = new TableModel(symbol).model();
+      } else if (asset instanceof KimModel m && TableObservation.isTable(m)) {
+        table = m;
+      }
       if (asset instanceof KimModel || asset instanceof KimSymbolDefinition) {
         constraints.add(
             ResolutionConstraint.of(
@@ -267,9 +288,12 @@ public class ModelerImpl extends AbstractUIController implements Modeler, Proper
         constraints.add(
             ResolutionConstraint.of(
                 ResolutionConstraint.Type.ResolutionProject, statement.getProjectName()));
-        builder = new Observation.NaiveBuilder(statement, currentContext);
+        if (table == null) builder = new Observation.NaiveBuilder(statement, currentContext);
       }
-      if (statement instanceof KimModel model) {
+      if (table != null) {
+        constraints.add(TableObservation.constraint(table));
+        builder = TableObservation.builder(table, currentContext);
+      } else if (statement instanceof KimModel model) {
         resolvables.add(model.getObservables().getFirst());
         constraints.add(
             ResolutionConstraint.of(ResolutionConstraint.Type.UsingModel, model.getUrn()));

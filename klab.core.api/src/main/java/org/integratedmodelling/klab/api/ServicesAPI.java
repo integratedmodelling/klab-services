@@ -438,6 +438,7 @@ public interface ServicesAPI {
    */
   interface RUNTIME {
     String READ_VALUE = API_BASE + "/observation/value";
+    String READ_TABLE = API_BASE + "/observation/table";
 
     String GET_CONTEXT_INFO = API_BASE + "/contexts";
 

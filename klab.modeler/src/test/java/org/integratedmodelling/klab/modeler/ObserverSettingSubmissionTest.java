@@ -5,23 +5,76 @@ import static org.mockito.Mockito.*;
 
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
+import org.integratedmodelling.common.services.client.engine.TableObservation;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.engine.Engine;
+import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.lang.kim.KimModel;
+import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimObservableImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimSymbolDefinitionImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.junit.jupiter.api.Test;
 
 class ObserverSettingSubmissionTest {
+  @Test
+  void qualifiedTableUrnSubmitsOneObservationCarryingTheProjectedModel() {
+    String urn = "reports.electrical.counts";
+    var input = new KimObservableImpl();
+    input.setUrn("physical:Impedance");
+    var definition = new KimSymbolDefinitionImpl();
+    definition.setDefineClass("table");
+    definition.setNamespace("reports.electrical");
+    definition.setProjectName("reports");
+    definition.setUrn(urn);
+    definition.setValue(Map.of("version", 1, "inputs", Map.of("value", input),
+        "measures", Map.of("n", Map.of("op", "count", "source", "value")),
+        "cells", List.of(Map.of("id", "n", "value", "n"))));
+
+    var scope = mock(ContextScope.class);
+    var selected = mock(ContextScope.class);
+    var bearer = mock(Observation.class);
+    var geometry = mock(Geometry.class);
+    when(scope.getContextObservation()).thenReturn(bearer);
+    when(bearer.getGeometry()).thenReturn(geometry);
+    var resources = mock(ResourcesService.class);
+    when(scope.getService(ResourcesService.class)).thenReturn(resources);
+    when(resources.retrieve(urn, KimSymbolDefinition.class, scope)).thenReturn(definition);
+    when(scope.withResolutionConstraints(any(ResolutionConstraint[].class))).thenAnswer(call -> {
+      var constraints = (ResolutionConstraint[]) call.getRawArguments()[0];
+      var models = Arrays.stream(constraints).filter(c -> c.getType() == ResolutionConstraint.Type.Model)
+          .flatMap(c -> c.payload(KimModel.class).stream()).toList();
+      assertEquals(1, models.size());
+      assertEquals(urn, models.getFirst().getUrn());
+      assertEquals(List.of(input), models.getFirst().getDependencies());
+      return selected;
+    });
+    var runtime = mock(RuntimeService.class);
+    when(scope.getService(RuntimeService.class)).thenReturn(runtime);
+    when(selected.getService(RuntimeService.class)).thenReturn(runtime);
+    var pending = new CompletableFuture<Observation>();
+    when(runtime.submit(any(), same(selected))).thenReturn(pending);
+    var modeler = mock(ModelerImpl.class);
+    doCallRealMethod().when(modeler).observe(scope, urn, false);
+
+    assertSame(pending, modeler.observe(scope, urn, false));
+    verify(runtime).submit(argThat(o -> TableObservation.isTable(o.getObservable())
+        && o.getGeometry() == geometry), same(selected));
+    verify(resources).retrieve(urn, KimSymbolDefinition.class, scope);
+  }
+
   @Test
   void observeTransmitsClientOptOutAlongsideLexicalConstraints() {
     for (boolean disabled : new boolean[] {false, true}) {

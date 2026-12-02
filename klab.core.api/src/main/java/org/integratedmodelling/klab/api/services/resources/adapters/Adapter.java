@@ -83,6 +83,11 @@ public interface Adapter {
    */
   Artifact.Type resourceType(Urn urn);
 
+  /** Determine output type when a configured resource and the caller's scope are available. */
+  default Artifact.Type resourceType(Resource resource, Scope scope) {
+    return resourceType(Urn.of(resource.getUrn()));
+  }
+
   /**
    * Parameters as declared in the annotation.
    *

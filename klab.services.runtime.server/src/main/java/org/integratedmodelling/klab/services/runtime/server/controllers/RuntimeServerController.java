@@ -157,6 +157,15 @@ public class RuntimeServerController {
         .submit(future, "Native member qualities", () -> future.cancel(true));
   }
 
+  @PostMapping(ServicesAPI.RUNTIME.READ_TABLE)
+  public @ResponseBody Long readTable(@RequestBody long observationId, Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization)
+        || !(authorization.getScope(ContextScope.class) instanceof ServiceContextScope scope))
+      throw new IllegalArgumentException("Table reads require an authorized context");
+    var task = runtimeService.klabService().readTable(observationId, scope);
+    return scope.getJobManager().submit(task, "Read table " + observationId, () -> task.cancel(true));
+  }
+
   @Operation(
       summary = "Read one observation cell",
       description = "Exact text from a planned read view; null denotes missing data")

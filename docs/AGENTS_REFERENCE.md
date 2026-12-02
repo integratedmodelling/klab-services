@@ -22,6 +22,7 @@ fire repeatedly until their call scope ends. Capturing a supplier with `<-` wait
 | [core.behavior_document](#coredocument-and-document-subclasses) | k.Actors source document | Inherits document functions; adds `category` |
 | [core.project](#coreproject) | Project documents, settings and additional material | `wrap(project)`, then permission-checked functions |
 | [core.context](#corecontext) | Digital twin access and observation submission | Static factories, then instance verbs |
+| [core.table](#coretable) | Inspect, print and export a computed observation table | Instance returned by `ctx.table` |
 | [core.email](#coreemail) | Service-configured outgoing email | Static checks and send suppliers |
 | [core.file](#corefile) | Local file and directory operations | Static functions and bound path instances |
 | [core.inspector](#coreinspector) | Asset, graph and storage checks | Static functions |
@@ -235,6 +236,9 @@ persistence contract is in [Digital twins](DIGITALTWINS.md#the-corecontext-kacto
 | --- | --- | --- |
 | `new(arguments... :name text :description text :persistence policy)` | Static function → core.context | Create a context from a session-scoped agent. Accepts a positional name and `Persistence`, or named creation metadata. Default name is `Unnamed context`; default persistence is `ONE_OFF`. Testcase contexts are registered for cleanup. |
 | `current()` | Static function → core.context | Borrow the calling agent's context; fails if absent. |
+| `agents(...)`, `agent(ref)` | Instance functions → page or messaging peer | Find visible running bindings and resolve a stable reference in the current incarnation. `:kind TASK` includes passive monitoring tasks. |
+| `subscribe(TYPE ...)`, `unsubscribe(TYPE)` | Instance functions | Configure delivery to a declared canonical or semantic event handler. |
+| `monitor(ref, TYPE)`, `grantcontact(principal, classes)` | Instance functions | Assign an owner-authorized monitor or grant specific direct message classes on the receiving binding. [Agent communication](AGENT_COMMUNICATION.md) |
 | `wrap(contextScope)` | Static function → core.context | Borrow an existing, non-null `ContextScope`. |
 | `focus(:within observation)` or `focus(:source observation :target observation)` | Instance function → core.context | Return a focused proxy. Unknown focus keys are errors. |
 | `scope()` | Instance function → ContextScope | Underlying context scope. |
@@ -244,6 +248,7 @@ persistence contract is in [Digital twins](DIGITALTWINS.md#the-corecontext-kacto
 | `members(cohort :limit n :offset n)` | Instance function → List | Snapshot of direct `HAS_MEMBER` observations; only limit and offset metadata are accepted. |
 | `query(arguments...)` | Instance function → asset or List | Query by ID, URN, knowledge class, or observation semantics. Supports `:within`, `:source`, `:target`, `:along`, `:limit`, `:offset`, `:depth`, and `+all`. |
 | `submit(arguments...)` | Instance supplier → Observation | Build and submit an observation in this twin, with calling-agent provenance. Accepts observable/concept semantics, identity URN, geometry, definition map, focus metadata, and `:namespace`/`:project` resolution constraints. Scope options are validated and applied before semantic lookup. `!observer` suppresses automatic default-observer creation and preserves an already selected observer. `!consequences` disables consequence assessment for the resolution cycle opened by the submission. |
+| `table(urn :within observation … +print)` | Instance supplier → core.table | Submit the named table model as one observation in the selected bearer. The handle contains the computed snapshot after all required model inputs resolve. Optional `+print` prints its Markdown before returning the handle. |
 | `close()` | Instance function, no result | Close the underlying context according to its persistence policy; affects all proxies. |
 
 `ctx.submit(observable !consequences)` applies to that root submission and any work that joins
@@ -268,6 +273,26 @@ Use an instance for `query` and `submit`; the imported class alias alone has no 
 creation is restricted to session scope. Construction, submission, and queries can fail on invalid
 arguments, absent services, inaccessible assets, or backend errors. Proposed event emitters and
 context composition in the digital twin guide are not implemented verbs.
+
+## core.table
+
+The context supplies a table handle for a completed revision. All its verbs operate on that snapshot, including after the source has changed. Re-submit the URN to take another snapshot.
+
+| Verb | Result |
+| --- | --- |
+| `result()` | Immutable typed header trees, scalar cells, embedded tables and source revision |
+| `print()` | Markdown on the calling agent's console |
+| `markdown()` | The same Markdown as a string |
+| `csv()` | CSV text with ancestor coordinates and one record per scalar, including status and unit |
+
+```kactors
+ctx <- context.current()
+terrain <- ctx.table("reports.terrain.elevation_counts")
+terrain.print()
+contents <- terrain.csv()
+```
+
+With `using core.file as file` an agent can save the text using `file.write("terrain.csv", contents)`. [Executable table definition and supported snapshot operations](OBSERVATION_TABLE_IMPLEMENTATION.md#using-the-first-increment)
 
 ## core.email
 

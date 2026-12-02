@@ -439,6 +439,14 @@ public class DataflowCompiler {
       Model model,
       String localName) {
 
+    if (resolutionGraph.tableModel == model) {
+      observationActuator.getData().put(
+          org.integratedmodelling.common.services.client.engine.TableObservation.PLAN,
+          org.integratedmodelling.klab.utilities.Utils.Json.asString(resolutionGraph.tablePlan));
+      compileModelInputs(observationActuator, observationStrategy, model);
+      return;
+    }
+
     var instantiationResolution =
         org.integratedmodelling.klab.api.knowledge.InstantiationResolution.declaration(model);
     String memberBehavior = instantiationResolution == null ? null
@@ -627,36 +635,8 @@ public class DataflowCompiler {
       target.mergeAnnotations(model.getAnnotations(), ObservationImpl.MODEL_ANNOTATIONS);
     }
 
-    for (var edge : resolutionGraph.graph().outgoingEdgesOf(model)) {
+    compileModelInputs(observationActuator, observationStrategy, model);
 
-      var child = resolutionGraph.graph().getEdgeTarget(edge);
-      var coverage = edge.coverage;
-
-      if (child instanceof OperationTarget operation) {
-        boolean deferred =
-            resolutionGraph.classifierDependencies.getOrDefault(model, List.of()).stream()
-                .anyMatch(plan -> plan.operations().containsValue(operation));
-        if (!deferred)
-          observationActuator
-              .getChildren()
-              .addAll(compileOperation(operation, coverage, edge.localName));
-      } else if (child instanceof Observation dependentObservation) {
-        observationActuator
-            .getChildren()
-            .addAll(
-                compileObservation(
-                    dependentObservation, coverage, observationStrategy, edge.localName));
-      } else if (child instanceof Observable observable) {
-        observationActuator
-            .getChildren()
-            .add(
-                compileReference(
-                    resolutionGraph.getResolved(edge.observationId),
-                    coverage,
-                    edge.localName,
-                    edge.scheduleRequest));
-      }
-    }
 
     for (var deferred : resolutionGraph.classifierDependencies.getOrDefault(model, List.of())) {
       var occurrences =
@@ -982,6 +962,40 @@ public class DataflowCompiler {
         org.integratedmodelling.common.knowledge.ObservableImpl.withObserverSemantics(
             original, observer);
     target.setObservable(result);
+  }
+
+  private void compileModelInputs(Actuator observationActuator, ObservationStrategy observationStrategy,
+      Model model) {
+    for (var edge : resolutionGraph.graph().outgoingEdgesOf(model)) {
+
+      var child = resolutionGraph.graph().getEdgeTarget(edge);
+      var coverage = edge.coverage;
+
+      if (child instanceof OperationTarget operation) {
+        boolean deferred =
+            resolutionGraph.classifierDependencies.getOrDefault(model, List.of()).stream()
+                .anyMatch(plan -> plan.operations().containsValue(operation));
+        if (!deferred)
+          observationActuator
+              .getChildren()
+              .addAll(compileOperation(operation, coverage, edge.localName));
+      } else if (child instanceof Observation dependentObservation) {
+        observationActuator
+            .getChildren()
+            .addAll(
+                compileObservation(
+                    dependentObservation, coverage, observationStrategy, edge.localName));
+      } else if (child instanceof Observable observable) {
+        observationActuator
+            .getChildren()
+            .add(
+                compileReference(
+                    resolutionGraph.getResolved(edge.observationId),
+                    coverage,
+                    edge.localName,
+                    edge.scheduleRequest));
+      }
+    }
   }
 
   private Actuator compileReference(

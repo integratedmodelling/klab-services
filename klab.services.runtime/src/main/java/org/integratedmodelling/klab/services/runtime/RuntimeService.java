@@ -2903,6 +2903,39 @@ public class RuntimeService extends BaseService
   }
 
   @Override
+  public CompletableFuture<org.integratedmodelling.klab.api.data.table.ObservationTableResult>
+      readTable(long observationId, ContextScope scope) {
+    if (observationId <= 0 || !(scope instanceof ServiceContextScope context)
+        || !(scope.getDigitalTwin() instanceof DigitalTwinImpl twin) || scope.getCurrentTransaction() != null)
+      throw new IllegalArgumentException("Expected a committed table observation in the owning twin");
+    return twin.getResolutionCycles().submit(context, true, admitted -> CompletableFuture.supplyAsync(() -> {
+      var observation = admitted.getObservation(observationId);
+      if (observation == null || !org.integratedmodelling.common.services.client.engine.TableObservation.isTable(
+          observation.getObservable()) || !(observation.getResolvedCoverage() > 0))
+        throw new IllegalArgumentException("Resolved table observation is unavailable");
+      var encoded = observation.getMetadata().get(org.integratedmodelling.common.services.client.engine.TableObservation.BINDING);
+      if (!(encoded instanceof String json)) throw new IllegalStateException("Table has no committed model binding");
+      var binding = Utils.Json.parseObject(json, org.integratedmodelling.common.services.client.engine.TableObservation.Binding.class);
+      var graph = twin.getKnowledgeGraph();
+      var actuators = graph.query(Actuator.class, admitted).source(observation)
+          .along(GraphModel.Relationship.CONTEXTUALIZED_BY).run(admitted);
+      if (actuators.stream().noneMatch(a -> a.getId() == binding.actuator()
+          && Objects.equals(a.getData().get(org.integratedmodelling.common.services.client.engine.TableObservation.PLAN),
+              Utils.Json.asString(binding.model()))))
+        throw new IllegalStateException("Table model actuator is unavailable");
+      var processor = org.integratedmodelling.klab.runtime.table.ObservationTableProcessor.prepare(binding.model().model(), admitted);
+      if (!processor.revision().equals(binding.model().revision()))
+        throw new IllegalStateException("Table definition changed since resolution; resubmit " + binding.model().model());
+      var sources = graph.query(Observation.class, admitted).target(observation)
+          .along(GraphModel.Relationship.AFFECTS).run(admitted);
+      var byId = new java.util.HashMap<Long, Observation>();
+      sources.forEach(source -> byId.put(source.getId(), source));
+      var ordered = binding.sources().stream().map(byId::get).toList();
+      return processor.compute(ordered, admitted, admitted::isInterrupted, binding.actuator());
+    }, Thread::startVirtualThread));
+  }
+
+  @Override
   public String readValue(
       org.integratedmodelling.klab.api.data.StorageScan.Point point, ContextScope scope) {
     return org.integratedmodelling.klab.runtime.storage.StorageReads.text(point, scope);
@@ -3472,9 +3505,7 @@ public class RuntimeService extends BaseService
   }
 
   private boolean releaseAgentSession(ServiceSessionScope session) {
-    boolean closed = releaseSession(session);
-    boolean unregistered = getScopeManager().releaseScope(session.getId());
-    return closed && unregistered;
+    return releaseSession(session, true);
   }
 
   private Observation representedObservation(
@@ -5277,6 +5308,10 @@ public class RuntimeService extends BaseService
 
   @Override
   public boolean releaseSession(SessionScope scope) {
+    return releaseSession(scope, false);
+  }
+
+  private boolean releaseSession(SessionScope scope, boolean agentTerminated) {
     if (!(scope instanceof ServiceSessionScope requester)) return false;
     var registered = getScopeManager().getScope(scope.getId(), ServiceSessionScope.class);
     if (registered == null
@@ -5290,7 +5325,11 @@ public class RuntimeService extends BaseService
                     org.integratedmodelling.klab.services.application.security.Role
                         .ROLE_ADMINISTRATOR))) return false;
     try {
-      registered.close();
+      if (agentTerminated) {
+        registered.closeAfterAgentTermination();
+      } else {
+        registered.close();
+      }
       return true;
     } catch (Throwable t) {
       // shut up

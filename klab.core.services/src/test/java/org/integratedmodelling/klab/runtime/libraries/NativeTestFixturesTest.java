@@ -392,6 +392,26 @@ class NativeTestFixturesTest {
       assertThrows(IllegalArgumentException.class, f::prepare);
     } finally { release.countDown(); }
   }
+  @Test void modeledCessationAcceptsOnlyAnExplicitVisibleIdWithALiveTestcasePermit() {
+    var f = new Fixture();
+    var builder = mock(Data.Builder.class);
+    var call = mock(ServiceCall.class);
+    var target = mock(Observation.class);
+    var graph = mock(org.integratedmodelling.klab.api.data.KnowledgeGraph.class);
+    when(f.twin.getKnowledgeGraph()).thenReturn(graph);
+    when(call.getParameters()).thenReturn(Parameters.create("target", 41L));
+    assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.ceaseById(builder, f.context, call));
+    verifyNoInteractions(builder, graph);
+    f.grant();
+    assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.ceaseById(builder, f.context, call));
+    verifyNoInteractions(builder, graph);
+    when(f.context.getObservation(41L)).thenReturn(target);
+    when(graph.getAsset(41L, f.context, Observation.class)).thenReturn(target);
+    NativeTestFixtures.ceaseById(builder, f.context, call);
+    verify(builder).cease(same(target));
+    assertEquals(1, NativeTestFixtures.count(f.owner, f.context, "cessation"));
+  }
+
   @Test void cessationEmitterNeedsLivePermitAndOnlyForwardsItsDeclaredInput() {
     var f=new Fixture();var builder=mock(Data.Builder.class);var target=mock(Observation.class);
     assertThrows(IllegalArgumentException.class,()->NativeTestFixtures.cease(builder,target,f.context));verifyNoInteractions(builder);

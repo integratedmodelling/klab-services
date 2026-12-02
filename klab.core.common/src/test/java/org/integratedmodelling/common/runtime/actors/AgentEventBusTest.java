@@ -32,12 +32,13 @@ class AgentEventBusTest {
     when(amqp.isOnline()).thenReturn(true);
     Object senderOwner = new Object();
     Object recipientOwner = new Object();
+    var clientDeliveries = new java.util.concurrent.atomic.AtomicInteger();
 
     try (var mocked = mockStatic(AMQPChannel.class)) {
       mocked
           .when(() -> AMQPChannel.forAgent(any(), anyString(), any(), any()))
           .thenReturn(amqp);
-      AgentEventBus.INSTANCE.subscribe("agent:sender", senderOwner, channel, ignored -> {});
+      AgentEventBus.INSTANCE.subscribe("agent:sender", senderOwner, channel, ignored -> clientDeliveries.incrementAndGet());
       AgentEventBus.INSTANCE.subscribe(
           "agent:recipient",
           recipientOwner,
@@ -48,6 +49,11 @@ class AgentEventBusTest {
               var response =
                   new RuntimeAgent.CustomMessage(request.type(), "response:" + request.payload());
               response.setInResponseTo(request.requestId());
+              // Other peers, late responses and duplicate replies share the exchange.
+              AgentEventBus.INSTANCE.publish("agent:sender", "agent:sender",
+                  Message.MessageType.CustomAgentMessage, response);
+              AgentEventBus.INSTANCE.publish("agent:recipient", "agent:sender",
+                  Message.MessageType.CustomAgentMessage, response);
               AgentEventBus.INSTANCE.publish(
                   "agent:recipient",
                   "agent:sender",
@@ -67,6 +73,7 @@ class AgentEventBusTest {
               .get(1, TimeUnit.SECONDS);
 
       assertEquals("response:payload", response);
+      assertEquals(0, clientDeliveries.get(), "A response must terminate at its correlation");
 
       AgentEventBus.INSTANCE.unsubscribe("agent:recipient", recipientOwner);
       var timeout =

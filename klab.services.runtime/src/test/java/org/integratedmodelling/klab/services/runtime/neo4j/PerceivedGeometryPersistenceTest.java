@@ -168,29 +168,7 @@ class PerceivedGeometryPersistenceTest {
   }
 
   static org.neo4j.driver.Transaction embeddedTransaction() {
-    var embedded = database.defaultDatabaseService().beginTx();
-    var tx = mock(org.neo4j.driver.Transaction.class);
-    var open = new java.util.concurrent.atomic.AtomicBoolean(true);
-    when(tx.isOpen()).thenAnswer(ignored -> open.get());
-    when(tx.run(anyString(), anyMap())).thenAnswer(call -> {
-      var records = new ArrayList<org.neo4j.driver.Record>();
-      try (var result = embedded.execute(call.getArgument(0), call.getArgument(1))) {
-        while (result.hasNext()) {
-          var row = result.next();
-          var record = mock(org.neo4j.driver.Record.class);
-          // lockContext returns a node only to establish existence; no caller reads it.
-          when(record.get(anyString())).thenAnswer(key -> Values.value(row.get(key.getArgument(0))));
-          records.add(record);
-        }
-      }
-      var ret = mock(org.neo4j.driver.Result.class);
-      when(ret.list()).thenReturn(records);
-      when(ret.hasNext()).thenReturn(!records.isEmpty());
-      return ret;
-    });
-    doAnswer(ignored -> { embedded.commit(); open.set(false); return null; }).when(tx).commit();
-    doAnswer(ignored -> { embedded.rollback(); open.set(false); return null; }).when(tx).rollback();
-    return tx;
+    return ClassificationPersistenceTest.embeddedTransaction(database.defaultDatabaseService().beginTx());
   }
 
   static class Fixture extends KnowledgeGraphNeo4j {

@@ -1,0 +1,48 @@
+testcase %1$s.testcessation "Committed cessation reaches a context behavior" version 1.0
+  using core.context as context, core.inspector as inspector, core.console as console
+
+action init:
+  def model_ready "waiting"
+
+@handle(BINDING_CESSATION_MODEL)
+action accept_model(payload):
+  set model_ready payload
+  return "true"
+
+@test(name="Modeled cessation")
+action observe_cessation:
+  ctx <- context.new("Cessation event verification" :persistence EXPLICIT_ACTION :behavior "%1$s.twin")
+  assert inspector.fixtures(ctx)
+  retiring <- ctx.submit({
+    namespace: "verification"
+    name: "retiring"
+    semantics: {{ earth:Region }}
+    space: { shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000100,200100 6000100,200100 6000000,200000 6000000))", grid: "100 m" }
+  } !observer)
+  assert [retiring.id > 0]
+  live <- ctx.scope()
+  console.println(["CEASED_TARGET " + live.id + " " + retiring.id])
+  region <- ctx.submit({
+    namespace: "verification"
+    name: "bearer"
+    semantics: {{ earth:Terrestrial earth:Region }}
+    space: { shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000400,200500 6000400,200500 6000000,200000 6000000))", grid: "100 m" }
+  } !observer)
+  until <- [System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(100)]
+  model_namespace <- read_model(model_ready)
+  while [model_namespace == "waiting" && System.nanoTime() < until] (
+    wait_for_model(100)
+    model_namespace <- read_model(model_ready)
+  )
+  geometry <- region.geometry
+  effect <- ctx.submit({{ geography:Elevation in m }}, geometry :within region !observer :namespace model_namespace :project "%2$s")
+  console.println(["CEASED_OUTPUT " + effect.id + " " + String.valueOf(effect.notifications)])
+  assert [effect.id > 0]
+  calls <- inspector.fixturecount(ctx, "cessation")
+  assert [calls == 1]
+
+action read_model(ready):
+  return ready
+
+action wait_for_model(milliseconds):
+  return [Thread.sleep(milliseconds)]

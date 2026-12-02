@@ -396,19 +396,20 @@ public class AgentImpl implements Agent {
     if (messageArguments != null
         && messageArguments.length == 1
         && messageArguments[0] instanceof Message message) {
+      Object payload = message.getPayload(Object.class);
       if (message.getMessageType() == Message.MessageType.CustomAgentMessage) {
-        stampSenderName(message.getPayload(RuntimeAgent.CustomMessage.class));
+        var custom = new RuntimeAgent.CustomMessage(message.getPayload(RuntimeAgent.CustomMessage.class));
+        stampSenderName(custom);
+        if (localSenderUrn == null) custom.setHandlerDirected(true);
+        payload = custom;
       }
-      return Message.create(
-          senderUrn,
-          message.getMessageClass(),
-          message.getMessageType(),
-          message.getPayload(Object.class));
+      return Message.create(senderUrn, message.getMessageClass(), message.getMessageType(), payload);
     }
     Object[] supplied = messageArguments == null ? new Object[0] : messageArguments;
     for (Object argument : supplied) {
       if (argument instanceof RuntimeAgent.CustomMessage customMessage) {
         stampSenderName(customMessage);
+        if (localSenderUrn == null) customMessage.setHandlerDirected(true);
       }
     }
     Object[] completed = new Object[supplied.length + 1];
@@ -418,11 +419,22 @@ public class AgentImpl implements Agent {
   }
 
   void receiveMessage(Message message) {
-    if (message == null || message.getMessageClass() != Message.MessageClass.AgentCommunication) {
-      return;
-    }
-    if (message.getMessageType() == Message.MessageType.CustomAgentMessage) {
-      markActivity();
+    if (message == null || message.getMessageClass() != Message.MessageClass.AgentCommunication
+        || message.getMessageType() == null) return;
+    switch (message.getMessageType()) {
+      case AgentStartRequested, AgentStopRequested, AgentStatusRequested -> { return; }
+      case CustomAgentMessage -> {
+        var custom = message.getPayload(RuntimeAgent.CustomMessage.class);
+        if (custom == null || custom.type() == null || custom.isHandlerDirected()
+            || custom.requestId() != null || custom.inResponseTo() != null || custom.getContactPermit() != null) return;
+        String name = custom.type().getValue();
+        if (RuntimeAgent.CONTEXT_EVENT_DELIVERY.equals(name)
+            || RuntimeAgent.ConsoleMessageType.CONSOLE_ATTACH.name().equals(name)
+            || RuntimeAgent.ConsoleMessageType.CONSOLE_DETACH.name().equals(name)
+            || RuntimeAgent.ConsoleMessageType.STDIN.name().equals(name)) return;
+        markActivity();
+      }
+      default -> { /* Lifecycle reports update the handle below. */ }
     }
     boolean terminal = false;
     switch (message.getMessageType()) {

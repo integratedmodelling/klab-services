@@ -23,6 +23,37 @@ import org.ojalgo.array.BufferArray;
 class StorageScanTest {
   @BeforeAll static void configure() { ServiceConfiguration.injectInstantiators(); }
 
+  @Test void untimedInputRevisionSurvivesSerializationAndRemainsDistinctFromAnEpochEvent() {
+    var change = mock(Scheduler.Event.class);
+    when(change.getType()).thenReturn(Scheduler.Event.Type.INPUT_CHANGE);
+    when(change.toKey()).thenReturn("rainfall-update");
+    var slice = StorageScan.Slice.of(change);
+    var restored = Utils.Json.parseObject(Utils.Json.asString(slice), StorageScan.Slice.class);
+    assertFalse(restored.event().hasTime());
+    assertEquals(slice, StorageScan.Slice.of(restored.event()));
+    assertThrows(IllegalStateException.class, () -> restored.event().getTime());
+    verify(change, never()).getTime();
+
+    var legacy = Utils.Json.parseObject(
+        "{\"type\":\"INPUT_CHANGE\",\"key\":\"rainfall-update\",\"start\":0,\"end\":0}", StorageScan.Slice.class);
+    assertTrue(legacy.event().hasTime());
+    assertNotEquals(legacy, restored);
+    assertEquals(0, legacy.event().getTime().getStart().getMilliseconds());
+    assertEquals("9de28c14b51835102ef06a170775b123338c2b1cda58a4522f22d1a21c0e52da", fingerprint(legacy));
+    assertNotEquals(fingerprint(legacy), fingerprint(restored));
+  }
+
+  private static String fingerprint(StorageScan.Slice slice) {
+    var layout = new StorageScan.Layout(Data.FillCurve.D1_LINEAR, 1, 0, 0, Storage.Type.DOUBLE);
+    var semantics = new StorageScan.Semantics("Elevation", "m", "", "", "");
+    return new StorageScan.Description(1, "revision", 41, "fixture.41", slice, semantics, semantics,
+        layout, layout, List.of(new StorageScan.SourceShard("shard-0", "1", 1, 0, 0, layout)),
+        List.of(new StorageScan.Partition("task-0", "1", 1)), Storage.Type.DOUBLE,
+        StorageScan.Precision.LOSSLESS, StorageScan.Coverage.EXACT, StorageScan.Sampling.EXACT,
+        new StorageScan.Budget(1, 1), List.of(StorageScan.Operation.IDENTITY), StorageScan.HistogramPolicy.UNAVAILABLE)
+        .fingerprint();
+  }
+
   private static class Fixture implements AutoCloseable {
     final StorageManagerImpl manager = mock(StorageManagerImpl.class);
     final ObservationImpl observation = new ObservationImpl();

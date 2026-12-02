@@ -323,6 +323,8 @@ public class ResolutionCompiler {
       throw new KlabIllegalStateException(
           "Resolver context was not declared before starting observation resolution");
     }
+    if (org.integratedmodelling.common.services.client.engine.TableObservation.isTable(observation.getObservable()))
+      return resolveTable(observation, scope, contextGraph.createAttempt());
     var result = resolve(observation, scope, contextGraph.createAttempt());
     if (result.isEmpty()) {
       for (var diagnostic : notifications)
@@ -337,6 +339,57 @@ public class ResolutionCompiler {
 
   public List<Notification> getNotifications() {
     return notifications;
+  }
+
+  /** Explicit non-semantic terminal. Every port enters ordinary dependency resolution in this attempt. */
+  private ResolutionGraph resolveTable(Observation observation, ContextScope scope, ResolutionGraph attempt) {
+    var models = ResolutionConstraint.getPayload(scope, ResolutionConstraint.Type.Model,
+        org.integratedmodelling.klab.api.lang.kim.KimModel.class);
+    if (models.size() != 1 || !observation.getObservable().getUrn().equals(
+        org.integratedmodelling.common.services.client.engine.TableObservation.PREFIX + models.getFirst().getUrn()))
+      throw new IllegalArgumentException("A table observation requires its named model constraint");
+    var submitted = models.getFirst();
+    var definition = scope.getService(org.integratedmodelling.klab.api.services.ResourcesService.class)
+        .retrieve(submitted.getUrn(), org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition.class, scope);
+    if (definition == null || !submitted.getUrn().equals(definition.getUrn()))
+      throw new IllegalArgumentException("Table model is unavailable: " + submitted.getUrn());
+    var source = new org.integratedmodelling.common.services.client.engine.TableModel(definition);
+    if (!source.matches(submitted)) throw new IllegalArgumentException("Submitted table model differs from its published definition");
+    var ports = source.resolvePorts(scope);
+    var model = new org.integratedmodelling.common.knowledge.ModelImpl();
+    model.setUrn(definition.getUrn());
+    model.setNamespace(definition.getNamespace());
+    model.setProjectName(definition.getProjectName());
+    model.setCoverage(observation.getGeometry());
+    model.setType(org.integratedmodelling.klab.api.knowledge.Artifact.Type.VOID);
+    model.getObservables().add(observation.getObservable());
+    model.getDependencies().addAll(ports);
+    var scale = GeometryRepository.INSTANCE.scale(observation.getGeometry(), scope);
+    var root = attempt.createChild(observation, scale);
+    var strategy = new org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl();
+    strategy.setUrn("klab.table");
+    var selected = root.createChild(strategy, scale);
+    var terminal = selected.createChild(model, scale);
+    var portNames = source.ports().stream().map(p -> p.aliases().getFirst()).toList();
+    // The projected model selects only the terminal. Do not send it with each input query.
+    var inherited = scope.getResolutionConstraints().stream().filter(c -> c.getType() != ResolutionConstraint.Type.Model)
+        .toArray(ResolutionConstraint[]::new);
+    var lexical = scope.withResolutionConstraints((ResolutionConstraint[]) null).withResolutionConstraints(inherited).withResolutionConstraints(
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, definition.getNamespace()),
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, definition.getProjectName()));
+    for (int i = 0; i < ports.size(); i++) {
+      if (scope.isInterrupted()) throw new java.util.concurrent.CancellationException("Table resolution cancelled");
+      var child = resolve(ports.get(i), scale, terminal, lexical);
+      if (child.isEmpty() || child.getCoverage() == null || !child.getCoverage().isRelevant())
+        throw new IllegalStateException("Unresolved table input " + portNames.get(i) + ": " + ports.get(i).getUrn());
+      terminal.merge(child, portNames.get(i));
+    }
+    selected.merge(terminal);
+    root.merge(selected);
+    root.tableModel = model;
+    root.tablePlan = new org.integratedmodelling.common.services.client.engine.TableObservation.Plan(
+        model.getUrn(), source.revision(), portNames);
+    return root;
   }
 
   private Geometry getObservationGeometry(Observation observation, ContextScope scope) {

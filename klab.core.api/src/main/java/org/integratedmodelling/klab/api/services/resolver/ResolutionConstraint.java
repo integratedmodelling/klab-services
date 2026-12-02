@@ -86,6 +86,8 @@ public interface ResolutionConstraint extends Serializable {
     UnresolvedSourceObservation(Observation.class, false),
     UnresolvedTargetObservation(Observation.class, false),
     UsingModel(String.class, false),
+    /** Client-projected named model for this observation, verified against its published definition. */
+    Model(org.integratedmodelling.klab.api.lang.kim.KimModel.class, false),
     ConcretePredicates(Concept.class, true),
     /** The dataflow needs the passed additional observables produced by an adapter. */
     AdditionalObservables(Observable.class, false),

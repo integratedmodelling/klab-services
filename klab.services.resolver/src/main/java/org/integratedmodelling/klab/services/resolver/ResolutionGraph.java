@@ -49,6 +49,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * for other resolutions before searching for models.
  */
 public class ResolutionGraph {
+  Model tableModel;
+  org.integratedmodelling.common.services.client.engine.TableObservation.Plan tablePlan;
 
   org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding collectiveSelection;
   ResolutionGraph selectionNative;

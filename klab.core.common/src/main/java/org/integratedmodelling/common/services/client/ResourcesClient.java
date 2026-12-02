@@ -646,14 +646,15 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
       @Nullable Data data,
       Scope scope) {
 
+    var period = event == null ? null : event.getTime();
     DataRequest request =
         DataRequest.newBuilder()
             .setInputData(data instanceof BaseDataImpl data1 ? data1.asInstance() : null)
             .setObservable(observation.getObservable().getUrn())
             .setGeometry(geometry.encode())
             .setResourceUrns(List.of(contextualizedResource.getUrn()))
-            .setStartTime(event == null ? 0 : event.getTime().getStart().getMilliseconds())
-            .setEndTime(event == null ? 0 : event.getTime().getEnd().getMilliseconds())
+            .setStartTime(period == null || period.getStart() == null ? 0 : period.getStart().getMilliseconds())
+            .setEndTime(period == null || period.getEnd() == null ? 0 : period.getEnd().getMilliseconds())
             .build();
 
     return client.withScope(scope).postData(request);

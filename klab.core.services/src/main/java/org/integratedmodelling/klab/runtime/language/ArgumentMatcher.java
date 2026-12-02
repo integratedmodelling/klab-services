@@ -231,7 +231,16 @@ public class ArgumentMatcher {
         } else if (Storage.Shard.class.isAssignableFrom(argument)) {
           runArguments.add(scanner == null ? null : scanner.shard());
         } else if (Storage.Scanner.class.isAssignableFrom(argument)) {
-          runArguments.add(scanner);
+          if (scanner == null && builder != null && resource != null
+              && resource.getType() == org.integratedmodelling.klab.api.knowledge.Artifact.Type.OBJECT
+              && java.util.Arrays.stream(method.getParameterTypes()).anyMatch(Data.Builder.class::isAssignableFrom)) {
+            // A polymorphic resource encoder can receive its object builder or its numeric scanner.
+            runArguments.add(null);
+          } else {
+            runArguments.add(ScannerAdapters.adaptType(
+                java.util.Objects.requireNonNull(scanner, "Adapter requires a writable output scanner"),
+                argument.asSubclass(Storage.Scanner.class)));
+          }
         } else if (Scale.class.isAssignableFrom(argument)) {
           if (scale == null && geometry != null) {
             scale = GeometryRepository.INSTANCE.scale(geometry);

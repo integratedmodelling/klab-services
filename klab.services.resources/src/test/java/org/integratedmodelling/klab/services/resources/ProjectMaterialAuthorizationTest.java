@@ -12,6 +12,8 @@ import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.lang.kactors.impl.KActorsBehaviorImpl;
 import org.integratedmodelling.klab.api.lang.kim.KimOntology;
+import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimSymbolDefinitionImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl;
 import org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
@@ -22,6 +24,29 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.Test;
 
 class ProjectMaterialAuthorizationTest {
+  @Test void namedTableRequiresReadOnItsOwningProjectOnEveryRetrieval() throws Exception {
+    var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS);
+    doReturn("resources").when(service).serviceId();
+    var manager = mock(WorkspaceManager.class);
+    var field = ResourcesProvider.class.getDeclaredField("workspaceManager");
+    field.setAccessible(true);
+    field.set(service, manager);
+    var user = mock(ServiceUserScope.class);
+    var definition = new KimSymbolDefinitionImpl();
+    definition.setDefineClass("table");
+    definition.setUrn("reports.terrain.elevation_counts");
+    definition.setProjectName("reports");
+    when(manager.retrieve(definition.getUrn(), KimSymbolDefinition.class)).thenReturn(definition);
+    when(manager.modelSource(definition.getUrn())).thenReturn(definition);
+    doReturn(true).when(service).canProjectOperation("reports", CRUDOperation.READ, user);
+    assertSame(definition, service.retrieve(definition.getUrn(), KimSymbolDefinition.class, user));
+    doReturn(false).when(service).canProjectOperation("reports", CRUDOperation.READ, user);
+    assertThrows(KlabResourceAccessException.class,
+        () -> service.retrieve(definition.getUrn(), KimSymbolDefinition.class, user));
+    assertThrows(KlabResourceAccessException.class, () -> service.retrieve(definition.getUrn(),
+        org.integratedmodelling.klab.api.lang.kim.KimModel.class, user));
+  }
+
   @Test void revokedProjectReadDeniesBehaviorHeadersAndDocuments() throws Exception {
     var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS);
     var manager = mock(WorkspaceManager.class);

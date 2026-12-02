@@ -13,7 +13,9 @@ import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.collections.Triple;
 import org.integratedmodelling.klab.api.data.*;
 import org.integratedmodelling.klab.api.data.impl.LinkImpl;
+import org.integratedmodelling.klab.api.digitaltwin.ContextEvent;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.digitaltwin.StorageManager;
@@ -3861,6 +3863,11 @@ public class DigitalTwinImpl implements DigitalTwin {
         var linked = new ArrayList<Triple<Long, Long, String>>();
         try (kgTransaction) {
           try {
+            var interests = kgTransaction.contextEventInterests();
+            var eventUpdates = interests.contains(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.COMMITTED)
+                ? payloadUpdates.stream().filter(Observation.class::isInstance).map(RuntimeAsset::getId).filter(id -> id > 0).sorted().toList()
+                : List.<Long>of();
+            var beforeEvent = eventUpdates.isEmpty() ? Map.<Long,Map<String,Object>>of() : kgTransaction.contextObservationState(eventUpdates);
             if (!classificationReadGuards.isEmpty()
                 || !consequenceReadGuards.isEmpty()
                 || !contextCatalogueGuards.isEmpty()) {
@@ -3905,7 +3912,7 @@ public class DigitalTwinImpl implements DigitalTwin {
                   if (asset instanceof Observation observation && !preparedBehaviors.isEmpty()) {
                     var prepared = preparedBehaviors.get(observation);
                     if (prepared != null) {
-                      var binding = prepared.persist(kgTransaction, observation);
+                      var binding = prepared.persist(kgTransaction, observation, commitId);
                       afterCommitActions.add(() -> observationBehaviors.launch(binding, prepared, observation));
                     }
                   }
@@ -4096,6 +4103,18 @@ public class DigitalTwinImpl implements DigitalTwin {
                 publishedCessations.addAll(lifecycleWrites);
                 if (observationBehaviors != null) for (var cessation : lifecycleWrites)
                   afterCommitActions.add(() -> observationBehaviors.retire(cessation.observationId()));
+              }
+              if (!interests.isEmpty()) {
+                if (interests.contains(ContextEvent.MEMBERSHIP) && !schedulerJournal.isEmpty()) {
+                  var started = schedulerJournal.stream().map(entry -> entry.observedEvent())
+                      .filter(event -> event != null && event.boundary() == Scheduler.Event.Boundary.START)
+                      .map(ObservedEvent::observationId).distinct().toList();
+                  if (!started.isEmpty()) kgTransaction.stageStartedEventMemberships(started);
+                }
+                var facts = ContextEventFacts.collect(interests, stored, payloadUpdates, lifecycleWrites,
+                    schedulerJournal, commitId, beforeEvent, eventUpdates.isEmpty() ? Map.of() : kgTransaction.contextObservationState(eventUpdates));
+                if (kgTransaction.appendContextEvents(commitId, facts) && observationBehaviors != null)
+                  afterCommitActions.add(observationBehaviors::wakeSubscribers);
               }
               if (!schedulerJournal.isEmpty()) {
                 var snapshot =
@@ -4749,6 +4768,22 @@ public class DigitalTwinImpl implements DigitalTwin {
       observationBehaviors.launch(prepared.intent(ObservationBindingStore.CONTEXT), prepared, null);
     } else if (newTwin) observationBehaviors.markNew();
     else observationBehaviors.connect(requester, configuration.getBehaviorUrn() != null);
+  }
+
+  public void releaseContextAlarms(long through) {
+    if (observationBehaviors != null) observationBehaviors.releaseAlarms(through);
+  }
+
+  /** Wake subscribers after a standalone native write has durably published its outbox. */
+  public void contextEventsCommitted() {
+    if (observationBehaviors != null) observationBehaviors.wakeSubscribers();
+  }
+
+  public boolean hasContextClock() { return observationBehaviors != null && observationBehaviors.clockObserved(); }
+
+  public void publishModeledAdvance(long from, long to) {
+    if (observationBehaviors != null && observationBehaviors.clockObserved()
+        && observationBehaviors.advance(knowledgeGraph.nextKey(), from, to)) observationBehaviors.wakeSubscribers();
   }
 
   public ResolutionCycles getResolutionCycles() {

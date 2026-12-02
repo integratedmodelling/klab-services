@@ -9,6 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.integratedmodelling.klab.api.digitaltwin.ContextEvent;
+import org.integratedmodelling.klab.services.runtime.neo4j.ContextEventJournal;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.integratedmodelling.klab.components.ComponentRegistry;
@@ -39,28 +41,40 @@ public final class ObservationBehaviors {
   private final Map<Long, Live> live = new ConcurrentHashMap<>();
   private final Map<Long, Binding> waiting = new ConcurrentHashMap<>();
   private volatile boolean closed;
+  private volatile boolean clockObserved;
+  private volatile boolean hasAlarms;
+  private final AgentDirectory directory;
   private boolean loaded;
 
   ObservationBehaviors(KnowledgeGraphNeo4j graph, ComponentRegistry components) {
     this.graph = graph;
     this.store = graph.observationBindings();
     this.components = components;
+    this.directory = new AgentDirectory(live, store == null ? null : store.events(), this::authorized);
   }
 
-  private static final class Live {
+  static final class Live {
     final Binding binding;
     final ObservationExecution execution;
+    final ServiceContextScope scope;
+    volatile String lastCheckpoint;
+    volatile Map<String,List<String>> contacts;
+    boolean dirty;
+    boolean draining;
     final java.util.concurrent.locks.ReentrantLock startup = new java.util.concurrent.locks.ReentrantLock();
     volatile Agent handle;
     volatile RuntimeAgentBase runtime;
     volatile boolean stopping;
 
-    Live(Binding binding, ObservationExecution execution) {
+    Live(Binding binding, ObservationExecution execution, ServiceContextScope scope, String checkpoint) {
+      this.scope = scope;
+      lastCheckpoint = checkpoint;
+      contacts = binding.contacts();
       this.binding = binding;
       this.execution = execution;
     }
   }
-  private record Source(KActorsBehavior behavior, String revision) {}
+  private record Source(KActorsBehavior behavior, String revision, List<String> handlers) {}
 
   private static String authority(ServiceContextScope scope) {
     var user = scope.getUser();
@@ -93,12 +107,36 @@ public final class ObservationBehaviors {
         if (behavior.getUrn() == null || behavior.getUrn().isBlank())
           throw new IllegalStateException("Missing canonical URN for " + key);
         var revisions = new LinkedHashMap<String, String>();
-        collectRevision(behavior, revisions);
-        return new Source(behavior, Utils.Json.asString(revisions));
+        var catalog = new HashMap<String,KActorsBehavior>();
+        collectRevision(behavior, revisions, catalog);
+        var handlers = new java.util.TreeSet<String>();
+        collectHandlers(behavior, catalog, new java.util.HashSet<>(), handlers);
+        for (String handler : handlers) {
+          if (handler.startsWith(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.EVENT_LITERAL)) {
+            var name = ContextEvent.Selector.parse(handler).concept();
+            var concept = scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class).resolveConcept(name);
+            if (concept == null || !concept.is(org.integratedmodelling.klab.api.knowledge.SemanticType.EVENT))
+              throw new IllegalArgumentException("@handle requires event semantics: " + name);
+          }
+        }
+        return new Source(behavior, Utils.Json.asString(revisions), List.copyOf(handlers));
       });
     }
 
-    private void collectRevision(KActorsBehavior behavior, Map<String, String> revisions) {
+    private void collectHandlers(KActorsBehavior behavior, Map<String,KActorsBehavior> catalog,
+        java.util.Set<String> visited, java.util.Set<String> handlers) {
+      if (behavior == null || !visited.add(behavior.getUrn())) return;
+      for (var action : behavior.getStatements()) for (var annotation : action.getAnnotations()) {
+        var key = org.integratedmodelling.klab.api.lang.kactors.KActorsVisitor.handledMessageClass(annotation);
+        if (org.integratedmodelling.klab.api.digitaltwin.ContextEvent.isHandler(key)) handlers.add(key);
+      }
+      for (var inherited : behavior.getInheritedBehaviors())
+        collectHandlers(catalog.get(inherited.getImportedBehavior()), catalog, visited, handlers);
+    }
+
+    private void collectRevision(KActorsBehavior behavior, Map<String, String> revisions,
+        Map<String,KActorsBehavior> catalog) {
+      catalog.put(behavior.getUrn(), behavior);
       if (behavior.getSourceCode() == null || behavior.getSourceCode().isBlank())
         throw new IllegalStateException("Missing behavior source for " + behavior.getUrn());
       if (revisions.putIfAbsent(behavior.getUrn(), behavior.getVersion() + "/" +
@@ -111,20 +149,22 @@ public final class ObservationBehaviors {
             || environment.resolver().resolveActor(urn, scope) != null) continue;
         var source = environment.resolver().resolveBehavior(urn, scope);
         if (source == null) throw new IllegalStateException("Unavailable behavior dependency " + urn);
-        collectRevision(source, revisions);
+        catalog.put(urn, source);
+        collectRevision(source, revisions, catalog);
       }
     }
   }
 
   record Prepared(Batch batch, Source source) {
     Binding intent(long id) {
-      return Binding.initial(id, source.behavior().getUrn(), source.behavior().getBehaviorType().name(),
-          source.revision(), batch.principal);
+      return new Binding(id, source.behavior().getUrn(), source.behavior().getBehaviorType().name(),
+          source.revision(), batch.principal, PENDING, 0, null, null, source.handlers());
     }
 
-    Binding persist(KnowledgeGraph.Transaction tx, Observation observation) {
+    Binding persist(KnowledgeGraph.Transaction tx, Observation observation, long commit) {
       var binding = intent(observation.getId());
       tx.bindObservation(binding.id(), binding.urn(), binding.kind(), binding.sourceRevision(), binding.authority());
+      if (!binding.handlers().isEmpty()) tx.declareContextHandlers(binding.id(), binding.handlers(), commit);
       return binding;
     }
   }
@@ -154,6 +194,7 @@ public final class ObservationBehaviors {
   }
 
   void launch(Binding intent, Prepared prepared, Observation observation) {
+    noteInterests(intent);
     Thread.ofVirtual().name("observation-behavior-" + intent.id()).start(() -> {
       try {
         activate(intent, prepared, observation);
@@ -168,12 +209,13 @@ public final class ObservationBehaviors {
     lifecycle.readLock().lock();
     try {
       if (closed) return;
-      var claim = store.transition(intent, RUNNING, null, null);
+      var claim = store.transition(intent, RUNNING, intent.checkpoint(), null, prepared.source().handlers());
       if (claim == null) return;
       try {
         Map<String, Object> snapshot = intent.checkpoint() == null ? null
             : ObservationCheckpoint.decode(intent.checkpoint());
-        instance = new Live(claim, new ObservationExecution(snapshot, claim.id() == CONTEXT));
+        instance = new Live(claim, new ObservationExecution(snapshot, claim.id() == CONTEXT), prepared.batch().scope, intent.checkpoint());
+        instance.execution.setCommunication(directory.forBinding(instance));
         if (live.putIfAbsent(claim.id(), instance) != null)
           throw new IllegalStateException("Duplicate live binding");
       } catch (RuntimeException failure) {
@@ -200,7 +242,9 @@ public final class ObservationBehaviors {
       if (!instance.stopping) {
         if (!instance.handle.start())
           throw new IllegalStateException("Cannot start " + intent.urn() + ": " + instance.handle.getNotifications());
+        directory.connected(instance);
         instance.runtime.onTermination(() -> completed(instance));
+        wake(instance);
       }
     } catch (RuntimeException failure) {
       if (live.remove(intent.id(), instance))
@@ -208,14 +252,108 @@ public final class ObservationBehaviors {
       instance.stopping = true;
       prepared.batch().scope.error(failure);
     } finally {
-      if (instance.stopping && instance.handle != null && instance.handle.getUrn() != null)
+      if (instance.stopping && instance.handle != null && instance.handle.getUrn() != null) {
+        directory.disconnected(instance);
         instance.handle.stop();
+      }
       instance.startup.unlock();
     }
   }
 
 
+  private void noteInterests(Binding binding) {
+    if (binding.handlers().contains(ContextEvent.ADVANCED)) clockObserved = true;
+    if (binding.handlers().stream().filter(k -> k.startsWith(ContextEvent.EVENT_LITERAL))
+        .map(ContextEvent.Selector::parse).anyMatch(ContextEvent.Selector::scheduled)) hasAlarms = true;
+  }
+  boolean clockObserved() { return clockObserved || hasAlarms; }
+  void releaseAlarms(long through) {
+    if (hasAlarms && store.events().releaseDue(through)) wakeSubscribers();
+  }
+  boolean advance(long commit, long from, long to) { return store.events().advance(commit, from, to); }
+
+  private boolean authorized(Live instance) {
+    return !closed && !instance.stopping && live.get(instance.binding.id()) == instance
+        && instance.binding.authority().equals(authority(instance.scope))
+        && graph.getAuthorizedConfiguration(instance.scope.getId(), instance.scope) != null;
+  }
+
+  void wakeSubscribers() { live.values().forEach(this::wake); }
+
+  private void wake(Live instance) {
+    if (closed || instance.runtime == null || instance.binding.handlers().isEmpty()) return;
+    synchronized (instance) {
+      instance.dirty = true;
+      if (instance.draining) return;
+      instance.draining = true;
+    }
+    Thread.ofVirtual().name("context-events-" + instance.binding.id()).start(() -> drain(instance));
+  }
+
+  private void drain(Live instance) {
+    long retryMillis = 100;
+    while (true) {
+      synchronized (instance) {
+        if (!instance.dirty || closed || instance.stopping || live.get(instance.binding.id()) != instance) {
+          instance.draining = false;
+          return;
+        }
+        instance.dirty = false;
+      }
+      try {
+        boolean more;
+        do {
+          instance.startup.lockInterruptibly();
+          try {
+            more = !closed && !instance.stopping && live.get(instance.binding.id()) == instance && deliverNext(instance);
+          } finally {
+            instance.startup.unlock();
+          }
+        } while (more);
+        retryMillis = 100;
+      } catch (org.neo4j.driver.exceptions.TransientException | org.neo4j.driver.exceptions.ServiceUnavailableException
+          | org.neo4j.driver.exceptions.SessionExpiredException | RuntimeAgentBase.ContextTransportUnavailable transientFailure) {
+        synchronized (instance) { instance.dirty = true; }
+        try { Thread.sleep(retryMillis); } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return; }
+        retryMillis = Math.min(30_000, retryMillis * 2);
+      } catch (Exception failure) {
+        if (live.remove(instance.binding.id(), instance)) {
+          instance.stopping = true;
+          var next = store.transition(instance.binding, failure instanceof SecurityException ? WAITING_AUTHORITY : PAUSED,
+              instance.lastCheckpoint, failure.toString());
+          if (next != null && next.state() == WAITING_AUTHORITY) waiting.put(next.id(), next);
+          directory.disconnected(instance);
+          instance.scope.warn("Context event delivery paused for " + instance.binding.urn(), failure);
+          instance.handle.stop();
+        }
+        if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  private boolean deliverNext(Live instance) throws InterruptedException {
+    var journal = store.events();
+    var next = journal.next(instance.binding);
+    if (next == null) return false;
+    if (!authorized(instance)) throw new SecurityException("Original twin authority is unavailable");
+    var domain = directory.domain(instance);
+    var event = next.event();
+    var fact = new ContextEvent.Fact(event.type(), next.subject(), next.observable(), next.geometry(),
+        ContextEvent.REGISTERED.equals(event.type()), event.data(), next.cohortGeometry());
+    boolean visible=AgentPerception.visible(instance.binding.id(), instance.binding.kind(), domain, fact);
+    for (var key : next.keys()) {
+      if ((visible || next.monitoring().contains(key)) && directory.matches(instance, key, next))
+        instance.runtime.deliverContextEvent(key, event.payload());
+    }
+    String checkpoint = ObservationCheckpoint.encode(instance.execution.snapshot(instance.runtime));
+    if (!journal.acknowledge(instance.binding, next.position(), checkpoint)) return false;
+    instance.lastCheckpoint = checkpoint;
+    return true;
+  }
+
   private void completed(Live instance) {
+    directory.disconnected(instance);
     if (live.remove(instance.binding.id(), instance)) {
       try {
         boolean failed = instance.runtime.failedExecution();
@@ -247,11 +385,18 @@ public final class ObservationBehaviors {
     if (closed) return;
     if (!loaded) {
       for (var binding : store.recoverable(contextBound)) {
+        noteInterests(binding);
         if (binding.state() == RUNNING) {
-          store.transition(binding, PAUSED, null, "Runtime stopped without a clean behavior checkpoint");
+          store.transition(binding, PAUSED, binding.checkpoint(), "Runtime stopped without a clean behavior checkpoint");
         } else {
           waiting.put(binding.id(), binding);
         }
+      }
+      if (clockObserved()) {
+        Long frontier = store.events().frontier();
+        if (frontier != null && request.getDigitalTwin().getScheduler() instanceof
+            org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.SchedulerImpl scheduler)
+          scheduler.restoreModeledFrontier(frontier);
       }
       loaded = true;
     }
@@ -344,7 +489,10 @@ public final class ObservationBehaviors {
     } finally {
       lifecycle.writeLock().unlock();
     }
-    if (instance != null && instance.handle != null) instance.handle.stop();
+    if (instance != null && instance.handle != null) {
+      directory.disconnected(instance);
+      instance.handle.stop();
+    }
   }
 
 
@@ -359,6 +507,7 @@ public final class ObservationBehaviors {
     }
     for (var instance : instances) {
       if (!live.remove(instance.binding.id(), instance)) continue;
+      directory.disconnected(instance);
       boolean locked = false;
       try {
         if (preserve) {

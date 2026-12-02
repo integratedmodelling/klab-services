@@ -491,8 +491,9 @@ Two-way matching uses `match` and a two-way table. The exact table header,
 classifier, and result syntax is defined by the grammar; named tables can be
 declared once with `define` and reused.
 
-For reports computed from observations in a digital twin, the proposed `define table`
-schema covers aggregation, nested tables and styled row and column hierarchies. [Observation tables for k.LAB 1.0](OBSERVATION_TABLES.md)
+For reports computed from observations in a digital twin, the `define table` schema covers aggregation,
+nested tables and styled row and column hierarchies. The first implementation computes single-quality
+numeric snapshots and returns a `core.table` agent. [Observation table specification](OBSERVATION_TABLES.md) · [Executable subset and example](OBSERVATION_TABLE_IMPLEMENTATION.md#using-the-first-increment)
 
 ## 7. Resource URNs
 

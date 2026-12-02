@@ -339,12 +339,35 @@ public final class NativeTestFixtures {
               description = "Exact current substantial supplied by the admitted model input")
           Observation target,
       ContextScope scope) {
-    var permit = require(scope);
+    reportCessation(require(scope), builder, target);
+  }
+
+  private static void reportCessation(Permit permit, Data.Builder builder, Observation target) {
     if (builder == null || target == null)
       throw new IllegalArgumentException(
           "Cessation requires its actual builder and resolved input");
     builder.cease(target);
     permit.add("cessation", 1);
+  }
+
+  /** The fixture's model declares the durable ID of one input in its own testcase twin. */
+  @KlabFunction(
+      name = "ceaseid",
+      type = Artifact.Type.OBJECT,
+      geometry = "*",
+      description = "Request modeled cessation of a committed testcase input",
+      parameters = @KlabFunction.Argument(name = "target", type = Artifact.Type.NUMBER,
+          description = "Permanent ID of the observation to retire in this twin"))
+  public static void ceaseById(Data.Builder builder, ContextScope scope, ServiceCall call) {
+    var permit = require(scope);
+    var supplied = call.getParameters().get("target");
+    if (!(supplied instanceof Integer || supplied instanceof Long) || ((Number) supplied).longValue() <= 0)
+      throw new IllegalArgumentException("Expected a positive integer observation ID");
+    long id = ((Number) supplied).longValue();
+    if (scope.getObservation(id) == null)
+      throw new IllegalArgumentException("The selected observation is unavailable in this twin");
+    var target = scope.getDigitalTwin().getKnowledgeGraph().getAsset(id, scope, Observation.class);
+    reportCessation(permit, builder, target);
   }
 
   public static void fixed(

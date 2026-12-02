@@ -13,6 +13,10 @@ import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimePer
 
 /** Immutable read-view contracts. Plans are provider-bound; descriptions are portable data only. */
 public final class StorageScan {
+  /** A source changed between planning and opening its revision lease. Replan the complete read set. */
+  public static final class StalePlanException extends IllegalStateException {
+    public StalePlanException(String message) { super(message); }
+  }
   private StorageScan() {}
 
   public enum Precision {
@@ -93,11 +97,18 @@ public final class StorageScan {
   }
 
   /** The event is snapshotted; no live event/observation/time object is retained by a request. */
-  public record Slice(Scheduler.Event.Type type, String key, long start, long end)
+  public record Slice(Scheduler.Event.Type type, String key, long start, long end, boolean untimed)
       implements Serializable {
+    /** Existing scan descriptions carry modeled time, including instantaneous changes at epoch zero. */
+    public Slice(Scheduler.Event.Type type, String key, long start, long end) {
+      this(type, key, start, end, false);
+    }
+
     public Slice {
       Objects.requireNonNull(type);
       text(key, "event key");
+      if (untimed && (type != Scheduler.Event.Type.INPUT_CHANGE || start != 0 || end != 0))
+        throw new IllegalArgumentException("Only a current-state input change can omit modeled time");
       if (type != Scheduler.Event.Type.INITIALIZATION
           && (end < start
               || end == start
@@ -109,6 +120,7 @@ public final class StorageScan {
     public static Slice of(Scheduler.Event event) {
       Objects.requireNonNull(event);
       boolean init = event.getType() == Scheduler.Event.Type.INITIALIZATION;
+      if (!init && !event.hasTime()) return new Slice(event.getType(), event.toKey(), 0, 0, true);
       return new Slice(
           event.getType(),
           event.toKey(),
@@ -127,7 +139,12 @@ public final class StorageScan {
           return key;
         }
 
+        public boolean hasTime() {
+          return !untimed;
+        }
+
         public Time getTime() {
+          if (untimed) throw new IllegalStateException("This input revision has no modeled time");
           return TimePeriod.create(start, end);
         }
 
@@ -890,6 +907,9 @@ public final class StorageScan {
       list.forEach(item -> fingerprintFields(digest, item, legacy));
     } else if (value.getClass().isRecord()) {
       for (var component : value.getClass().getRecordComponents()) {
+        // Four-field historical slices must retain the fingerprints recorded in provenance.
+        if (value instanceof Slice slice && !slice.untimed() && component.getName().equals("untimed"))
+          continue;
         if (value instanceof Description d
             && d.version() < 5
             && component.getName().equals("dictionary")) continue;

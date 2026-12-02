@@ -648,10 +648,23 @@ public class KActorsVisitor {
               .findFirst()
               .orElse(null);
     }
-    return handledMessageConstant(declared);
+    String key = handledMessageConstant(declared);
+    if (!annotation.containsKey("phase") && !annotation.containsKey("offset")) return key;
+    if (key == null || !key.startsWith(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.EVENT_LITERAL))
+      throw new IllegalArgumentException("@handle phase and offset require an event concept literal");
+    String phase = handledMessageConstant(annotation.get("phase"));
+    if (phase == null) throw new IllegalArgumentException("@handle phase requires a phase constant");
+    var selector = org.integratedmodelling.klab.api.digitaltwin.ContextEvent.Selector.parse(key);
+    return org.integratedmodelling.klab.api.digitaltwin.ContextEvent.Selector.of(selector.concept(), phase,
+        annotation.get("offset")).key();
   }
 
   private static String handledMessageConstant(Object declared) {
+    String semantic = declared instanceof org.integratedmodelling.klab.api.lang.kim.KimObservable o ? o.getUrn()
+        : declared instanceof org.integratedmodelling.klab.api.lang.kim.KimConcept c ? c.getUrn() : null;
+    if (semantic != null) return org.integratedmodelling.klab.api.digitaltwin.ContextEvent.EVENT_LITERAL + semantic;
+    if (declared instanceof KActorsValue value && value.getType() == ValueType.OBSERVABLE)
+      return handledMessageConstant(value.getValue(Object.class));
     if (declared instanceof Constant constant) {
       return constant.getValue();
     }

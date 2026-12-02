@@ -18,6 +18,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.integratedmodelling.common.data.SerializingDataBuilder;
+import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.runtime.storage.NumericResourceBuffer;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.ResourcesCapabilitiesImpl;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
@@ -728,7 +730,10 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       return createResourceFromDefinition(urn.getNamespace(), urn.getResourceId());
     }
 
-    return resourcesKbox.getResource(urnId, urn.getVersion());
+    var record = resourcesKbox.getResource(Urn.removeParameters(urnId), urn.getVersion());
+    // Nitrite returns a detached record. Keep invocation parameters out of the catalog key.
+    if (!urn.getParameters().isEmpty() && record instanceof ResourceImpl result) result.setUrn(urnId);
+    return record;
   }
 
   private Resource createResourceFromDefinition(String namespace, String resourceId) {
@@ -742,11 +747,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     }
     // TODO see if we need a resource builder within the adapter.
     var ret = new ResourceImpl();
-    ret.setUrn(urn.getUrn());
+    ret.setUrn(urn.toString());
     ret.setAdapterType(urn.getCatalog());
     ret.setVersion(adapter.getVersion());
     ret.setServiceId(serviceId());
-    ret.setType(adapter.resourceType(urn));
+    ret.getParameters().putAll(urn.getParameters());
+    ret.setType(adapter.resourceType(ret, scope));
     // TODO adapter must report the overall geometry, generally or on a URN basis
     ret.setGeometry(Geometry.create("S2"));
     return ret;
@@ -1025,44 +1031,37 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       Scheduler.Event event,
       @Nullable Data input,
       Scope scope) {
-    var adapter =
-        getComponentRegistry().getAdapter(resource.getAdapterType(), resource.getVersion(), scope);
-
+    var observable = observation.getObservable();
+    var name = observable.getStatedName() == null ? observable.getUrn() : observable.getStatedName();
+    var builder = new SerializingDataBuilder(name, observable, input, geometry, null);
+    var adapter = getComponentRegistry().getAdapter(resource.getAdapterType(), resource.getVersion(), scope);
     if (adapter == null) {
-      return Data.empty(
-          Notification.error("Adapter " + resource.getAdapterType() + " not available"));
-    }
-    var name =
-        observation.getObservable().getStatedName() == null
-            ? observation.getObservable().getUrn()
-            : observation.getObservable().getStatedName();
-
-    if (!adapter.validate(
-        resource, scope, ResourceAdapter.Validator.LifecyclePhase.PreContextualization)) {
-      return Data.empty(
-          Notification.error(
-              "Resource " + resource.getUrn() + " failed remote pre-contextualization validation"));
-    }
-
-    var builder =
-        new SerializingDataBuilder(
-            name, observation.getObservable(), input, observation.getGeometry(), null);
-    Urn urn = Urn.of(resource.getUrn());
-
-    if (adapter.encode(
-        resource,
-        geometry,
-        event,
-        builder,
-        null, // FIXME we need an output scanner to pair for qualities
-        observation,
-        observation.getObservable(),
-        urn,
-        Parameters.create(urn.getParameters()),
-        scope)) {
+      builder.notification(Notification.error("Adapter " + resource.getAdapterType() + " not available"));
       return builder.build();
     }
-    return Data.empty(Notification.error("Encoding failed"));
+    if (!adapter.validate(resource, scope, ResourceAdapter.Validator.LifecyclePhase.PreContextualization)) {
+      builder.notification(Notification.error("Resource " + resource.getUrn() + " failed pre-contextualization validation"));
+      return builder.build();
+    }
+    var urn = Urn.of(resource.getUrn());
+    NumericResourceBuffer buffer = null;
+    if (resource.getType() == Artifact.Type.NUMBER) {
+      var implementation = getComponentRegistry().implementation(adapter.getEncoder());
+      if (implementation == null || implementation.method == null) {
+        builder.notification(Notification.error("Missing numeric encoder for " + resource.getUrn()));
+        return builder.build();
+      }
+      var scannerType = java.util.Arrays.stream(implementation.method.getParameterTypes())
+          .filter(Storage.Scanner.class::isAssignableFrom).findFirst().orElse(Storage.DoubleScanner.class);
+      buffer = NumericResourceBuffer.create(geometry, adapter.getAdapterInfo().getFillCurve(),
+          scannerType == Storage.Scanner.class ? Storage.DoubleScanner.class : scannerType);
+    }
+    if (!adapter.encode(resource, geometry, event, builder, buffer, observation, observable, urn,
+        Parameters.create(urn.getParameters()), scope)) {
+      builder.notification(Notification.error("Encoding failed for " + resource.getUrn()));
+      return builder.build();
+    }
+    return buffer == null ? builder.build() : builder.build(buffer::finish);
   }
 
   //  public KimObservationStrategyDocument retrieveDataflow(String urn, Scope scope) {
@@ -1469,11 +1468,20 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         return assetClass.cast(ret);
       }
     }
-    var result = workspaceManager.retrieve(urn, assetClass);
+    T result;
+    if (assetClass == KimModel.class) {
+      var source = workspaceManager.modelSource(urn);
+      if (source instanceof KimSymbolDefinition definition) {
+        requireProjectOperation(definition.getProjectName(), CRUDOperation.READ, scope);
+        result = assetClass.cast(new org.integratedmodelling.common.services.client.engine.TableModel(definition).model());
+      } else result = assetClass.cast(source);
+    } else result = workspaceManager.retrieve(urn, assetClass);
     if (result instanceof Project project)
       requireProjectOperation(project.getUrn(), CRUDOperation.READ, scope);
     if (result instanceof KlabDocument<?> document)
       requireProjectOperation(document.getProjectName(), CRUDOperation.READ, scope);
+    if (result instanceof KimSymbolDefinition definition && "table".equals(definition.getDefineClass()))
+      requireProjectOperation(definition.getProjectName(), CRUDOperation.READ, scope);
     if (result instanceof KimAssetImpl asset && asset.getServiceId() == null)
       asset.setServiceId(serviceId());
     if (result instanceof KlabDocumentImpl<?> document && document.getServiceId() == null)
@@ -1938,12 +1946,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     }
   }
 
-  private ResourceSet resolveModelAsset(String urn, Scope scope) {
-    var model = workspaceManager.retrieve(urn, KimModel.class);
-    if (model == null) {
-      return null;
-    }
-    var resolved = resolve(model.getNamespace(), KnowledgeClass.NAMESPACE, (UserScope) scope);
+  private ResourceSet resolveModelAsset(String urn, UserScope scope) {
+    var model = workspaceManager.modelSource(urn);
+    if (model == null) return null;
+    if (model instanceof KimSymbolDefinition) requireProjectOperation(model.getProjectName(), CRUDOperation.READ, scope);
+    var resolved = resolve(model.getNamespace(), KnowledgeClass.NAMESPACE, scope);
     var namespace = workspaceManager.getNamespace(model.getNamespace());
     resolved
         .getResults()
@@ -3027,6 +3034,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
           if (namespace != null) {
             for (KlabStatement statement : namespace.getStatements()) {
               if (urn.equals(statement.getUrn())) {
+                if (statement instanceof KimSymbolDefinition d && "table".equals(d.getDefineClass())) {
+                  if (!(scope instanceof UserScope user) || !canProjectOperation(d.getProjectName(), CRUDOperation.READ, user)) return ret;
+                }
                 ret.getResults()
                     .add(
                         new ResourceSet.Resource(

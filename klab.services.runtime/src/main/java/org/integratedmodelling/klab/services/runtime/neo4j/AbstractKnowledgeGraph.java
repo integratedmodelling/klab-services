@@ -246,13 +246,14 @@ public abstract class AbstractKnowledgeGraph implements KnowledgeGraph {
                   Metadata.IM_RESOLUTION_GRAPH,
                   Metadata.IM_DATAFLOW_GRAPH,
                   Metadata.IM_CLASSIFICATION_MEMBER_RESULTS,
+                  Metadata.IM_CONTEXTUALIZER_METADATA,
                   org.integratedmodelling.klab.services.runtime.digitaltwin.RoleAttributionEvents
                       .METADATA_KEY,
                   "klab.configuration.revisions")) {
             var value = activity.getMetadata().get(key);
             // Metadata wraps nested maps as Parameters; persist invocation evidence as plain
             // JSON entries, rather than serializing Parameters implementation fields.
-            if (Metadata.IM_CLASSIFICATION_MEMBER_RESULTS.equals(key)
+            if ((Metadata.IM_CLASSIFICATION_MEMBER_RESULTS.equals(key) || Metadata.IM_CONTEXTUALIZER_METADATA.equals(key))
                 && value instanceof Map<?, ?> map) value = new java.util.LinkedHashMap<>(map);
             if (value != null) auditMetadata.put(key, value);
           }

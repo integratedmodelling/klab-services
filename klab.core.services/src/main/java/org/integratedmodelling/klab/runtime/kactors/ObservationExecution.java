@@ -12,6 +12,10 @@ public final class ObservationExecution {
   private Map<String, Object> snapshot;
   private final boolean resuming;
   final boolean contextPeer;
+  private TwinCommunication communication;
+
+  public void setCommunication(TwinCommunication communication) { this.communication = communication; }
+  TwinCommunication communication() { return communication; }
   private final java.util.concurrent.atomic.AtomicInteger pendingSuppliers = new java.util.concurrent.atomic.AtomicInteger();
   private volatile boolean closing;
 
@@ -69,6 +73,12 @@ public final class ObservationExecution {
   void track(java.util.concurrent.CompletableFuture<?> future) {
     pendingSuppliers.incrementAndGet();
     future.whenComplete((v, failure) -> pendingSuppliers.decrementAndGet());
+  }
+
+  public Map<String,Object> snapshot(RuntimeAgentBase actor) throws InterruptedException {
+    delivery.writeLock().lockInterruptibly();
+    try { return actor.checkpointState(); }
+    finally { delivery.writeLock().unlock(); }
   }
 
   public Map<String, Object> checkpoint(RuntimeAgentBase actor) throws InterruptedException {
