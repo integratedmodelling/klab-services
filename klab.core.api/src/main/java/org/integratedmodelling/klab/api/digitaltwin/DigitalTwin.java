@@ -163,9 +163,11 @@ public interface DigitalTwin extends RuntimeAsset {
     boolean isEmpty();
 
     /**
-     * If a behavior URN is provided, the context will resolve it to a k.Actors behavior, validate
-     * it agains the context, and instantiate the agent and install its handle in the ContextScope,
-     * so that it will be notified of all DT events that reach the scope.
+     * Optional k.Actors behavior or task bound at twin creation. The root ContextScope exposes
+     * its current handle through getAgent(). The actor's self is the Context peer for this twin.
+     * On preserving shutdown the Runtime checkpoints the actor. Reopen restores it and invokes
+     * resume after revalidating the original principal and the admitted sources. A task receives
+     * read-only twin access. Direct messages are delivered to the live handle.
      *
      * @return
      */

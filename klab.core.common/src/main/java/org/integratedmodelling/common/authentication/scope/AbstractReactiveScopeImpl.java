@@ -2,8 +2,11 @@ package org.integratedmodelling.common.authentication.scope;
 
 import org.integratedmodelling.klab.api.actors.Agent;
 import org.integratedmodelling.klab.api.identities.Identity;
+import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
+import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.ReactiveScope;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Message;
 
 /**
@@ -23,7 +26,16 @@ public abstract class AbstractReactiveScopeImpl extends MessagingChannelImpl
 
   @Override
   public Agent getAgent() {
-    return this.agent;
+    if (agent != null || !(this instanceof ContextScope context)) return agent;
+    var observation = context.getContextObservation();
+    if (observation == null) {
+      var configuration = context.getConfiguration();
+      return configuration == null || configuration.getBehaviorUrn() == null ? null
+          : context.getService(RuntimeService.class).getContextAgent(context);
+    }
+    if (observation.getId() <= 0
+        || ObservationBehavior.annotation(observation.getAnnotations()) == null) return null;
+    return context.getService(RuntimeService.class).getObservationAgent(observation.getId(), context);
   }
 
   public void setAgent(Agent agent) {
@@ -33,14 +45,14 @@ public abstract class AbstractReactiveScopeImpl extends MessagingChannelImpl
   @Override
   public Message send(Object... args) {
     var message = Message.create(this, args);
-    if (message.getMessageClass() == Message.MessageClass.AgentCommunication
-        && agent != null
-        && agent.isAlive()) {
-      agent.tell(message);
-      return message;
-    } else {
-      return super.send(args);
+    if (message.getMessageClass() == Message.MessageClass.AgentCommunication) {
+      var recipient = getAgent();
+      if (recipient != null && recipient.isAlive()) {
+        recipient.tell(message);
+        return message;
+      }
     }
+    return super.send(args);
   }
 
   @Override

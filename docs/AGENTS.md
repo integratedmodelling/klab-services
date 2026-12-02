@@ -526,7 +526,8 @@ if [temperature > threshold] alert(temperature)
 return [value * scale + offset]
 ```
 
-`self` refers to the current agent inside expressions. Other conventional k.LAB bindings may be
+`self` refers to the current agent, or to the Context peer in a behavior bound to the entire
+twin. Other conventional k.LAB bindings may be
 available according to runtime scope.
 
 Common value forms include:
@@ -857,17 +858,25 @@ or layout element without changing ordinary variable scope. `#lowercase` is a ta
 
 ### 10.1. Observation behaviors
 
-A `behavior` can be bound to observations created by [k.IM models](KIM.md), as long as the observation has _agent_ semantics. The behavior then runs with the
-observation as its reactive peer, allowing it to react to scheduled events, inspect
-state, communicate with other observed agents, or trigger new observations. Observations that are not agents may be bound to a `task`, which can only monitor or observe events with restrictions that reflect its non-agentic nature.
+Use `@bind(project.behaviors.person)` on an instantiator model to give each individual
+it produces its own actor. A `define observation` or `define observer` can carry the same
+annotation. An explicit definition takes precedence over the producing model. Quoted positional
+URNs and the named `behavior` argument are also accepted. [k.IM bindings](KIM.md#11-binding-behavior-with-kactors)
 
-Binding belongs to [k.IM](KIM.md) rather than the k.Actors grammar. A typical k.IM model uses a `@bind`
-annotation naming the behavior, and may add a selection condition. The k.LAB technical note's city example
-illustrates this pattern; the current k.IM guide documents the convention and
-its boundary with the grammar.
+A full `behavior` represents an individual with agent semantics. A `task` can monitor any
+observation, including the primary output of a passive model. Both receive the permanent
+observation ID. The original principal can retrieve the current handle through
+`scope.within(observation).getAgent()` after activation. First activation runs `init` and `main`
+after the observation commits.
+Long-lived actors can implement `action resume:` to reinstall listeners after the Runtime
+restores their globals. Actors without this hook resume with their restored state. The Runtime
+rechecks the original principal's access before resuming and preserves completion for finite tasks. [Persistent bindings](PERSISTENT_TWINS.md#observation-behavior-bindings)
 
-Use observation behaviors when the modeled system contains agents that engender structural change in response to events, not
-merely when a value can be recomputed by an ordinary process model.
+The root of a digital twin can also host an actor. Set the creation configuration's
+`behaviorUrn` to a `behavior` or `task` URN. Inside that actor, `self` is the Context
+peer and `self.scope()` returns the unfocused scope. Send direct messages to the current
+`scope.getAgent()` handle and reacquire it after reopening the twin.
+[Configuration and restart contract](PERSISTENT_TWINS.md#context-behavior)
 
 ### 10.2. Applications
 
@@ -1093,11 +1102,11 @@ Scope ownership follows the behavior kind:
 - a `USER` behavior runs in the root user scope that owns the request;
 - a component or trait cannot be run independently.
 
-Only tasks and behaviors may request an observation binding. A positive observation ID requires a
-context-scoped request; the runtime retrieves that observation from the context's knowledge graph
-and fails creation if it does not exist. The running agent exposes both the represented
-observation, when any, and its exact creation scope to Java extensions through the `RuntimeAgent`
-API. A source-only compile creates neither an agent nor a private session.
+Only tasks and behaviors may request an observation binding. A positive observation ID requires
+a context-scoped request. The Runtime retrieves the observation from that twin before creating
+the instance. Java verbs on a full behavior receive its creating scope and observation. Task
+verbs receive a read-only scope and a detached observation. Source-only compilation creates no
+instance.
 
 When called in a focused context, the runtime may bind a `BEHAVIOR` or `TASK` to the focused
 observation. The runtime owns that observation; remote

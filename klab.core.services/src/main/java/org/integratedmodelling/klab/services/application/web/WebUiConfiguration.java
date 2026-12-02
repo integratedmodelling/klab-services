@@ -21,7 +21,22 @@ public record WebUiConfiguration(
     List<DashboardPanel> panels,
     List<FullPageComponent> pages,
     Map<String, String> modules,
-    List<DashboardLink> links) {
+    List<DashboardLink> links,
+    List<AuthorityPage> authorityPages) {
+
+  public WebUiConfiguration {
+    authorityPages = authorityPages == null ? List.of() : List.copyOf(authorityPages);
+  }
+
+  /** Retain the constructor used by dashboard clients built before nested authority pages. */
+  public WebUiConfiguration(KlabService.Type serviceType, String title, String subtitle, String logoUrl,
+      AuthenticationSettings authentication, List<DashboardPanel> panels, List<FullPageComponent> pages,
+      Map<String, String> modules, List<DashboardLink> links) {
+    this(serviceType, title, subtitle, logoUrl, authentication, panels, pages, modules, links, List.of());
+  }
+
+  /** A tab within an authority, matched by its declared provider URN across worldview-local names. */
+  public record AuthorityPage(String providerUrn, String name, String title, String component, int order) {}
 
   /** Public OpenID Connect settings needed by the Keycloak JavaScript adapter. */
   public record AuthenticationSettings(
@@ -62,6 +77,7 @@ public record WebUiConfiguration(
         new AuthenticationSettings(false, null, "im", "k.LAB");
     private final List<DashboardPanel> panels = new ArrayList<>();
     private final List<FullPageComponent> pages = new ArrayList<>();
+    private final List<AuthorityPage> authorityPages = new ArrayList<>();
     private final Map<String, String> modules = new LinkedHashMap<>();
     private final List<DashboardLink> links = new ArrayList<>();
 
@@ -146,7 +162,24 @@ public record WebUiConfiguration(
               name, title, description, component, order, requiresAuthentication));
     }
 
-    /** Register a same-origin ESM implementation for a panel or full-page component ID. */
+    public Builder authorityPage(String providerUrn, String name, String title, String component, int order) {
+      if (providerUrn == null || providerUrn.isBlank() || title == null || title.isBlank()) {
+        throw new IllegalArgumentException("An authority page requires a provider URN and a title");
+      }
+      if (name == null || !name.matches("[a-z0-9][a-z0-9-]*") || name.equals("codelists") || name.equals("search")) {
+        throw new IllegalArgumentException("Invalid or reserved authority page name: " + name);
+      }
+      if (component == null || !component.matches("[a-z0-9][a-z0-9-]*")) {
+        throw new IllegalArgumentException("Vue component IDs must be lowercase kebab-case");
+      }
+      if (authorityPages.stream().anyMatch(page -> providerUrn.equals(page.providerUrn()) && name.equals(page.name()))) {
+        throw new IllegalArgumentException("Duplicate authority page: " + providerUrn + "/" + name);
+      }
+      authorityPages.add(new AuthorityPage(providerUrn, name, title, component, order));
+      return this;
+    }
+
+    /** Register a same-origin ESM implementation for a panel, page or authority tab. */
     public Builder module(String component, String moduleUrl) {
       if (component == null || !component.matches("[a-z0-9][a-z0-9-]*")) {
         throw new IllegalArgumentException("Vue component IDs must be lowercase kebab-case");
@@ -174,7 +207,9 @@ public record WebUiConfiguration(
           List.copyOf(orderedPanels),
           List.copyOf(orderedPages),
           Map.copyOf(modules),
-          List.copyOf(links));
+          List.copyOf(links),
+          authorityPages.stream().sorted(Comparator.comparingInt(AuthorityPage::order)
+              .thenComparing(AuthorityPage::name)).toList());
     }
 
     private static String humanize(String value) {

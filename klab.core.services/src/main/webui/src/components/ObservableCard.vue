@@ -1,15 +1,33 @@
 <script setup lang="ts">
 import "../styles/theme.css";
 import "../knowledge/knowledge.css";
-import { computed } from "vue";
-import { authorityDisplaySource, conceptLabel, conceptDocumentation, conceptMetadata, semanticColor, type Concept } from "../knowledge/model";
+import { computed, ref, watch } from "vue";
+import { conceptReference, conceptLabel, conceptDocumentation, conceptMetadata, semanticColor, type Concept } from "../knowledge/model";
+import { formatExpression, type AuthorityTerms } from "../knowledge/authorityTerms";
+import { copyText } from "../knowledge/clipboard";
 import { documentationMarkdown } from "../knowledge/markdown";
 const props = withDefaults(defineProps<{
   concept: Concept;
+  terms?: AuthorityTerms;
   relationships?: { label: string; concept: Concept; incoming?: boolean }[];
 }>(), { relationships: () => [] });
 const emit = defineEmits<{ select: [string] }>();
 const documentation = computed(() => documentationMarkdown(conceptDocumentation(props.concept)));
+const reference = computed(() => conceptReference(props.concept, props.terms));
+const source = computed(() => formatExpression(props.concept.urn, props.terms, "source"));
+const canonicalOnly = computed(() => reference.value !== source.value && source.value === props.concept.urn);
+const card = ref<HTMLElement>(), copyStatus = ref("");
+watch([source, () => props.concept.urn], () => { copyStatus.value = ""; });
+async function copyExpression() {
+  if (!card.value) return;
+  const value = source.value, urn = props.concept.urn;
+  try {
+    await copyText(value, card.value);
+    if (source.value === value && props.concept.urn === urn) copyStatus.value = "Copied";
+  } catch {
+    if (source.value === value && props.concept.urn === urn) copyStatus.value = "Select the expression to copy it.";
+  }
+}
 const qualifiers = computed(() => {
   const concept = props.concept;
   const type = ["CONFIGURATION", "QUALITY", "SUBJECT", "AGENT", "RELATIONSHIP", "EVENT", "PROCESS", "EXTENT", "IDENTITY", "ATTRIBUTE", "REALM", "ROLE", "DOMAIN"].find(t => concept.type?.includes(t));
@@ -19,21 +37,32 @@ const qualifiers = computed(() => {
 });
 const metadata = computed(() => Object.entries(conceptMetadata(props.concept)).filter(([key, value]) =>
   !['@CLASS', 'delegate', 'dc:comment', 'rdfs:comment', 'dc:description', 'klab:displayLabel', 'dc:label', 'rdfs:label'].includes(key) &&
+  !(key === 'klab:conceptDefinition' && value === props.concept.urn) &&
   ['string', 'number', 'boolean'].includes(typeof value) && String(value).trim()));
 </script>
 <template>
-  <article class="observable-card knowledge-ui" aria-label="Observable details">
-    <header><h2 :style="{ color: `var(--semantic-${semanticColor(concept.type)})` }">{{ conceptLabel(concept) }}</h2><span>{{ qualifiers }}</span>
-      <details v-if="authorityDisplaySource(concept)"><summary>Canonical identifier</summary><code>{{ concept.urn }}</code></details><code v-else>{{ concept.urn }}</code></header>
+  <article ref="card" class="observable-card knowledge-ui" aria-label="Observable details">
+    <header><h2 :style="{ color: `var(--semantic-${semanticColor(concept.type)})` }">{{ conceptLabel(concept, terms) }}</h2><span>{{ qualifiers }}</span>
+    </header>
+    <section v-if="!canonicalOnly" class="observable-source" aria-label="k.IM expression">
+      <div><h3>k.IM expression</h3><button type="button" aria-label="Copy k.IM expression" @click="copyExpression">Copy</button>
+        <span v-if="copyStatus" role="status">{{ copyStatus }}</span></div>
+      <code>{{ source }}</code>
+    </section>
+    <details v-if="canonicalOnly || source !== concept.urn" :key="concept.urn" class="observable-canonical">
+      <summary>Canonical identifier</summary><code>{{ concept.urn }}</code>
+      <button v-if="canonicalOnly" type="button" aria-label="Copy k.IM expression" @click="copyExpression">Copy k.IM expression</button>
+      <span v-if="canonicalOnly && copyStatus" role="status">{{ copyStatus }}</span>
+    </details>
     <div v-if="documentation" class="concept-documentation" v-html="documentation" />
     <p v-for="(notification, index) in concept.notifications || []" :key="index" class="observable-notification">{{ notification.message }}</p>
-    <dl v-if="metadata.length" class="observable-metadata"><template v-for="[key, value] in metadata" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></template></dl>
+    <dl v-if="metadata.length" class="observable-metadata"><template v-for="[key, value] in metadata" :key="key"><dt>{{ key }}</dt><dd>{{ typeof value === "string" ? formatExpression(value, terms) : value }}</dd></template></dl>
     <section v-if="relationships.length" class="observable-relationships" aria-label="Loaded relationships">
       <h3>Relationships</h3>
       <dl><template v-for="(relationship, index) in relationships" :key="index">
         <dt>{{ relationship.label }}<span v-if="relationship.incoming"> · incoming</span></dt>
-        <dd><button type="button" :title="relationship.concept.urn" @click="emit('select', relationship.concept.urn)"
-          :style="{ color: `var(--semantic-${semanticColor(relationship.concept.type)})` }">{{ conceptLabel(relationship.concept) }}</button></dd>
+        <dd><button type="button" :title="conceptReference(relationship.concept, terms)" @click="emit('select', relationship.concept.urn)"
+          :style="{ color: `var(--semantic-${semanticColor(relationship.concept.type)})` }">{{ conceptLabel(relationship.concept, terms) }}</button></dd>
       </template></dl>
     </section>
   </article>
@@ -44,6 +73,11 @@ const metadata = computed(() => Object.entries(conceptMetadata(props.concept)).f
 .observable-card h2 { margin: 0; font: 600 16px/1.35 var(--klab-font); }
 .observable-card header > span { color: var(--klab-muted); }
 .observable-card code { font-family: var(--klab-mono); font-size: 12px; white-space: pre-wrap; }
+.observable-source { margin-block: 12px; }
+.observable-source > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.observable-source h3 { margin: 0; font: 600 14px var(--klab-font); }
+.observable-source code, .observable-canonical code { display: block; max-height: 8em; overflow: auto; margin-block: 4px; user-select: all; }
+.observable-canonical summary { cursor: pointer; }
 .concept-documentation { line-height: 1.55; max-width: 75ch; }
 .concept-documentation :is(p,ul,ol,blockquote,pre) { margin: 10px 0; }
 .concept-documentation :is(h3, h4) { font: 600 14px/1.4 var(--klab-font); margin: 14px 0 6px; }

@@ -52,6 +52,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   // the data hash is the SAME OBJECT throughout the child hierarchy
   protected Parameters<String> data;
   private UserIdentity user;
+  private String credentialIssuer;
   protected ServiceUserScope parentScope;
   private Status status = Status.STARTED;
   private Collection<Role> roles;
@@ -59,7 +60,8 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   private boolean local;
   // Cache topology, never a request's credential-bearing clients, on the managed user scope.
   private ServiceUserScope advertisementOwner = this;
-  private volatile UserScopeNotification advertisement;
+  private record AdvertisedServices(UserScopeNotification topology, Set<String> ids) {}
+  private volatile AdvertisedServices advertisement;
   private boolean messagingChecked = false;
   private JobManager jobManager;
   private boolean empty;
@@ -138,13 +140,23 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   protected KlabService service;
 
   public ServiceUserScope(UserIdentity user, KlabService service) {
+    this(user, service, null);
+  }
+
+  public ServiceUserScope(UserIdentity user, KlabService service, String credentialIssuer) {
     super(user, true, false);
     this.user = user;
+    this.credentialIssuer = credentialIssuer;
     this.data = Parameters.create();
     this.service = service;
     this.jobManager = new JobManager();
     this.setHostServiceId(service.serviceId());
     this.roles = EnumSet.noneOf(Role.class);
+  }
+
+  /** Issuer from the verified request or the owning authenticated identity for an embedded caller. */
+  public String authenticatedIssuer() {
+    return credentialIssuer != null ? credentialIssuer : user.getServerURL();
   }
 
   public JobManager getJobManager() {
@@ -176,7 +188,8 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     identity.setLastLogin(user.getLastLogin());
     identity.getGroups().addAll(user.getGroups());
     identity.getData().putAll(user.getData());
-    var ret = new ServiceUserScope(identity, service);
+    String issuer = Optional.ofNullable(authorization.getPartnerId()).map(Object::toString).orElse("");
+    var ret = new ServiceUserScope(identity, service, issuer);
     ret.setId(getId());
     ret.setHostServiceId(getHostServiceId());
     ret.data.putAll(data);
@@ -186,7 +199,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     if (topology == null) {
       ret.copyServicesFrom(this);
     } else {
-      ret.installAdvertisement(topology);
+      ret.installAdvertisement(topology.topology());
     }
     ret.copyMessagingSetup(this);
     ret.setRoles(List.copyOf(authorization.getRoles()));
@@ -204,6 +217,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   protected void useRequestAuthority(ServiceUserScope requester) {
     setIdentity(requester.getUser());
     setUser(requester.getUser());
+    this.credentialIssuer = requester.credentialIssuer;
     setRoles(List.copyOf(requester.getRoles()));
     setPermissions(requester.getPermissions());
     setLocal(requester.isLocal());
@@ -228,6 +242,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     this.service = parent.service;
     this.setHostServiceId(parent.getHostServiceId());
     this.user = parent.user;
+    this.credentialIssuer = parent.credentialIssuer;
     this.parentScope = parent;
     this.data = parent.data;
     this.roles = parent.roles;
@@ -329,6 +344,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   }
 
   protected void setUser(UserIdentity user) {
+    if (this.user != user) this.credentialIssuer = null;
     this.user = user;
   }
 
@@ -505,6 +521,13 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     return true;
   }
 
+  public boolean hasAdvertisedServices(Set<String> requested) {
+    if (requested == null || requested.isEmpty()
+        || requested.size() == 1 && requested.contains(service.serviceId())) return true;
+    var installed = advertisementOwner.advertisement;
+    return installed != null && installed.ids().containsAll(requested);
+  }
+
   /** Publish a complete topology snapshot for subsequent requests, after validating its clients. */
   public void advertiseServices(UserScopeNotification notification) {
     var snapshot = notification.copy();
@@ -512,7 +535,10 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     // Only a fresh advertisement may seed monitor status. Replaying a cached "online" status on
     // every request would continually undo a monitor's later offline result.
     snapshot.getServices().forEach(info -> info.setStatus(null));
-    advertisementOwner.advertisement = snapshot;
+    var ids = new java.util.HashSet<String>();
+    if (service.serviceId() != null) ids.add(service.serviceId());
+    snapshot.getServices().forEach(info -> ids.add(info.getId()));
+    advertisementOwner.advertisement = new AdvertisedServices(snapshot, Set.copyOf(ids));
   }
 
   private void installAdvertisement(UserScopeNotification snapshot) {

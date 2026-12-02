@@ -750,6 +750,11 @@ public interface KnowledgeGraph {
   }
 
   interface Transaction extends Closeable {
+    /** Persist the initial execution intent atomically with a newly stored observation. */
+    default void bindObservation(long id, String urn, String kind, String revision, String authority) {
+      throw new UnsupportedOperationException("Observation behavior persistence is unavailable");
+    }
+
     /** Capture only requested authorized durable assets and exact selected structural edge sets. */
     /**
      * Provisional catalogue capture holds only the native owning context lock, not header locks.

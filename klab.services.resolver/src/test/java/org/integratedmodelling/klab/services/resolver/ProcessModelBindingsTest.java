@@ -91,6 +91,28 @@ class ProcessModelBindingsTest {
     assertEquals(200, ProcessModelBindings.analyze(f.model, f.scope).bearerId());
   }
 
+  @Test void proceduresAndRatesRetainTheirOwnScheduledFunctorAndTargetThroughTransport() {
+    for (var kind : List.of(Contextualizable.Action.DO, Contextualizable.Action.INTEGRATE)) {
+      var fixture = new Fixture();
+      fixture.elevation.getSemantics().getType().add(SemanticType.QUANTIFIABLE);
+      when(fixture.expression.getAction()).thenReturn(kind);
+      if (kind == Contextualizable.Action.DO) when(fixture.expression.getTargetId()).thenReturn(null);
+      var graph = ResolutionGraph.create(fixture.scope);
+      graph.graph().addVertex(fixture.model);
+      var actuator = new ActuatorImpl();
+      new DataflowCompiler(null, graph, fixture.scope).compileModel(actuator, null, null, null, fixture.model, null);
+      var restored = Utils.Json.parseObject(Utils.Json.asString(actuator), ActuatorImpl.class);
+      var call = restored.getComputation().getFirst();
+      assertTrue(restored.getOccurrenceSchedules().containsKey(0));
+      assertEquals(kind == Contextualizable.Action.DO ? "klab.core.expression.procedure" : "klab.core.expression.integrator",
+          call.getUrn());
+      assertEquals(kind == Contextualizable.Action.DO ? null : "elevation", call.getParameters().get("_targetId"));
+      var source = org.integratedmodelling.common.lang.ContextualizableImpl.of(call);
+      assertEquals(kind, source.getAction());
+      assertEquals(fixture.expression.getExpression().getCode(), source.getExpression().getCode());
+    }
+  }
+
   @Test void creationTakesPrecedenceOverMutationAndPreservesAnObligation() {
     var f = new Fixture();
     when(f.reasoner.createdBy(f.elevation.getSemantics(), f.process.getSemantics())).thenReturn(true);

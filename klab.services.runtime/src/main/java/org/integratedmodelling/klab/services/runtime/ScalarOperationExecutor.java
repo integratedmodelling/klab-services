@@ -56,7 +56,8 @@ public class ScalarOperationExecutor extends AbstractExecutor
       org.integratedmodelling.klab.services.scopes.ServiceContextScope scope,
       RuntimeService.ContextualizationScope results) {
     if (event.getType()!=Scheduler.Event.Type.INITIALIZATION)
-      return TemporalScalarExecution.run(scalarMapper,observation,dependencies,event,scope,false,shardExecution);
+      return TemporalScalarExecution.run(scalarMapper,observation,dependencies,event,scope,
+          TemporalScalarExecution.Inputs.CURRENT,shardExecution);
     return super.execute(event,scope,results);
   }
 

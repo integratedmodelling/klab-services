@@ -53,9 +53,10 @@ released on unmount. Expired sessions retain the displayed expression and requir
 explicit Restart; restarting preserves pending text. Authority search uses canonical codes and the same acknowledged
 semantic revision for IDENTITY; providers are never called directly from the browser.
 
-The copy icon immediately before Submit copies the full confirmed observable URN (falling
-back to the confirmed declaration when no observable wrapper is returned), preserving
-units and other qualifiers. It is disabled for empty, pending, uncertain or erroneous
+The copy icon immediately before Submit copies the complete confirmed observable expression,
+including units and qualifiers. It uses the confirmed declaration when the response has no
+observable wrapper. Authority identities use their published qualified terms when available.
+Identities without a published term retain their canonical spelling. Copy is disabled for empty, pending, uncertain or erroneous
 expressions. Copy uses the Clipboard API with a selection-based fallback for HTTP hosts,
 retains focus, reports success/failure, and performs no Reasoner requests.
 
@@ -143,7 +144,16 @@ Markdown docstring in a bounded tooltip. Neither inspecting, expanding nor hover
 performs extra reasoning calls. The graph refits when its available canvas changes.
 
 Labels prefer `klab:displayLabel`, `dc:label`, `rdfs:label`, then `im:suggested-name`, with
-name/URN fallbacks. Both plain metadata maps and `MetadataImpl.delegate` are supported.
+name/URN fallbacks. For expressions containing authority identities the explorer reads the
+accepted binding's published terms using `POST /api/v1/worldview/explorer/identities`.
+The request supplies one local `authority` and up to 64 distinct `codes`. Each result
+contains the preferred qualified alias and the already materialized provider label, in
+request order. Reloading the worldview clears the browser's term cache. The browser emits
+the current neighborhood's `terms` map for an accompanying composer or observable card.
+Graph navigation uses canonical URNs. **Show details → k.IM expression** displays a selectable,
+copyable spelling of the selected concept with its published terms. The **Canonical identifier** disclosure
+shows the original spelling when the displayed reference differs. Both plain metadata maps
+and `MetadataImpl.delegate` are supported.
 Documentation uses `dc:comment`, then `rdfs:comment` or `dc:description`. Documentation
 Markdown supports paragraphs, headings, emphasis, lists, quotes, fenced code and links;
 raw HTML is escaped and executable link schemes are not rendered.

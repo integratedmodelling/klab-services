@@ -2,8 +2,8 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import org.integratedmodelling.klab.api.knowledge.*;
+import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.lang.Statement;
 import org.integratedmodelling.klab.api.lang.kim.*;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse;
@@ -260,29 +260,6 @@ public class DocumentSemanticValidator
           || !model.getObservables().getFirst().getSemantics().isCollective()))
         throw new IllegalArgumentException("@resolution requires an each instantiator model");
     } catch (RuntimeException invalid) { result.add(error(invalid, model, context)); }
-    for (var contextualizable : model.getContextualization()) {
-      if (!org.integratedmodelling.klab.runtime.language.ConfigurationTerminationValidation
-          .termination(contextualizable)) continue;
-      var target = contextualizable.getTarget();
-      var targetId = contextualizable.getTargetId();
-      if (targetId != null && !targetId.isBlank()) {
-        target = findTarget(model.getObservables(), targetId);
-        if (target == null) target = findTarget(model.getDependencies(), targetId);
-      } else if (target == null && !model.getObservables().isEmpty())
-        target = model.getObservables().getFirst();
-      try {
-        var effective = resolveSemantics(target);
-        if (effective != null && effective.is(SemanticType.CONFIGURATION))
-          result.add(
-              error(
-                  org.integratedmodelling.klab.runtime.language.ConfigurationTerminationValidation
-                      .UNSUPPORTED,
-                  contextualizable,
-                  context));
-      } catch (RuntimeException unavailable) {
-        result.add(error(unavailable, contextualizable, context));
-      }
-    }
     for (var output : model.getObservables()) {
       var semantics = output.getSemantics();
       if (semantics == null || !semantics.isCollective()) continue;
@@ -300,27 +277,40 @@ public class DocumentSemanticValidator
         result.add(error(unavailable, output, context));
       }
     }
-    if (model.getObservables().isEmpty()
-        || model.getObservables().getFirst().getSemantics() == null
-        || !model.getObservables().getFirst().getSemantics().is(SemanticType.PROCESS)) {
-      return result;
-    }
+    if (model.getObservables().isEmpty()) return result;
+    var primary = model.getObservables().getFirst();
+    boolean processModel = primary.getSemantics() != null && primary.getSemantics().is(SemanticType.PROCESS);
+    Concept process = null;
+    boolean checkedProcedure = false;
     for (var contextualizable : model.getContextualization()) {
       var targetId = contextualizable.getTargetId();
-      if (targetId == null || targetId.isBlank()) continue;
-      var output = findTarget(model.getObservables(), targetId);
-      var dependency = output == null ? findTarget(model.getDependencies(), targetId) : null;
-      var target = output == null ? dependency : output;
-      if (target == null) {
+      var target = ModelActionValidation.target(model, contextualizable);
+      var problem = ModelActionValidation.problem(model, contextualizable, target);
+      if (!checkedProcedure && contextualizable.getAction() == Contextualizable.Action.DO) {
+        checkedProcedure = true;
+        if (ModelActionValidation.missingQualityValue(model)) problem = ModelActionValidation.MISSING_QUALITY_VALUE;
+      }
+      if (problem != null) {
+        result.add(error(problem, contextualizable, context));
+        continue;
+      }
+      if (targetId != null && target == null) {
         result.add(
-            error("Unknown contextualization target " + targetId, contextualizable, context));
+            error("Unknown contextualization target " + targetId
+                + ". Use a name that identifies one declared output or dependency.", contextualizable, context));
         continue;
       }
       try {
+        boolean termination = ConfigurationTerminationValidation.termination(contextualizable);
+        boolean processTarget = processModel && targetId != null && !targetId.isBlank();
+        if (!termination && !processTarget) continue;
         var resolvedTarget = resolveSemantics(target);
         // Unresolved observable diagnostics are produced by validateConcept(). Do not duplicate
         // those here with a misleading target-kind error.
         if (resolvedTarget == null) continue;
+        if (termination && resolvedTarget.is(SemanticType.CONFIGURATION))
+          result.add(error(ConfigurationTerminationValidation.UNSUPPORTED, contextualizable, context));
+        if (!processTarget) continue;
         if (!resolvedTarget.is(SemanticType.QUALITY)) {
           result.add(
               error(
@@ -329,14 +319,20 @@ public class DocumentSemanticValidator
                   context));
           continue;
         }
-        if (dependency != null) {
-          var process = resolveSemantics(model.getObservables().getFirst());
-          if (process != null && !reasoner.affectedBy(resolvedTarget, process)) {
+        if (contextualizable.getAction() == Contextualizable.Action.INTEGRATE
+            && !resolvedTarget.is(SemanticType.QUANTIFIABLE)) {
+          result.add(error("integrate requires a numeric quality target: " + targetId, contextualizable, context));
+          continue;
+        }
+        if (model.getDependencies().stream().anyMatch(port -> port == target)) {
+          if (process == null) process = resolveSemantics(primary);
+          if (process != null && !reasoner.affectedBy(resolvedTarget, process)
+              && !reasoner.createdBy(resolvedTarget, process)) {
             result.add(
                 error(
                     "Process contextualization target "
                         + targetId
-                        + " must be an output or a quality dependency affected by the process",
+                        + " must be an output or a quality dependency affected or created by the process",
                     contextualizable,
                     context));
           }
@@ -912,16 +908,6 @@ public class DocumentSemanticValidator
     return semantics.getName() == null
         ? reasoner.declareConcept(semantics)
         : reasoner.resolveConcept(semantics.getName());
-  }
-
-  private KimObservable findTarget(List<KimObservable> observables, String targetId) {
-    return observables.stream()
-        .filter(
-            observable ->
-                Objects.equals(targetId, observable.getFormalName())
-                    || Objects.equals(targetId, observable.getCodeName()))
-        .findFirst()
-        .orElse(null);
   }
 
   @Override

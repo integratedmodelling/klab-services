@@ -138,7 +138,8 @@ class StorageConsumerExecutionTest {
       var writer=mock(Storage.DoubleScanner.class);doReturn(List.of(writer)).when(writes).scan(eq(output),any(),any(),eq(TemporalWriteSet.Access.WRITE));
       var computation=mock(org.integratedmodelling.klab.api.services.runtime.ScalarComputation.class);
       when(computation.inputNames()).thenReturn(Set.of("input"));when(computation.execute(anyMap(),eq(event),eq(f.scope))).thenReturn(true);
-      assertTrue(TemporalScalarExecution.run(computation,output,Map.of("input",query),event,f.scope,false,f.execution));
+      assertTrue(TemporalScalarExecution.run(computation,output,Map.of("input",query),event,f.scope,
+          TemporalScalarExecution.Inputs.CURRENT,f.execution));
       var ordered=inOrder(writes);ordered.verify(writes).writeLayout(output);
       ordered.verify(writes).read(eq(source),any(),eq(TemporalWriteSet.Access.CURRENT));
       ordered.verify(writes).scan(eq(output),any(),any(),eq(TemporalWriteSet.Access.WRITE));

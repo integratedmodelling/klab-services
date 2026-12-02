@@ -63,14 +63,20 @@ public class KnowledgeGraphNeo4JClient extends KnowledgeGraphNeo4j implements Kn
   public synchronized KnowledgeGraph contextualize(
       DigitalTwin.Configuration digitalTwinConfig, UserScope userScope) {
 
-    // idempotence
+    return contextualize(digitalTwinConfig, userScope, null);
+  }
+
+  @Override
+  public synchronized KnowledgeGraph contextualize(DigitalTwin.Configuration digitalTwinConfig,
+      UserScope userScope, ObservationBindingStore.Binding contextBinding) {
     if (digitalTwinConfig.getId().equals(rootContextId)) {
+      if (contextBinding != null) throw new IllegalStateException("Context already exists");
       return this;
     }
 
     var ret = new KnowledgeGraphNeo4JClient(this, digitalTwinConfig.getId(), userScope.getUser());
 
-    ret.initializeContext(digitalTwinConfig, userScope);
+    ret.initializeContext(digitalTwinConfig, userScope, contextBinding);
 
     return ret;
   }

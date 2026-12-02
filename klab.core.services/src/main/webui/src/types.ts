@@ -32,6 +32,36 @@ export interface FullPageComponent {
   requiresAuthentication: boolean;
 }
 
+export interface AuthorityPage {
+  providerUrn: string;
+  name: string;
+  title: string;
+  component: string;
+  order: number;
+}
+
+export interface DashboardAuthorityProvider {
+  urn: string;
+  searchable?: boolean;
+  codelists?: string[];
+  subAuthorities?: string[];
+}
+
+export interface DashboardAuthorityBinding {
+  localId: string;
+  rootIdentity?: string;
+  sourceHash?: string;
+  componentUrn?: string;
+  provider?: DashboardAuthorityProvider;
+}
+
+/** Props passed to an installed provider's authority pages. Unbound providers have no binding. */
+export interface AuthorityPageContext {
+  context: DashboardContext;
+  provider?: DashboardAuthorityProvider;
+  binding?: DashboardAuthorityBinding;
+}
+
 export interface DashboardConfiguration {
   serviceType: string;
   title: string;
@@ -40,6 +70,7 @@ export interface DashboardConfiguration {
   authentication: AuthenticationSettings;
   panels: DashboardPanel[];
   pages: FullPageComponent[];
+  authorityPages?: AuthorityPage[];
   modules: Record<string, string>;
   links: DashboardLink[];
 }

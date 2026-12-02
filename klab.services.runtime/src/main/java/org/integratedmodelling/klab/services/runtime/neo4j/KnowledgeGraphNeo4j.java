@@ -346,7 +346,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         };
   }
 
+  public ObservationBindingStore observationBindings() {
+    return new ObservationBindingStore(driver, rootContextId);
+  }
+
   class TransactionImpl implements Transaction {
+    @Override
+    public void bindObservation(long id, String urn, String kind, String revision, String authority) {
+      ObservationBindingStore.insert(transaction, rootContextId, id, urn, kind, revision, authority);
+    }
+
 
     private final org.neo4j.driver.Transaction transaction;
     private final org.neo4j.driver.Session session;
@@ -1073,8 +1082,17 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           var changed =
               transaction
                   .run(
-                      "MATCH(n:Observation{id:$id}) WHERE coalesce(n.klabCurrent,true)=true "
-                          + "SET n.klabCessationHistory=coalesce(n.klabCessationHistory,[])+[$history],n.klabCurrent=false,n.klabCeasedAtCommit=$commit RETURN n.id AS id",
+                      """
+                      MATCH (n:Observation {id:$id}) WHERE coalesce(n.klabCurrent,true)
+                      SET n.klabCessationHistory=coalesce(n.klabCessationHistory,[])+[$history],
+                          n.klabCurrent=false, n.klabCeasedAtCommit=$commit
+                      WITH n
+                      CALL (n) {
+                        MATCH (b:ObservationBehavior {ownerContextId:n.ownerContextId, observationId:n.id})
+                        SET b.state='RETIRED', b.generation=b.generation+1, b.checkpoint=null, b.reason=null
+                      }
+                      RETURN n.id AS id
+                      """,
                       Map.of(
                           "id",
                           cessation.observationId(),
@@ -1087,6 +1105,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             throw new KlabStorageException("Cessation current-status compare-and-set failed");
           semanticUpdates.add(cessation.observationId());
         }
+
         var result = new ArrayList<CohortMembershipChange>();
         for (var entry : prepared.cohorts.entrySet()) {
           long id = entry.getKey();
@@ -1900,7 +1919,14 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   /** Ensure things are OK re: main agents and the like. Must be called only once */
-  protected void initializeContext(DigitalTwin.Configuration configuration, UserScope scope) {
+  public KnowledgeGraph contextualize(DigitalTwin.Configuration configuration, UserScope scope,
+      ObservationBindingStore.Binding contextBinding) {
+    if (contextBinding != null) throw new UnsupportedOperationException("This graph cannot persist a context behavior");
+    return contextualize(configuration, scope);
+  }
+
+  protected void initializeContext(DigitalTwin.Configuration configuration, UserScope scope,
+      ObservationBindingStore.Binding contextBinding) {
 
     this.rootContextId = configuration.getId();
     this.userScope = scope;
@@ -1920,6 +1946,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       if (!newContext) {
         lockContext(transaction, configuration.getId());
         var contextNode = result.single().get(0).asNode();
+        if (contextBinding != null) throw new IllegalStateException("Context already exists");
+        ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
+            .setBehaviorUrn(contextNode.get("behaviorUrn").asString(null));
         restoreGrid(configuration, contextNode.get("gridAlignment"));
         var persisted = contextNode.get("worldviewCommitment");
         if (!persisted.isNull()) {
@@ -1976,6 +2005,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         }
       }
 
+      if (newContext && configuration.getBehaviorUrn() != null) {
+        if (contextBinding == null) throw new IllegalStateException("Context behavior has not been admitted");
+        ObservationBindingStore.insertContext(transaction, rootContextId, contextBinding);
+      }
       if (newContext && configuration.getSessionFederationId() != null) {
         transaction
             .run(
@@ -2138,6 +2171,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private void ensureRuntimeIndexes(Scope scope) {
     for (var statement :
         List.of(
+            "CREATE CONSTRAINT observation_behavior_identity IF NOT EXISTS FOR (b:ObservationBehavior) REQUIRE (b.ownerContextId,b.observationId) IS UNIQUE",
+            "CREATE CONSTRAINT context_behavior_identity IF NOT EXISTS FOR (b:ContextBehavior) REQUIRE b.ownerContextId IS UNIQUE",
+            "CREATE INDEX observation_behavior_context IF NOT EXISTS FOR (b:ObservationBehavior) ON (b.ownerContextId)",
             "CREATE INDEX storage_revision_operation IF NOT EXISTS FOR (r:StorageRevision) ON (r.ownerContextId,r.operation)",
             ("CREATE INDEX observation_id IF NOT EXISTS FOR (n:"
                 + GraphModel.Labels.OBSERVATION
@@ -2961,7 +2997,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             "MATCH (c:Context) WHERE $user IS NULL OR c.user=$user "
                 + "RETURN c.id AS id,c.name AS name,c.user AS user,c.description AS description,"
                 + "c.lastUpdate AS lastUpdate,c.expiration AS expiration,c.created AS startTime,"
-                + "c.worldviewCommitment AS worldviewCommitment,c.gridAlignment AS gridAlignment",
+                + "c.worldviewCommitment AS worldviewCommitment,c.gridAlignment AS gridAlignment,c.behaviorUrn AS behaviorUrn",
             java.util.Collections.singletonMap(
                 "user", scope == null ? null : scope.getUser().getUsername()),
             scope);
@@ -2993,6 +3029,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       : Utils.Json.parseObject(
                           record.get("gridAlignment").asString(),
                           org.integratedmodelling.klab.api.digitaltwin.GridAlignment.class))
+              .behaviorUrn(record.get("behaviorUrn").asString(null))
               .id(record.get(GraphModel.Fields.ID).asString())
               .name(record.get(GraphModel.Fields.NAME).asString())
               .serviceId(serviceId)
@@ -4274,6 +4311,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       : Utils.Json.parseObject(
                           context.get("gridAlignment").toString(),
                           org.integratedmodelling.klab.api.digitaltwin.GridAlignment.class))
+              .behaviorUrn(Objects.toString(context.get("behaviorUrn"), null))
               .id(context.get(GraphModel.Fields.ID).toString())
               .name(context.get(GraphModel.Fields.NAME).toString())
               .serviceId(serviceId)
@@ -4715,6 +4753,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       return DigitalTwin.Configuration.builder()
           .id(contextId)
+          .behaviorUrn(Objects.toString(row.get("behaviorUrn"), null))
           .name(Objects.toString(row.get(GraphModel.Fields.NAME), contextId))
           .owner(row.get(GraphModel.Fields.USER).toString())
           .accessRights(persistedContextRights(row))

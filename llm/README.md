@@ -12,6 +12,7 @@ task at hand.
 | Understand k.LAB | This guide, then [k.LAB overview](../docs/KLAB.md) and [architecture](../docs/ARCHITECTURE.md). |
 | Understand semantic distinctions | [Domain reference, Sections 2–8](DOMAIN_CONTEXT_PACK.md#2-governing-ontological-stance). |
 | Write observable expressions or worldview declarations | [Observable language](../docs/OBSERVABLES.md) and [ontology language](../docs/ONTOLOGY_LANGUAGE.md). |
+| Write or review k.IM models | [Model action grammar and examples](../docs/KIM.md#61-set-and-expression-actions), [expression bindings](../docs/EXPRESSIONS.md#contextual-transformations) and [process effects](../docs/OCCURRENCE.md#execution-and-semantic-contracts). |
 | Understand post-commit behavior | [Consequence contracts](../docs/CONSEQUENCE_ENGINE.md) and [capabilities and limits](../docs/CONSEQUENCE_ENGINE_STATUS.md). |
 | Produce or review an ontology proposal | [Domain reference, Sections 9–14](DOMAIN_CONTEXT_PACK.md#9-extraction-and-articulation-procedure), the supplied domain literature and imported ontologies, and the [proposal schema](../klab.services.resources/src/main/resources/schemas/llm/domain-context-proposal.schema.json). |
 | Implement observation workflows | [Observation strategies](../docs/OBSERVATION.md), [resolution](../docs/RESOLUTION.md), [classification](../docs/CLASSIFICATION.md), [connections](../docs/CONNECTION.md) and [scopes](../docs/SCOPES.md). |
@@ -20,6 +21,19 @@ The proposal instructions apply when producing a proposal. Reading this pack to 
 a conceptual question does not require a YAML corpus, a target tier or a review workflow.
 
 ## Semantic essentials
+
+In k.IM examples, write a quality formula as `set to [expression]`. It fills
+the first output independently at each state. A process procedure uses `do`
+once per invocation and supplies no scalar value. For a quality affected or
+created by a process, use `set storage to [value]` or, for a rate,
+`integrate storage as [rate]`. Bind the target as an output or dependency.
+An inline procedure receives whole observations. An integral takes one
+forward Euler step per state using the actual elapsed seconds and a rate
+in target units per second. It starts from the committed stock, or zero on
+the first transition that creates it.
+Use a stated `named` alias where present. Otherwise a simple observable such
+as `hydrology:StoredVolume` is `stored_volume`. Give compound or colliding
+ports distinct aliases. [k.IM language guide](../docs/KIM.md#62-integrate)
 
 A **concept** defines shared meaning. An **observable** composes that meaning with
 predicates, semantic clauses and representation requirements. A **model** provides a

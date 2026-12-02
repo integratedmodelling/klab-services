@@ -102,8 +102,10 @@ public class RuntimeService extends BaseService
   //  private SystemLauncher systemLauncher;
   private ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
   private ExecutorService executorService = Executors.newSingleThreadExecutor();
-  private final ConcurrentMap<String, AgentCompiler.Environment> agentCompilerEnvironments =
-      new ConcurrentHashMap<>();
+  // A validator closes over the actual caller, including current resource visibility.
+  private final ConcurrentMap<UserScope, AgentCompiler.Environment> agentCompilerEnvironments =
+      com.google.common.cache.CacheBuilder.newBuilder().weakKeys().weakValues()
+          .<UserScope, AgentCompiler.Environment>build().asMap();
   private final ConcurrentMap<SubmissionIdentity, CompletableFuture<Observation>>
       inFlightSubmissions = new ConcurrentHashMap<>();
 
@@ -304,12 +306,12 @@ public class RuntimeService extends BaseService
               * TimeUnit.MINUTES.toMillis(1);
       var existingScope =
           getScopeManager().getScope(context.getConfiguration().getId(), ServiceContextScope.class);
-      if (existingScope == null) {
+      var persistence = context.getConfiguration().getPersistence();
+      if (existingScope == null && !persistence.survivesShutdown) {
         orphan = true;
-      } else if (context.getConfiguration().getPersistence() == Persistence.IDLE_TIMEOUT) {
+      } else if (persistence == Persistence.IDLE_TIMEOUT) {
         timeout = context.getIdleTimeMs() > maxIdleTime;
-      } else if (context.getConfiguration().getPersistence()
-          == Persistence.REINITIALIZED_ON_TIMEOUT) {
+      } else if (existingScope != null && persistence == Persistence.REINITIALIZED_ON_TIMEOUT) {
         reinit = context.getIdleTimeMs() > maxIdleReinitTime;
       }
 
@@ -441,6 +443,14 @@ public class RuntimeService extends BaseService
       }
 
       boolean isNew = serviceContextScope.getConfiguration().getId() == null;
+      if (!isNew && getScopeManager().getScope(serviceContextScope.getConfiguration().getId(), ServiceContextScope.class) != null) {
+        // A retried declaration must reuse the live twin and its actor registry.
+        var connected = connectContext(serviceContextScope.getConfiguration(), userScope);
+        if (connected == null) return null;
+        serviceContextScope.setId(connected.getId());
+        serviceContextScope.setDigitalTwin(connected.getDigitalTwin());
+        return connected.getConfiguration();
+      }
       String scopeId =
           isNew
               ? serviceContextScope.getParentScope().getId() + "." + Utils.Names.shortUUID()
@@ -478,9 +488,14 @@ public class RuntimeService extends BaseService
        */
       serviceContextScope.setDigitalTwin(
           new DigitalTwinImpl(
-              this, serviceContextScope, scopeId, userScope, getMainKnowledgeGraph()));
+              this, serviceContextScope, scopeId, userScope, getMainKnowledgeGraph(),
+              isNew || (serviceContextScope.getConfiguration().getBehaviorUrn() != null
+                  && getConfiguration(scopeId, userScope) == null)));
       getScopeManager().registerScope(serviceContextScope);
 
+      if (userScope instanceof ServiceUserScope requester)
+        ((DigitalTwinImpl) serviceContextScope.getDigitalTwin()).connectObservationBehaviors(
+            serviceContextScope.forRequest(requester), isNew);
       return observerConnection(serviceContextScope, userScope).getConfiguration();
     }
     throw new KlabIllegalArgumentException("unexpected scope class");
@@ -3243,6 +3258,19 @@ public class RuntimeService extends BaseService
   }
 
   @Override
+  public org.integratedmodelling.klab.api.actors.Agent getContextAgent(ContextScope scope) {
+    if (!(scope instanceof ServiceContextScope requester) || !(scope.getDigitalTwin() instanceof DigitalTwinImpl twin)) return null;
+    return twin.observationAgent(org.integratedmodelling.klab.services.runtime.neo4j.ObservationBindingStore.CONTEXT, requester);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.actors.Agent getObservationAgent(long observationId, ContextScope scope) {
+    if (observationId <= 0 || !(scope instanceof ServiceContextScope requester)
+        || !(scope.getDigitalTwin() instanceof DigitalTwinImpl twin)) return null;
+    return twin.observationAgent(observationId, requester);
+  }
+
+  @Override
   public org.integratedmodelling.klab.api.actors.Agent createAgent(
       KActorsBehavior behavior,
       String suggestedAgentName,
@@ -3314,19 +3342,12 @@ public class RuntimeService extends BaseService
     request.setBehaviorUrn(behavior.getUrn());
     request.setName(suggestedAgentName);
     var observation = representedObservation(behavior, requestedOptions, creationScope);
-    String scopeIdentity =
-        creationScope instanceof ServiceSideScope serviceScope ? serviceScope.getId() : null;
-    if (scopeIdentity == null || scopeIdentity.isBlank()) {
-      scopeIdentity =
-          creationScope.getIdentity() == null ? null : creationScope.getIdentity().getId();
-    }
-    String compilerEnvironmentKey =
-        scopeIdentity == null || scopeIdentity.isBlank()
-            ? creationScope.getClass().getName() + "@" + System.identityHashCode(creationScope)
-            : creationScope.getClass().getName() + ":" + scopeIdentity;
+    if (observation != null)
+      org.integratedmodelling.klab.api.knowledge.ObservationBehavior.requireCompatible(behavior, observation);
+
     var environment =
         agentCompilerEnvironments.computeIfAbsent(
-            compilerEnvironmentKey,
+            creationScope,
             ignored -> AgentCompiler.runtimeEnvironment(getComponentRegistry(), creationScope));
 
     org.integratedmodelling.klab.api.actors.Agent ret;
@@ -5063,10 +5084,12 @@ public class RuntimeService extends BaseService
     if (scope == null) {
       scope = reconstructContext(configuration, userScope);
     }
-    return scope instanceof ServiceContextScope serviceScope
-            && userScope instanceof ServiceUserScope requester
-        ? observerConnection(serviceScope.forRequest(requester), userScope)
-        : scope;
+    if (scope instanceof ServiceContextScope serviceScope && userScope instanceof ServiceUserScope requester) {
+      var authorized = serviceScope.forRequest(requester);
+      if (scope.getDigitalTwin() instanceof DigitalTwinImpl twin) twin.connectObservationBehaviors(authorized, false);
+      return observerConnection(authorized, userScope);
+    }
+    return scope;
   }
 
   private ServiceContextScope observerConnection(ServiceContextScope shared, UserScope userScope) {

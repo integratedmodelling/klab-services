@@ -68,6 +68,8 @@ import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticR
 import org.integratedmodelling.klab.services.reasoner.internal.AuthorityRepositories;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistResponse;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax;
+import org.integratedmodelling.klab.api.services.reasoner.objects.ExplorerIdentityRequest;
 import org.integratedmodelling.klab.services.reasoner.internal.BeanIngestionPreflight;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace;
@@ -209,6 +211,23 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       worldviewExplorerCatalog() {
     return org.integratedmodelling.klab.api.services.reasoner.objects.WorldviewExplorerCatalog.capture(worldview);
   }
+
+  public List<ExplorerIdentityRequest.Term> explorerIdentities(ExplorerIdentityRequest request, Scope scope) {
+    if (candidateRuntime != null && !semanticOnly) {
+      try (var lease = candidateRuntime.lease()) {
+        return lease.state().actor().explorerIdentities(request, scope);
+      }
+    }
+    String name = request.authority();
+    authorizedAuthority(name, scope);
+    var aliases = authorityBindings.codelists(name).aliases(Set.copyOf(request.codes()));
+    return request.codes().stream().map(code -> {
+      var names = aliases.get(code);
+      var concept = owl.existingMeaning(AuthorityIdentitySyntax.encode(name, code));
+      return new ExplorerIdentityRequest.Term(names == null ? null : names.getFirst(),
+          concept == null ? null : concept.getMetadata().get(Metadata.DISPLAY_LABEL, String.class));
+    }).toList();
+  }
   private volatile org.integratedmodelling.klab.services.reasoner.internal.AuthoredVocabulary
       authoredVocabulary;
   private volatile org.integratedmodelling.klab.services.reasoner.owl.ConsequenceRuleIndex
@@ -235,12 +254,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         actor.authorizedAuthority(request.authority(), scope);
         if (actor.authorityBindings.get(request.authority()).request().parameters().containsKey("repository")) {
           // A newly accepted generation may receive an editor request before its first search.
-          if (operation != AuthorityCodelistRequest.Operation.LIST) actor.enableInteractiveAuthorities();
+          if (!operation.listsNames() && operation != AuthorityCodelistRequest.Operation.RENAME_LIST
+              && operation != AuthorityCodelistRequest.Operation.RENAME_CATALOG) actor.enableInteractiveAuthorities();
           return repositoryCodelists(request, scope, actor);
         }
-        if (operation != AuthorityCodelistRequest.Operation.LIST)
+        if (!operation.listsNames())
           throw new UnsupportedOperationException("Configure an authority repository to edit this accepted worldview");
-        return actor.authorityBindings.codelists(request.authority()).snapshot();
+        return actor.authorityBindings.codelists(request.authority()).execute(request, null);
       }
     }
     return localAuthorityCodelists(request, scope);
@@ -254,7 +274,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         authorityBindings
             .codelists(request.authority())
             .execute(request, scope.getIdentity().getId());
-    if (request.operation() != AuthorityCodelistRequest.Operation.LIST) {
+    if (!request.operation().listsNames()) {
       semanticContentFingerprint = null;
       concepts.invalidateAll();
       observables.invalidateAll();
@@ -294,6 +314,32 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     if (scope == null)
       throw new KlabValidationException("Authority documentation requires a scope");
     return authorityBindings.documentation(authority, identity);
+  }
+
+  /** Run a provider's read-only dashboard tool with the same authority rights and generation as discovery. */
+  public String previewAuthority(String name, String page, String json, boolean refresh, Scope scope) {
+    org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax.validateAuthority(name);
+    if (page == null || !page.matches("[a-z][a-z0-9-]{0,63}") || json == null || json.length() > 131072)
+      throw new IllegalArgumentException("Invalid authority preview request");
+    if (candidateRuntime != null && !semanticOnly) {
+      try (var lease = candidateRuntime.lease()) {
+        return lease.state().actor().previewBoundAuthority(name, page, json, refresh, scope, authorityRepositories);
+      }
+    }
+    return previewBoundAuthority(name, page, json, refresh, scope, authorityRepositories);
+  }
+
+  private String previewBoundAuthority(String name, String page, String json, boolean refresh, Scope scope, AuthorityRepositories repositories) {
+    authorizedAuthority(name, scope);
+    var binding = authorityBindings.get(name);
+    if (binding == null) throw new java.util.NoSuchElementException("Authority is not configured");
+    if (semanticOnly && !authorityBootstrapActor) enableInteractiveAuthorities();
+    Authority.PreviewData published = null;
+    if (binding.request().parameters().containsKey("repository")) {
+      if (repositories == null) throw new IllegalStateException("The live authority repository is unavailable");
+      published = repositories.previewData(binding.request(), refresh);
+    }
+    return binding.provider().preview(binding.id(), page, json, this, published);
   }
 
   private Worldview.AuthorityBinding authorizedAuthority(String name, Scope scope) {

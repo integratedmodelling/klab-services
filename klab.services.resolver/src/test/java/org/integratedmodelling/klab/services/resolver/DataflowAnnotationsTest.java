@@ -7,6 +7,8 @@ import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ModelImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
+import org.integratedmodelling.klab.api.knowledge.Contextualization;
+import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -27,6 +29,7 @@ class DataflowAnnotationsTest {
     model.getObservables().add(secondary);
     model.getAnnotations().add(Annotation.of("style", "value", "model"));
     model.getAnnotations().add(Annotation.of("label", "value", "model"));
+    model.getAnnotations().add(Annotation.of("bind", "behavior", "test.monitor"));
     graph.graph().addVertex(model);
     // Semantic-update operations compile models without allocating an observation.
     assertDoesNotThrow(() -> new DataflowCompiler(null, graph, scope)
@@ -44,8 +47,33 @@ class DataflowAnnotationsTest {
       assertEquals("define", annotations.stream().filter(a -> a.getName().equals("style"))
           .findFirst().orElseThrow().get("value"));
       assertEquals(observable == main, annotations.stream().anyMatch(a -> a.getName().equals("label")));
+      assertEquals(observable == main, ObservationBehavior.annotation(annotations) != null);
       assertFalse(observation.getAnnotations().stream().anyMatch(a -> a.getName().equals("label")));
     }
+  }
+
+  @Test
+  void instantiatorDeclarationsStayWithTheirProducingComputation() {
+    var scope = mock(ContextScope.class);
+    var graph = ResolutionGraph.create(scope);
+    var actuator = new ActuatorImpl();
+    var compiler = new DataflowCompiler(null, graph, scope);
+    for (var urn : java.util.List.of("test.first", "test.second")) {
+      var model = new ModelImpl();
+      model.setUrn(urn);
+      var output = observable("People");
+      ((ConceptImpl) output.getSemantics()).setCollective(true);
+      output.setDescriptionType(Contextualization.INSTANTIATION);
+      model.getObservables().add(output);
+      model.getAnnotations().add(Annotation.of("bind", "behavior", urn));
+      var computation = new org.integratedmodelling.common.lang.ContextualizableImpl();
+      computation.setServiceCall(new org.integratedmodelling.common.lang.ServiceCallImpl("test.make"));
+      model.getComputation().add(computation);
+      graph.graph().addVertex(model);
+      compiler.compileModel(actuator, null, null, null, model, null);
+    }
+    assertEquals("test.first", actuator.getData().get(ObservationBehavior.COMPUTATION_KEY + 0));
+    assertEquals("test.second", actuator.getData().get(ObservationBehavior.COMPUTATION_KEY + 1));
   }
 
   private ObservableImpl observable(String name) {

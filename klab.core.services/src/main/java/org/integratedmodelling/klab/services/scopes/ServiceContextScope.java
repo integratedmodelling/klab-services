@@ -615,6 +615,25 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     return ret;
   }
 
+  /** A bound actor outlives its submitting request, focus, transaction and Reasoner cycle. */
+  public ServiceContextScope forObservationBehavior() {
+    var ret = forConsequence(null).withResolutionCycleBinding(null);
+    // REST creation and reopen attach context queues after declaration. The authenticated
+    // requester's existing federation transport also survives a change of focus.
+    var caller = getParentScope(Type.USER, ServiceUserScope.class);
+    if (caller != null && caller.isConnected()
+        && Objects.equals(caller.getUser().getUsername(), getUser().getUsername())
+        && Objects.equals(caller.authenticatedIssuer(), authenticatedIssuer())) {
+      ret.copyMessagingSetup(caller);
+    }
+    ret.parent = null;
+    ret.contextObservation = ret.sourceObservation = ret.targetObservation = null;
+    ret.observer = null;
+    ret.observerRevision = -1;
+    ret.resolutionConstraints.clear();
+    return ret;
+  }
+
   /** Bind a root execution scope to the caller after its context ACL has been checked. */
   public ServiceContextScope forRequest(ServiceUserScope requester) {
     var ret = withIdentity(requester.getUser());
@@ -1288,26 +1307,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   @Override
   public boolean initializeAgents(String scopeId) {
-    // setting the ID here is dirty as technically this is still being set and will be set again
-    // later,
-    // but
-    // no big deal for now. Alternative is a complicated restructuring of messages to take multiple
-    // payloads.
-    //    setId(scopeId);
-    //    setStatus(Status.WAITING);
-    //    KActorsBehavior.Ref contextAgent =
-    //        parentScope.ask(
-    //            KActorsBehavior.Ref.class,
-    //            Message.MessageClass.ActorCommunication,
-    //            Message.MessageType.CreateContext,
-    //            this);
-    //    if (contextAgent != null && !contextAgent.isEmpty()) {
-    //      setStatus(Status.STARTED);
-    //      setAgent(contextAgent);
-    //      return true;
-    //    }
-    //    setStatus(Status.ABORTED);
-    //    return false;
+    // The hosting Runtime activates durable behaviors after creating or reconnecting the twin.
     return true;
   }
 

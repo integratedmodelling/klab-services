@@ -69,6 +69,31 @@ public class RuntimeServerController {
 
   @Autowired private RuntimeServer runtimeService;
 
+  @GetMapping(ServicesAPI.RUNTIME.GET_CONTEXT_AGENT)
+  @Operation(summary = "Retrieve the live behavior handle of the digital twin")
+  public Agent getContextAgent(Principal principal) {
+    var scope = bindingScope(principal);
+    var handle = runtimeService.klabService().getContextAgent(scope);
+    return handle == null ? null : RuntimeService.adaptAgent(handle);
+  }
+
+  @GetMapping(ServicesAPI.RUNTIME.GET_OBSERVATION_AGENT)
+  @Operation(summary = "Retrieve the live behavior handle for an observation")
+  public Agent getObservationAgent(@PathVariable long id, Principal principal) {
+    var scope = bindingScope(principal);
+    var handle = runtimeService.klabService().getObservationAgent(id, scope);
+    return handle == null ? null : RuntimeService.adaptAgent(handle);
+  }
+
+  private ContextScope bindingScope(Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization))
+      throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNAUTHORIZED);
+    var scope = authorization.getScope(ContextScope.class);
+    if (scope == null)
+      throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+    return scope;
+  }
+
   @PostMapping(ServicesAPI.RUNTIME.MEMBER_QUALITY_CONSUMER)
   public boolean memberQualityConsumer(
       @RequestBody
@@ -468,6 +493,8 @@ public class RuntimeServerController {
   public @ResponseBody DigitalTwin.Configuration connectToDigitalTwin(
       Principal principal,
       @Parameter(description = "Digital twin configuration") @RequestBody ScopeRequest request,
+      @RequestHeader(value = ServicesAPI.SCOPE_ADVERTISEMENT_HEADER, required = false)
+          String advertisement,
       @RequestHeader(value = ServicesAPI.MESSAGING_QUEUES_HEADER, required = false)
           Collection<Message.Queue> queuesHeader,
       HttpServletResponse response) {
@@ -475,6 +502,14 @@ public class RuntimeServerController {
     if (principal instanceof EngineAuthorization authorization) {
 
       var userScope = authorization.getScope(UserScope.class);
+      // A new Runtime can receive CONNECT before the engine's asynchronous scope advertisement.
+      // Complete that handshake before reconstructing a scheduler or admitting any actors.
+      if ("check".equals(advertisement) && userScope instanceof ServiceUserScope caller
+          && !caller.hasAdvertisedServices(request.getServiceIds())) {
+        response.setHeader(ServicesAPI.SCOPE_ADVERTISEMENT_HEADER, "required");
+        return DigitalTwin.Configuration.builder()
+            .withNotification(Notification.warning("Advertise the caller's services before reconnecting")).build();
+      }
       var ret = runtimeService.klabService().connectContext(request.getConfiguration(), userScope);
 
       if (ret == null) {

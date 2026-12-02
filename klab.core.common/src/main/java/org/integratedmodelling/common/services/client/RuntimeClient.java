@@ -28,7 +28,6 @@ import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
-import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.lang.ServiceInfo;
@@ -247,6 +246,25 @@ public class RuntimeClient extends BaseServiceClient
   }
 
   @Override
+  public Agent getContextAgent(ContextScope scope) {
+    var current = client.withScope(scope).get(ServicesAPI.RUNTIME.GET_CONTEXT_AGENT, AgentImpl.class);
+    return connectBoundAgent(0, current, scope);
+  }
+
+  @Override
+  public Agent getObservationAgent(long observationId, ContextScope scope) {
+    var current = client.withScope(scope).get(ServicesAPI.RUNTIME.GET_OBSERVATION_AGENT,
+        AgentImpl.class, "id", observationId);
+    return connectBoundAgent(observationId, current, scope);
+  }
+
+  private Agent connectBoundAgent(long observationId, AgentImpl current, ContextScope scope) {
+    if (scope instanceof ClientContextScope context) return context.connectObservationAgent(observationId, current);
+    if (current != null && current.isMessagingConnected()) current.connect(scope);
+    return current;
+  }
+
+  @Override
   public Agent createAgent(
       KActorsBehavior behavior,
       String suggestedAgentName,
@@ -268,10 +286,10 @@ public class RuntimeClient extends BaseServiceClient
     request.setDoNotBindSession(
         requestedOptions.contains(RuntimeAgent.CompilationOptions.DO_NOT_BIND_SESSION));
     request.setSuggestedName(suggestedAgentName);
-    if (scope instanceof ContextScope contextScope
-        && contextScope.getContextObservation() != null
-        && contextScope.getContextObservation().getObservable().is(SemanticType.AGENT)) {
-      request.setObservationId(contextScope.getContextObservation().getId());
+    if (!request.isDoNotBindObservation() && scope instanceof ContextScope contextScope
+        && (behavior.getBehaviorType() == KActorsBehavior.Type.TASK || behavior.getBehaviorType() == KActorsBehavior.Type.BEHAVIOR)) {
+      var focused = contextScope.getContextObservation();
+      if (focused != null && focused.getId() > 0) request.setObservationId(focused.getId());
     }
 
     var agent =
@@ -360,16 +378,18 @@ public class RuntimeClient extends BaseServiceClient
 
     ScopeRequest request = new ScopeRequest();
     request.setConfiguration(configuration);
-    userScope.getServices(KlabService.class).stream()
-        .forEach(
-            s -> {
-              if (s.serviceId() != null) request.getServiceIds().add(s.serviceId());
-            });
-
-    var descriptor =
-        client
-            .withScope(userScope)
-            .post(ServicesAPI.RUNTIME.CONNECT, request, DigitalTwin.Configuration.class);
+    var peers = userScope.getServices(KlabService.class);
+    boolean local = isLocal();
+    for (var peer : peers) {
+      if (peer.serviceId() != null && (local || peer.getUrl() != null && !Utils.URLs.isLocalHost(peer.getUrl())))
+        request.getServiceIds().add(peer.serviceId());
+    }
+    var connection = client.withScope(userScope).withHeader(ServicesAPI.SCOPE_ADVERTISEMENT_HEADER, "check");
+    var descriptor = connection.post(ServicesAPI.RUNTIME.CONNECT, request, DigitalTwin.Configuration.class);
+    if ("required".equals(connection.getResponseHeader(ServicesAPI.SCOPE_ADVERTISEMENT_HEADER))
+        && notifyScope(scopeNotification(userScope, peers), userScope)) {
+      descriptor = connection.post(ServicesAPI.RUNTIME.CONNECT, request, DigitalTwin.Configuration.class);
+    }
 
     if (descriptor != null) descriptor.getNotifications().forEach(userScope::send);
     if (descriptor != null && !descriptor.isEmpty() && descriptor.getId() != null
@@ -388,7 +408,7 @@ public class RuntimeClient extends BaseServiceClient
       var federation = Klab.INSTANCE.getFederationData(userScope.getUser());
       if (federation != null && ret instanceof MessagingChannelImpl messagingChannel) {
         var queues =
-            getQueuesFromHeader(ret, client.getResponseHeader(ServicesAPI.MESSAGING_QUEUES_HEADER));
+            getQueuesFromHeader(ret, connection.getResponseHeader(ServicesAPI.MESSAGING_QUEUES_HEADER));
         if (queues == null) {
           // TODO error recovery
           Logging.INSTANCE.error("no queues found in messaging header");

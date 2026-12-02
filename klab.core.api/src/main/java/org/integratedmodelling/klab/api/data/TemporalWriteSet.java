@@ -26,6 +26,12 @@ public interface TemporalWriteSet {
     throw new UnsupportedOperationException("Temporal read mediation is unavailable");
   }
 
+  /** Read the last committed accumulator at or before the step start, including interval-created outputs. */
+  default <T extends Storage.Scanner> StorageScan.Session<T> readPreviousIntegral(
+      Observation observation, StorageScan.Request<T> request) {
+    return read(observation, request, Access.PRIOR);
+  }
+
   /** Writable event view. Closing scatters explicit writes to covered native cell centers only. */
   default <T extends Storage.Scanner> StorageScan.Session<T> write(
       Observation observation, StorageScan.Request<T> request) {

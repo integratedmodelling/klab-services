@@ -51,6 +51,7 @@ import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
+import org.integratedmodelling.klab.api.services.runtime.extension.Actor;
 import org.integratedmodelling.klab.api.services.runtime.extension.Verb;
 import org.integratedmodelling.klab.api.services.runtime.impl.NotificationImpl;
 import org.integratedmodelling.klab.api.utils.Utils.CLI;
@@ -72,6 +73,9 @@ public class AgentCompiler {
    * non-serializable implementations after validation has selected the correct overloads.
    */
   public interface Resolver {
+
+    /** The represented peer for a behavior bound to the entire digital twin. */
+    default boolean hasContextSelf() { return false; }
 
     default KActorsBehavior resolveBehavior(String urn, UserScope scope) {
       // Java actors (including produced proxies) are registry entries, not Resources documents.
@@ -240,7 +244,10 @@ public class AgentCompiler {
       String requiredAgentUrn) {}
 
   private static final Resolver DEFAULT_RESOLVER = new Resolver() {};
-  private static final ResolvedActor CORE_AGENT = createCoreAgentDescriptor();
+  private static final ResolvedActor CORE_AGENT = coreDescriptor(CORE_AGENT_URN, CoreActorLibrary.Agent.class);
+  private static class ContextPeerDescriptor {
+    static final ResolvedActor ACTOR = coreDescriptor("core.context", CoreActorLibrary.Context.class);
+  }
   private static final Map<String, Class<? extends RuntimeAgentBase>> compiledActorClasses =
       new ConcurrentHashMap<>();
   private static final Map<String, String> generatedActorSources = new ConcurrentHashMap<>();
@@ -267,27 +274,27 @@ public class AgentCompiler {
   private String qualifiedClassName;
   private int generatedName;
 
-  private static ResolvedActor createCoreAgentDescriptor() {
+  private static ResolvedActor coreDescriptor(String urn, Class<?> actorClass) {
     var descriptor = new Extensions.ActorDescriptor();
-    descriptor.urn = CORE_AGENT_URN;
-    descriptor.description = "Universal agent behavior";
-    descriptor.javaClassName = CoreActorLibrary.Agent.class.getName();
+    descriptor.urn = urn;
+    descriptor.description = actorClass.getAnnotation(Actor.class).description();
+    descriptor.javaClassName = actorClass.getName();
     var implementations = new LinkedHashMap<String, ComponentRegistry.ServiceImplementation>();
-    for (Method method : CoreActorLibrary.Agent.class.getDeclaredMethods()) {
+    for (Method method : actorClass.getDeclaredMethods()) {
       var verb = method.getAnnotation(Verb.class);
       if (verb == null) {
         continue;
       }
       String name = verb.name().isBlank() ? method.getName() : verb.name();
       var service = new ServiceInfoImpl();
-      service.setName(CORE_AGENT_URN + "." + name);
+      service.setName(urn + "." + name);
       var function = new Extensions.FunctionDescriptor();
       function.serviceInfo = service;
       function.staticMethod = java.lang.reflect.Modifier.isStatic(method.getModifiers());
       function.behaviorUrn = verb.producesAgent().isBlank() ? null : verb.producesAgent().trim();
       descriptor.verbs.add(function);
       var implementation = new ComponentRegistry.ServiceImplementation();
-      implementation.implementation = CoreActorLibrary.Agent.class;
+      implementation.implementation = actorClass;
       implementation.method = method;
       implementations.put(name, implementation);
       implementations.put(service.getName(), implementation);
@@ -339,11 +346,24 @@ public class AgentCompiler {
 
   /** Build the Java-extension half of a resolver from a live component registry. */
   public static Resolver componentResolver(ComponentRegistry registry) {
+    return componentResolver(registry, null, false);
+  }
+
+  private static Resolver componentResolver(ComponentRegistry registry, UserScope bindingAuthority, boolean contextPeer) {
     Objects.requireNonNull(registry, "registry");
+    Map<String, KActorsBehavior> admitted = bindingAuthority == null ? null : new java.util.concurrent.ConcurrentHashMap<>();
     return new Resolver() {
+      @Override public boolean hasContextSelf() { return contextPeer; }
+
+      @Override
+      public KActorsBehavior resolveBehavior(String urn, UserScope scope) {
+        if (admitted == null || urn == null) return Resolver.super.resolveBehavior(urn, scope);
+        return admitted.computeIfAbsent(urn, key -> Resolver.super.resolveBehavior(key, bindingAuthority));
+      }
+
       @Override
       public ResolvedActor resolveActor(String urn, UserScope scope) {
-        var descriptors = registry.getActorDescriptors(urn, null, scope);
+        var descriptors = registry.getActorDescriptors(urn, null, bindingAuthority == null ? scope : bindingAuthority);
         if (descriptors.isEmpty()) {
           return null;
         }
@@ -393,6 +413,16 @@ public class AgentCompiler {
   public static Environment runtimeEnvironment(ComponentRegistry registry, UserScope scope) {
     Objects.requireNonNull(registry, "registry");
     return runtimeEnvironment(componentResolver(registry), scope);
+  }
+
+  /** Keep the admitted imports used in the durable revision and the subsequent compilation identical.
+   * Each observation batch and each recovery gets a fresh environment for its actual authority. */
+  public static Environment observationEnvironment(ComponentRegistry registry, UserScope scope) {
+    return observationEnvironment(registry, scope, false);
+  }
+
+  public static Environment observationEnvironment(ComponentRegistry registry, UserScope scope, boolean contextPeer) {
+    return runtimeEnvironment(componentResolver(registry, Objects.requireNonNull(scope), contextPeer), scope);
   }
 
   /**
@@ -983,6 +1013,10 @@ public class AgentCompiler {
               targetBehavior, verb.getMessage(), resolver, scope, new LinkedHashSet<>());
       if (resolved != null || imported != null) {
         return resolved;
+      }
+      if ("self".equals(recipient) && resolver.hasContextSelf()) {
+        var peerVerb = resolveJavaActorCall(ContextPeerDescriptor.ACTOR, verb.getMessage());
+        if (peerVerb != null && !peerVerb.staticAction()) return peerVerb;
       }
       return resolveJavaActorCall(CORE_AGENT, verb.getMessage());
     }
@@ -3495,6 +3529,15 @@ public class AgentCompiler {
   private CodeBlock invoke(
       KActorsStatement.Verb verb, Verb.Type type, String scopeName, CompilationContext context) {
     var callInfo = calls.get(verb);
+    // The visitor records reflected methods for typed local variables. An explicit self is
+    // resolved against the binding environment and has no local variable in that frame.
+    if (resolver.hasContextSelf() && "self".equals(verb.getRecipient())) {
+      var peerVerb = resolveJavaActorCall(ContextPeerDescriptor.ACTOR, verb.getMessage());
+      if (peerVerb != null && !peerVerb.staticAction()
+          && resolveBehaviorCall(behavior, verb.getMessage(), resolver, scope, new LinkedHashSet<>()) == null) {
+        return invokeJavaObjectMethod(verb, peerVerb.javaMethod(), context.withScope(scopeName));
+      }
+    }
     if (isCoreAgentInvocation(verb, callInfo)) {
       return invokeCoreAgentVerb(verb, type, context);
     }

@@ -104,10 +104,14 @@ public final class DefaultObserver {
   /** Stable two-part substantial identity; independent of session, twin and selected semantics. */
   public static String identity(UserIdentity user) {
     Objects.requireNonNull(user, "user");
+    return identity(user, Objects.toString(user.getServerURL(), ""));
+  }
+
+  /** Stable account identity when the host knows the verified credential issuer. */
+  public static String identity(UserIdentity user, String authority) {
     if (user.isAnonymous() || user.getUsername() == null || user.getUsername().isBlank()) {
       throw new IllegalArgumentException("A default observer requires an authenticated username");
     }
-    String authority = Objects.toString(user.getServerURL(), "");
     String key = authority.length() + ":" + authority + user.getUsername();
     return "klab.user:" + UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
   }

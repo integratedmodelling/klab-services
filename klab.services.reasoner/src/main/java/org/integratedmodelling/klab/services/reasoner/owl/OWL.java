@@ -867,7 +867,7 @@ public class OWL {
   }
 
   /** Read an already owned canonical meaning without authority lookup, parsing or invention. */
-  synchronized Concept existingMeaning(String urn) {
+  public synchronized Concept existingMeaning(String urn) {
     return conceptsById.get(urn);
   }
 

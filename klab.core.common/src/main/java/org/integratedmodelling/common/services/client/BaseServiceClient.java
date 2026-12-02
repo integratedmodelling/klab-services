@@ -29,11 +29,13 @@ import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
 import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
+import org.integratedmodelling.klab.api.identities.Federation;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.KlabService;
+import org.integratedmodelling.klab.api.services.impl.ServiceStatusImpl;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.runtime.Message;
@@ -533,7 +535,10 @@ public abstract class BaseServiceClient implements KlabService {
    * @param request
    */
   public boolean notifyScope(UserScopeNotification request) {
+    return notifyScope(request, null);
+  }
 
+  boolean notifyScope(UserScopeNotification request, UserScope caller) {
     /*
     If we're notifying a remote service, do not add local services to the request.
      */
@@ -546,7 +551,30 @@ public abstract class BaseServiceClient implements KlabService {
     // Scheduled advertisements are retried until acknowledged. Gateway errors and unavailable
     // peers are ordinary failed deliveries, not client-side semantic errors.
     return Boolean.TRUE.equals(
-        client.postQuietly(ServicesAPI.NOTIFY_USER_SCOPE, notification, Boolean.class));
+        client.withScope(caller).postQuietly(ServicesAPI.NOTIFY_USER_SCOPE, notification, Boolean.class));
+  }
+
+  /** The same caller-owned topology is used for engine advertisements and cold Runtime reconnects. */
+  public static UserScopeNotification scopeNotification(UserScope scope, Collection<? extends KlabService> services) {
+    var request = new UserScopeNotification();
+    request.setEmailAddress(scope.getUser().getEmailAddress());
+    var federation = Klab.INSTANCE.getFederationData(scope.getUser());
+    request.setLocalFederation(federation != null && Federation.LOCAL_FEDERATION_ID.equals(federation.getId()));
+    for (var service : services) {
+      var info = new UserScopeNotification.ServiceInfo();
+      var status = service.status();
+      info.setId(status != null && status.getServiceId() != null ? status.getServiceId() : service.serviceId());
+      info.setUrl(service.getUrl());
+      info.setType(status != null && status.getServiceType() != null ? status.getServiceType() : KlabService.Type.classify(service));
+      if (status instanceof ServiceStatusImpl known) info.setStatus(known);
+      if (info.getId() != null && info.getUrl() != null && info.getType() != null) {
+        request.getServices().add(info);
+      } else {
+        Logging.INSTANCE.debug("Skipping incomplete service advertisement for " + service.getClass().getSimpleName()
+            + ": id=" + info.getId() + ", url=" + info.getUrl() + ", type=" + info.getType());
+      }
+    }
+    return request;
   }
 
   public boolean isAlive() {

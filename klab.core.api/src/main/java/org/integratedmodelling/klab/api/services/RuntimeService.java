@@ -138,7 +138,11 @@ public interface RuntimeService extends KlabService {
      * resource on the fly in the runtime. Reserved for submissions from federated clients that have
      * computed storage independently.
      */
-    ADAPTER_RESOLVER("klab.core.adapter.resolver");
+    ADAPTER_RESOLVER("klab.core.adapter.resolver"),
+    /** Evaluate one procedure against the whole observation for this invocation. */
+    PROCEDURE("klab.core.expression.procedure"),
+    /** Accumulate a numeric rate at each state of a named process output. */
+    RATE_INTEGRATOR("klab.core.expression.integrator");
 
     private final String serviceCallUrn;
     private Map<String, Artifact.Type> arguments;
@@ -305,6 +309,14 @@ public interface RuntimeService extends KlabService {
     } catch (RuntimeException failure) {
       return CompletableFuture.failedFuture(failure);
     }
+  }
+
+  /** Current handle of the configured twin behavior for its original principal, or null. */
+  default Agent getContextAgent(ContextScope scope) { return null; }
+
+  /** Current handle of an observation binding visible to its original principal, or null. */
+  default Agent getObservationAgent(long observationId, ContextScope scope) {
+    return null;
   }
 
   /** Audit an agent in this twin, returning its snapshot and separate WGS84 spatial geometries. */

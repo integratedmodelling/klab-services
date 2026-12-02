@@ -13,6 +13,14 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 public class AuthorityCodelistController {
   @Autowired private ReasonerServer reasoner;
+
+  @GetMapping({"/ui/authority-codelists", "/ui/authority-codelists/"})
+  public ResponseEntity<Void> legacyDashboard(jakarta.servlet.http.HttpServletRequest request) {
+    return ResponseEntity.status(HttpStatus.FOUND)
+        .location(java.net.URI.create(request.getRequestURI().endsWith("/") ? "../authorities" : "authorities"))
+        .build();
+  }
+
   @PostMapping(value = ServicesAPI.REASONER.AUTHORITY_CODELISTS, produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<AuthorityCodelistResponse> execute(@RequestBody AuthorityCodelistRequest request, Principal principal) {
     var scope = AuthoritySearchController.authorizedScope(principal);

@@ -304,6 +304,7 @@ class ClassificationPersistenceTest {
       var node=mock(org.neo4j.driver.types.Node.class);when(node.elementId()).thenReturn(original.getElementId());when(node.labels()).thenReturn(labels);when(node.asMap()).thenReturn(properties);
       when(node.get(anyString())).thenAnswer(call->Values.value(properties.get(call.getArgument(0))));
       var wrapped=mock(Value.class);when(wrapped.asNode()).thenReturn(node);when(wrapped.asMap()).thenReturn(properties);
+      when(wrapped.asMap(anyMap())).thenReturn(properties);
       when(wrapped.get(anyString())).thenAnswer(call->Values.value(properties.get(call.getArgument(0))));return wrapped;
     }
     return Values.value(value);
@@ -314,7 +315,7 @@ class ClassificationPersistenceTest {
   }
 
   static org.neo4j.driver.Transaction embeddedTransaction(org.neo4j.graphdb.Transaction embedded) {
-    var tx = mock(org.neo4j.driver.Transaction.class);
+    var tx = mock(org.neo4j.driver.Transaction.class, withSettings().extraInterfaces(TransactionContext.class));
     var open = new java.util.concurrent.atomic.AtomicBoolean(true);
     when(tx.isOpen()).thenAnswer(ignored -> open.get());
     when(tx.run(anyString(), anyMap())).thenAnswer(call -> {
@@ -336,6 +337,7 @@ class ClassificationPersistenceTest {
       }
       var ret = mock(org.neo4j.driver.Result.class);
       when(ret.list()).thenReturn(records);
+      when(ret.list(any())).thenAnswer(mapping -> records.stream().map(mapping.<java.util.function.Function<org.neo4j.driver.Record,Object>>getArgument(0)).toList());
       var cursor=new java.util.concurrent.atomic.AtomicInteger();
       when(ret.hasNext()).thenAnswer(ignored->cursor.get()<records.size());
       when(ret.next()).thenAnswer(ignored->records.get(cursor.getAndIncrement()));

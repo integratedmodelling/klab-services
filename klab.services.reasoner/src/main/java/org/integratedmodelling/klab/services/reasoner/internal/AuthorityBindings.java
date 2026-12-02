@@ -110,7 +110,7 @@ public final class AuthorityBindings {
     var result = new java.util.TreeMap<String,Object>();
     codelists.forEach((name, lists) -> {
       var namespaces = new java.util.TreeMap<String,Object>();
-      lists.snapshot().codelists().forEach((namespace, list) -> {
+      lists.publishedLists().forEach((namespace, list) -> {
         var entries = new java.util.ArrayList<Object>();
         for (var code : list.codes()) entries.add(java.util.Arrays.asList(code, list.value(code)));
         namespaces.put(namespace, java.util.Arrays.asList(list.getAuthorityId(), list.getRootConceptId(), entries));
@@ -172,7 +172,8 @@ public final class AuthorityBindings {
       var aliases = new java.util.LinkedHashMap<String, java.util.List<String>>();
       if (lists != null) {
         String query = request.query().toLowerCase(java.util.Locale.ROOT);
-        for (var entry : lists.snapshot().codelists().entrySet()) {
+        for (var entry : lists.publishedLists().entrySet()) {
+          boolean catalogMatch = request.filter() == null && lists.isInCatalog(entry.getKey(), request.query());
           for (var alias : entry.getValue().codes()) {
             String code = (String) entry.getValue().value(alias);
             aliases.computeIfAbsent(code, key -> new java.util.ArrayList<>()).add(entry.getKey() + ":" + alias);
@@ -180,7 +181,7 @@ public final class AuthorityBindings {
             if (request.filter() != null && !listFilter) continue;
             var identity = binding.provider().resolveIdentity(binding.id(), code);
             if (identity == null || org.integratedmodelling.klab.api.utils.Utils.Notifications.hasErrors(identity.getNotifications())) continue;
-            if ((entry.getKey() + ":" + alias).toLowerCase(java.util.Locale.ROOT).contains(query)
+            if (catalogMatch || (entry.getKey() + ":" + alias).toLowerCase(java.util.Locale.ROOT).contains(query)
                 || code.toLowerCase(java.util.Locale.ROOT).contains(query)
                 || (identity.getLabel() != null && identity.getLabel().toLowerCase(java.util.Locale.ROOT).contains(query)))
               unique.putIfAbsent(identity.getId(), identity);

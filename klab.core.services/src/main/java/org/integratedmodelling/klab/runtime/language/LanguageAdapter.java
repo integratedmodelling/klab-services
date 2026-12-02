@@ -974,17 +974,10 @@ public class LanguageAdapter {
     for (var contextualizable : model.getContextualizations()) {
       try {
         var adapted = adaptContextualizable(contextualizable, namespace, namedTables);
-        KimObservable target = mainObservable;
-        if (contextualizable.getTarget() != null) {
-          target =
-              Stream.concat(ret.getObservables().stream(), ret.getDependencies().stream())
-                  .filter(observable ->
-                      contextualizable.getTarget().equals(observable.getFormalName())
-                          || contextualizable.getTarget().equals(observable.getCodeName()))
-                  .findFirst()
-                  .orElse(null);
-        }
+        KimObservable target = ModelActionValidation.target(ret, adapted);
         ((ContextualizableImpl) adapted).setTarget(target);
+        if (adapted.getTargetId() != null && target != null && target.getFormalName() != null)
+          ((ContextualizableImpl) adapted).setTargetId(target.getFormalName());
         if (ConfigurationTerminationValidation.termination(adapted)
             && ConfigurationTerminationValidation.configuration(target))
           namespace
@@ -1040,9 +1033,8 @@ public class LanguageAdapter {
     } else if (contextualizable.getContextualizable()
         instanceof ExpressionSyntax expressionSyntax) {
       ret.setExpression(adaptExpression(expressionSyntax, namespace));
-      if (contextualizable.isIntegration()) {
-        ret.setAction(Contextualizable.Action.INTEGRATE);
-      } // TODO the rest - set to, do. May be unnecessary if validated properly
+      ret.setAction(contextualizable.isProcedure() ? Contextualizable.Action.DO
+          : contextualizable.isIntegration() ? Contextualizable.Action.INTEGRATE : Contextualizable.Action.SET);
     } else if (contextualizable.getContextualizable() instanceof ValueMappingSyntax mappingSyntax) {
       switch (mappingSyntax.getKind()) {
         case CLASSIFICATION, DISCRETIZATION ->

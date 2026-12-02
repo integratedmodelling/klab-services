@@ -20,7 +20,9 @@ public interface ReactiveScope extends MessagingChannel, Scope {
   String getHostServiceId();
 
   /**
-   * If this scope is owned by an agent, return the agent handle for communication.
+   * Return the live agent handle for communication. An unfocused ContextScope selects its
+   * configured twin behavior. A focused ContextScope selects its observation's binding.
+   * Reacquire the handle after a preserving restart.
    *
    * @return the agent or null.
    */

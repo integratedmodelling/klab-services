@@ -28,8 +28,8 @@ public class ReasonerServer extends ServiceNetworkedInstance<ReasonerService> {
   protected void configureWebUi(WebUiConfiguration.Builder dashboard) {
     dashboard
         .subtitle("Semantic knowledge and reasoning at a glance")
-        .page("authority-codelists", "Authority codelists", "Manage codelists, edit authority rules and review proposals.",
-            "authority-codelists", 110, true)
+        .page("authorities", "Authorities", "Browse authority identities, manage codelists and open provider tools.",
+            "authorities", 110, true)
         .panel(
             "reasoner-overview",
             "Reasoner workspace",

@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.api.services.runtime;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.lang.ExpressionCode;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 
@@ -37,6 +38,14 @@ public interface ScalarComputation {
      *     contextualizable is not suited for scalar computation.
      */
     boolean add(ServiceCall contextualizable);
+
+    /**
+     * Integrate a rate in target units per second over one scheduled transition. An existing
+     * target reads its causal prior state. A target created in this transition starts at zero.
+     */
+    default boolean addIntegration(ExpressionCode rate, double elapsedSeconds, boolean newTarget) {
+      throw new UnsupportedOperationException("This scalar engine does not support rate integration");
+    }
 
     /**
      * Create the final computation, which must know its scales and context so that it can be run

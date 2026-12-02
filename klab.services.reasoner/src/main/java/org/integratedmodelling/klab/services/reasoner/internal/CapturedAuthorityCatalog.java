@@ -531,6 +531,18 @@ public final class CapturedAuthorityCatalog {
           new com.fasterxml.jackson.core.type.TypeReference<Map<String, CodelistDefinition>>() {}); }
       catch (IOException failure) { throw new IllegalStateException(failure); }
     }
+    @Override public String preview(String id, String page, String json, org.integratedmodelling.klab.api.services.Reasoner reasoner, PreviewData published) {
+      Authority implementation;
+      String configured;
+      synchronized (bridge) {
+        check(id);
+        if (!interactive.getAsBoolean()) throw new UnsupportedOperationException("Preview requires an accepted provider");
+        implementation = live();
+        configured = bridge.liveId;
+      }
+      return implementation.preview(configured, page, json, reasoner, published);
+    }
+
     @Override public EntryEditor codelistEntryEditor(String id, String list, String code) {
       synchronized (bridge) {
         check(id);

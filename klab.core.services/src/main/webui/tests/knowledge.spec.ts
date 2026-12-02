@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { graphRelations, loadNeighborhood, WorldviewCache, conceptLabel, conceptDocumentation, type Concept, type WorldviewCatalog } from "../src/knowledge/model";
 import { documentationMarkdown } from "../src/knowledge/markdown";
+import { authorityTokens, formatExpression } from "../src/knowledge/authorityTerms";
 import type { ServiceApi } from "../src/services/api";
 test.beforeEach(async ({ page }) => {
   let declaration = "";
@@ -294,6 +295,90 @@ test("authority choices insert an exact canonical code at the current semantic r
   const body = (await insertion).postDataJSON();
   expect(body.authority).toBe("SPECIES"); expect(body.identityCode).toBe(code);
   expect(body.matchesRequestId).toBeGreaterThan(0);
+});
+
+test("published terms represent complete terminals, including escaped and repeated identities", () => {
+  const rule = String.raw`LAND:[rule2:{"path":[1\],"name":"a\\b"}]`;
+  const source = '(' + rule + ' or UN.M49:724) earth:Region with ' + rule + ' named "UN.M49:724"';
+  const terms = new Map([[rule, { alias: "land.corine:BroadLeavedForest" }], ["UN.M49:724", { alias: "countries:Spain" }]]);
+  expect(authorityTokens(source).map(t => t.code)).toEqual([String.raw`rule2:{"path":[1],"name":"a\b"}`, "724", String.raw`rule2:{"path":[1],"name":"a\b"}`]);
+  expect(formatExpression(source, terms, "source")).toBe('(land.corine:BroadLeavedForest or countries:Spain) earth:Region with land.corine:BroadLeavedForest named "UN.M49:724"');
+  const unknown = "LAND:[entry1:" + "abcdef".repeat(20) + "]";
+  expect(formatExpression(unknown + " odo:Identity")).toBe("‹LAND identity› odo:Identity");
+  expect(formatExpression(unknown + " odo:Identity", undefined, "source")).toBe(unknown + " odo:Identity");
+  const escaped = unknown.slice(0, -1) + "\\]]";
+  const echo = new Map([[escaped, { label: authorityTokens(escaped)[0].code }]]);
+  expect(formatExpression(escaped, echo, "label")).toBe("LAND identity");
+  expect(formatExpression("WRB:LV soil:Soil")).toBe("WRB:LV soil:Soil");
+});
+
+test("a derived CORINE identity uses its published term throughout the explorer and copies valid source", async ({ page }) => {
+  const code = "entry1:" + Buffer.from(JSON.stringify(["corine_2018_rules_v1", "prototype-1",
+    "CLC 1990–2018 nomenclature, illustrated guidelines v10 (2019)", "311"])).toString("base64url");
+  const terminal = "LAND:[" + code + "]", urn = terminal + " odo:Identity";
+  const alias = "land.corine.rules:BroadLeavedForest", readable = alias + " odo:Identity";
+  const mangled = "LAND:[wy Jjb3 Jpbm Vf Mj Ax] identity";
+  const derived = { urn, type: ["IDENTITY"], metadata: { delegate: {
+    "klab:displayLabel": mangled, "klab:conceptDefinition": urn, "dc:comment": "CORINE class 311."
+  } } };
+  const atomic = { urn: terminal, type: ["IDENTITY", "AUTHORITY_IDENTITY"], metadata: { "dc:label": "Broad-leaved forest", "klab:authorityId": "LAND" } };
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard",
+    { configurable: true, value: { writeText: async (value: string) => { (window as any).copied = value; } } }));
+  await page.route("**/api/v1/worldview/explorer", route => route.fulfill({ json: { ...fixtureCatalog, authorities: [{ localId: "LAND" }] } }));
+  const batches: string[][] = [];
+  let published = alias;
+  await page.route("**/api/v1/worldview/explorer/identities", route => {
+    const body = route.request().postDataJSON(); expect(body.authority).toBe("LAND"); batches.push(body.codes);
+    return route.fulfill({ json: [{ alias: published, label: "Broad-leaved forest" }] });
+  });
+  await page.route("**/api/v1/resolve/concept", route => {
+    const value = route.request().postData();
+    return route.fulfill({ json: value === urn ? derived : value === terminal ? atomic : fixtureResponse(route.request().url(), value) });
+  });
+  await page.route("**/api/v1/identities?*", route =>
+    route.fulfill({ json: route.request().postDataJSON().urn === urn ? [atomic] : [] }));
+  await page.route("**/api/v1/semanticSearch", route => {
+    const body = route.request().postDataJSON(), base = fixtureResponse(route.request().url(), body);
+    return route.fulfill({ json: { ...base, matches: [{ id: urn, name: "Broad-leaved forest identity", matchType: "CONCEPT" }],
+      ...(body.searchMode === "SELECT" ? { declaration: urn, currentConcept: derived, observable: { urn, semantics: derived },
+        code: [{ value: urn, displayLabel: mangled }] } : {}) } });
+  });
+  await page.goto("/tests/knowledge.html");
+  const input = page.getByRole("combobox", { name: "Compose a concept" });
+  await input.fill("Broad-leaved"); await page.getByRole("option", { name: /Broad-leaved/ }).click();
+  const canvas = page.locator(".worldview-canvas"), inspector = page.locator(".worldview-inspector-summary");
+  await expect(inspector.locator("code")).toHaveText(readable);
+  await expect(inspector.locator("strong")).toHaveText("Broad-leaved forest identity");
+  await expect(canvas.getByText(readable, { exact: true })).toBeVisible();
+  await expect(canvas).not.toContainText("WyJ"); await expect(canvas).not.toContainText("Jjb3");
+  expect(Math.max(...await canvas.locator(".sprotty-node").evaluateAll(nodes => nodes.map(n => (n as SVGGraphicsElement).getBBox().width)))).toBeLessThan(550);
+  await page.getByRole("button", { name: "Copy to clipboard" }).click();
+  expect(await page.evaluate(() => (window as any).copied)).toBe(readable);
+  await page.getByRole("button", { name: "Show details" }).click();
+  const card = page.getByRole("article", { name: "Observable details" });
+  await expect(card.getByText("klab:conceptDefinition", { exact: true })).toHaveCount(0);
+  const form = card.getByRole("region", { name: "k.IM expression" });
+  await expect(form.locator("code")).toHaveText(readable);
+  await page.evaluate(() => { (window as any).copied = ""; });
+  await form.getByRole("button", { name: "Copy k.IM expression" }).click();
+  await expect(card.getByRole("status")).toHaveText("Copied");
+  expect(await page.evaluate(() => (window as any).copied)).toBe(readable);
+  await expect(card.locator("details code")).not.toBeVisible();
+  await card.getByText("Canonical identifier").click();
+  await expect(card.locator("details code")).toHaveText(urn);
+  const relation = card.getByRole("button", { name: "Broad-leaved forest", exact: true });
+  await expect(relation).toHaveAttribute("title", alias);
+  await relation.click();
+  await expect(inspector.locator("code")).toHaveText(alias);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(inspector.locator("code")).toHaveText(readable);
+  expect(batches).toEqual([[code]]);
+  published = "land.revised:BroadLeavedForest";
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(form.locator("code")).toHaveText(published + " odo:Identity");
+  await form.getByRole("button", { name: "Copy k.IM expression" }).click();
+  expect(await page.evaluate(() => (window as any).copied)).toBe(published + " odo:Identity");
+  expect(batches).toEqual([[code], [code]]);
 });
 
 test("expired sessions retain the visible expression until an explicit restart", async ({ page }) => {

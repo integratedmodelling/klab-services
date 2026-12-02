@@ -203,7 +203,7 @@ public class HubWebAuthentication {
           Instant.ofEpochSecond(
               Math.min(
                   now.plusSeconds(300).getEpochSecond(), claims.getExpirationTime().getValue()));
-      var scope = new ServiceUserScope(user, instance.klabService());
+      var scope = new ServiceUserScope(user, instance.klabService(), issuer);
       scope.setId("webui:" + UUID.randomUUID());
       // Browser sessions have no engine service advertisement. Bind only this authenticated
       // host; do not copy service-authenticated clients or remote topology into the user scope.

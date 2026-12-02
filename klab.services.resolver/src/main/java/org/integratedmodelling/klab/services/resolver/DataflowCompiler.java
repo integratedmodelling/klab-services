@@ -13,6 +13,7 @@ import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Model;
 import org.integratedmodelling.klab.api.knowledge.Observable;
+import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
 import org.integratedmodelling.klab.api.knowledge.ObservationStrategy;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -440,6 +441,8 @@ public class DataflowCompiler {
 
     var instantiationResolution =
         org.integratedmodelling.klab.api.knowledge.InstantiationResolution.declaration(model);
+    String memberBehavior = instantiationResolution == null ? null
+        : ObservationBehavior.urn(ObservationBehavior.annotation(model.getAnnotations()));
 
     var priorModels = observationActuator.getData().get(Actuator.PRODUCING_MODELS_KEY);
     var contributions = new ArrayList<String>();
@@ -761,6 +764,9 @@ public class DataflowCompiler {
       observationActuator
           .getComputationConstraints()
           .put(observationActuator.getComputation().size(), lexicalConstraints);
+      if (memberBehavior != null)
+        observationActuator.getData().put(
+            ObservationBehavior.COMPUTATION_KEY + observationActuator.getComputation().size(), memberBehavior);
       if (instantiationResolution != null)
         observationActuator.getData().put(
             org.integratedmodelling.klab.api.knowledge.InstantiationResolution.DATA_PREFIX
@@ -1049,10 +1055,14 @@ public class DataflowCompiler {
               "lookupTable",
               contextualizer.getLookupTable());
     } else if (contextualizer.getExpression() != null) {
-      // TODO distinguish integrators and take methods from annotations, pass with the parameters
+      var functor = switch (contextualizer.getAction()) {
+        case DO -> RuntimeService.CoreFunctor.PROCEDURE;
+        case INTEGRATE -> RuntimeService.CoreFunctor.RATE_INTEGRATOR;
+        case null, default -> RuntimeService.CoreFunctor.EXPRESSION_RESOLVER;
+      };
       ret =
           new ServiceCallImpl(
-              RuntimeService.CoreFunctor.EXPRESSION_RESOLVER.getServiceCallName(),
+              functor.getServiceCallName(),
               "expression",
               contextualizer.getExpression());
     } else if (contextualizer.getLiteral() != null) {

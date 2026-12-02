@@ -380,6 +380,26 @@ public class BehaviorAnalyzerTest {
   }
 
   @Test
+  void explicitContextSelfCallsThePeerAndPreservesAuthoredOverrides() {
+    var call = assignment("owned", KActorsStatement.Assignment.Scope.FRAME, verb("self", "scope"));
+    var probe = action("probe", call);
+    for (boolean override : List.of(false, true)) {
+      var source = override ? behavior(action("scope", returned(number(7))), probe) : behavior(probe);
+      var resolver = new AgentCompiler.Resolver() {
+        public boolean hasContextSelf() { return true; }
+        public KActorsBehavior resolveBehavior(String urn, org.integratedmodelling.klab.api.scope.UserScope scope) {
+          return source.getUrn().equals(urn) ? source : null;
+        }
+      };
+      var env = AgentCompiler.runtimeEnvironment(resolver, null);
+      var compiler = new AgentCompiler(source, null, env.validator(), resolver);
+      assertTrue(compiler.compile(), compiler.getNotifications().toString());
+      assertEquals(override, compiler.getSourceCode().contains("invokeSelfFunction(\"scope\""));
+      assertEquals(!override, compiler.getSourceCode().contains("resolveIdentifier(\"self\", frame)).scope(scope)"));
+    }
+  }
+
+  @Test
   void compilerComposesHandlersFromInheritedBehaviors() {
     var inheritedAction = action("inheritedHandler");
     var annotation = Annotation.of("handle");

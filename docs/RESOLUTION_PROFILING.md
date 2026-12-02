@@ -37,6 +37,51 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### k.IM model action validation, 2 December 2026
+
+The local JDK 21 check parsed and adapted a water-balance quality with one
+unnamed precipitation dependency and one `set to [precipitation_volume]`
+clause. Each batch visited that unchanged namespace 1,000 times with a fresh
+`KimNamespaceVisitor` per visit. After eight warm-up batches, the median of
+eleven batches was 7.316 ms on Services `6b39d6914`, 7.989 ms with model
+action validation, and 7.604 ms on the reference rerun. Each batch validated
+1,000 clauses with zero diagnostics and zero remote calls. In a separate
+negative control, the reference retained zero actions from an authored `do`
+clause. The revised parser retained one and validation reported the missing
+quality value at its source location.
+
+The unchanged-publication and restart tests retained one static validation
+and two proof hits across two resolution cycles. A restarted record store
+reused the matching proof and rejected changed source or dependencies.
+`ProcessContextualizationSemanticValidationTest` checks the extra reasoning
+needed for a created dependency. An affected target requires zero `createdBy`
+calls. A target with only a creation edge needs one such check.
+
+### Scheduled model actions, 2 December 2026
+
+The local JDK 21 control advanced one three-cell process through January and
+February 2014 using `TemporalProcessIntegrationTest` storage and scheduler
+fixtures. Starting at 100, 200 and 350, the unchanged `set` model subtracted
+10 per step and finished at 80, 180 and 330 in both builds. Each run made
+two scalar-builder requests, two storage acquisitions, two journal entries
+and two new data shards.
+
+Concurrent builds on the host made the first separate-JVM wall-time medians
+variable (1,585 ms reference, 4,614 ms candidate, 2,284 ms reference).
+The repeat used private copies of the dependencies and two resident JVMs.
+The reference used the temporal implementation from `6b39d6914`. Two warm-up
+trials preceded five measured trials per build, alternating which ran first.
+The paired warm wall medians were 1,611 ms reference and 1,808 ms candidate.
+Process CPU medians were 1,140 ms and 1,250 ms. The work counts matched in
+every trial.
+
+Over the same two intervals, `do` ran twice, requested zero scalar builders
+and produced zero data shards (239 ms warm median). A rate of one target
+unit per day, expressed per second, added 59 units at each of the three
+positions and produced two data shards (1,941 ms warm median). The scheduler
+tests also exercise unequal rates by cell, transaction rollback, restart,
+and one procedure alongside a value producer spanning multiple shards.
+
 ## Establish a baseline
 
 1. Record the build revisions of Runtime, Resolver, Reasoner and Resources, the JDK and heap settings, the Resources providers, the fixture and staging project revisions, and the Reasoner's accepted semantic session, revision and fingerprint.

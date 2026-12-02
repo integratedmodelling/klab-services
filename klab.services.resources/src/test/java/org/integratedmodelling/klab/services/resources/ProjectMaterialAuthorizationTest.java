@@ -8,6 +8,9 @@ import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial;
 import org.integratedmodelling.klab.api.knowledge.organization.Project;
+import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
+import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
+import org.integratedmodelling.klab.api.lang.kactors.impl.KActorsBehaviorImpl;
 import org.integratedmodelling.klab.api.lang.kim.KimOntology;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl;
 import org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode;
@@ -19,6 +22,31 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.Test;
 
 class ProjectMaterialAuthorizationTest {
+  @Test void revokedProjectReadDeniesBehaviorHeadersAndDocuments() throws Exception {
+    var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS);
+    var manager = mock(WorkspaceManager.class);
+    var field = ResourcesProvider.class.getDeclaredField("workspaceManager");
+    field.setAccessible(true);
+    field.set(service, manager);
+    doReturn("resources").when(service).serviceId();
+    var user = mock(ServiceUserScope.class);
+    var behavior = new KActorsBehaviorImpl();
+    behavior.setUrn("example.monitor");
+    behavior.setProjectName("project");
+    when(manager.getBehavior(behavior.getUrn())).thenReturn(behavior);
+    when(manager.retrieve(behavior.getUrn(), KActorsBehavior.class)).thenReturn(behavior);
+
+    doReturn(true).when(service).canProjectOperation("project", CRUDOperation.READ, user);
+    var header = service.resolve(behavior.getUrn(), KnowledgeClass.BEHAVIOR, user);
+    assertEquals(behavior.getUrn(), header.getResults().iterator().next().getResourceUrn());
+    assertSame(behavior, service.retrieve(behavior.getUrn(), KActorsBehavior.class, user));
+
+    doReturn(false).when(service).canProjectOperation("project", CRUDOperation.READ, user);
+    assertThrows(KlabResourceAccessException.class, () -> service.resolve(behavior.getUrn(), KnowledgeClass.BEHAVIOR, user));
+    assertThrows(KlabResourceAccessException.class, () -> service.retrieveBehavior(behavior.getUrn(), user));
+    assertThrows(KlabResourceAccessException.class, () -> service.retrieve(behavior.getUrn(), KActorsBehavior.class, user));
+  }
+
   @Test void directoryDiscoveryRequiresWriteEvenWhenIndividualMaterialCanBeRead() throws Exception {
     var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS);
     var manager = mock(WorkspaceManager.class);

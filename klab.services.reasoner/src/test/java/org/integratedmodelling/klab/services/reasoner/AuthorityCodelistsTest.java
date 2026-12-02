@@ -38,10 +38,12 @@ class AuthorityCodelistsTest {
     assertTrue(store.snapshot().codelists().get("taxonomy.species").codes().isEmpty());
     var pending = store.execute(submit(), "community-member");
     assertNull(store.resolve("taxonomy.species", "FelisCatus"));
+    assertTrue(store.aliases(Set.of("3DXV3", "unknown")).isEmpty());
     store.execute(new AuthorityCodelistRequest(AuthorityCodelistRequest.Operation.REVIEW, "TAXA",
         "taxonomy.species", null, null, pending.proposals().getFirst().id(), pending.revision(),
         AuthorityCodelistRequest.Decision.ACCEPT, null, null, null), "admin");
     assertEquals("3DXV3", new AuthorityCodelists(binding, directory).resolve("taxonomy.species", "FelisCatus"));
+    assertEquals(Map.of("3DXV3", List.of("taxonomy.species:FelisCatus")), store.aliases(Set.of("3DXV3", "unknown")));
     assertThrows(IllegalArgumentException.class, () -> store.execute(new AuthorityCodelistRequest(
         AuthorityCodelistRequest.Operation.SUBMIT, "TAXA", "unbound.list", "Cat", "3DXV3",
         null, 0, null, null, null, null), "user"));

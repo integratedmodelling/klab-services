@@ -15,6 +15,20 @@ import org.springframework.web.server.ResponseStatusException;
 public class AuthoritySearchController {
   @Autowired private ReasonerServer reasoner;
 
+  @PostMapping(value = ServicesAPI.REASONER.WORLDVIEW_EXPLORER_IDENTITIES, produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<java.util.List<ExplorerIdentityRequest.Term>> explorerIdentities(
+      @RequestBody ExplorerIdentityRequest request, Principal principal) {
+    var scope = authorizedScope(principal);
+    try {
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+          .body(reasoner.klabService().explorerIdentities(request, scope));
+    } catch (SecurityException e) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authority access denied");
+    } catch (java.util.NoSuchElementException e) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Authority is unavailable");
+    }
+  }
+
   @PostMapping(value = ServicesAPI.REASONER.AUTHORITY_HIERARCHY, produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<org.integratedmodelling.klab.api.knowledge.Concept> hierarchy(
       @RequestBody AuthorityHierarchyRequest request, Principal principal) {

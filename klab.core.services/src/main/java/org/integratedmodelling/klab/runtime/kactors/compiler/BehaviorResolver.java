@@ -74,6 +74,8 @@ final class BehaviorResolver {
                       service -> Objects.equals(service.serviceId(), resource.getServiceId()))
                   .orElse(resources);
       var behavior = owner.retrieve(resource.getResourceUrn(), KActorsBehavior.class, scope);
+      if (behavior != null && behavior.getUrn() != null && !resource.getResourceUrn().equals(behavior.getUrn()))
+        throw new IllegalStateException("Resources returned a different behavior for " + resource.getResourceUrn());
       if (behavior != null) {
         cache.put(
             urn,

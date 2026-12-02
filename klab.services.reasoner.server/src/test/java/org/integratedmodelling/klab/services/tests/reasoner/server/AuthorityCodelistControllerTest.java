@@ -13,6 +13,17 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class AuthorityCodelistControllerTest {
+  @Test void oldBookmarksOpenTheAuthoritiesPageUnderTheSameContext() throws Exception {
+    var mvc = MockMvcBuilders.standaloneSetup(new AuthorityCodelistController()).build();
+    for (var suffix : List.of("", "/")) {
+      var path = "/reasoner/ui/authority-codelists" + suffix;
+      var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
+              .contextPath("/reasoner")).andExpect(status().isFound()).andReturn();
+      org.junit.jupiter.api.Assertions.assertEquals("/reasoner/ui/authorities",
+          java.net.URI.create(path).resolve(result.getResponse().getHeader("Location")).toString());
+    }
+  }
+
   @Test void reviewRequiresAdminAndConflictsRemainConflicts() throws Exception {
     var service = mock(ReasonerService.class); var server = mock(ReasonerServer.class);
     when(server.klabService()).thenReturn(service);

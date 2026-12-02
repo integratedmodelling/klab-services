@@ -421,6 +421,14 @@ public class KimObservableVisitor {
 
   private void visitAnnotation(Annotation annotation, Context context) {
     if (annotation != null && enter(annotation)) {
+      if (org.integratedmodelling.klab.api.knowledge.ObservationBehavior.NAME.equals(annotation.getName())) {
+        try {
+          org.integratedmodelling.klab.api.knowledge.ObservationBehavior.urn(annotation);
+        } catch (IllegalArgumentException invalid) {
+          addNotifications(List.of(Notification.error(invalid.getMessage(),
+              Notification.LexicalContext.of(context.getStatement(), context.getDocument()))), context);
+        }
+      }
       annotation.values().forEach(value -> visitValue(value, context));
     }
   }

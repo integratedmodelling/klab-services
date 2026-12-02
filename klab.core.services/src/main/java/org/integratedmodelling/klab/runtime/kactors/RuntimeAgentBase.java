@@ -119,7 +119,21 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     try { return constructor.call(); } finally { RESTORING.set(previous); }
   }
 
-  protected final boolean initializingState() { return !RESTORING.get(); }
+  private final ObservationExecution observationExecution = ObservationExecution.current();
+  private final Object self;
+
+  protected final boolean initializingState() {
+    return !RESTORING.get() && (observationExecution == null || observationExecution.initializing());
+  }
+
+  /** Called after the complete delegate tree exists, before any messaging endpoint is exposed. */
+  public void restoreObservationState() { ObservationExecution.restore(this); }
+
+  public boolean failedExecution() { return failureReported.get(); }
+
+  private <T> T deliver(java.util.function.Supplier<T> action) {
+    return observationExecution == null ? action.get() : observationExecution.deliver(action);
+  }
 
   private static final InheritableThreadLocal<org.integratedmodelling.klab.api.scope.UserScope> CHECKPOINT_PARTICIPANT = new InheritableThreadLocal<>();
   private org.integratedmodelling.klab.api.scope.UserScope checkpointParticipant = CHECKPOINT_PARTICIPANT.get();
@@ -174,6 +188,14 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     var ret = new java.util.LinkedHashMap<String, Object>();
     ret.put("behaviorClass", getClass().getName());
     ret.put("state", portableState(new java.util.LinkedHashMap<>(rootScope)));
+    if (observationExecution != null) {
+      var imports = new java.util.IdentityHashMap<RuntimeAgentBase, String>();
+      uiBehaviorImports.forEach((alias, value) -> {
+        if (value instanceof ImportedBehaviorBinding binding && binding.staticTarget != null)
+          imports.put(binding.staticTarget, alias);
+      });
+      ret.put("imports", inheritedBehaviorInstances.stream().map(imports::get).filter(Objects::nonNull).toList());
+    }
     ret.put("inherited", inheritedBehaviorInstances.stream().map(RuntimeAgentBase::checkpointState).toList());
     return ret;
   }
@@ -182,6 +204,13 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
   public final void restoreCheckpointState(Map<String, Object> snapshot) {
     var state = (Map<String, Object>) snapshot.get("state");
     var inherited = (List<Map<String, Object>>) snapshot.get("inherited");
+    if (observationExecution != null && snapshot.get("imports") instanceof List<?> imports) {
+      for (var alias : imports) {
+        if (!(uiBehaviorImports.get(alias) instanceof ImportedBehaviorBinding binding))
+          throw new IllegalStateException("Missing checkpointed behavior import " + alias);
+        binding.staticTarget();
+      }
+    }
     if (!Objects.equals(getClass().getName(), snapshot.get("behaviorClass"))
         || state == null || inherited == null || inherited.size() != inheritedBehaviorInstances.size())
       throw new IllegalStateException("Behavior state layout changed; explicit migration is required");
@@ -273,6 +302,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
   private String agentUrn;
   private String agentName;
   private org.integratedmodelling.klab.api.scope.Scope creatingScope;
+  private MessagingChannel hostTransport;
   private Consumer<Notification> notificationConsumer;
   private volatile Runnable managedStopHandler;
   private final Disposable lifecycleSubscription;
@@ -529,6 +559,8 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     } else {
       this.sessionScope = scope;
     }
+    this.self = observationExecution != null && observationExecution.contextPeer
+        ? new org.integratedmodelling.klab.runtime.libraries.CoreActorLibrary.Context(contextScope) : this;
     this.rootScope = initializeScope();
     this.rootScope.disposeWith(this.rootScope::dispose);
     this.lifecycleSubscription =
@@ -624,6 +656,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
       this.creatingScope = creatingScope;
     }
     this.notificationConsumer = notificationConsumer;
+    installHostTransport(creatingScope instanceof MessagingChannel channel ? channel : null);
     if (!(creatingScope instanceof MessagingChannel messagingChannel)
         || !messagingChannel.isConnected()) {
       notifyAgent(
@@ -691,11 +724,21 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     this.managedStopHandler = managedStopHandler;
   }
 
+  // The host sends lifecycle and agent messages. Generated task code receives its read-only scope.
+  private void installHostTransport(MessagingChannel transport) {
+    hostTransport = transport;
+    inheritedBehaviorInstances.forEach(child -> child.installHostTransport(transport));
+  }
+
+  private MessagingChannel messagingTransport() {
+    return hostTransport != null ? hostTransport
+        : creatingScope instanceof MessagingChannel channel ? channel : null;
+  }
+
   /** Publish through this runtime's exact federation transport. */
   public final boolean publishAgentMessage(String recipientAgentUrn, Object... messageArguments) {
-    if (agentUrn == null
-        || !(creatingScope instanceof MessagingChannel messagingChannel)
-        || !messagingChannel.isConnected()) {
+    var messagingChannel = messagingTransport();
+    if (agentUrn == null || messagingChannel == null || !messagingChannel.isConnected()) {
       return false;
     }
     stampSenderName(messageArguments);
@@ -714,9 +757,8 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
       Class<? extends R> responseClass,
       Duration timeout,
       boolean enforceTimeout) {
-    if (agentUrn == null
-        || !(creatingScope instanceof MessagingChannel messagingChannel)
-        || !messagingChannel.isConnected()) {
+    var messagingChannel = messagingTransport();
+    if (agentUrn == null || messagingChannel == null || !messagingChannel.isConnected()) {
       return CompletableFuture.failedFuture(
           new IllegalStateException("Agent messaging is not connected for " + agentUrn));
     }
@@ -767,13 +809,12 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
 
   @Override
   public boolean sendToScope(Message message) {
-    if (!(creatingScope instanceof MessagingChannel messagingChannel)
-        || !messagingChannel.isConnected()
-        || message == null) {
+    var messagingChannel = messagingTransport();
+    if (messagingChannel == null || !messagingChannel.isConnected() || message == null) {
       return false;
     }
     markActivity();
-    creatingScope.send(message);
+    messagingChannel.send(message);
     return true;
   }
 
@@ -1010,6 +1051,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
       if (behaviorTypeChecker != null) {
         inheritedBehavior.setBehaviorTypeChecker(behaviorTypeChecker);
       }
+      if (hostTransport != null) inheritedBehavior.installHostTransport(hostTransport);
       if (checkpointExecution) inheritedBehavior.checkpointExecution = true;
       if (checkpointParticipant != null) inheritedBehavior.setCheckpointParticipant(checkpointParticipant);
       inheritedBehaviorInstances.add(inheritedBehavior);
@@ -1197,9 +1239,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     sender.setLocalSenderUrn(agentUrn);
     sender.setLocalSenderName(agentName);
     sender.setLocalResponseTo(requestId);
-    if (creatingScope instanceof MessagingChannel messagingChannel) {
-      sender.setLocalMessagingChannel(messagingChannel);
-    }
+    sender.setLocalMessagingChannel(messagingTransport());
     return sender;
   }
 
@@ -1431,7 +1471,8 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
         return explicitBindings.get(urn);
       }
     }
-    var binding = new ImportedBehaviorBinding(urn, alias, factory);
+    var binding = new ImportedBehaviorBinding(urn, alias, observationExecution == null ? factory
+        : arguments -> observationExecution.construct(() -> factory.create(arguments)));
     uiBehaviorImports.put(alias, binding);
     return binding;
   }
@@ -1539,11 +1580,13 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     if (scope != null) {
       evaluationScope = scope.getContext() == null ? scope.getSession() : scope.getContext();
     }
+    boolean contextPeer = observationExecution != null && observationExecution.contextPeer;
     if (frame == null || frame.isEmpty()) {
-      return expression.eval(evaluationScope, Map.of());
+      return expression.eval(evaluationScope, contextPeer ? Map.of("self", self) : Map.of());
     }
     var evaluatedFrame = new LinkedHashMap<String, Object>();
     frame.forEach((name, value) -> evaluatedFrame.put(name, resolveDeferred(value)));
+    if (contextPeer) evaluatedFrame.put("self", self);
     return expression.eval(evaluationScope, evaluatedFrame);
   }
 
@@ -1732,7 +1775,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
 
   protected Object resolveIdentifier(String name, Map<String, Object> frame) {
     if ("self".equals(name)) {
-      return this;
+      return self;
     }
     if (frame != null && frame.containsKey(name)) {
       return resolveDeferred(frame.get(name));
@@ -2073,12 +2116,13 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
               () -> {
                 boolean completionDeferred = false;
                 try {
-                  var invocation = invokeActorDynamically(actor, verb, scope, arguments);
+                  var invocation = deliver(() -> invokeActorDynamically(actor, verb, scope, arguments));
                   switch (invocation.type()) {
                     case FUNCTION -> scope.doReturn(invocation.value());
                     case SUPPLIER -> {
                       @SuppressWarnings("unchecked")
                       var future = (CompletableFuture<Object>) invocation.value();
+                      if (observationExecution != null) observationExecution.track(future);
                       scope.disposeWith(() -> future.cancel(true));
                       completionDeferred = true;
                       try {
@@ -2168,6 +2212,12 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
   }
 
   private Object invokeGeneratedAction(String action, AgentScope scope, Object... arguments) {
+    if (observationExecution != null)
+      return deliver(() -> invokeAction(action, scope, arguments));
+    return invokeAction(action, scope, arguments);
+  }
+
+  private Object invokeAction(String action, AgentScope scope, Object... arguments) {
     RuntimeAgentBase target = generatedActionTarget(action);
     if (target == null) {
       throw actorFailure(new NoSuchMethodException("action_" + action));
@@ -2862,7 +2912,8 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
             .subscribe(
                 event -> {
                   try {
-                    eventConsumer.accept(event, parentScope);
+                    if (observationExecution == null) eventConsumer.accept(event, parentScope);
+                    else observationExecution.deliverIfOpen(() -> eventConsumer.accept(event, parentScope));
                   } catch (Throwable t) {
                     parentScope.done(t);
                   }
@@ -2901,6 +2952,7 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
     try {
       CompletableFuture<T> future =
           Objects.requireNonNull(supplier.apply(scope), "supplier future");
+      if (observationExecution != null) observationExecution.track(future);
       scope.disposeWith(() -> future.cancel(true));
       future.whenComplete(
           (value, throwable) -> {
@@ -2966,7 +3018,8 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
           .start(
               () -> {
                 try {
-                  runnable.accept(scope);
+                  if (observationExecution == null) runnable.accept(scope);
+                  else observationExecution.deliverIfOpen(() -> runnable.accept(scope));
                   scope.awaitDone();
                 } catch (InterruptedException e) {
                   Thread.currentThread().interrupt();
@@ -3024,6 +3077,21 @@ public abstract class RuntimeAgentBase extends GroovyObjectSupport implements Ru
       startedAt.compareAndSet(-1, timestamp);
       publishStatus(Message.MessageType.AgentStarted, null);
       publishStatus(Message.MessageType.AgentStatusChanged, null);
+      if (observationExecution != null) {
+        if (observationExecution.restoring()) {
+          if (generatedActionTarget("resume") != null) {
+            var resumed = invokeGeneratedAction("resume", rootScope);
+            if (resumed instanceof CompletableFuture<?> future) {
+              observationExecution.track(future);
+              future.whenComplete((v, error) -> { if (error != null) rootScope.done(error); });
+            }
+          }
+          return TASK_RUNNING;
+        }
+        var result = deliver(() -> main(rootScope));
+        if (getAgentExecutionMode() == Verb.Type.FUNCTION) rootScope.done(result);
+        return result;
+      }
       if (getAgentExecutionMode() == Verb.Type.FUNCTION) {
         var result = main(rootScope);
         rootScope.done(result);

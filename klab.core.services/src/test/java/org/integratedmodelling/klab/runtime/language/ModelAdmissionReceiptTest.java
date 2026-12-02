@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 import java.util.*;
 import org.integratedmodelling.common.knowledge.*;
 import org.integratedmodelling.common.lang.ContextualizableImpl;
+import org.integratedmodelling.klab.api.lang.Contextualizable.Action;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.lang.kim.*;
@@ -202,6 +203,19 @@ class ModelAdmissionReceiptTest {
             "reasoner",org.integratedmodelling.klab.utilities.Utils.Json.asString(response),
             Map.of(model.getUrn(),ModelValidationGate.executableHash(model)),response.getSemanticContentFingerprint())));
     clearInvocations(reasoner,resources);
+  }
+
+  @Test void actionKindIsPartOfTheReusablePublicationHash() {
+    var response = ModelValidationGate.sourceAdmission(namespace, scope, 3);
+    var step = new ContextualizableImpl();
+    model.getComputation().add(step);
+    var hashes = new java.util.HashSet<String>();
+    for (var kind : List.of(Action.SET, Action.DO, Action.INTEGRATE)) {
+      step.setAction(kind);
+      var hash = ModelValidationGate.publicationHash(model, response);
+      assertNotNull(hash);
+      assertTrue(hashes.add(hash));
+    }
   }
 
   @Test void unchangedPublishedModelNeedsNoSubmissionDocumentValidationOrReparsing() {

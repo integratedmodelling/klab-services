@@ -47,7 +47,7 @@ model occurrence of agriculture:Pollinator biology:Insect caused by earth:Weathe
 	observing
 		earth:AtmosphericTemperature in Celsius named air_temperature,
 		earth:SolarRadiation in J named solar_radiation
-	set to [0.62 + 1.027 * air_temperature + 0.006 * solar_radiation);
+	set to [0.62 + 1.027 * air_temperature + 0.006 * solar_radiation];
 ```
 
 After writing and testing this model and proving that it explains its observable adequately, you can contribute that knowledge through a public project available on the network, adding a new piece to an ever-expanding semantic web that integrates science from all sources. You can also tie your model to a specific context of execution, so that it will not be used to explain the observable outside of some specific contexts and conditions (the model above, incarnating the results of an empirical local study, clearly calls for that). The principle behind all this is that scientists are experts at _something_, not _everything_, and usually their knowledge only applies to well-defined contexts. Using observables as the key to knowledge under a common _worldview_ allows us to codify and reuse any useful scientific result so that they can be found when needed, by humans or by k.LAB-enabled algorithms, enabling the fully integrated, interoperable science that is the motivation behind k.LAB.

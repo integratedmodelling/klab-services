@@ -19,6 +19,8 @@ public final class AuthorityCodelists {
   private final Path file;
   private State state;
   private RepositoryCodelists repositoryLists;
+  private long frozenRevision = -1;
+  private Collection<String> advertisedCatalogs = List.of();
   private AuthorityGitRepository.Version version;
   @FunctionalInterface interface Publisher {
     AuthorityGitRepository.Version publish(RepositoryCodelists lists, String message);
@@ -78,7 +80,13 @@ public final class AuthorityCodelists {
 
   static AuthorityCodelists editing(AuthorityBindings.Binding binding, Path ledger,
       AuthorityGitRepository.Version version, Publisher publisher) {
+    return editing(binding, ledger, version, publisher, List.of());
+  }
+
+  static AuthorityCodelists editing(AuthorityBindings.Binding binding, Path ledger,
+      AuthorityGitRepository.Version version, Publisher publisher, Collection<String> advertisedCatalogs) {
     var lists = new AuthorityCodelists(binding, ledger, version.document());
+    lists.advertisedCatalogs = advertisedCatalogs;
     lists.version = version;
     lists.publisher = publisher;
     return lists;
@@ -87,10 +95,25 @@ public final class AuthorityCodelists {
   private static String requestAuthority(AuthorityBindings.Binding binding) { return binding.request().name(); }
 
   public Set<String> namespaces() { return repositoryLists == null ? seeds.keySet() : repositoryLists.codelists().keySet(); }
+  String providerCatalog(String name) { return repositoryLists == null ? name : repositoryLists.providerCatalog(name); }
+  boolean isInCatalog(String namespace, String name) {
+    return repositoryLists != null && repositoryLists.codelists().get(namespace).listId().equals(name);
+  }
   public synchronized long revision() {
     // Keep the existing numeric wire contract exactly representable in JavaScript.
-    return version == null ? state.revision() : Long.parseLong(
+    if (version != null) return Long.parseLong(
         CachedAuthority.digest(version.blob() + "/" + state.revision()).substring(0, 13), 16);
+    if (repositoryLists == null) return state.revision();
+    // IDE validation and proposal feedback subscribe to this binding's accepted codelist revision.
+    if (frozenRevision < 0) {
+      try {
+        var digest = java.security.MessageDigest.getInstance("SHA-256").digest(repositoryLists.bytes());
+        frozenRevision = java.nio.ByteBuffer.wrap(digest).getLong() >>> 12;
+      } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+        throw new IllegalStateException("Cannot fingerprint the published codelists", e);
+      }
+    }
+    return frozenRevision;
   }
 
   private String canonical(String code) {
@@ -162,14 +185,21 @@ public final class AuthorityCodelists {
 
   /** Reverse lookup in the published ledger; pending/rejected proposals are never suggestions. */
   public synchronized List<String> aliases(String canonicalCode) {
-    var result = new ArrayList<String>();
-    published().forEach((namespace, entries) -> entries.forEach((alias, code) -> {
-      if (code.equals(canonicalCode)) result.add(namespace + ":" + alias);
-    }));
-    return result.stream().sorted().toList();
+    return aliases(Set.of(canonicalCode)).getOrDefault(canonicalCode, List.of());
   }
 
-  public synchronized AuthorityCodelistResponse snapshot() {
+  /** One scan of the accepted lists for all distinct identities in an explorer neighborhood. */
+  public synchronized Map<String, List<String>> aliases(Set<String> canonicalCodes) {
+    var result = new HashMap<String, List<String>>();
+    published().forEach((namespace, entries) -> entries.forEach((alias, code) -> {
+      if (canonicalCodes.contains(code))
+        result.computeIfAbsent(code, ignored -> new ArrayList<>()).add(namespace + ":" + alias);
+    }));
+    result.replaceAll((code, names) -> names.stream().sorted().toList());
+    return result;
+  }
+
+  synchronized Map<String, Codelist> publishedLists() {
     var lists = new LinkedHashMap<String, Codelist>();
     published().forEach((namespace, entries) -> {
       var list = new CodelistImpl();
@@ -179,14 +209,32 @@ public final class AuthorityCodelists {
           binding.request().name(), alias, code, null, true)));
       lists.put(namespace, list);
     });
+    return Map.copyOf(lists);
+  }
+
+  public synchronized AuthorityCodelistResponse snapshot() {
     var effectivePolicies = policies;
     if (repositoryLists != null) {
       effectivePolicies = new TreeMap<>();
       for (var entry : repositoryLists.codelists().entrySet())
         effectivePolicies.put(entry.getKey(), entry.getValue().policy());
     }
-    return new AuthorityCodelistResponse(revision(), Map.copyOf(lists), List.copyOf(state.proposals()), effectivePolicies,
-        version == null ? null : new RepositoryStatus(version.blob(), publisher != null), null);
+    return new AuthorityCodelistResponse(revision(), publishedLists(), publishedProposals(), effectivePolicies,
+        version == null ? null : new RepositoryStatus(version.blob(), publisher != null), null,
+        repositoryLists == null ? Map.of() : repositoryLists.catalogs(advertisedCatalogs));
+  }
+
+  /** Private ledgers on every Reasoner follow the public list's stable key across Git renames. */
+  private List<Proposal> publishedProposals() {
+    if (repositoryLists == null || state.proposals().isEmpty()) return state.proposals();
+    var names = new HashMap<String, String>();
+    repositoryLists.codelists().forEach((name, list) -> names.put(list.proposalKey(name), name));
+    return state.proposals().stream().map(p -> {
+      var name = names.get(p.namespace());
+      if (name == null) name = p.namespace().split("#", 2)[0]; // original name of a deleted list
+      return name.equals(p.namespace()) ? p : new Proposal(p.id(), name, p.alias(), p.identity(), p.status(),
+          p.approvedAlias(), p.message(), p.submittedBy(), p.reviewedBy(), p.revision(), p.sources());
+    }).toList();
   }
 
   private void publish(RepositoryCodelists next, String message) {
@@ -197,23 +245,30 @@ public final class AuthorityCodelists {
 
   private AuthorityCodelistResponse editPublished(AuthorityCodelistRequest request) {
     var name = request.namespace();
-    var list = repositoryLists.codelists().get(name);
+    var list = name == null ? null : repositoryLists.codelists().get(name);
     switch (request.operation()) {
+      case RENAME_LIST -> {
+        namespace(name);
+        publish(repositoryLists.renameList(name, request.newName()), "Rename codelist " + name + " to " + request.newName());
+      }
+      case RENAME_CATALOG -> publish(repositoryLists.renameCatalog(request.catalog(), request.newName(), advertisedCatalogs),
+          "Rename catalog " + request.catalog() + " to " + request.newName());
       case UPDATE_DEFINITION -> {
         namespace(name);
         String code = definitionCode(request, list);
         if (request.definition() == null || request.definition().length() > 131072)
           throw new IllegalArgumentException("Missing or oversized entry definition");
-        var normalized = binding.provider().validateCodelistEntry(binding.id(), list.listId(), code, request.definition());
+        var normalized = binding.provider().validateCodelistEntry(binding.id(), providerCatalog(list.listId()), code, request.definition());
         publish(repositoryLists.replace(name, list.withDefinition(code, normalized)),
             "Update interpretation for " + name + ":" + request.alias());
       }
       case CREATE_LIST -> {
-        RepositoryCodelists.requireNamespace(name);
-        if (!name.matches("[a-z][a-z_]*(\\.[a-z][a-z_-]*)*"))
-          throw new IllegalArgumentException("Use lowercase namespace words separated by dots. k.IM concept namespaces do not support digits.");
+        RepositoryCodelists.requireNewNamespace(name);
         if (list != null) throw new IllegalArgumentException("Codelist already exists");
-        publish(repositoryLists.replace(name, new RepositoryCodelists.Definition(name, false, true, Map.of())),
+        String catalog = repositoryLists.catalogNames().getOrDefault(name, name);
+        var created = new RepositoryCodelists.Definition(catalog, false, true, Map.of())
+            .withProposalKey(name + "#" + UUID.randomUUID());
+        publish(repositoryLists.replace(name, created),
             "Create codelist " + name);
       }
       case DELETE_LIST -> {
@@ -248,12 +303,18 @@ public final class AuthorityCodelists {
 
   public synchronized AuthorityCodelistResponse execute(AuthorityCodelistRequest request, String actor) {
     if (request.operation() == AuthorityCodelistRequest.Operation.LIST) return snapshot();
+    if (request.operation() == AuthorityCodelistRequest.Operation.LIST_CATALOGS) {
+      var names = new TreeMap<String,String>();
+      if (repositoryLists != null) names.putAll(repositoryLists.catalogs(advertisedCatalogs));
+      else policies.values().forEach(p -> names.put(p.listId(), p.listId()));
+      return new AuthorityCodelistResponse(revision(), Map.of(), List.of(), Map.of(), null, null, names);
+    }
     if (request.operation() == AuthorityCodelistRequest.Operation.GET_DEFINITION) {
       if (version == null) throw new UnsupportedOperationException("Configure an authority repository to edit definitions");
       namespace(request.namespace());
       var list = repositoryLists.codelists().get(request.namespace());
       var code = definitionCode(request, list);
-      var form = binding.provider().codelistEntryEditor(binding.id(), list.listId(), code);
+      var form = binding.provider().codelistEntryEditor(binding.id(), providerCatalog(list.listId()), code);
       var value = list.definitions().get(code);
       var editor = value == null ? form : new org.integratedmodelling.klab.api.services.Authority.EntryEditor(
           form.title(), form.schema(), value.toString());
@@ -268,10 +329,14 @@ public final class AuthorityCodelists {
         if (request.operation() != AuthorityCodelistRequest.Operation.REVIEW) return editPublished(request);
       }
     } else if (request.operation() == AuthorityCodelistRequest.Operation.CREATE_LIST
+        || request.operation() == AuthorityCodelistRequest.Operation.RENAME_LIST
+        || request.operation() == AuthorityCodelistRequest.Operation.RENAME_CATALOG
         || request.operation() == AuthorityCodelistRequest.Operation.DELETE_LIST
         || request.operation() == AuthorityCodelistRequest.Operation.UPDATE_DEFINITION)
       throw new UnsupportedOperationException("Configure an authority repository to manage codelists");
     namespace(request.namespace());
+    String proposalKey = repositoryLists == null ? request.namespace()
+        : repositoryLists.codelists().get(request.namespace()).proposalKey(request.namespace());
     var next = new ArrayList<>(state.proposals());
     long revision = state.revision() + 1;
     if (request.operation() == AuthorityCodelistRequest.Operation.SUBMIT) {
@@ -280,7 +345,7 @@ public final class AuthorityCodelists {
         throw new IllegalArgumentException("Codelist " + request.namespace() + " does not accept proposals");
       alias(request.alias());
       String identity = canonical(request.identity());
-      String id = CachedAuthority.digest(request.namespace() + "\0" + request.alias() + "\0" + identity);
+      String id = CachedAuthority.digest(proposalKey + "\0" + request.alias() + "\0" + identity);
       var source = request.source();
       if (source != null && (source.document() == null || source.document().isBlank()
           || source.sourceHash() == null || !source.sourceHash().matches("[a-fA-F0-9]{64}")
@@ -293,7 +358,7 @@ public final class AuthorityCodelists {
             previous.identity(), previous.status(), previous.approvedAlias(), previous.message(),
             previous.submittedBy(), previous.reviewedBy(), revision, List.copyOf(sources)));
       } else {
-        next.add(new Proposal(id, request.namespace(), request.alias(), identity, Status.PENDING,
+        next.add(new Proposal(id, proposalKey, request.alias(), identity, Status.PENDING,
             null, null, actor, null, revision, source == null ? List.of() : List.of(source)));
       }
     } else {
@@ -334,7 +399,7 @@ public final class AuthorityCodelists {
       } else {
         var previous = next.stream().filter(p -> p.id().equals(request.proposalId())).findFirst()
             .orElseThrow(() -> new NoSuchElementException("Unknown proposal"));
-        if (!previous.namespace().equals(request.namespace()) || previous.status() != Status.PENDING)
+        if (!previous.namespace().equals(proposalKey) || previous.status() != Status.PENDING)
           throw new IllegalArgumentException("Proposal is not pending in this namespace");
         if (request.decision() == null) throw new IllegalArgumentException("Decision required");
         String approved = null;
@@ -344,7 +409,7 @@ public final class AuthorityCodelists {
             throw new IllegalArgumentException("Authority identity changed; submit a new proposal");
           approved = request.approvedAlias() == null ? previous.alias() : request.approvedAlias();
           alias(approved);
-          String old = resolve(previous.namespace(), approved);
+          String old = resolve(request.namespace(), approved);
           if (old != null && !old.equals(previous.identity())) throw new IllegalArgumentException("Alias already denotes another identity");
           final String chosen = approved;
           if (next.stream().anyMatch(p -> p.namespace().equals(previous.namespace())
@@ -352,11 +417,11 @@ public final class AuthorityCodelists {
             throw new IllegalArgumentException("A historical alias cannot be reassigned");
           status = approved.equals(previous.alias()) ? Status.ACCEPTED : Status.REDIRECTED;
           if (repositoryLists != null) {
-            var list = repositoryLists.codelists().get(previous.namespace());
+            var list = repositoryLists.codelists().get(request.namespace());
             var entries = new TreeMap<>(list.entries());
             entries.put(approved, previous.identity());
-            publish(repositoryLists.replace(previous.namespace(), list.withEntries(entries)),
-                "Accept " + previous.namespace() + ":" + approved);
+            publish(repositoryLists.replace(request.namespace(), list.withEntries(entries)),
+                "Accept " + request.namespace() + ":" + approved);
           }
         }
         next.set(next.indexOf(previous), new Proposal(previous.id(), previous.namespace(), previous.alias(),

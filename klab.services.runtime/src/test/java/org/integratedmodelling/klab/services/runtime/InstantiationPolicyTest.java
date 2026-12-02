@@ -25,6 +25,33 @@ import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.junit.jupiter.api.*;
 
 class InstantiationPolicyTest {
+  @Test void eachMemberKeepsItsOwnProducerBindingAndDefinitionTakesPrecedence() {
+    var target = observation(-1, "collection", true, Geometry.UNIVERSAL);
+    var first = observation(-2, "first", false, Geometry.UNIVERSAL);
+    var second = observation(-3, "second", false, Geometry.UNIVERSAL);
+    var plain = observation(-4, "plain", false, Geometry.UNIVERSAL);
+    var outputs = batch(target, List.of(first), null);
+    outputs.bindBehavior(0, "person.first");
+    outputs.getOutcomes().add(second);
+    outputs.bindBehavior(1, "person.second");
+    outputs.bindBehavior(2, "no.outputs");
+    outputs.getOutcomes().add(plain);
+    var scope = mock(ServiceContextScope.class);
+    InstantiationPlanning.prepare(outputs, scope);
+    assertEquals("person.first", binding(first));
+    assertEquals("person.second", binding(second));
+    assertNull(binding(plain));
+    target.mergeAnnotations(List.of(Annotation.of("bind","behavior","person.authored")), ObservationImpl.DEFINITION_ANNOTATIONS);
+    InstantiationPlanning.prepare(outputs, scope);
+    assertEquals(List.of("person.authored","person.authored","person.authored"),
+        List.of(binding(first),binding(second),binding(plain)));
+  }
+
+  private static String binding(Observation member) {
+    return org.integratedmodelling.klab.api.knowledge.ObservationBehavior.urn(
+        org.integratedmodelling.klab.api.knowledge.ObservationBehavior.annotation(member.getAnnotations()));
+  }
+
   static final Geometry FULL = time(0, 10000);
   static Geometry time(long start, long end) {
     return Geometry.create("T0(1){ttype=PHYSICAL,tstart=" + start + ",tend=" + end + "}");

@@ -48,6 +48,52 @@ class ModeledCessationPersistenceTest {
   var history=new Graph("a").getObservationHistory(1,scope("a"));assertEquals(List.of(cease(1,original)),history);assertEquals("original-scientific-proof",rows("MATCH(a:Activity{id:100}) RETURN a.metadata AS proof").getFirst().get("proof"));
   assertFalse(history.getFirst().before().assets().stream().filter(a->a.id()==1).findFirst().orElseThrow().properties().containsKey(KnowledgeGraph.CURRENT_PROPERTY));
  }
+ @Test void contextConfigurationAndDurableClaimShareTheCreatingTransaction() {
+   var graph = new EmbeddedBindingGraph(ClassificationPersistenceTest.database.defaultDatabaseService(), "a", "runtime");
+   var store = new ObservationBindingStore(graph.driver, "a");
+   var intent = ObservationBindingStore.Binding.initial(ObservationBindingStore.CONTEXT,
+       "example.twin", "BEHAVIOR", "revision", "original-user");
+   try (var session = graph.driver.session(); var tx = session.beginTransaction()) {
+     ObservationBindingStore.insertContext(tx, "a", intent);
+     tx.rollback();
+   }
+   assertTrue(store.recoverable(true).isEmpty());
+   assertTrue(rows("MATCH(c:Context{id:'a'}) WHERE c.behaviorUrn IS NOT NULL RETURN c").isEmpty());
+   try (var session = graph.driver.session(); var tx = session.beginTransaction()) {
+     ObservationBindingStore.insertContext(tx, "a", intent);
+     tx.commit();
+   }
+   assertEquals(List.of(intent), store.recoverable(true));
+   assertTrue(store.recoverable(false).isEmpty());
+   assertTrue(new ObservationBindingStore(graph.driver, "b").recoverable(true).isEmpty());
+   var running = store.transition(intent, ObservationBindingStore.State.RUNNING, null, null);
+   assertNotNull(running);
+   assertNull(store.transition(intent, ObservationBindingStore.State.RUNNING, null, null));
+   var checkpoint = store.transition(running, ObservationBindingStore.State.SUSPENDED, "checkpoint", null);
+   assertEquals(List.of(checkpoint), new ObservationBindingStore(graph.driver, "a").recoverable(true));
+   ClassificationPersistenceTest.rows(KnowledgeGraphNeo4j.Queries.REMOVE_CONTEXT, Map.of("contextId", "a"));
+   assertTrue(store.recoverable(true).isEmpty());
+ }
+
+ @Test void observationBindingRetiresWithCommittedCessationOnly() throws Exception {
+   var graph = new Graph("a");
+   try (var tx = graph.createTransaction(scope("a"))) {
+     tx.bindObservation(1, "test.monitor", "TASK", "source", "original-user");
+   }
+   var original = before(1);
+   String read = "MATCH (b:ObservationBehavior {ownerContextId:'a',observationId:1}) RETURN b.state AS state";
+   try (var tx = graph.createTransaction(scope("a"))) {
+     tx.ceaseObservations(List.of(cease(1, original)));
+     tx.fail(new IllegalStateException("rollback"));
+   }
+   assertEquals("PENDING", rows(read).getFirst().get("state"));
+   try (var tx = graph.createTransaction(scope("a"))) {
+     tx.ceaseObservations(List.of(cease(1, original)));
+   }
+   assertEquals("RETIRED", rows(read).getFirst().get("state"));
+   ClassificationPersistenceTest.rows(KnowledgeGraphNeo4j.Queries.REMOVE_CONTEXT, Map.of("contextId", "a"));
+   assertTrue(rows(read).isEmpty());
+ }
  @Test void rollbackPreservesCurrentViewAndDoesNotAppendHistory()throws Exception {
   var original=before(1);try(var tx=new Graph("a").createTransaction(scope("a"))){tx.ceaseObservations(List.of(cease(1,original)));tx.fail(new IllegalStateException("abort"));}
   assertEquals(2,currentCount());assertTrue(new Graph("a").getObservationHistory(1,scope("a")).isEmpty());

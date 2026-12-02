@@ -81,11 +81,31 @@ When migrating a binding, export its published mappings and list policies from t
 codelist listing before adding the repository URL. An absent binding document starts empty.
 An authority without a repository continues to use its existing provider and service-local lists.
 
-Administrators can create or delete namespaces and add, rename, reassign or remove aliases in
-the **Authority codelists** panel. A save validates new codes with the configured provider and
+Open **Authorities** at `/ui/authorities` on the Reasoner dashboard. The top tabs use the local
+names from the accepted worldview. An installed provider without a binding appears under its URN.
+Multiple bindings of the same provider have their own codelists and search scope.
+**Search** is available when the provider advertises search. Enter a name, code or alias and
+optionally filter by a configured namespace or an advertised search subdivision. Results use the
+selected binding's identity locators. For example, an `imod` user searches the UN classifications
+under their respective `UN.ICC` and `UN.M49` bindings. Providers can also contribute tools to their own tabs.
+
+Administrators can create or delete namespaces and add, rename, reassign or remove aliases under
+**Codelists**. A save validates new codes with the configured provider and
 pushes one commit. A competing update returns a conflict so the administrator can refresh and
 review the current contents. Proposal history, source locations and reviewer information stay
 in the hosting service's private ledger.
+
+Every repository-backed authority supports **Rename codelist** and **Rename catalog**.
+Renaming a codelist moves the namespace key in Git. Its stable `proposalKey` lets every
+Reasoner associate its private review history with the current namespace, even if the old
+name is later reused. Renaming a catalog changes each affected `listId` and records its
+provider ID and published name in the document's optional `catalogNames` map. For example,
+renaming the TAXA catalog `species` to `accepted-species` publishes
+`"catalogNames": {"species": "accepted-species"}`. The catalog can be renamed independently
+of `taxonomy.species`. The source identity, edition and provider-bound definitions keep their
+original keys. Each operation is confined to the selected worldview and authority binding.
+Deploy the updated Reasoner on hosts sharing a repository before creating or renaming
+codelists with it, or publishing catalog renames. Older readers reject the new routing fields.
 
 Use lowercase namespace words separated by dots. For example, the provider catalog
 `corine_2018_rules_v1` is published as `land.corine.rules`, which can be used in k.IM
@@ -101,7 +121,15 @@ source-entry identities. A LAND bridge configured in `RULES` mode also validates
 semantic obligations.
 
 The Worldview Explorer displays the provider's label and a published alias in its search
-results. Selecting an entry uses the canonical authority code. A provider can return a
+results. Selecting an entry uses the canonical authority code. In the graph and inspector,
+derived expressions use the qualified codelist term for each identity, for example
+`land.corine.rules:BroadLeavedForest odo:Identity`. These terms also appear in expressions
+copied for use in k.IM. When several published terms identify the same code, the explorer
+uses the first in lexical order. If a long code has no published term, the graph shows its
+provider label when available. Copying preserves the canonical code for that identity.
+Open **Show details** and use **Copy** beside **k.IM expression** to paste the term in a
+specification. Expand **Canonical identifier** to inspect the full original expression.
+A provider can return a
 human-readable definition in the identity description. LAND's tooltip shows its cover
 pattern and criteria, including threshold inclusivity and duration, from the configured rule.
 

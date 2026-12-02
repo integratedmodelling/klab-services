@@ -49,6 +49,138 @@ class AuthorityGitRepositoryTest {
   AuthorityCodelistRequest command(Operation op, String ns, String alias, String renamed, String code, long revision) {
     return new AuthorityCodelistRequest(op, "TEST", ns, alias, code, null, revision, null, renamed, null, null);
   }
+  AuthorityCodelistRequest rename(Operation op, String from, String to, long revision) {
+    return new AuthorityCodelistRequest(op, "TEST", op == Operation.RENAME_LIST ? from : null, null, null, null,
+        revision, null, null, null, null, null, op == Operation.RENAME_CATALOG ? from : null, to);
+  }
+
+  @Test void catalogRenameUpdatesEveryPublishedReferenceInOneCommitAndKeepsProviderRulesReachable() throws Exception {
+    var url = seedRemote();
+    var writer = new AuthorityGitRepository(temp.resolve("writer"), url);
+    var reader = new AuthorityGitRepository(temp.resolve("reader"), url);
+    var base = writer.read(writer.head(true), path);
+    var primary = base.document().codelists().get("test.codes").withDefinition("123", "{\"minimum\":0.75}");
+    var seed = base.document().replace("test.codes", primary).replace("test.other", primary)
+        .replace("test.separate", new RepositoryCodelists.Definition("separate", true, false, Map.of()));
+    writer.commit(path, base, seed, "Seed second namespace and rule", null);
+    var before = writer.head(true);
+    var lists = open(writer, true);
+    long revision = lists.revision();
+    for (String invalid : java.util.List.of("separate", "bad/catalog"))
+      assertThrows(IllegalArgumentException.class, () -> lists.execute(rename(Operation.RENAME_CATALOG, "codes", invalid, revision), "admin"));
+    lists.execute(rename(Operation.RENAME_CATALOG, "codes", "codes", revision), "admin");
+    assertEquals(before, writer.head(true));
+    var command = rename(Operation.RENAME_CATALOG, "codes", "records", revision);
+    assertThrows(SecurityException.class, () -> open(reader, false).execute(command, "reader"));
+    var renamed = lists.execute(command, "admin");
+    assertEquals(Map.of("codes", "records", "separate", "separate"), renamed.catalogNames());
+    var namesOnly = open(reader, false).execute(command(Operation.LIST_CATALOGS, null, null, null, null, 0), "reader");
+    assertEquals(renamed.catalogNames(), namesOnly.catalogNames());
+    assertTrue(namesOnly.codelists().isEmpty());
+    assertTrue(namesOnly.proposals().isEmpty());
+    var published = reader.read(reader.head(true), path);
+    assertEquals("records", published.document().codelists().get("test.codes").listId());
+    assertEquals("records", published.document().codelists().get("test.other").listId());
+    assertEquals("separate", published.document().codelists().get("test.separate").listId());
+    assertEquals(seed.entryDefinitions(), published.document().entryDefinitions());
+    long oldRevision = new AuthorityCodelists(binding, null, seed).revision();
+    var accepted = new AuthorityCodelists(binding, null, published.document());
+    assertNotEquals(oldRevision, accepted.revision());
+    assertEquals(accepted.revision(), new AuthorityCodelists(binding, null, RepositoryCodelists.parse(published.json())).revision());
+    assertEquals(primary.entries(), published.document().codelists().get("test.other").entries());
+    assertThrows(ConcurrentModificationException.class, () -> open(reader, true).execute(command, "stale"));
+    try (var remote = Git.open(temp.resolve("remote.git").toFile())) {
+      assertEquals(before, remote.getRepository().resolve("refs/heads/main^"));
+    }
+    verifyNoInteractions(provider);
+    // A public catalog name can also be a valid free-text provider query.
+    var searchable = new AuthorityBindings();
+    var live = mock(Authority.Capabilities.class);
+    when(provider.getCapabilities()).thenReturn(live);
+    when(live.isSearchable()).thenReturn(true);
+    when(provider.configure(AuthorityBindings.providerRequest(binding.request()))).thenReturn("configuration");
+    var term = new AuthorityIdentity(); term.setId("other"); term.setLabel("Records");
+    var member = new AuthorityIdentity(); member.setId("123"); member.setLabel("Example member");
+    when(provider.search("records", null, "configuration")).thenReturn(java.util.List.of(term));
+    when(provider.resolveIdentity("configuration","123")).thenReturn(member);
+    searchable.configure(binding.request(), provider, published.document());
+    var search = searchable.search(new org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest(
+        "TEST","records",null,0,10));
+    assertEquals(java.util.Set.of("other","123"), search.matches().stream().map(AuthorityIdentity::getId)
+        .collect(java.util.stream.Collectors.toSet()));
+    verify(provider, never()).search("codes", null, "configuration");
+    when(provider.codelistEntryEditor("configuration", "codes", "123")).thenReturn(new Authority.EntryEditor("Minimum", "{}", "{}"));
+    assertEquals("{\"minimum\":0.75}", open(reader, false).execute(
+        command(Operation.GET_DEFINITION, "test.other", "Initial", null, null, 0), "reader").editor().value());
+    var fresh = open(reader, true);
+    fresh.execute(rename(Operation.RENAME_CATALOG, "records", "codes", fresh.revision()), "admin");
+    assertEquals(seed, writer.read(writer.head(true), path).document());
+  }
+
+  @Test void pendingAndReviewedProposalsFollowRepeatedGitRenamesEvenWhenOldNamespaceIsReused() throws Exception {
+    var url = seedRemote();
+    var writer = new AuthorityGitRepository(temp.resolve("writer"), url);
+    var reader = new AuthorityGitRepository(temp.resolve("reader"), url);
+    var start = writer.read(writer.head(true), path);
+    var list = new RepositoryCodelists.Definition("records", true, true, Map.of("Initial","123"));
+    writer.commit(path, start, start.document().replace("test.requests", list), "Original format without proposal keys", null);
+    var identity = new AuthorityIdentity(); identity.setId("123");
+    when(provider.resolveIdentity("configuration", "123")).thenReturn(identity);
+    var first = open(writer, true);
+    var submit = command(Operation.SUBMIT, "test.requests", "Next", null, "123", 0);
+    String id = first.execute(submit, "contributor").proposals().getFirst().id();
+    clearInvocations(provider);
+    var saved = first.execute(rename(Operation.RENAME_LIST, "test.requests", "test.new", first.revision()), "admin");
+    assertEquals("test.new", saved.proposals().getFirst().namespace());
+    var fresh = open(reader, true);
+    assertFalse(fresh.namespaces().contains("test.requests"));
+    var beforeRename = new AuthorityCodelists(binding, null, start.document().replace("test.requests", list)).revision();
+    assertNotEquals(beforeRename, new AuthorityCodelists(binding, null, reader.read(reader.head(false), path).document()).revision());
+    assertEquals(java.util.List.of("test.codes:Initial","test.new:Initial"), fresh.aliases("123"));
+    assertEquals("test.new", fresh.snapshot().codelists().get("test.new").getUrn());
+    assertEquals("records", fresh.snapshot().policies().get("test.new").listId());
+    assertThrows(IllegalArgumentException.class, () -> fresh.execute(rename(Operation.RENAME_LIST,"test.new","test.codes",fresh.revision()),"admin"));
+    fresh.execute(command(Operation.CREATE_LIST, "test.requests", null, null, null, fresh.revision()), "admin");
+    verifyNoInteractions(provider);
+    var afterReuse = open(reader, true);
+    assertEquals(id, afterReuse.execute(command(Operation.SUBMIT, "test.new", "Next", null, "123", 0), "contributor")
+        .proposals().getFirst().id());
+    assertEquals(2, afterReuse.execute(submit, "other").proposals().size());
+    var wrong = new AuthorityCodelistRequest(Operation.REVIEW, "TEST", "test.requests", null, null, id, afterReuse.revision(),
+        AuthorityCodelistRequest.Decision.ACCEPT, null, null, null);
+    var reviewer = open(writer, true);
+    assertThrows(IllegalArgumentException.class, () -> reviewer.execute(wrong, "admin"));
+    reviewer.execute(new AuthorityCodelistRequest(Operation.REVIEW, "TEST", "test.new", null, null, id, reviewer.revision(),
+        AuthorityCodelistRequest.Decision.ACCEPT, null, null, null), "admin");
+    var last = open(reader, true);
+    last.execute(rename(Operation.RENAME_LIST, "test.new", "test.reviewed", last.revision()), "admin");
+    var reopened = open(writer, false);
+    assertEquals("123", reopened.resolve("test.reviewed", "Next"));
+    assertNull(reopened.resolve("test.requests", "Next"));
+    var history = reopened.snapshot().proposals();
+    assertEquals("test.reviewed", history.getFirst().namespace());
+    assertEquals("ACCEPTED", history.getFirst().status().name());
+    assertEquals("test.requests", history.getLast().namespace());
+    assertFalse(writer.read(writer.head(true), path).json().contains("contributor"));
+  }
+
+  @Test void advertisedCatalogWithoutAnAliasListCanBeRenamedAndReservesItsProviderId() throws Exception {
+    var git = new AuthorityGitRepository(temp.resolve("writer"), seedRemote());
+    var base = git.read(git.head(true), path);
+    var editor = AuthorityCodelists.editing(binding, null, base, (doc, message) -> git.commit(path, base, doc, message, null),
+        java.util.List.of("codes", "groups"));
+    var revision = editor.revision();
+    assertThrows(IllegalArgumentException.class, () -> editor.execute(rename(Operation.RENAME_CATALOG, "codes", "groups", revision), "admin"));
+    assertThrows(IllegalArgumentException.class, () -> editor.execute(rename(Operation.RENAME_CATALOG, "unknown", "soils", revision), "admin"));
+    assertEquals("soils", editor.execute(rename(Operation.RENAME_CATALOG, "groups", "soils", revision), "admin").catalogNames().get("groups"));
+    var repos = spy(new AuthorityRepositories(temp));
+    doReturn(git).when(repos).mirror("https://example.org/shared");
+    assertEquals("soils", repos.previewData(binding.request(), true).catalogName("groups"));
+    var lists = repos.publicLists(binding.request());
+    assertEquals("groups", lists.providerCatalog("soils"));
+    assertEquals("unrelated", lists.providerCatalog("unrelated"));
+    verifyNoInteractions(provider);
+  }
   @Test void replicasCommitToMainWithoutOverwritingConcurrentEditsAndFrozenReadersStayPinned() throws Exception {
     String url = seedRemote();
     var a = new AuthorityGitRepository(temp.resolve("a"), url);
@@ -121,8 +253,40 @@ class AuthorityGitRepositoryTest {
     assertThrows(SecurityException.class, () -> repos.execute(
         command(Operation.DELETE_LIST, "test.codes", null, null, null, read.revision()),
         bindings, world, user, host, temp.resolve("private")));
+    var beforeRename = mirror.head(false);
+    var second = new Authority.ConfigurationRequest("imod", "SECOND", "example:RootSECOND", binding.request().parameters());
+    when(provider.configure(AuthorityBindings.providerRequest(second))).thenReturn("second");
+    var route = AuthorityRepositories.Route.of(second);
+    var other = RepositoryCodelists.EMPTY.replace("other.codes",
+        new RepositoryCodelists.Definition("codes", true, false, Map.of()));
+    mirror.commit(route.path(), mirror.read(beforeRename, route.path()), other, "Second binding", null);
+    bindings.configure(second, provider, other);
+    var both = mirror.head(true);
+    for (String occupied : java.util.List.of("example", "other.codes")) {
+      assertThrows(IllegalArgumentException.class, () -> repos.execute(
+          rename(Operation.RENAME_LIST, "test.codes", occupied, read.revision()), bindings, world, user, host, temp.resolve("private")));
+    }
+    assertEquals(both, mirror.head(true));
     verify(provider, never()).getCodelistDefinitions(anyString());
     verify(provider, never()).resolveIdentity(anyString(), anyString());
+  }
+
+  @Test void reopeningAPreviewReadsRulesCommittedByAnotherMirrorImmediately() throws Exception {
+    String url = seedRemote();
+    var reader = new AuthorityGitRepository(temp.resolve("reader"), url);
+    var writer = new AuthorityGitRepository(temp.resolve("writer"), url);
+    var repos = spy(new AuthorityRepositories(temp));
+    doReturn(reader).when(repos).mirror("https://example.org/shared");
+    var before = repos.previewData(binding.request(), true);
+    assertTrue(before.entryDefinitions().isEmpty());
+    var current = writer.read(writer.head(true), path);
+    String rule = "{\"minimum\":0.75000000000000000001}";
+    var edited = current.document().codelists().get("test.codes").withDefinition("123", rule);
+    writer.commit(path, current, current.document().replace("test.codes", edited), "Edit rule", null);
+    var reopened = repos.previewData(binding.request(), true);
+    assertNotEquals(before.revision(), reopened.revision());
+    assertEquals(Map.of("codes", Map.of("123", rule)), reopened.entryDefinitions());
+    assertEquals(reopened, repos.previewData(binding.request(), false));
   }
 
   @Test void providerValidatesRuleBeforeCommitAndOnlyTheRequestedFormIsTransported() throws Exception {

@@ -163,9 +163,45 @@ service. The page above is linked in the dashboard header and addressed at
 `/ui/component-catalog`. No Spring property or environment variable is required. The host includes
 contributions from every registered component whose PF4J state is not disabled or failed.
 
-The hosting service must initialize its `ComponentRegistry`; the standard Resources and Runtime
-services currently do so. Merely constructing a registry, as some service types currently do, does
-not scan or load the component repository.
+The Reasoner, Resources and Runtime services initialize their component registries to discover installed modules.
+
+### Contribute a page to a Reasoner authority
+
+An authority component can add a tab inside **Authorities** (`/ui/authorities`). Declare it in
+`KlabComponent.configureWebUi` and publish its Vue module through `webUiModules()` as above.
+
+```java
+dashboard.authorityPage("klab.authority.land", "catalogs", "Catalogs", "land-catalogs", 10);
+```
+
+The arguments specify the authority provider URN from its annotation, a stable tab name, the tab
+title, the Vue component ID and the display order. Tab names use lowercase kebab-case and are
+unique within a provider. The host supplies **Codelists** and, for searchable providers, **Search**.
+Their names `codelists` and `search` are reserved. Provider tabs follow in display order.
+
+The module receives Vue props `context` (the dashboard's authenticated API and state), `provider`
+(the public authority descriptor), and `binding` (the selected worldview authority binding).
+An installed provider can display reference material before a worldview binds it. In that case
+`binding` is absent. Use `binding.localId` for binding-specific API requests. A component may
+emit the Vue event `search` with a query string to open the common Search page and run the query
+within this binding. The host loads the module when the user selects its tab.
+
+A provider page can call `POST /api/v1/authority/{authority}/preview/{page}` using
+`context.api.request` with a JSON body. The Reasoner checks the caller's authority access and
+holds the accepted generation while calling `Authority.preview(configurationId, page, json, reasoner, published)`.
+For repository-backed bindings, `published` contains the current document revision and public entry
+definitions. Request `?refresh=true` when returning to the view to read the current repository head.
+The provider implements its own read-only JSON request and response. Use a request-local policy
+for what-if calculations. A provider can return an actionable validation error by throwing
+`Authority.PreviewInputException` with a public message. Providers without the tool return HTTP 404.
+
+After saving a class definition, Codelists dispatches a window event named
+`klab-authority-definitions` and sends the same data over a `BroadcastChannel` of that name.
+The event's `detail` and the channel message contain `{ authority: binding.localId, service: document.baseURI }`.
+Other definition editors can send this notification after a successful save. A comparison view
+should clear results for the matching binding, reload the repository revision and recompute with
+its local policy. Refresh on navigation and browser focus as well, so saves from another client
+are picked up. A revision conflict on a matrix window or cell detail requires a fresh comparison.
 
 ### Archive and browser-module layout
 

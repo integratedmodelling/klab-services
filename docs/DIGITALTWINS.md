@@ -242,12 +242,15 @@ and cohort membership without silently starting resolution or scheduling work. P
 
 | Verb | Contract |
 | --- | --- |
-| `context.new` | Create a twin in the calling agent's session. Default name `Unnamed context`, persistence `ONE_OFF`, and access rights derived from the session. Accepts a positional name/Persistence or `:name`, `:description`, `:persistence`. Persistence constants match enum names ignoring case. |
+| `context.new` | Create a twin in the calling agent's session. Default name `Unnamed context`, persistence `ONE_OFF`, and access rights derived from the session. Accepts a positional name/Persistence or `:name`, `:description`, `:persistence`, and `:behavior` (the k.Actors URN to bind to the twin). Persistence constants match enum names ignoring case. |
 | `context.current` | Borrow the calling agent's existing context; fail explicitly if it has none. |
 | `context.wrap(scope)` | Borrow an existing `ContextScope`. No new twin, registration, or ownership transfer. |
 | `ctx.focus(:within observation)` | Return a separate proxy focused within an observation. The original proxy is unchanged. |
 | `ctx.focus(:source observation :target observation)` | Return a proxy using `ContextScope.between` for subsequent relationship submission. Both endpoints are required. |
 | `ctx.close` | Explicitly close the underlying scope according to its persistence policy. This affects other proxies to that context too; it does not merely discard the wrapper. |
+
+A behavior configured on the twin receives this Context peer as `self`. Other actors can
+borrow their context with `context.current`. [Binding and reconnecting a context behavior](PERSISTENT_TWINS.md#context-behavior)
 
 Creation through `context.new` in a testcase registers the new context with testcase cleanup.
 Borrowed and focused proxies do not independently register or close their underlying twins.
@@ -363,8 +366,8 @@ These are documented contract proposals, **not callable stubs that return placeh
 | --- | --- |
 | Semantic relationship observations between endpoints | Define one canonical direction for `HAS_RELATIONSHIP_SOURCE` and `HAS_RELATIONSHIP_TARGET`, and align storage and scope relationship helpers. Current `ServiceContextScope` incoming/outgoing helpers do not provide a consistent source/target contract. Then select relationship observations by endpoints plus observable. Existing `query(... :source ... :target ...)` deliberately returns graph Links. |
 | Broader semantic query modes | Specify exact observable identity versus semantic subsumption, compatible units, collective/distributed forms, and coverage requirements. Add explicit modes rather than silently resolving or mediating data during a graph read. |
-| `ctx.agents(:within observation :behavior behaviorUrn)` | Return existing runtime agent handles associated with observation URNs. First define the observation-to-agent registry, behavior multiplicity, visibility/permissions, lifecycle status, and reconnect semantics. `query(AGENT)` currently means a **provenance Agent asset**, not a RuntimeAgent. |
-| `ctx.agent(observation, behavior)` | Resolve an existing messageable handle, with explicit behavior selection when multiple behaviors are attached. Absence should not implicitly instantiate a behavior or start a new agent. Returned handles can use the existing `tell`/`ask` contract once runtime identity and authorization are resolved. |
+| `ctx.agents(:within observation :behavior behaviorUrn)` | List live bindings visible to the caller. The Java API already retrieves the single current binding through `scope.within(observation).getAgent()`. The proposed verb would need paging and a defined traversal scope. `query(AGENT)` returns provenance assets. |
+| `ctx.agent(observation)` | Expose the authorized single-observation lookup as a k.Actors verb. It would return the current handle for `tell` or `ask`, or an empty result if no binding is active. |
 | Messaging a cohort | Decide snapshot membership versus live membership, target behavior selection, delivery/acknowledgement guarantees, timeouts, partial failures, and aggregation of replies. Prefer explicit per-member agent lookup and messaging before introducing broadcast. Querying members must never send messages or start behaviors. |
 | Observe membership or commits | Define a supplier/emitter contract, replay point, cancellation, bounded buffering and subscription cleanup. Use event subscriptions rather than repeatedly fetching all members. |
 | Stable cohort/query iteration | Define a cursor pinned to a commit or immutable capture, including expiration and authorization checks. Then expose bounded pages or a lazy iterable without pretending offset pagination is a snapshot. |
@@ -372,7 +375,15 @@ These are documented contract proposals, **not callable stubs that return placeh
 | Context connection and composition | Define authorized lookup by ID/URN, ownership and lifetime of borrowed connections, and federation semantics. `wrap` accepts an already authorized scope; it does not connect or merge independent twins. |
 | Geometry/event-specific storage reads | Define read-only scanner lifetime, locator/event selection, native versus mediated units, limits and categorical missing values before exposing a values iterator. |
 
-The Context query regressions inspect the actual portable query representation and verify scope,
-selectors, links, membership, pagination, null results, and invalid combinations. They also verify
-that timeline inspection does not schedule work. A live project run, remote storage access, and
-behavior-agent messaging need separate integration verification.
+The Context query regressions cover scope, selectors, links, membership, pagination, null results
+and invalid combinations. A separate live check exercises direct actor messaging across a Runtime
+restart. [Live federation check](PERSISTENT_TWINS.md#live-federation-check)
+
+### Proposed context event handlers
+
+For an initial vocabulary, expose `CONTEXT_OBSERVATION_COMMITTED`,
+`CONTEXT_OBSERVATION_CEASED` and `CONTEXT_TIME_ADVANCED` to the context behavior and to
+bound actors that explicitly subscribe. Publish after the corresponding transaction commits.
+A versioned payload would carry a stable event ID, the twin ID, the commit ID and the affected
+observation ID or modeled time. Evaluate visibility for the subscriber and reuse the event ID
+on redelivery so handlers can deduplicate. Replay and ordering guarantees remain open for discussion.

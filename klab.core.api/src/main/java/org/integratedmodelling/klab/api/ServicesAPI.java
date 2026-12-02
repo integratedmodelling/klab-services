@@ -85,6 +85,9 @@ public interface ServicesAPI {
    */
   String MESSAGING_QUEUES_HEADER = "messaging-queues";
 
+  /** CONNECT sends "check". A cold Runtime replies "required" until it has the caller's service topology. */
+  String SCOPE_ADVERTISEMENT_HEADER = "klab-scope-advertisement";
+
   /**
    * this is used across the stack as a token for anonymous usage of the services. It enables access
    * to all services with non-privileged, read-only access to knowledge declared public.
@@ -253,6 +256,7 @@ public interface ServicesAPI {
     String AUTHORITY_CODELISTS = API_BASE + "/authority/codelists";
 
     String AUTHORITY_SEARCH = API_BASE + "/authority/search";
+    String AUTHORITY_PREVIEW = API_BASE + "/authority/{authority}/preview/{page}";
     String AUTHORITY_HIERARCHY = API_BASE + "/authority/hierarchy";
 
     String CONFIGURE_AUTHORITY = API_BASE + "/authority/configure";
@@ -289,6 +293,7 @@ public interface ServicesAPI {
 
     String SEMANTIC_SEARCH = API_BASE + "/semanticSearch";
     String WORLDVIEW_EXPLORER = API_BASE + "/worldview/explorer";
+    String WORLDVIEW_EXPLORER_IDENTITIES = WORLDVIEW_EXPLORER + "/identities";
     String VALIDATE_DOCUMENT = API_BASE + "/validate/document";
     String SEMANTIC_DEPENDENCIES = API_BASE + "/semantic/dependencies";
     String SEMANTIC_CYCLE_BEGIN = API_BASE + "/semantic/cycle/begin";
@@ -512,6 +517,8 @@ public interface ServicesAPI {
      * instantiated.
      */
     String INSTANTIATE_AGENT = API_BASE + "/instantiate/agent";
+    String GET_CONTEXT_AGENT = API_BASE + "/context/agent";
+    String GET_OBSERVATION_AGENT = API_BASE + "/observation/{id}/agent";
 
     /**
      * CRUD endpoint to control a remote agent. The request is one of the operations that can be

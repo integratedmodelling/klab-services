@@ -694,8 +694,13 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   }
 
   public KActorsBehavior retrieveBehavior(String urn, Scope scope) {
-    return this.workspaceManager.getBehavior(urn);
-    // TODO check scope for authorization
+    var behavior = workspaceManager.getBehavior(urn);
+    if (behavior != null) {
+      if (!(scope instanceof UserScope user))
+        throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Behavior access requires a user scope");
+      requireProjectOperation(behavior.getProjectName(), CRUDOperation.READ, user);
+    }
+    return behavior;
   }
 
   public KimObservationStrategyDocument retrieveObservationStrategyDocument(
@@ -1644,7 +1649,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
             yield desiredResource == null ? null : ResourceSet.of(desiredResource);
           }
           case BEHAVIOR, TESTCASE, APPLICATION, SCRIPT -> {
-            var behavior = workspaceManager.getBehavior(urn);
+            var behavior = retrieveBehavior(urn, scope);
             if (behavior != null) {
               desiredResource =
                   new ResourceSet.Resource(

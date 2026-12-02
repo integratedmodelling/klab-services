@@ -111,6 +111,15 @@ those notifications. Removing an annotation does not delete a community proposal
 - `DELETE`: remove a directly managed alias, preserving its tombstone.
 - Repository-backed bindings also support `CREATE_LIST` and `DELETE_LIST` for namespaces.
   Their `CREATE`, `UPDATE` and `DELETE` operations apply to every published alias.
+- `RENAME_LIST` takes the current `namespace`, a `newName` and the displayed `expectedRevision`.
+  The new namespace owns the same entries, catalog, rules and proposal history. A proposal keeps
+  its ID and source locations and can be reviewed using the new namespace.
+- `RENAME_CATALOG` takes the current published `catalog`, a `newName` and the displayed
+  `expectedRevision`. It updates all codelists using the catalog within the selected binding.
+  `LIST.catalogNames` maps provider IDs to their published names, including advertised catalogs
+  that have no namespace yet. Provider entry IDs and source editions stay stable.
+- Provider pages can request `LIST_CATALOGS` to refresh just the catalog names from Git.
+  The response omits entries and private review history.
 - `GET_DEFINITION` retrieves the selected entry's provider form and value.
   `UPDATE_DEFINITION` validates the edited value with the authority and commits it using
   the revision returned when the form opened.
@@ -121,10 +130,18 @@ include the snapshot's `expectedRevision`; stale decisions return HTTP 409. Erro
 never imply successful publication. The service persists an atomic ledger before
 publishing changes and refuses to treat unreadable persistence as an empty list.
 
-The Reasoner dashboard exposes **Authority codelists** at `/ui/authority-codelists`.
-Administrators select an authority, review pending proposals, accept with the proposed
+Open **Authorities** at `/ui/authorities`, choose the worldview-local authority, and select
+**Codelists**. Existing bookmarks to `/ui/authority-codelists` redirect here. Signed-in users with
+access to the authority can browse published codes. Administrators review pending proposals, accept with the proposed
 or another alias, or reject with an explanation. With a service-local ledger, accepted
 community entries are read-only.
+
+On a writable Git-backed binding, **Rename codelist** changes the selected k.IM namespace.
+**Rename catalog** lets you select the catalog independently of the namespace. Each rename
+publishes one commit to the binding's existing `codelists.json`. A stale revision or a conflicting
+name leaves the document intact. Use the new namespace when referring to a codelist in source.
+Authored k.IM files keep their original text. The next accepted worldview generation uses the
+new names in search, validation and the Explorer.
 
 Outcomes distinguish `PENDING`, `ACCEPTED`, `REDIRECTED`, `REJECTED`, `DELETED`, and `MANAGED`.
 Service-local ledgers protect accepted community aliases from reassignment or withdrawal.
@@ -151,6 +168,18 @@ Selection continues to insert the canonical authority identity; approved aliases
 also be written directly in source.
 
 ## Verification
+
+On 2 December 2026 both rename operations were replayed on a disposable copy of all seven
+`imod` binding documents at configuration repository commit `fccbe89eef04`. The replay
+covered the 12 published codelists and created a temporary codelist in each of the three
+empty documents (CHEM, UN.ICC and UN.M49). An independent Git reader recovered all 181
+alias mappings and all 72 saved rules. Each rename preserved the Git blobs of the other
+six bindings. A separate run with the WRB provider resolved every renamed soil-group alias
+to its original identity and label, including `soil.reference:Luvisol` to `WRB:LV`.
+
+`AuthorityGitRepositoryTest` covers revision conflicts, shared catalogs, private proposals
+and reuse of a previous namespace. Its rename checks require zero provider identity lookups.
+The shared dashboard browser suite exercises both commands on a TAXA binding.
 
 Validated on 2026-10-07:
 

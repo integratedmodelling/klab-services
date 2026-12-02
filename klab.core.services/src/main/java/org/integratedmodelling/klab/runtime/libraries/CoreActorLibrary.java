@@ -2491,7 +2491,7 @@ public class CoreActorLibrary {
 
       var options = ContextActorSupport.metadata(args);
       for (String key : options.keySet())
-        if (!Set.of("name", "description", "persistence").contains(key))
+        if (!Set.of("name", "description", "persistence", "behavior").contains(key))
           throw new IllegalArgumentException("Unknown context creation option: " + key);
       if (args != null)
         for (Object argument : args)
@@ -2500,7 +2500,7 @@ public class CoreActorLibrary {
               || argument instanceof Metadata))
             throw new IllegalArgumentException(
                 "Context.new accepts a name, Persistence and creation metadata; use wrap for an existing scope");
-      for (String key : List.of("name", "description"))
+      for (String key : List.of("name", "description", "behavior"))
         if (options.containsKey(key) && !(options.get(key) instanceof String))
           throw new IllegalArgumentException(key + " must be a string");
       var persistence =
@@ -2520,6 +2520,7 @@ public class CoreActorLibrary {
                         ? (String) options.get("name")
                         : Utils.Collections.findElement(args, "Unnamed context"))
                 .persistence(persistence)
+                .behaviorUrn((String) options.get("behavior"))
                 .serviceId(aScope.getService(RuntimeService.class).serviceId())
                 .serverUrl(aScope.getService(RuntimeService.class).getUrl())
                 .owner(sessionScope.getUser().getUsername())

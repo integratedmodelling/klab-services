@@ -247,6 +247,30 @@ class TemporalProcessIntegrationTest {
     void createPrecipitation() {
       createPrecipitation(ProcessPlan.Bearer.CONTEXT);
     }
+    void actions(ServiceCall... calls) {
+      actionsInUnit(null, calls);
+    }
+
+    void actionsInUnit(org.integratedmodelling.klab.api.data.mediation.Unit unit, ServiceCall... calls) {
+      var registration = Utils.Json.parseObject(process.getMetadata()
+          .get(OccurrenceRegistration.METADATA_KEY).toString(), OccurrenceRegistration.class);
+      var plan = Utils.Json.parseObject(registration.plan(), Actuator.class);
+      if (unit != null)
+        ((ObservableImpl)plan.getChildren().getFirst().getObservation().getObservable()).setUnit(unit);
+      var first = registration.schedules().getFirst();
+      var schedules = new ArrayList<OccurrenceRegistration.Schedule>();
+      plan.getComputation().clear();
+      for (int i = 0; i < calls.length; i++) {
+        plan.getComputation().add(calls[i]);
+        plan.getOccurrenceSchedules().put(i, first.declaration());
+        schedules.add(new OccurrenceRegistration.Schedule(i, first.declaration(), first.bound()));
+      }
+      process.getMetadata().put(OccurrenceRegistration.METADATA_KEY, Utils.Json.asString(
+          new OccurrenceRegistration(1, registration.id(), registration.planRevision(),
+              registration.role(), 20, schedules, Utils.Json.asString(plan))));
+      scheduler.close();
+      scheduler = new SchedulerImpl(root, twin);
+    }
     void createPrecipitation(ProcessPlan.Bearer qualityBearer) {
       var registration=Utils.Json.parseObject(process.getMetadata().get(OccurrenceRegistration.METADATA_KEY).toString(),OccurrenceRegistration.class);
       var plan=Utils.Json.parseObject(registration.plan(),Actuator.class);
@@ -543,6 +567,104 @@ class TemporalProcessIntegrationTest {
       assertEquals(1,f.data.get(f.quality.getId()).size());
       assertArrayEquals(new double[]{100,200,350},f.values(START));
     }
+  }
+
+  private static ServiceCall procedure(String code) {
+    return new ServiceCallImpl("klab.core.expression.procedure", "expression", ExpressionCode.of(code,"groovy"));
+  }
+
+  private static ServiceCall integrate(String name, String code) {
+    return new ServiceCallImpl("klab.core.expression.integrator", "_targetId", name,
+        "expression", ExpressionCode.of(code,"groovy"));
+  }
+
+  @Test void procedureRunsOncePerInvocationAcrossThreeCellsAndIgnoresItsReturnValue() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      var endTimes = new ArrayList<Long>();
+      f.process.getMetadata().put("endTimes", endTimes);
+      f.actions(procedure("scope.getObservation(self.id).metadata.endTimes.add(time.end.milliseconds); false"));
+      assertTrue(endTimes.isEmpty());
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      assertTrue(f.scheduler.advanceTo(date("2014-03-01")), f::failureDescription);
+      assertEquals(List.of(date("2014-02-01"), date("2014-03-01")), endTimes);
+      assertEquals(1, f.data.get(101L).size());
+      assertEquals(2, f.journals.size());
+      verify(f.runtime, never()).getComputationBuilder(any(), any(), any(), anyMap());
+    }
+  }
+
+  @Test void integratesEachPriorStateOverTheActualIntervalAndRetriesAtomically() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      var calls = new ArrayList<Long>();
+      f.process.getMetadata().put("calls", calls);
+      f.actions(procedure("scope.currentTransaction.afterCommit { scope.getObservation(self.id).metadata.calls.add(elevation.id) }"),
+          integrate("elevation", "elevation / 8640000d"));
+      f.failCommit = true;
+      assertFalse(f.scheduler.advanceTo(date("2014-02-01")));
+      assertTrue(calls.isEmpty());
+      assertArrayEquals(new double[]{100,200,350}, f.values(START));
+      f.failCommit = false;
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      assertArrayEquals(new double[]{131,262,458.5}, f.values(date("2014-02-01")), 1e-9);
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      assertTrue(f.scheduler.advanceTo(date("2014-03-01")), f::failureDescription);
+      assertArrayEquals(new double[]{167.68,335.36,586.88}, f.values(date("2014-03-01")), 1e-9);
+      assertEquals(List.of(101L,101L), calls);
+      assertEquals(3, f.data.get(101L).size());
+      assertEquals(2, f.journals.size());
+    }
+  }
+
+  @Test void createdIntegralStartsAtZeroOnlyOnItsFirstTransition() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      f.createPrecipitation();
+      f.actions(integrate("precipitation", "-elevation / 8640000d"));
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      long id = ((Number)f.process.getMetadata().get("klab.process.created.precipitation")).longValue();
+      assertArrayEquals(new double[]{-31,-62,-108.5}, f.values(f.observations.get(id),date("2014-02-01")), 1e-9);
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(date("2014-03-01")), f::failureDescription);
+      assertArrayEquals(new double[]{-59,-118,-206.5}, f.values(f.observations.get(id),date("2014-03-01")), 1e-9);
+      assertEquals(2, f.data.get(id).size());
+    }
+  }
+
+  @Test void rateUsesDeclaredUnitsAndWritesTheNativeStock() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      var units = new org.integratedmodelling.klab.data.mediation.UnitServiceImpl();
+      ((ObservableImpl)f.quality.getObservable()).setUnit(units.getUnit("m"));
+      f.actionsInUnit(units.getUnit("cm"), integrate("elevation", "(self / 100d + 100d) / 86400d"));
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      assertArrayEquals(new double[]{162,293,489.5}, f.values(date("2014-02-01")), 1e-9);
+    }
+  }
+
+  @Test void zeroRatePreservesStockAndFailingProcedureRollsBackEarlierIntegration() throws Exception {
+    try (var f = new Fixture("elevation")) {
+      f.actions(integrate("elevation", "0"));
+      assertTrue(f.scheduler.advanceTo(date("2014-02-01")), f::failureDescription);
+      assertEquals(1, f.data.get(101L).size());
+      assertEquals(1, f.journals.size());
+      f.actions(integrate("elevation", "1"), procedure("throw new IllegalStateException('stop')"));
+      assertFalse(f.scheduler.advanceTo(date("2014-03-01")));
+      assertArrayEquals(new double[]{100,200,350}, f.values(date("2014-03-01")));
+      assertEquals(1, f.data.get(101L).size());
+      assertEquals(1, f.journals.size());
+    }
+  }
+
+  @Test void integrationPreservesMissingValuesAndIntegralStoragePrecision() {
+    assertTrue(Double.isNaN(ScalarComputationGroovy.accumulate(Double.NaN, 2, 0.5, Storage.Type.DOUBLE).doubleValue()));
+    assertTrue(Float.isNaN(ScalarComputationGroovy.accumulate(4f, null, 0.5, Storage.Type.FLOAT).floatValue()));
+    assertEquals(Integer.MIN_VALUE, ScalarComputationGroovy.accumulate(Integer.MIN_VALUE, 2, 0.5, Storage.Type.INTEGER));
+    assertEquals(5, ScalarComputationGroovy.accumulate(4, 2, 0.5, Storage.Type.INTEGER));
+    assertEquals(9_007_199_254_740_994L,
+        ScalarComputationGroovy.accumulate(9_007_199_254_740_993L, 2, 0.5, Storage.Type.LONG));
+    assertThrows(ArithmeticException.class, () -> ScalarComputationGroovy.accumulate(4, 1, 0.5, Storage.Type.INTEGER));
+    assertThrows(IllegalArgumentException.class, () -> ScalarComputationGroovy.accumulate(4, "rate", 1, Storage.Type.DOUBLE));
   }
 
   @Test void inlineMonthlyErosionPreservesDataThroughFailedCommitRetryAndRestart() throws Exception {

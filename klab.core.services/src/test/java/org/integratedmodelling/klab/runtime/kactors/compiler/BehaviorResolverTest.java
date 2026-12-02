@@ -99,6 +99,34 @@ class BehaviorResolverTest {
   }
 
   @Test
+  void observationCompilationUsesTheAdmittedImportsAndRecoveryRefreshesThem() {
+    var components = mock(org.integratedmodelling.klab.components.ComponentRegistry.class);
+    var first = new KActorsBehaviorImpl();
+    first.setUrn(URN);
+    var next = new KActorsBehaviorImpl();
+    next.setUrn(URN);
+    when(resources.resolve(URN, KnowledgeClass.BEHAVIOR, scope)).thenReturn(resolution(10), resolution(20));
+    when(resources.retrieve(URN, KActorsBehavior.class, scope)).thenReturn(first, next);
+    var admitted = AgentCompiler.observationEnvironment(components, scope);
+    assertSame(first, admitted.resolver().resolveBehavior(URN, scope));
+    assertSame(first, admitted.resolver().resolveBehavior(URN, scope));
+    verify(resources).resolve(URN, KnowledgeClass.BEHAVIOR, scope);
+    assertSame(next, AgentCompiler.observationEnvironment(components, scope).resolver().resolveBehavior(URN, scope));
+  }
+
+  @Test
+  void mismatchedDocumentIsRejectedAndNeverCached() {
+    var wrong = new KActorsBehaviorImpl();
+    wrong.setUrn("unrelated.behavior");
+    var correct = new KActorsBehaviorImpl();
+    correct.setUrn(URN);
+    when(resources.resolve(URN, KnowledgeClass.BEHAVIOR, scope)).thenReturn(resolution(10));
+    when(resources.retrieve(URN, KActorsBehavior.class, scope)).thenReturn(wrong, correct);
+    assertThrows(IllegalStateException.class, () -> resolver.resolveBehavior(URN, scope));
+    assertSame(correct, resolver.resolveBehavior(URN, scope));
+  }
+
+  @Test
   void retrievesCanonicalUrnFromOwningServiceAndRefreshesWhenOwnerChanges() {
     var remote = mock(ResourcesService.class);
     when(remote.serviceId()).thenReturn("remote");

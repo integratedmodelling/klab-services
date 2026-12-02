@@ -11,6 +11,7 @@ import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.lang.Contextualizable;
 
 /** Shared pre-resolution and compilation validation for a process model. */
 final class ProcessModelBindings {
@@ -32,7 +33,8 @@ final class ProcessModelBindings {
           && model.getObservables().size() == 1
           && model.getDependencies().isEmpty()
           && model.getComputation().stream()
-              .noneMatch(step -> step.getExpression() != null || step.getLiteral() != null)) {
+              .noneMatch(step -> step.getAction() != Contextualizable.Action.DO
+                  && (step.getExpression() != null || step.getLiteral() != null))) {
         return null;
       }
       throw new KlabValidationException("Process requires a substantial bearer: " + model.getUrn());
@@ -58,6 +60,7 @@ final class ProcessModelBindings {
     var assigned = new HashSet<String>();
     for (var computation : model.getComputation()) {
       if (computation.getExpression() == null && computation.getLiteral() == null) continue;
+      if (computation.getAction() == Contextualizable.Action.DO) continue;
       var target = computation.getTargetId();
       if (target == null || target.isBlank() || target.equals(name(process)))
         throw new KlabValidationException(
@@ -66,6 +69,9 @@ final class ProcessModelBindings {
       if (observable == null || !observable.is(SemanticType.QUALITY))
         throw new KlabValidationException(
             "Unknown or non-quality process assignment target: " + target);
+      if (computation.getAction() == Contextualizable.Action.INTEGRATE
+          && (!process.is(SemanticType.PROCESS) || !observable.is(SemanticType.QUANTIFIABLE)))
+        throw new KlabValidationException("integrate requires a process and a numeric quality: " + target);
       assigned.add(target);
     }
     var bindings = new ArrayList<ProcessPlan.Binding>();

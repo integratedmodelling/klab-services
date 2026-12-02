@@ -36,6 +36,19 @@ class WebUiConfigurationTest {
   }
 
   @Test
+  void authorityPagesAreScopedToTheProviderAndProtectBuiltInTabs() {
+    var builder = WebUiConfiguration.builder(KlabService.Type.REASONER);
+    builder.authorityPage("provider.land", "catalogs", "Catalogs", "land-catalogs", 20)
+        .authorityPage("provider.taxa", "catalogs", "Catalogs", "taxa-catalogs", 10);
+    assertEquals("taxa-catalogs", builder.build().authorityPages().getFirst().component());
+    assertTrue(builder.build().pages().isEmpty());
+    for (String invalid : java.util.List.of("catalogs", "search", "codelists", "../other")) {
+      assertThrows(IllegalArgumentException.class,
+          () -> builder.authorityPage("provider.land", invalid, "Tool", "land-tool", 0));
+    }
+  }
+
+  @Test
   void publishesOnlyPublicKeycloakClientSettings() {
     var configuration =
         WebUiConfiguration.builder(KlabService.Type.RUNTIME)

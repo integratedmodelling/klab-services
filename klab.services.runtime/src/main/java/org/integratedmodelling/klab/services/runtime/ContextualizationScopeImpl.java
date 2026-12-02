@@ -25,6 +25,17 @@ public class ContextualizationScopeImpl
       ownerTransaction;
   private final org.integratedmodelling.klab.api.geometry.Geometry executionGeometry;
   private final List<Observation> outcomes = new ArrayList<>();
+  private Map<Observation, String> memberBehaviors;
+
+  void bindBehavior(int first, String urn) {
+    if (first == outcomes.size()) return;
+    if (memberBehaviors == null) memberBehaviors = new java.util.IdentityHashMap<>();
+    for (int i = first; i < outcomes.size(); i++) memberBehaviors.put(outcomes.get(i), urn);
+  }
+
+  String memberBehavior(Observation member) {
+    return memberBehaviors == null ? null : memberBehaviors.get(member);
+  }
   private final List<Observation> cessations = new ArrayList<>();
   private Map<String, Object> activityMetadata;
   private Map<String, Observation> temporalReferences;

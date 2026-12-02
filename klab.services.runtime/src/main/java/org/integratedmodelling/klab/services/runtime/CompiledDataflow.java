@@ -22,6 +22,7 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.lang.ExpressionCode;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.scope.ContextScope;
@@ -830,6 +831,8 @@ public class CompiledDataflow {
     int actualScalars = 0;
     for (var call : actuator.getComputation()) {
       var preset = RuntimeService.CoreFunctor.classify(call);
+      if (preset == RuntimeService.CoreFunctor.PROCEDURE || preset == RuntimeService.CoreFunctor.RATE_INTEGRATOR)
+        return java.util.Optional.empty();
       if (preset == RuntimeService.CoreFunctor.EXPRESSION_RESOLVER
           || preset == RuntimeService.CoreFunctor.CONSTANT_RESOLVER
           || preset == RuntimeService.CoreFunctor.LUT_RESOLVER) {
@@ -1623,6 +1626,13 @@ public class CompiledDataflow {
     // References carry transport copies. Bind aliases to the actual producer object so
     // both ports see its assigned identity and completed contextualization state.
     bindLocalReferences(rootActuator, observationMap);
+    var binding = org.integratedmodelling.klab.api.knowledge.ObservationBehavior.definition(rootObservation);
+    if (binding != null && rootObservation.getObservable().getContextualization() == Contextualization.INSTANTIATION)
+      for (var bound : actuatorObservations.values())
+        if (bound instanceof ObservationImpl producer && producer != rootObservation
+            && producer.getObservable().getContextualization() == Contextualization.INSTANTIATION
+            && Objects.equals(rootObservation.getObservable().getUrn(), producer.getObservable().getUrn()))
+          producer.mergeAnnotations(List.of(binding), ObservationImpl.DEFINITION_ANNOTATIONS);
     dependentObservations.putAll(observationMap);
   }
 
@@ -2500,7 +2510,8 @@ public class CompiledDataflow {
     private final Map<ContextualExecutor, Integer> executorIndices = new java.util.IdentityHashMap<>();
     private final boolean operational;
     private final List<ServiceCall> serviceCalls = new ArrayList<>();
-    private final List<ServiceCall> processAssignments = new ArrayList<>();
+    private record ProcessAction(ServiceCall call, RuntimeService.CoreFunctor kind, ProcedureExecutor procedure) {}
+    private final List<ProcessAction> processActions = new ArrayList<>();
     private final Set<String> javaCreatedOutputs = new LinkedHashSet<>();
     private final InitializationOutputs initializationOutputs;
 
@@ -2565,28 +2576,48 @@ public class CompiledDataflow {
        * and wrap them into another one that runs the shard executors in parallel.
        */
       int computationIndex = 0;
+      var processBindings = processPlan(actuator);
+      Boolean inlineProcedures = null;
       for (var call : actuator.getComputation()) {
         var lexicalConstraints =
             actuator.getComputationConstraints().getOrDefault(computationIndex++, List.of());
         int firstExecutor = executors.size();
 
-        var processBindings = processPlan(actuator);
+        var preset = RuntimeService.CoreFunctor.classify(call);
+        if (preset == RuntimeService.CoreFunctor.RATE_INTEGRATOR
+            && (processBindings == null || actuator.getExecutionRole() != Actuator.ExecutionRole.PROCESS))
+          throw new IllegalArgumentException("integrate requires a bound process quality and a time step");
+        if (preset == RuntimeService.CoreFunctor.PROCEDURE && processBindings != null) {
+          if (inlineProcedures == null)
+            inlineProcedures = actuator.getComputation().stream().allMatch(step ->
+                switch (RuntimeService.CoreFunctor.classify(step)) {
+                  case PROCEDURE, RATE_INTEGRATOR, EXPRESSION_RESOLVER, CONSTANT_RESOLVER -> true;
+                  case null, default -> false;
+                });
+          if (inlineProcedures) {
+            processActions.add(new ProcessAction(call, preset, new ProcedureExecutor(
+                call.getParameters().get("expression", ExpressionCode.class), scope, localReferences)));
+            continue;
+          }
+        }
         if (processBindings != null
-            && (RuntimeService.CoreFunctor.classify(call)
-                    == RuntimeService.CoreFunctor.EXPRESSION_RESOLVER
-                || RuntimeService.CoreFunctor.classify(call)
-                    == RuntimeService.CoreFunctor.CONSTANT_RESOLVER)) {
+            && (preset == RuntimeService.CoreFunctor.EXPRESSION_RESOLVER
+                || preset == RuntimeService.CoreFunctor.CONSTANT_RESOLVER
+                || preset == RuntimeService.CoreFunctor.RATE_INTEGRATOR)) {
           var target = call.getParameters().get("_targetId", String.class);
           var binding = target == null ? null : processBindings.binding(target);
           if (binding == null || !binding.assigned())
             throw new IllegalArgumentException("Invalid process assignment target: " + target);
+          if (preset == RuntimeService.CoreFunctor.RATE_INTEGRATOR
+              && !binding.observable().is(SemanticType.QUANTIFIABLE))
+            throw new IllegalArgumentException("integrate requires a numeric quality: " + target);
           var boundary = call.getParameters().get("_eventBoundary", String.class);
           if (boundary != null
               && (actuator.getExecutionRole() != Actuator.ExecutionRole.EVENT
                   || !(boundary.equalsIgnoreCase("START") || boundary.equalsIgnoreCase("END"))))
             throw new IllegalArgumentException(
                 "Event assignments accept START or END boundaries only");
-          if (processAssignments.stream()
+          if (processActions.stream().map(ProcessAction::call)
               .anyMatch(
                   previous ->
                       target.equals(previous.getParameters().get("_targetId"))
@@ -2595,17 +2626,17 @@ public class CompiledDataflow {
                               || boundary.equalsIgnoreCase(
                                   previous.getParameters().get("_eventBoundary", String.class)))))
             throw new IllegalArgumentException("Duplicate process assignment for " + target);
-          processAssignments.add(call);
+          processActions.add(new ProcessAction(call, preset, null));
           continue;
         }
 
         var callInfo = getCallInfo(call, observation);
         Expression expression = null;
         LookupTable lookupTable = null;
-        var preset = RuntimeService.CoreFunctor.classify(call);
 
         // TODO the entire flow here is a bit backwards. Should be revised
         if (callInfo == null
+            && preset != RuntimeService.CoreFunctor.PROCEDURE
             && preset != RuntimeService.CoreFunctor.EXPRESSION_RESOLVER
             && preset != RuntimeService.CoreFunctor.CONSTANT_RESOLVER) {
           scope.error("Cannot compile executor for " + actuator);
@@ -2619,6 +2650,14 @@ public class CompiledDataflow {
 
         if (preset != null) {
           switch (preset) {
+            case PROCEDURE -> {
+              if (scalarBuilder != null) {
+                if (!getScalarOperator(scalarBuilder, localReferences)) return false;
+                scalarBuilder = null;
+              }
+              executors.add(new ProcedureExecutor(
+                  call.getParameters().get("expression", ExpressionCode.class), scope, localReferences));
+            }
             case URN_RESOLVER, ADAPTER_RESOLVER -> {
               if (scalarBuilder != null) {
                 if (!getScalarOperator(scalarBuilder, localReferences)) {
@@ -2705,8 +2744,7 @@ public class CompiledDataflow {
         }
       }
 
-      if (!processAssignments.isEmpty()
-          && processAssignments.size() != actuator.getComputation().size())
+      if (!processActions.isEmpty() && processActions.size() != actuator.getComputation().size())
         throw new UnsupportedOperationException(
             "Mixed inline and Java process chains require explicit transactional output composition");
 
@@ -2866,8 +2904,8 @@ public class CompiledDataflow {
                             || call.getUrn().equals("klab.core.constant.resolver")))
           throw new UnsupportedOperationException(
               "Inline process assignments require resolved named quality bindings");
-        if (!processAssignments.isEmpty()) {
-          if (!runProcessAssignments(event, contextScope, bindings)) return false;
+        if (!processActions.isEmpty()) {
+          if (!runProcessActions(event, contextScope, bindings)) return false;
           if (executors.isEmpty()) return true;
         }
         if (actuator.getExecutionRole() == Actuator.ExecutionRole.EVENT && executors.isEmpty())
@@ -3048,6 +3086,10 @@ public class CompiledDataflow {
         contextualizationScope.bindOutcomes(
             firstOutcome, executorConstraints.getOrDefault(executor, List.of()));
         var index = executorIndices.get(executor);
+        if (index != null && firstOutcome < contextualizationScope.getOutcomes().size()
+            && actuator.getData().get(org.integratedmodelling.klab.api.knowledge.ObservationBehavior.COMPUTATION_KEY
+                + index) instanceof String behavior)
+          contextualizationScope.bindBehavior(firstOutcome, behavior);
         var policy = index == null ? null : actuator.getData().get(
             org.integratedmodelling.klab.api.knowledge.InstantiationResolution.DATA_PREFIX + index);
         if (policy != null) contextualizationScope.bindResolution(firstOutcome, index,
@@ -3269,23 +3311,28 @@ public class CompiledDataflow {
       }
     }
 
-    private boolean runProcessAssignments(
+    private boolean runProcessActions(
         Scheduler.Event event, ServiceContextScope executionScope, ProcessPlan plan) {
       var transaction = executionScope.getCurrentTransaction();
       var writes = transaction.getTemporalWrites();
       if (writes == null)
         throw new IllegalStateException("Process assignments require transactional storage");
       var outputNames = new LinkedHashSet<String>();
-      for (var binding : plan.bindings()) {
-        if (binding.effect() == ProcessPlan.Effect.CREATED && binding.assigned())
-          outputNames.add(binding.name());
+      for (var action : processActions) {
+        var name = action.call().getParameters().get("_targetId", String.class);
+        if (name != null) outputNames.add(name);
       }
       var outputs = prepareProcessOutputs(executionScope, plan, outputNames);
       var references = outputs.references();
-      for (var call : processAssignments) {
+      for (var action : processActions) {
+        var call = action.call();
         // Reserved portable qualifier for future `at start/end set` syntax; absent means both.
         var boundary = call.getParameters().get("_eventBoundary", String.class);
         if (boundary != null && !boundary.equalsIgnoreCase(event.getBoundary().name())) continue;
+        if (action.procedure() != null) {
+          action.procedure().invoke(event, executionScope, references);
+          continue;
+        }
         var name = call.getParameters().get("_targetId", String.class);
         var target = references.get(name);
         if (target == null) throw new IllegalStateException("Unbound process output " + name);
@@ -3301,7 +3348,16 @@ public class CompiledDataflow {
                 ? executionScope.within(observation)
                 : executionScope;
         var builder = runtimeService.getComputationBuilder(target, targetScope, targetPlan, inputs);
-        if (!builder.add(call)) return false;
+        boolean integrate = action.kind() == RuntimeService.CoreFunctor.RATE_INTEGRATOR;
+        if (integrate) {
+          var time = event.getTime();
+          if (time == null || time.getStart() == null || time.getEnd() == null)
+            throw new IllegalArgumentException("integrate requires a bounded time step");
+          double seconds = Math.subtractExact(time.getEnd().getMilliseconds(),
+              time.getStart().getMilliseconds()) / 1000.0;
+          if (!builder.addIntegration(call.getParameters().get("expression", ExpressionCode.class),
+              seconds, outputs.created().containsKey(name))) return false;
+        } else if (!builder.add(call)) return false;
         var computation = builder.build();
         if (computation == null
             || !TemporalScalarExecution.run(
@@ -3310,7 +3366,7 @@ public class CompiledDataflow {
                 inputs,
                 event,
                 targetScope,
-                true,
+                integrate ? TemporalScalarExecution.Inputs.INTEGRAL : TemporalScalarExecution.Inputs.PRIOR,
                 runtimeService.shardExecution())) return false;
       }
       publishProcessOutputs(executionScope, plan, outputs.created());

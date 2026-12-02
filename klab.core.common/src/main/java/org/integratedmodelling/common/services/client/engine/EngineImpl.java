@@ -40,7 +40,7 @@ import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.*;
-import org.integratedmodelling.klab.api.services.impl.ServiceStatusImpl;
+
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.UserScopeNotification;
 import org.integratedmodelling.klab.rest.EngineAuthenticationResponse;
@@ -373,52 +373,8 @@ public class EngineImpl implements Engine, PropertyHolder {
   }
 
   private UserScopeNotification createScopeNotification(UserScope userScope) {
-    var request = new UserScopeNotification();
-
-    // TODO mixed aux info
-    request.setEmailAddress(userScope.getUser().getEmailAddress());
-    var federation = Klab.INSTANCE.getFederationData(userScope.getUser());
-    request.setLocalFederation(
-        federation != null && Federation.LOCAL_FEDERATION_ID.equals(federation.getId()));
-
-    var services =
-        serviceMonitor == null
-            ? userScope.getServices(KlabService.class)
-            : serviceMonitor.getAllServices(KlabService.class);
-
-    for (var service : services) {
-      var serviceInfo = new UserScopeNotification.ServiceInfo();
-      var status = service.status();
-      serviceInfo.setId(
-          status == null || status.getServiceId() == null
-              ? service.serviceId()
-              : status.getServiceId());
-      serviceInfo.setUrl(service.getUrl());
-      serviceInfo.setType(
-          status == null || status.getServiceType() == null
-              ? KlabService.Type.classify(service)
-              : status.getServiceType());
-      if (status instanceof ServiceStatusImpl serviceStatus) {
-        serviceInfo.setStatus(serviceStatus);
-      }
-      if (serviceInfo.getId() == null
-          || serviceInfo.getUrl() == null
-          || serviceInfo.getType() == null) {
-        Logging.INSTANCE.debug(
-            "Skipping incomplete service advertisement for "
-                + service.getClass().getSimpleName()
-                + ": id="
-                + serviceInfo.getId()
-                + ", url="
-                + serviceInfo.getUrl()
-                + ", type="
-                + serviceInfo.getType());
-        continue;
-      }
-      request.getServices().add(serviceInfo);
-    }
-
-    return request;
+    return BaseServiceClient.scopeNotification(userScope, serviceMonitor == null
+        ? userScope.getServices(KlabService.class) : serviceMonitor.getAllServices(KlabService.class));
   }
 
   private void notifyLocalService(

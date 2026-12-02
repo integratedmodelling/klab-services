@@ -81,6 +81,27 @@ class ShardExecutionIntegrationTest {
     }
   }
 
+  @Test void wholeProcedureInAQualityModelRunsOnceAlongsideAShardedValueProducer() throws Exception {
+    var controller = new ShardExecution(() -> 2);
+    try (var f = new StorageConsumerExecutionTest.Fixture(controller)) {
+      var source = input(f, 11);
+      var target = output(f, 12, 4);
+      var invocations = new java.util.concurrent.atomic.AtomicInteger();
+      target.getMetadata().put("invocations", invocations);
+      var runtime = mock(RuntimeService.class);
+      when(runtime.shardExecution()).thenReturn(controller);
+      var probe = new Probe();
+      var procedure = new ServiceCallImpl("klab.core.expression.procedure", "expression",
+          org.integratedmodelling.klab.api.lang.ExpressionCode.of("self.metadata.invocations.incrementAndGet(); false", "groovy"));
+      var compiled = compiledPlan(runtime, f, source, target, probe, procedure, new ServiceCallImpl("test.double"));
+      for (var engine : compiled.executors)
+        assertTrue(engine.execute(INIT, f.scope, null), () -> String.valueOf(engine.getCause()));
+      assertEquals(1, invocations.get());
+      assertTrue(probe.calls.get() > 1);
+      assertDoubled(f, target, 2);
+    }
+  }
+
   @Test void compiledDataflowsReceiveTheSameRuntimeOwnedController() throws Exception {
     var controller = new ShardExecution(() -> 1);
     var runtime = mock(RuntimeService.class);
@@ -303,7 +324,7 @@ class ShardExecutionIntegrationTest {
       try {
         await(started);
         var result = threads.submit(() -> TemporalScalarExecution.run(computation, output, Map.of(),
-            event, f.scope, false, controller));
+            event, f.scope, TemporalScalarExecution.Inputs.CURRENT, controller));
         await(() -> controller.state().queued() == 1);
         cancelled.set(true);
         assertInstanceOf(CancellationException.class,
@@ -439,6 +460,13 @@ class ShardExecutionIntegrationTest {
 
   private static ContextualizerExecutor compiledExecutor(RuntimeService runtime,
       StorageConsumerExecutionTest.Fixture f, Observation input, Observation output, Probe probe) throws Exception {
+    var restored = compiledPlan(runtime, f, input, output, probe, new ServiceCallImpl("test.double"));
+    return assertInstanceOf(ContextualizerExecutor.class, restored.executors.getFirst());
+  }
+
+  private static CompiledDataflow.ExecutorImpl compiledPlan(RuntimeService runtime,
+      StorageConsumerExecutionTest.Fixture f, Observation input, Observation output, Probe probe,
+      org.integratedmodelling.klab.api.lang.ServiceCall... calls) throws Exception {
     when(f.scope.getData()).thenReturn(Parameters.create("probe", probe));
     when(f.scope.getObservation(input.getId())).thenReturn(input);
     when(f.scope.getObservation(output.getId())).thenReturn(output);
@@ -447,14 +475,13 @@ class ShardExecutionIntegrationTest {
     var plan = new org.integratedmodelling.common.runtime.ActuatorImpl();
     plan.setName("output"); plan.setObservation(output);
     plan.setActuatorType(org.integratedmodelling.klab.api.services.runtime.Actuator.Type.RESOLVE);
-    plan.getComputation().add(new ServiceCallImpl("test.double"));
+    plan.getComputation().addAll(java.util.List.of(calls));
     var dependency = new org.integratedmodelling.common.runtime.ActuatorImpl();
     dependency.setName("input"); dependency.setObservation(input);
     dependency.setActuatorType(org.integratedmodelling.klab.api.services.runtime.Actuator.Type.REFERENCE);
     plan.getChildren().add(dependency);
     var compiled = new CompiledDataflow(runtime, output, f.scope);
-    var restored = (CompiledDataflow.ExecutorImpl) compiled.restoreOccurrenceExecutor(plan);
-    return assertInstanceOf(ContextualizerExecutor.class, restored.executors.getFirst());
+    return (CompiledDataflow.ExecutorImpl) compiled.restoreOccurrenceExecutor(plan);
   }
 
   private static ObservationImpl input(StorageConsumerExecutionTest.Fixture f, long id) {

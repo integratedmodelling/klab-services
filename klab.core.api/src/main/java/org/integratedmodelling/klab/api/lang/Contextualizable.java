@@ -64,8 +64,11 @@ public interface Contextualizable extends KlabStatement {
   }
 
   enum Action {
+    /** Evaluate a scalar expression at each state of its target quality. */
     SET,
+    /** Add the numeric rate in target units per second times the elapsed seconds to each prior state. */
     INTEGRATE,
+    /** Invoke a procedure once for the action, with no scalar output. */
     DO,
     MOVE,
     DESTROY
@@ -269,29 +272,21 @@ public interface Contextualizable extends KlabStatement {
   //  Type getType();
 
   /**
-   * Target ID: if null, the main observable of the model, otherwise another observable which must
-   * be defined. This is a syntactic property and can be accessed outside of a contextualization
-   * scope.
+   * The local binding selected by an explicit target, among the outputs or dependencies.
+   * An omitted scalar target selects the first output. A procedure has no scalar target.
    *
    * @return the target ID.
    */
   String getTargetId();
 
   /**
-   * The type of action (applies to expressions)
-   *
-   * @return
+   * The kind of expression action. Older serialized scalar assignments may omit this field.
    */
   Action getAction();
 
   /**
-   * The target observable for this computation, correspondent to the target ID. Accessible only
-   * during contextualization. Null if the target is the main observable in the correspondent
-   * actuator. Otherwise the computation affects other artifacts, as in the case of internal
-   * dependencies due to indirect observables being used in subsequent computation to produce the
-   * main one.
-   *
-   * @return the target name
+   * The bound target observable, when available. The language adapter also binds the implicit
+   * first output of a scalar assignment. A procedure has no target observable.
    */
   KimObservable getTarget();
 

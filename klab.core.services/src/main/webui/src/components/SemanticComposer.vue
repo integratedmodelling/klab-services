@@ -5,10 +5,13 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } fr
 import type { ServiceApi } from "../services/api";
 import { aliasLabel, post, type SemanticMatch, type SemanticMode, type SemanticResponse } from "../knowledge/model";
 import { documentationMarkdown } from "../knowledge/markdown";
+import { formatExpression, type AuthorityTerm, type AuthorityTerms } from "../knowledge/authorityTerms";
+import { copyText } from "../knowledge/clipboard";
 
 const props = withDefaults(defineProps<{
   api: ServiceApi;
   authorities?: { localId: string; provider?: { searchable?: boolean } }[];
+  terms?: AuthorityTerms;
   disabled?: boolean;
   submitLabel?: string;
 }>(), { authorities: () => [], submitLabel: "Explore confirmed expression" });
@@ -34,26 +37,22 @@ function openComposer() {
 const rows = computed(() => matches.value.filter(m => filter.value === "all" ||
   (filter.value === "concepts" ? m.matchType === "CONCEPT" : m.matchType !== "CONCEPT")));
 const canSubmit = computed(() => !props.disabled && !busy.value && !uncertain.value && !query.value.trim() && !!state.value?.declaration);
-const observableUrn = computed(() => state.value?.observable?.urn || state.value?.declaration || "");
+const terms = computed(() => {
+  const result = new Map<string, AuthorityTerm>();
+  for (const token of state.value?.code || []) if (token.aliases?.length || token.displayLabel)
+    result.set(token.value, { alias: token.aliases?.[0], label: token.displayLabel });
+  props.terms?.forEach((term, key) => result.set(key, term));
+  return result;
+});
+const observableUrn = computed(() => formatExpression(state.value?.observable?.urn || state.value?.declaration || "", terms.value, "source"));
 const copying = ref(false), copyState = ref<"idle" | "copied" | "failed">("idle");
 const canCopy = computed(() => canSubmit.value && !!observableUrn.value && !state.value?.errors?.length);
 watch([state, query], () => { copyState.value = "idle"; });
-function copyWithSelection(value: string) {
-  // Clipboard API requires a secure context; retain support for HTTP-hosted service UIs.
-  const field = document.createElement("textarea"), focused = document.activeElement as HTMLElement | null;
-  field.value = value; field.readOnly = true; field.style.cssText = "position:fixed;left:-10000px;top:0";
-  root.value!.appendChild(field);
-  try { field.focus(); field.select(); if (!document.execCommand("copy")) throw new Error("Copy unavailable"); }
-  finally { field.remove(); focused?.focus({ preventScroll: true }); }
-}
 async function copyObservableUrn() {
-  if (!canCopy.value || copying.value) return;
+  if (!canCopy.value || copying.value || !root.value) return;
   const value = observableUrn.value; copying.value = true; copyState.value = "idle";
   try {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable");
-      await navigator.clipboard.writeText(value);
-    } catch { if (!disposed) copyWithSelection(value); else return; }
+    await copyText(value, root.value);
     if (!disposed && value === observableUrn.value && !query.value.trim()) copyState.value = "copied";
   } catch { if (!disposed) copyState.value = "failed"; }
   finally { copying.value = false; }
@@ -63,7 +62,8 @@ function tokenText(token: SemanticResponse["code"][number], index: number): stri
   const code = state.value?.code || [];
   const before = index > 0 && code[index - 1].needsWhitespaceAfter && token.needsWhitespaceBefore ? " " : "";
   const after = index === code.length - 1 && token.needsWhitespaceAfter ? " " : "";
-  return before + (token.displayLabel || aliasLabel(token.aliases?.[0]) || token.value) + after;
+  const text = token.displayLabel || aliasLabel(token.aliases?.[0]) || token.value;
+  return before + (text.includes(":[") ? formatExpression(token.value, terms.value) : formatExpression(text, terms.value)) + after;
 }
 
 function submit() { if (canSubmit.value && state.value) { opened.value = false; emit("select", state.value); } }
@@ -224,7 +224,7 @@ defineExpose({ focus: () => input.value?.focus(), submit });
         <li v-for="(match, index) in rows" :id="`${id}-option-${index}`" :key="match.id" role="option" :aria-selected="index === selected"
           :aria-describedby="index === selected && match.matchType === 'IDENTITY' && match.description ? id + '-definition' : undefined"
           @mousemove="selected = index" @mousedown.prevent="choose(match)">
-          <strong>{{ match.name }}</strong><span>{{ match.reference ?? match.id }}</span><small>{{ match.matchType.toLowerCase().replaceAll('_', ' ') }}</small>
+          <strong>{{ match.name.includes(":[") ? formatExpression(match.id, terms, "label") : match.name }}</strong><span>{{ formatExpression(match.reference ?? match.id, terms) }}</span><small>{{ match.matchType.toLowerCase().replaceAll('_', ' ') }}</small>
         </li>
       </ul>
       <div v-if="current?.matchType === 'IDENTITY' && current.description" :id="id + '-definition'" role="tooltip"

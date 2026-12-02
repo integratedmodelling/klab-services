@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.knowledge.Expression;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -27,6 +28,8 @@ import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.ScalarComputation;
 import org.integratedmodelling.klab.api.utils.Utils;
+import org.integratedmodelling.klab.runtime.storage.StorageReads;
+import org.integratedmodelling.klab.runtime.storage.ValueMediation;
 
 /**
  * Scalar computation implementation using Groovy-based expressions and turning the sequence into a
@@ -58,10 +61,39 @@ public class ScalarComputationGroovy implements ScalarComputation {
     // ese to describe the sequence of steps
     class Step {
       String target = Dataflow.SELF_ID;
-      boolean scalar = true;
       Expression.Descriptor expressionDescriptor;
       CompiledValueMapping valueMapping;
       Object constantLiteral;
+      Integration integration;
+    }
+
+    record Integration(double seconds, boolean newTarget, StorageScan.Conversion nativeToModel) {}
+
+    @Override
+    public boolean addIntegration(ExpressionCode rate, double elapsedSeconds, boolean newTarget) {
+      if (!steps.isEmpty() || !Double.isFinite(elapsedSeconds) || elapsedSeconds <= 0)
+        throw new IllegalArgumentException("Integration requires one positive, finite time step");
+      semanticRevision++;
+      unsupportedSemanticStep = true;
+      var step = new Step();
+      var owner = StorageReads.source(target, scope);
+      var conversion = owner == target ? null : ValueMediation.compile(
+          StorageScan.semantics(owner.getObservable()), StorageScan.semantics(target.getObservable()),
+          StorageReads.rate(target));
+      if (conversion != null && !conversion.kind().equals("UNIT"))
+        throw new IllegalArgumentException("Integration requires a common unit or ordinary unit conversion");
+      step.integration = new Integration(elapsedSeconds, newTarget, conversion);
+      return addExpression(step, rate);
+    }
+
+    private boolean addExpression(Step step, ExpressionCode expression) {
+      step.expressionDescriptor = groovyProcessor.analyzeNamed(expression, scope, target, observations);
+      if (Utils.Notifications.hasErrors(step.expressionDescriptor.getNotifications())) {
+        target.getNotifications().addAll(step.expressionDescriptor.getNotifications());
+        return false;
+      }
+      steps.add(step);
+      return true;
     }
 
     public BuilderImpl(
@@ -90,17 +122,7 @@ public class ScalarComputationGroovy implements ScalarComputation {
           step.target = contextualizable.getParameters().get("target", String.class);
         }
 
-        step.expressionDescriptor =
-            groovyProcessor.analyzeNamed(expressionCode, scope, target, observations);
-        step.scalar =
-            step.expressionDescriptor.getIdentifiers().values().stream()
-                .anyMatch(id -> id.observation() != null && id.scalarReferenceCount() > 0);
-        if (Utils.Notifications.hasErrors(step.expressionDescriptor.getNotifications())) {
-          target.getNotifications().addAll(step.expressionDescriptor.getNotifications());
-          return false;
-        }
-
-        steps.add(step);
+        return addExpression(step, expressionCode);
 
       } else if (RuntimeService.CoreFunctor.LUT_RESOLVER
           .getServiceCallName()
@@ -191,7 +213,25 @@ public class ScalarComputationGroovy implements ScalarComputation {
           }
 
           if (step.expressionDescriptor != null) {
-            codeStatements.add("__result = " + groovyDescriptor.getProcessedCode());
+            if (step.integration != null) {
+              if (!step.integration.newTarget()) {
+                scalarBuffers.put(Dataflow.SELF_ID,
+                    new VarInfo(Dataflow.SELF_ID, getTypeDeclaration(target), 1, target));
+              }
+              var loop = codeInfo.getLoopVariableAssignments();
+              loop.add("def __priorIntegral = " + (step.integration.newTarget() ? "0" : "priorSelfBuffer.get()"));
+              var conversion = step.integration.nativeToModel();
+              loop.add(conversion == null ? "self = __priorIntegral"
+                  : "self = __priorIntegral * " + conversion.factor() + "d + (" + conversion.offset() + "d)");
+              // The offset applies to the exposed stock. Only the scale applies to a change in stock.
+              double multiplier = step.integration.seconds() / (conversion == null ? 1 : conversion.factor());
+              var type = resolveShardingStrategy(target).getDataType();
+              codeStatements.add("__result = " + ScalarComputationGroovy.class.getName()
+                  + ".accumulate(__priorIntegral, ({ ->\n" + groovyDescriptor.getProcessedCode()
+                  + "\n})(), " + multiplier + "d, Storage.Type." + type.name() + ")");
+            } else {
+              codeStatements.add("__result = " + groovyDescriptor.getProcessedCode());
+            }
             codeStatements.add("self = __result");
 
             for (var identifier : step.expressionDescriptor.getIdentifiers().keySet()) {
@@ -217,7 +257,9 @@ public class ScalarComputationGroovy implements ScalarComputation {
                     .add("this.__" + identifier + " = " + identifier);
               }
 
-              if (desc.scalarReferenceCount() > 0 && (!self || !priorResult) && !scalarBuffers.containsKey(identifier)) {
+              if (step.integration != null && observation == target && desc.scalarReferenceCount() > 0) {
+                if (!self) codeInfo.getLoopVariableAssignments().add("def " + identifier + " = self");
+              } else if (desc.scalarReferenceCount() > 0 && (!self || !priorResult) && !scalarBuffers.containsKey(identifier)) {
                 var typeDeclaration = getTypeDeclaration(observation);
                 scalarBuffers.put(
                     identifier,
@@ -432,6 +474,30 @@ public class ScalarComputationGroovy implements ScalarComputation {
       }
       return scope.getService(RuntimeService.class).getDefaultShardingStrategy(observation, scope);
     }
+  }
+
+  /** Called by the generated scalar loop. Integer storage must represent the accumulated value exactly. */
+  public static Number accumulate(Number previous, Object rate, double seconds, Storage.Type type) {
+    if (rate != null && !(rate instanceof Number))
+      throw new IllegalArgumentException("An integration rate must be numeric");
+    double change = rate == null ? Double.NaN : ((Number) rate).doubleValue();
+    return switch (type) {
+      case DOUBLE -> previous.doubleValue() + change * seconds;
+      case FLOAT -> (float) (previous.doubleValue() + change * seconds);
+      case LONG, INTEGER -> {
+        long missing = type == Storage.Type.LONG ? Long.MIN_VALUE : Integer.MIN_VALUE;
+        long result = missing;
+        if (previous.longValue() != missing && !Double.isNaN(change)) {
+          var increment = new java.math.BigDecimal(rate.toString())
+              .multiply(java.math.BigDecimal.valueOf(seconds));
+          result = java.math.BigDecimal.valueOf(previous.longValue()).add(increment).longValueExact();
+          if (result == missing) throw new ArithmeticException("Integral equals the missing-value sentinel");
+        }
+        if (type == Storage.Type.INTEGER) yield Math.toIntExact(result);
+        yield result;
+      }
+      default -> throw new IllegalArgumentException("Integration requires numeric storage");
+    };
   }
 
   private ExpressionBase script;

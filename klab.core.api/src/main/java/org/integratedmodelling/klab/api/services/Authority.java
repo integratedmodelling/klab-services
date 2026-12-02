@@ -36,6 +36,30 @@ public interface Authority {
     return SemanticDistance.unsupported();
   }
 
+  /** Read-only calculation for a provider dashboard page on this binding. Both documents are JSON.
+   * Overrides are request-local. Never publish configuration, identities or codelist edits here.
+   * The Reasoner argument supplies semantic access to the same admitted worldview. */
+  default String preview(String configurationId, String page, String json, Reasoner reasoner, PreviewData published) {
+    throw new UnsupportedOperationException("No preview for this authority page");
+  }
+
+  /** Current public entry definitions from the binding's repository, or null for a service-local binding. */
+  record PreviewData(String revision, Map<String,Map<String,String>> entryDefinitions, Map<String,String> catalogNames) {
+    public PreviewData(String revision, Map<String,Map<String,String>> entryDefinitions) {
+      this(revision, entryDefinitions, Map.of());
+    }
+    public PreviewData {
+      catalogNames = catalogNames == null ? Map.of() : Map.copyOf(catalogNames);
+    }
+    /** Provider identifiers remain the keys for entry definitions and source provenance. */
+    public String catalogName(String providerId) { return catalogNames.getOrDefault(providerId, providerId); }
+  }
+
+  /** A provider validation message suitable for display to the requesting user. */
+  class PreviewInputException extends IllegalArgumentException {
+    public PreviewInputException(String message) { super(message); }
+  }
+
   /** Strict directional proof, separate from policy-admitted semantic distance.
    * UNKNOWN is absence of proof, INCOMPATIBLE is a provider-proven exclusion.
    * Only UNSUPPORTED permits the host's existing asserted-hierarchy fallback. */

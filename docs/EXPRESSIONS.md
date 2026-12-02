@@ -125,8 +125,11 @@ thrown by a running Groovy script are wrapped in a `KlabException` with the proc
 ## Contextual transformations
 
 When outputs or inputs are supplied, their stated names (or semantic code names when no stated name
-exists) become known identifiers. Processing preserves whitespace, strings, and comments while
-classifying each use.
+exists) become known identifiers. For a simple input such as
+`hydrology:PrecipitationVolume`, use `precipitation_volume`. If the declaration
+says `named precipitation`, use `precipitation`. Give qualified or repeated
+inputs distinct aliases. Processing preserves whitespace, strings and comments
+while classifying each use.
 
 Assume `elevation` and `slope` are quality observations and `river` is a non-quality observation:
 
@@ -156,13 +159,26 @@ same object-use implications here.
 4. Every object use gets an `ObservationWrapper`, which delegates normal observation operations.
 5. The processed expression is placed inside the target scanner's fill loop.
 
+In k.IM, `set to [precipitation - evapotranspiration]` fills the first quality
+output this way. In a process, `set storage to [next_storage]` selects the
+declared quality whose states will be filled. In `integrate storage as [inflow_rate]`,
+the rate is evaluated at each covered position against its prior inputs. The
+Runtime adds the rate times the elapsed seconds to that position's previous
+stock. Supply the numeric rate in target units per second. In either scalar
+clause, `self` refers to the target quality at the current position.
+
+A `do [action]` procedure receives the whole observation as `self`, its model
+ports as observation objects, and the invocation's `scope`, `event` and `time`.
+It executes once outside the scanner loop. Its return value is discarded,
+including `false`. An exception fails the invocation. [Model action examples](KIM.md#62-integrate)
+
 The generated code therefore evaluates scalar values at each buffer position while keeping object
 operations outside the scalar-value binding. This is why `elevation` and `elevation.max` must become
 different variables.
 
 The generated method already receives `scope`; `observer`, `context`, `source`, and `target` are
-materialized from it when referenced. `scale`, `space`, and `time` are recognized as predefined
-identifiers but the current scalar template does not synthesize them yet.
+materialized from it when referenced. A scalar expression can also request
+`time` from the scheduler event and `scale` or `space` from the output shard.
 
 ## Compiler options
 

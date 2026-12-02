@@ -109,9 +109,9 @@ public interface KimObservable extends KlabStatement, Resolvable {
     Artifact.Type getNonSemanticType();
 
     /**
-     * Return a descriptive name for this concept suitable for use as the name of a k.IM object. If the
-     * concept comes from an observable specification with a 'named' clause, return the supplied name
-     * instead.
+     * The code name derived from the semantics. A simple declaration such as
+     * {@code hydrology:StoredVolume} yields {@code stored_volume}. For the model-local
+     * binding, use {@link #getFormalName()} when present and this code name otherwise.
      *
      * @return the name for k.IM code
      */

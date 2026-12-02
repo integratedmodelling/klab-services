@@ -96,7 +96,7 @@ public enum AgentRegistry {
         : behavior.getCreationTimestamp();
   }
 
-  private static String sourceFingerprint(KActorsBehavior behavior) {
+  public static String sourceFingerprint(KActorsBehavior behavior) {
     String source = Objects.toString(behavior.getSourceCode(), "");
     try {
       return HexFormat.of()
@@ -118,7 +118,9 @@ public enum AgentRegistry {
     }
   }
 
-  private final ConcurrentMap<BehaviorKey, CompiledBehavior> classes = new ConcurrentHashMap<>();
+  private final ConcurrentMap<BehaviorKey, CompiledBehavior> classes =
+      com.google.common.cache.CacheBuilder.newBuilder().maximumSize(512)
+          .<BehaviorKey, CompiledBehavior>build().asMap();
   private final ConcurrentMap<String, ManagedAgent> instances = new ConcurrentHashMap<>();
   private final ConcurrentMap<String, ManagedAgent> userAgents = new ConcurrentHashMap<>();
   private final String runtimeInstanceId = UUID.randomUUID().toString().replace("-", "");
@@ -327,6 +329,12 @@ public enum AgentRegistry {
               parameterNegotiator,
               behaviorTypeChecker,
               () -> instantiate(compiled.agentClass(), behavior, scope, observation));
+      try {
+        runtime.restoreObservationState();
+      } catch (RuntimeException failure) {
+        runtime.stop();
+        throw failure;
+      }
       runtime.setExternalBehaviorAdapter(behaviorAdapter);
       runtime.setParameterNegotiator(parameterNegotiator);
       runtime.setBehaviorTypeChecker(behaviorTypeChecker);
@@ -353,8 +361,12 @@ public enum AgentRegistry {
         userAgents.put(userScopeKey, managed);
       }
       runtime.setManagedStopHandler(managed::stop);
-      managed.messagingConnected =
-          runtime.initializeMessaging(urn, scope, managed.notifications::add);
+      try {
+        managed.messagingConnected = runtime.initializeMessaging(urn, scope, managed.notifications::add);
+      } catch (RuntimeException | Error failure) {
+        managed.stop();
+        throw failure;
+      }
       return managed;
     } catch (Throwable failure) {
       var failed = copyHandle(agent, behavior);
@@ -590,6 +602,10 @@ public enum AgentRegistry {
             Scope.class,
             Map.class,
             Object[].class);
+    if (behavior.getBehaviorType() == KActorsBehavior.Type.TASK) {
+      scope = TaskContext.readOnly(scope);
+      if (observation != null) observation = TaskContext.observationCopy(observation);
+    }
     var sessionScope = scope instanceof SessionScope session ? session : null;
     return constructor.newInstance(
         behavior, sessionScope, observation, scope, Map.of(), (Object) new Object[0]);
@@ -979,10 +995,11 @@ public enum AgentRegistry {
         notifications.add(Notification.error("Agent stop failed", unwrap(failure)));
         return false;
       } finally {
-        runtime.closeMessaging();
-        instances.remove(urn, this);
-        if (userScopeKey != null) {
-          userAgents.remove(userScopeKey, this);
+        try {
+          runtime.closeMessaging();
+        } finally {
+          instances.remove(urn, this);
+          if (userScopeKey != null) userAgents.remove(userScopeKey, this);
         }
       }
     }

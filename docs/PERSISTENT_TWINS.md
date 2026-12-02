@@ -148,17 +148,135 @@ state but cannot establish transaction completion or these policies on its own.
 
 1. Quiesce submissions and drain/cancel work before releasing storage; implement explicit reopen,
    detach, suspend, and delete operations with persistence-aware authorization.
-2. Restore the authoritative saved configuration, observer, behavior, and service requirements
-   before advertising a reopened scope. Validate new options against saved options.
-3. Repair orphan maintenance: it currently regards an unregistered non-`persistent` context as
-   orphaned even if `survivesShutdown` is true. Apply timeout/reinitialization from persisted
-   timestamps rather than deleting such twins merely because their scopes have not reopened.
+2. Restore the remaining saved configuration and service requirements before advertising a
+   reopened scope. Validate requested options against the stored configuration. The Runtime
+   already restores the configured context behavior and revalidates its binding on reconnect.
+3. Implement idle reinitialization of stored execution state. Maintenance preserves unopened
+   twins whose persistence survives shutdown and applies the idle deletion deadline to
+   `IDLE_TIMEOUT` twins using their stored last-update time.
 4. Implement/migrate the execution-definition and binding model; reconstruct complete dataflows
    without invoking the Resolver. Fail before execution if closure cannot be reconstructed.
 5. Add transactional event checkpoints and source-versioned storage; restore schedulers paused,
    validate state, then resume under the chosen policy and a single execution lease.
 6. Add retained-version/orphan cleanup, driver ownership shutdown, durable messaging recovery,
    and upgrades across serialization/schema versions.
+
+## Context behavior
+
+A digital twin can host one k.Actors actor for its root scope. Set `behaviorUrn` on the
+creation configuration to the URN of a `behavior` or `task` visible to the creating user.
+The Runtime resolves the canonical URN and records its kind, source revision and original
+principal in the same graph transaction that creates the Context. A failed admission aborts
+creation. The stored configuration governs later connections, including requests specifying a
+different URN. Omitting the option creates a twin without a root actor.
+
+```java
+var configuration = DigitalTwin.Configuration.builder()
+    .name("Watershed").persistence(Persistence.EXPLICIT_ACTION)
+    .behaviorUrn("watershed.supervisor").build();
+var context = session.createContext(configuration);
+var handle = context.getAgent();  // Available after activation.
+```
+
+The configuration JSON property is `behaviorUrn`. The twin URL builder accepts
+`?behavior=watershed.supervisor`. In k.Actors, `context.new :behavior "watershed.supervisor"`
+sets the same creation option. The actor's `self` is the borrowed `core.context` peer.
+For example, `self.scope()` returns the authorized root scope of its own twin. A context
+task gets the same read-only access as an observation task.
+
+The root actor follows the binding states below. Its durable identity is the twin ID. Each
+successful restart creates a fresh messaging handle. Fetch it with `context.getAgent()` after
+reconnecting as the original principal. A focused scope resolves its own observation binding.
+A preserving shutdown saves actor globals. An authorized reopen restores them before invoking
+`resume`. Reinstall external subscriptions and timers in that action. A missing principal or
+revoked access leaves the actor waiting. An interrupted startup or a changed source pauses it.
+Direct `@handle` messages address the live incarnation. [Context peer verbs](DIGITALTWINS.md#the-corecontext-kactors-actor)
+
+A Runtime restart also clears its per-user service advertisements. On CONNECT, the Java client
+sends the `klab-scope-advertisement: check` header. If the Runtime still needs the caller's
+service routes, it replies with `klab-scope-advertisement: required` before reconstructing the
+twin. The client sends its normal authenticated user-scope advertisement and retries CONNECT
+once. A Java process that kept its old local peer can call `ClientContextScope.closePeer()`
+before reconnecting by twin ID. Use the returned root and derive new observation scopes from it.
+An already advertised caller needs just the original CONNECT. In the two-service HTTP
+fixture, a cold reconnect adds one 225-byte advertisement and one CONNECT retry. A warm
+reconnect sends zero advertisement bytes.
+
+## Observation behavior bindings
+
+A root observation transaction admits each effective `@bind` in the submitting user's scope.
+Resources supplies the canonical behavior URN. The Runtime validates the declaration against the
+individual output and records the URN, kind, source revision and authenticated principal alongside
+the new observation. Source resolution is shared across members of the same authorized batch.
+The durable binding key is the twin ID and the observation's permanent ID. [Authoring a binding](AGENTS.md#101-observation-behaviors)
+
+| Durable state | Runtime action |
+| --- | --- |
+| `PENDING` | The observation and binding committed together. After commit, the Runtime claims the binding before constructing the actor and running its first `init` and `main`. An unclaimed record can still start on reopen. |
+| `RUNNING` | The claim covers construction, startup and subsequent execution. A fresh Runtime that finds this state pauses the binding because an external effect may already have occurred. |
+| `SUSPENDED` | A preserving stop quiesced handlers and saved portable globals and inherited state. An authorized reopen creates a new handle for the same observation, restores the checkpoint and invokes `resume`. Reinstall timers, listeners and subscriptions in that action. |
+| `WAITING_AUTHORITY` | The original authenticated principal or its current twin and behavior access could not be established. A later connection by that principal can retry. |
+| `COMPLETED` | The actor finished. Its binding stays completed across restarts. |
+| `PAUSED` | Execution failed, startup was interrupted, or the source or checkpoint could no longer be restored. The record retains the reason. |
+| `RETIRED` | The observation ceased. Retirement commits with cessation. Explicit twin deletion removes its binding records. |
+
+An individual with agent semantics may run a full `behavior`. Any observation may host a
+`task`, including a passive quality. The task receives a read-only context and a detached
+observation, including in its Java verbs. The stable principal identifies the account and its
+issuing authority. The Runtime checks current access to the twin, the
+behavior and its imported k.Actors sources on recovery. Another authorized viewer can reopen
+the twin while the original principal is away. Annotations in twins saved before the binding
+protocol carry no trusted execution history and remain dormant. [Runtime lifecycle](../klab.services.runtime/src/main/java/org/integratedmodelling/klab/services/runtime/digitaltwin/ObservationBehaviors.java)
+
+Bare dotted URNs require the updated annotation rule in `klab-languages`. Regenerate and deploy the
+observable, observation, worldview, k.IM and k.Actors parser bundles together.
+
+The restart test uses three Runtime service processes with the same on-disk Neo4j store,
+a registered Java probe, and fixture Resources and Reasoner catalogs. The probe records lifecycle
+calls by observation ID in a separate file. The test reopens first as another user, then checks
+a different issuer for the same username, revoked twin and source access, and a source edit.
+It also halts a process inside `init` immediately after a visible effect and a second observation's
+commit. The next Runtime pauses the interrupted actor and starts the unclaimed observation.
+Run this check from the services checkout after building the matching language bundles.
+
+```powershell
+.\mvnw.cmd -pl klab.services.runtime -am "-Dtest=ObservationBindingRestartIT" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+The local publication control commits 13 unannotated members and performs zero behavior
+lookups, fetches, compilations or initializations on either revision. With two warm-ups and
+seven measured JDK 21 runs, the median was 67.6 ms on `6b39d6914` and 72.1 ms with bindings enabled. For a
+bound producer the reference launched zero actors. The revised 13-member run resolves and
+fetches the behavior once, transfers one 10,747-byte JSON behavior document in the test
+catalog, compiles once and initializes 13 distinct instances. A rolled-back batch launches
+zero. [Publication fixture](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/InstantiationPublicationTest.java) · [Restart fixture](../klab.services.runtime/src/test/java/org/integratedmodelling/klab/services/runtime/ObservationBindingRestartIT.java)
+
+### Live federation check
+
+The live check uses an authenticated local engine, the four operational services, the service
+distribution's rebuilt parser bundles, and the federation's AMQP broker. It publishes a private
+test project with a context behavior, an individual agent behavior, and a passive observation
+task. It sends a different nonce to each handler and records the three incarnation URNs. Use a
+fresh state file for a new run. Set `$runtimeProduct` to the Runtime product directory containing
+the rebuilt service and language JARs.
+
+```powershell
+$state = Join-Path $env:TEMP ("klab-bind-" + [guid]::NewGuid() + ".properties")
+java -cp "$runtimeProduct/*" tools/validation/ContextBehaviorLiveCheck.java seed $state
+# Gracefully restart the hosting Runtime with the same graph and federation.
+java -cp "$runtimeProduct/*" tools/validation/ContextBehaviorLiveCheck.java reopen $state
+```
+
+The second client reopens by twin ID, checks the two permanent observation IDs, discovers
+three new handles, reads each pre-stop nonce and the `resume` phase, and requires a reply to
+a new AMQP request from each actor. Both clients check the root actor's `self.scope()`
+against the actual twin ID. The properties file contains public identifiers and test values.
+[Live check source](../tools/validation/ContextBehaviorLiveCheck.java)
+
+For 100,000 calls to `getAgent()` on an unconfigured root, the previous and revised clients
+both made zero Runtime requests and returned zero handles. The JDK 21 warm medians over seven
+runs after two warm-ups were 4.115 ms and 0.841 ms, respectively. A lookup on a configured
+root reached the Runtime once, up from zero, to obtain its current incarnation.
 
 ## Verification
 

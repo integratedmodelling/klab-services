@@ -60,6 +60,11 @@ public final class CachedAuthority implements Authority {
   @Override public synchronized EntryEditor codelistEntryEditor(String id, String list, String code) {
     check(id); return source.codelistEntryEditor(providerId, list, code);
   }
+  @Override public String preview(String id, String page, String json, org.integratedmodelling.klab.api.services.Reasoner reasoner, PreviewData published) {
+    String configured;
+    synchronized (this) { check(id); configured = providerId; }
+    return source.preview(configured, page, json, reasoner, published);
+  }
   @Override public synchronized String validateCodelistEntry(String id, String list, String code, String json) {
     check(id); return source.validateCodelistEntry(providerId, list, code, json);
   }

@@ -3,13 +3,14 @@ import "../styles/theme.css";
 import "../knowledge/knowledge.css";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { ServiceApi } from "../services/api";
-import { authorityDisplaySource, conceptLabel, conceptDocumentation, graphRelations, defaultGraphRelations, loadNeighborhood, semanticColor, WorldviewCache,
+import { conceptReference, conceptLabel, conceptDocumentation, graphRelations, defaultGraphRelations, loadNeighborhood, semanticColor, WorldviewCache,
   type Concept, type Declaration, type Neighborhood, type WorldviewCatalog } from "../knowledge/model";
 import { layoutChart, toSprotty, type FlowChart } from "../flowchart/model";
 import { createViewer } from "../flowchart/viewer";
 import WorldviewTree from "./WorldviewTree.vue";
 import ObservableCard from "./ObservableCard.vue";
 import { documentationMarkdown } from "../knowledge/markdown";
+import type { AuthorityTerms } from "../knowledge/authorityTerms";
 
 const props = withDefaults(defineProps<{
   api: ServiceApi; focus?: string; catalog?: WorldviewCatalog; disabled?: boolean;
@@ -18,7 +19,7 @@ const props = withDefaults(defineProps<{
   /** Host container to include the composer in full-screen mode. Defaults to this browser. */
   fullscreenTarget?: HTMLElement;
 }>(), { showTree: true });
-const emit = defineEmits<{ select: [Concept]; loaded: [WorldviewCatalog]; error: [Error] }>();
+const emit = defineEmits<{ select: [Concept]; loaded: [WorldviewCatalog]; terms: [AuthorityTerms]; error: [Error] }>();
 const id = `worldview-${crypto.randomUUID()}`, host = ref<HTMLElement>();
 const root = ref<HTMLElement>();
 const expanded = ref(new Set<string>()), detailsOpen = ref(false), fullscreen = ref(false);
@@ -149,7 +150,7 @@ async function refresh(discoverRelations = true) {
     // Source declarations can resolve to canonical aliases (e.g. imod:Subject -> odo:Subject).
     focus.value = result.concepts[0].urn;
     const chart: FlowChart = { root: { id: `${id}-root`, children: result.concepts.map(c => ({
-      id: c.urn, labels: [{ text: conceptLabel(c) }, { text: authorityDisplaySource(c) ?? c.urn }], width: 180, height: 64,
+      id: c.urn, labels: [{ text: conceptLabel(c, result.terms) }, { text: conceptReference(c, result.terms) }], width: 180, height: 64,
     })), edges: result.links.map((edge, index) => ({ id: `${id}-edge-${index}`, sources: [edge.source], targets: [edge.target], labels: [{ text: edge.label }] })) } };
     const laid = await layoutChart(chart, request.signal);
     if (disposed || ticket !== generation) return;
@@ -162,7 +163,7 @@ async function refresh(discoverRelations = true) {
     }
     await viewer.source.setModel(model);
     if (disposed || ticket !== generation) return;
-    snapshot.value = result; selectedUrn.value = focus.value; await viewer.fit();
+    snapshot.value = result; selectedUrn.value = focus.value; emit("terms", result.terms); await viewer.fit();
     const concept = result.concepts.find(c => c.urn === focus.value);
     if (concept) emit("select", concept);
   } catch (cause) { if (!disposed && ticket === generation) report(cause); }
@@ -220,7 +221,7 @@ defineExpose({ center, refresh, fit: () => viewer?.fit() });
       <label class="worldview-depth">Depth <select aria-label="Depth" v-model.number="depth" :disabled="disabled"><option v-for="n in 4" :key="n" :value="n">{{ n }}</option></select></label>
       <div class="worldview-options">
         <label v-if="snapshot?.concepts.length" class="worldview-dropdown worldview-focus"><span>Focus</span><select :value="focus" :disabled="busy || disabled" aria-label="Focus concept" @change="center(($event.target as HTMLSelectElement).value)">
-          <option v-for="concept in snapshot.concepts" :key="concept.urn" :value="concept.urn">{{ conceptLabel(concept) }}</option>
+          <option v-for="concept in snapshot.concepts" :key="concept.urn" :value="concept.urn">{{ conceptLabel(concept, snapshot.terms) }}</option>
         </select><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg></label>
         <details ref="relationChooser" class="worldview-relations" @toggle="placeRelations"><summary class="worldview-dropdown">Relations<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg></summary><div>
 
@@ -255,20 +256,20 @@ defineExpose({ center, refresh, fit: () => viewer?.fit() });
         <div v-if="selected" class="worldview-inspector" :class="{ expanded: detailsOpen }">
           <div class="worldview-inspector-summary">
             <div class="worldview-inspector-text">
-              <strong :style="{ color: `var(--semantic-${semanticColor(selected.type)})` }">{{ conceptLabel(selected) }}</strong>
-              <code>{{ authorityDisplaySource(selected) ?? selected.urn }}</code><span>{{ selected.type?.join(' · ').toLowerCase() }}</span>
+              <strong :style="{ color: `var(--semantic-${semanticColor(selected.type)})` }">{{ conceptLabel(selected, snapshot?.terms) }}</strong>
+              <code>{{ conceptReference(selected, snapshot?.terms) }}</code><span>{{ selected.type?.join(' · ').toLowerCase() }}</span>
             </div>
             <button type="button" class="worldview-icon" :disabled="disabled" :aria-label="detailsOpen ? 'Hide details' : 'Show details'" :title="detailsOpen ? 'Hide concept details' : 'Show concept details'" :aria-expanded="detailsOpen" :aria-controls="`${id}-details`" @click="detailsOpen = !detailsOpen">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 14h16" /><path :d="detailsOpen ? 'm9 8 3 3 3-3' : 'm9 11 3-3 3 3'" /></svg>
             </button>
           </div>
-          <ObservableCard v-if="detailsOpen" :id="`${id}-details`" :concept="selected" :relationships="selectedRelationships" @select="center" />
+          <ObservableCard v-if="detailsOpen" :id="`${id}-details`" :concept="selected" :terms="snapshot?.terms" :relationships="selectedRelationships" @select="center" />
         </div>
       </div>
     </div>
     <footer class="worldview-footer"><span>{{ snapshot?.concepts.length || 0 }} concepts · {{ snapshot?.links.length || 0 }} relations<span v-if="snapshot?.truncated"> · Limited to 150 concepts; reduce depth or relations</span></span><span>Scroll to zoom · Drag to pan · Click to inspect · Double-click to recenter</span></footer>
     <div v-if="tooltip" class="worldview-tooltip" role="tooltip" :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }" @mouseenter="keepTooltip" @mouseleave="tooltip = undefined">
-      <strong>{{ conceptLabel(tooltip.concept) }}</strong><div class="concept-documentation" v-html="documentationMarkdown(conceptDocumentation(tooltip.concept))" />
+      <strong>{{ conceptLabel(tooltip.concept, snapshot?.terms) }}</strong><div class="concept-documentation" v-html="documentationMarkdown(conceptDocumentation(tooltip.concept))" />
     </div>
   </section>
 </template>

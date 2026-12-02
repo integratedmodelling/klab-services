@@ -59,6 +59,22 @@ class FederatedScopeControllerTest {
     return new Fixture(controller, runtime, session, bob, authorization);
   }
 
+  @Test void coldReconnectRequestsTheCallersAdvertisementBeforeStartingRecovery() throws Exception {
+    var f = fixture(false);
+    var request = new ScopeRequest();
+    request.setConfiguration(DigitalTwin.Configuration.builder().id("test_federation.bound").build());
+    request.setServiceIds(Set.of("runtime", "reasoner"));
+    var response = mock(HttpServletResponse.class);
+    f.controller.connectToDigitalTwin(f.authorization, request, "check", null, response);
+    verify(response).setHeader(org.integratedmodelling.klab.api.ServicesAPI.SCOPE_ADVERTISEMENT_HEADER, "required");
+    verify(f.runtime, never()).connectContext(any(), any());
+
+    // A caller asking only for the host needs no other routes. Its authenticated ACL still applies.
+    request.setServiceIds(Set.of("runtime"));
+    f.controller.connectToDigitalTwin(f.authorization, request, "check", null, response);
+    verify(f.runtime).connectContext(request.getConfiguration(), f.bob);
+  }
+
   @Test void defaultSessionReuseIsBoundedToVerifiedMembers() throws Exception {
     var f = fixture(false);
     var request = new ScopeRequest();

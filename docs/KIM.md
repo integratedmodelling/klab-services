@@ -221,7 +221,24 @@ model vegetation:NetPrimaryProductivity in kg/(m*m)/year
 ;
 ```
 
-Names make dependencies available to expressions and contextualizers.
+`named` gives an output or dependency a local name. With no `named`, a simple
+observable takes its code name from the local concept name. Drop the namespace
+and convert CamelCase to lower-case words joined by underscores. For example,
+`hydrology:WaterBalance` is `water_balance` and
+`hydrology:PrecipitationVolume` is `precipitation_volume`. This name works
+both as an action target and as an identifier inside an expression. Writing
+`named precipitation` lets the expression refer to that input as `precipitation`.
+The declaration still requests the same observable.
+
+An explicit target or alias starts with a lower-case letter and continues with
+lower-case letters, digits or underscores. Use distinct aliases when two namespaces
+expose the same local name, when the same quality occurs in two units or roles, or
+when a compound observable's generated name is unsuitable as an identifier.
+For example, give `hydrology:StoredVolume of hydrology:Reservoir` the local name
+`storage` with `named storage`. The colon-qualified concept belongs in the
+declaration. Use the local binding in formulas. Inside a scalar expression
+`self` also refers to the first output. [Expression bindings](EXPRESSIONS.md#contextual-transformations)
+
 `required` and `optional` express availability requirements. Dependencies are
 semantic requests, so the resolver may satisfy them with any compatible
 strategy available in the current context.
@@ -281,6 +298,9 @@ delimiter.
 
 ### 6.1 Set and expression actions
 
+A quality model computes a value for each state in the geometry of its target.
+The first observable is the default output of `set to`.
+
 ```kim
 model hydrology:RunoffCoefficient
   observing ecology:LandCoverClass named cover
@@ -291,14 +311,46 @@ model hydrology:WaterBalance
   observing
     hydrology:PrecipitationVolume named precipitation,
     hydrology:EvapotranspirationVolume named evapotranspiration
-  do [precipitation - evapotranspiration]
+  set to [precipitation - evapotranspiration]
 ;
 ```
 
-`set` may name one or more targets. The `do` keyword is optional for the bare
-expression form, but writing it makes intent clearer.
+For two cells with precipitation values 10 and 4 and corresponding
+evapotranspiration values 3 and 2, the water balance is 7 and 2, in the same
+volume unit and time interval. The inputs are read at each covered position.
+Here `set water_balance to [precipitation - evapotranspiration]` names the
+same output explicitly, even without `named water_balance`. If it were
+declared `named balance`, write `set balance to [...]` or keep `set to [...]`.
 
-Only `set` actions currently accept an event trigger:
+In a process, `do [action]` runs once when a scheduled transition invokes
+the action, however many cells or storage shards the geometry contains. For
+example, `do [scope.info("Routing " + self.urn)]` logs the process once per
+invocation. Here `self` is the process observation, the named ports are whole
+observations, and `time` is the interval carried by `event`. The Runtime
+discards the expression's return value. A bare `[action]` in clause position has the same meaning.
+By contrast, the brackets before `as` in `model [expression] as Quality`
+supply the model's value. A formula intended to fill a quality belongs in
+`set` or in that source position.
+
+A process that affects or creates a quality can also assign its individual
+states. Declare the quality among the outputs or dependencies and name the
+target. In this example the worldview declares that water routing affects
+stored volume. `next_storage` supplies the volume at the end of the interval.
+
+```kim
+model hydrology:WaterRouting, hydrology:StoredVolume named storage
+  observing hydrology:NextStoredVolume named next_storage
+  set storage to [next_storage]
+;
+```
+
+The target geometry controls the scalar evaluations. A process itself has no
+scalar default. With several assignments the grammar also accepts
+`set first to [a], second to [b]`. After an initial `do [action]`, a comma
+clause of the form `target to [value]` is a targeted assignment.
+[Process bearers, effects and prior state](OCCURRENCE.md#execution-and-semantic-contracts)
+
+The optional `on` prefix belongs to the `set` alternative in the current grammar.
 
 ```kim
 model ecology:DisturbanceState
@@ -315,14 +367,27 @@ substitute for sustained reactive behavior; use
 ### 6.2 Integrate
 
 ```kim
-model hydrology:AccumulatedRunoffVolume
-  observing hydrology:RunoffRate named runoff
-  integrate value as [runoff]
+@time(step=1.month)
+model hydrology:WaterRouting, hydrology:StoredVolume in L named storage
+  observing hydrology:NetInflowRate in L/s named inflow_rate
+  integrate storage as [inflow_rate]
 ;
 ```
 
-An `integrate` action associates a target with an expression to be accumulated
-over the contextual scale.
+At each covered state the Runtime takes one forward Euler step, computing
+`next = previous + rate × elapsed_seconds`. The rate expression reads the
+prior state and inputs at that position. Its numeric result is in the declared
+target unit per second. Request that unit on the dependency, as above, or
+convert the rate in the expression. For example, 2 L/s for 10 s adds 20 L.
+The scheduler supplies the actual interval, so January and February contribute
+different volumes at the same constant inflow.
+
+Name a numeric quality that the process affects or creates, among its outputs
+or `observing` dependencies. An affected stock needs a committed starting
+value. A newly created stock starts at zero on its first transition. Later
+invocations accumulate from its last committed value, including after a
+restart. Within the rate expression `self` denotes the target's prior scalar
+value. A failed transition discards its staged changes.
 
 ### 6.3 Service calls with `using` and `over`
 
@@ -425,6 +490,9 @@ model ecology:HabitatSuitability
 Two-way matching uses `match` and a two-way table. The exact table header,
 classifier, and result syntax is defined by the grammar; named tables can be
 declared once with `define` and reused.
+
+For reports computed from observations in a digital twin, the proposed `define table`
+schema covers aggregation, nested tables and styled row and column hierarchies. [Observation tables for k.LAB 1.0](OBSERVATION_TABLES.md)
 
 ## 7. Resource URNs
 
@@ -536,10 +604,9 @@ them.
 
 ## 11. Binding behavior with k.Actors
 
-Annotations are the extension point through which models and observations can
-be connected to UI, provenance, documentation, and behavior conventions. In
-deployments that support it, a binding annotation can associate observations
-with a k.Actors behavior:
+Use `@bind` on a model, a `define observation`, or a `define observer` to attach a
+k.Actors instance to each observation it creates. This model binds its passive output to a
+monitoring `task`.
 
 ```kim
 @bind(behavior = "project.behaviors.monitor")
@@ -549,16 +616,10 @@ model hydrology:RiverCondition
 ;
 ```
 
-`@bind` is a platform convention interpreted by adapters and services, not a
-hard-coded k.IM model clause. The behavior itself is written and validated as
-a `.kactor` resource; see the [k.Actors guide](AGENTS.md).
-
-This preserves a useful contract:
-
-- `.kwv` says what `hydrology:RiverCondition` means;
-- `.kim` says how an observation of it can be produced; and
-- `.kactor` says how an actor reacts when that observation or its digital twin
-  changes.
+The annotation accepts a bare dotted URN, a quoted URN, or the named `behavior` argument
+shown above. A full `behavior` represents an individual agent. A `task` can read any
+observation and report results. On an instantiator, each member receives its producing
+model's binding unless an observation definition supplies an override. [k.Actors observation behaviors](AGENTS.md#101-observation-behaviors)
 
 ## 12. Resolution, services, and provenance
 
@@ -619,7 +680,8 @@ Before publishing a `.kim` namespace, check that:
 - imports are minimal and all concept prefixes resolve;
 - output observables match the actual semantics, units, and scale of the
   produced data;
-- dependencies are named and correctly marked required or optional;
+- every referenced port has a unique, usable local name and the intended optionality;
+- a quality computation supplies a per-state value, and each process assignment or rate names its quality;
 - resource URNs are stable and parameter maps are reproducible;
 - expressions and service calls name runtime capabilities available to the
   intended deployment;

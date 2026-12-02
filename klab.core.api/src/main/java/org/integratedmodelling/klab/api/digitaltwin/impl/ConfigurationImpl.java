@@ -150,7 +150,7 @@ public class ConfigurationImpl implements DigitalTwin.Configuration {
 
   @Override
   public String getBehaviorUrn() {
-    return behaviorUrn;
+    return behaviorUrn == null ? behavior : behaviorUrn;
   }
 
   public void setBehaviorUrn(String behaviorUrn) {
@@ -282,6 +282,10 @@ public class ConfigurationImpl implements DigitalTwin.Configuration {
 
   @Override
   public void defineFromExisting(DigitalTwin.Configuration descriptor) {
+    if (getBehaviorUrn() != null && !getBehaviorUrn().equals(descriptor.getBehaviorUrn()))
+      notifications.add(Notification.warning("Existing twin behavior differs from the requested behavior"));
+    this.behavior = null;
+    this.behaviorUrn = descriptor.getBehaviorUrn();
     this.sessionFederationId = descriptor.getSessionFederationId();
     this.owner = descriptor.getOwner();
     this.serviceId = descriptor.getServiceId();

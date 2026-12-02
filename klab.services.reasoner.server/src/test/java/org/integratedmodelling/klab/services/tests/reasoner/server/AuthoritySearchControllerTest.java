@@ -14,6 +14,33 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class AuthoritySearchControllerTest {
+  @Test void explorerTermsAreBoundedAndRequireTheReadersAuthorityAccess() throws Exception {
+    var service = mock(ReasonerService.class);
+    var server = mock(ReasonerServer.class);
+    when(server.klabService()).thenReturn(service);
+    var controller = new AuthoritySearchController();
+    ReflectionTestUtils.setField(controller, "reasoner", server);
+    var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+    var endpoint = ServicesAPI.REASONER.WORLDVIEW_EXPLORER_IDENTITIES;
+    var body = "{\"authority\":\"LAND\",\"codes\":[\"entry1:forest\",\"unknown\"]}";
+    mvc.perform(post(endpoint).contentType("application/json").content(body)).andExpect(status().isForbidden());
+    verifyNoInteractions(service);
+    var scope = mock(ContextScope.class);
+    var reader = mock(EngineAuthorization.class);
+    when(reader.getScope()).thenReturn(scope);
+    var request = new ExplorerIdentityRequest("LAND", List.of("entry1:forest", "unknown"));
+    when(service.explorerIdentities(request, scope)).thenReturn(List.of(
+        new ExplorerIdentityRequest.Term("land.corine:BroadLeavedForest", "Broad-leaved forest"),
+        new ExplorerIdentityRequest.Term(null, null)));
+    mvc.perform(post(endpoint).principal(reader).contentType("application/json").content(body))
+        .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$[0].alias").value("land.corine:BroadLeavedForest"))
+        .andExpect(jsonPath("$[0].label").value("Broad-leaved forest")).andExpect(jsonPath("$[1].alias").doesNotExist());
+    when(service.explorerIdentities(request, scope)).thenThrow(new SecurityException());
+    mvc.perform(post(endpoint).principal(reader).contentType("application/json").content(body)).andExpect(status().isForbidden());
+    assertThrows(IllegalArgumentException.class, () -> new ExplorerIdentityRequest("LAND", java.util.Collections.nCopies(65, "a")));
+  }
+
   @Test void hierarchyRequiresAuthenticationAndForwardsTheCanonicalCode() throws Exception {
     var service = mock(ReasonerService.class); var server = mock(ReasonerServer.class);
     when(server.klabService()).thenReturn(service);

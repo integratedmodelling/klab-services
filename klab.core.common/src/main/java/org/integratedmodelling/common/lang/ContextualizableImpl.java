@@ -75,7 +75,15 @@ public class ContextualizableImpl extends KimStatementImpl implements Contextual
     if (preset != null) {
       return switch (preset) {
         case URN_RESOLVER -> null; // TODO
-        case EXPRESSION_RESOLVER -> null; // TODO
+        case EXPRESSION_RESOLVER, PROCEDURE, RATE_INTEGRATOR -> {
+          var result = new ContextualizableImpl();
+          result.expression = call.getParameters().get("expression", ExpressionCode.class);
+          result.action = preset == RuntimeService.CoreFunctor.PROCEDURE ? Action.DO
+              : preset == RuntimeService.CoreFunctor.RATE_INTEGRATOR ? Action.INTEGRATE : Action.SET;
+          result.targetId = call.getParameters().get("_targetId", String.class);
+          result.target = call.getParameters().get("_target", KimObservable.class);
+          yield result;
+        }
         case LUT_RESOLVER -> null; // TODO
         case CONSTANT_RESOLVER -> null; // TODO
         case ADAPTER_RESOLVER -> null; // TODO

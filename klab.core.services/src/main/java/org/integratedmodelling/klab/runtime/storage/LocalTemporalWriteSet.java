@@ -90,12 +90,25 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
   @Override
   public synchronized <T extends Storage.Scanner> StorageScan.Session<T> read(
       Observation observation, StorageScan.Request<T> request, Access access) {
+    return read(observation, request, access, false);
+  }
+
+  @Override
+  public synchronized <T extends Storage.Scanner> StorageScan.Session<T> readPreviousIntegral(
+      Observation observation, StorageScan.Request<T> request) {
+    return read(observation, request, Access.PRIOR, true);
+  }
+
+  private <T extends Storage.Scanner> StorageScan.Session<T> read(
+      Observation observation, StorageScan.Request<T> request, Access access, boolean previousIntegral) {
     if (prepared || access == Access.WRITE || request.access() != StorageScan.Access.READ_ONLY)
       throw new IllegalArgumentException("Temporal reads require an unsealed read-only snapshot");
     if (!request.slice().equals(StorageScan.Slice.of(event)))
       throw new UnsupportedOperationException(
           "Temporal read requires this transaction's exact support");
-    var view = views.computeIfAbsent(observation.getId(), ignored -> new View(observation));
+    var view = previousIntegral && Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL))
+        ? new View(observation, true)
+        : views.computeIfAbsent(observation.getId(), ignored -> new View(observation));
     view.storage.validateKeyWorldview();
     var semantics = StorageScan.semantics(view.observation.getObservable());
     var targetSemantics = ValueMediation.target(semantics, request.semantics());
@@ -334,6 +347,10 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
     final boolean created;
 
     View(Observation observation) {
+      this(observation, false);
+    }
+
+    View(Observation observation, boolean previousIntegral) {
       var candidate = scope.getDigitalTwin().getStorageManager().createStorage(observation);
       if (!(candidate instanceof StorageImpl local))
         throw new UnsupportedOperationException(
@@ -347,7 +364,7 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
       support = localize(observation.getGeometry(), event);
       coverage = SpatialCoverage.support(support.encode());
       boolean ephemeral =
-          Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL));
+          !previousIntegral && Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL));
       if (!event.hasTime()
           && observation.getGeometry().dimension(Geometry.Dimension.Type.TIME) != null
           && !GeometryRepository.INSTANCE

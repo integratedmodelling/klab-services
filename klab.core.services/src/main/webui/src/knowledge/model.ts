@@ -1,4 +1,6 @@
 import type { ServiceApi } from "../services/api";
+import { authorityTokens, formatExpression, type AuthorityTerm, type AuthorityTerms } from "./authorityTerms";
+export { aliasLabel } from "./authorityTerms";
 
 export interface Concept {
   urn: string;
@@ -44,20 +46,28 @@ export function conceptMetadata(concept: Concept): Record<string, unknown> {
   const delegate = metadata.delegate;
   return { ...(delegate && typeof delegate === "object" ? delegate : {}), ...metadata };
 }
-export function conceptLabel(concept: Concept): string {
+export function conceptLabel(concept: Concept, terms?: AuthorityTerms): string {
   const metadata = conceptMetadata(concept);
+  const embedded = authorityTokens(concept.urn);
   for (const key of ["klab:displayLabel", "dc:label", "rdfs:label", "im:suggested-name"]) {
     const value = metadata[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value !== "string" || !value.trim()) continue;
+    // Older derived labels split an encoded payload into words. Rebuild from the intact URN.
+    if (embedded.some(({ authority, token, code }) => value.includes(authority + ":[") || value.includes(token) || value === code)) break;
+    return value.trim();
   }
+  if (embedded.length) return formatExpression(concept.urn, terms, "label");
   return authorityDisplaySource(concept) ? "Authority identity" : concept.name || concept.urn.split(":").pop() || concept.urn;
 }
 export function authorityDisplaySource(concept: Concept): string | undefined {
   const source = conceptMetadata(concept)["klab:authorityId"];
   return typeof source === "string" && source.trim() ? source : concept.type?.includes("AUTHORITY_IDENTITY") ? "Authority" : undefined;
 }
-export function aliasLabel(alias?: string): string | undefined {
-  return alias?.split(":").at(-1)?.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+export function conceptReference(concept: Concept, terms?: AuthorityTerms): string {
+  const source = authorityDisplaySource(concept);
+  if (source && !authorityTokens(concept.urn).some(({ token }) => token !== concept.urn))
+    return terms?.get(concept.urn)?.alias || source;
+  return formatExpression(concept.urn, terms);
 }
 export function conceptDocumentation(concept: Concept): string {
   const metadata = conceptMetadata(concept);
@@ -112,12 +122,13 @@ export const graphRelations = [
   { id: "OPERANDS", label: "Logical operands", selected: false },
 ] as const;
 export const defaultGraphRelations: string[] = graphRelations.filter(r => r.selected).map(r => r.id);
-export interface Neighborhood { concepts: Concept[]; links: { source: string; target: string; label: string }[]; truncated: boolean; availableRelations: string[] }
+export interface Neighborhood { concepts: Concept[]; links: { source: string; target: string; label: string }[]; truncated: boolean; availableRelations: string[]; terms: AuthorityTerms }
 /** Owned by one browser/service context, never shared between authenticated hosts. */
 export class WorldviewCache {
   readonly concepts = new Map<string, Concept>();
   readonly relations = new Map<string, unknown>();
-  clear() { this.concepts.clear(); this.relations.clear(); }
+  readonly terms = new Map<string, AuthorityTerm>();
+  clear() { this.concepts.clear(); this.relations.clear(); this.terms.clear(); }
   remember<T>(map: Map<string, T>, key: string, value: T, limit: number) {
     map.delete(key); map.set(key, value);
     if (map.size > limit) map.delete(map.keys().next().value!);
@@ -259,5 +270,35 @@ export async function loadNeighborhood(api: ServiceApi, urn: string, depth: numb
     }
     frontier = next;
   }
-  return { concepts: [...nodes.values()], links: [...links.values()], truncated, availableRelations: [...availableRelations] };
+  const terms = new Map<string, AuthorityTerm>();
+  const bindings = new Set(catalog?.authorities?.map(a => a.localId));
+  const missing = new Map<string, Map<string, string>>();
+  for (const concept of nodes.values()) {
+    for (const { token, authority, code } of authorityTokens(concept.urn)) {
+      const cached = cache.terms.get(token);
+      if (cached) terms.set(token, cached);
+      else if (bindings.has(authority)) {
+        if (!missing.has(authority)) missing.set(authority, new Map());
+        missing.get(authority)!.set(token, code);
+      }
+    }
+  }
+  for (const [authority, entries] of missing) {
+    const pending = [...entries];
+    for (let i = 0; i < pending.length; i += 64) {
+      const batch = pending.slice(i, i + 64);
+      try {
+        const values = await post<AuthorityTerm[]>(api, "worldview/explorer/identities", { authority, codes: batch.map(([, code]) => code) }, signal);
+        signal.throwIfAborted();
+        if (values?.length === batch.length) batch.forEach(([token], index) => {
+          const value = values[index];
+          if (value) { terms.set(token, value); cache.remember(cache.terms, token, value, 1000); }
+        });
+      } catch {
+        // Labels are optional when a binding is unavailable. Retry on the next visit.
+        signal.throwIfAborted();
+      }
+    }
+  }
+  return { concepts: [...nodes.values()], links: [...links.values()], truncated, availableRelations: [...availableRelations], terms };
 }

@@ -381,8 +381,14 @@ model hydrology:WaterBalance
 ;
 ```
 
-These clauses express host-level resolution needs; they do not change the
-concept.
+Without an alias, a simple observable contributes its local semantic code
+name. For example, `climate:PrecipitationVolume in mm` binds
+`precipitation_volume`. The namespace and the unit are absent from this name.
+Use `named` to distinguish two ports with the same code name or to give a
+compound observable a convenient identifier. In the example, `set to`
+writes the first output, `water_balance`, at every state of its geometry.
+Both inputs must have values for the subtraction to yield a measured balance.
+[Model action targets](KIM.md#61-set-and-expression-actions)
 
 ### 3.4 Inline metadata
 

@@ -3,6 +3,7 @@ package org.integratedmodelling.common.services.client.scope;
 import java.net.URL;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import org.integratedmodelling.common.runtime.actors.AgentImpl;
 import org.integratedmodelling.common.services.client.digitaltwin.ClientDigitalTwin;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.data.Data;
@@ -29,6 +30,9 @@ import org.integratedmodelling.klab.api.services.runtime.Report;
 
 public class ClientContextScope extends ClientSessionScope implements ContextScope {
 
+  // Shared by all focused views through their root. Unbound twins allocate no subscriptions.
+  private Map<Long, AgentImpl> observationPeers;
+  private boolean observationPeersClosed;
   private Observation observer;
   private Observation contextObservation;
   private Observation sourceObservation;
@@ -362,10 +366,40 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
     }
   }
 
+  /** Reuse the subscription across independently focused views of the same observation. */
+  public AgentImpl connectObservationAgent(long observationId, AgentImpl current) {
+    var root = rootContext();
+    synchronized (root) {
+      if (root.observationPeersClosed) return null;
+      var peers = root.observationPeers;
+      var previous = peers == null ? null : peers.get(observationId);
+      if (previous != null) {
+        if (current != null && current.isMessagingConnected() && previous.getUrn().equals(current.getUrn())) {
+          return previous;
+        }
+        peers.remove(observationId);
+        previous.disconnect();
+      }
+      if (current != null && current.isMessagingConnected() && current.connect(this)) {
+        if (root.observationPeers == null) root.observationPeers = new HashMap<>();
+        root.observationPeers.put(observationId, current);
+      }
+    }
+    return current;
+  }
+
   /** Release local listeners, messaging and recovery workers without deleting the remote twin. */
   @Override
   public void closePeer() {
     try {
+      var root = rootContext();
+      synchronized (root) {
+        root.observationPeersClosed = true;
+        if (root.observationPeers != null) {
+          root.observationPeers.values().forEach(AgentImpl::disconnect);
+          root.observationPeers = null;
+        }
+      }
       if (digitalTwin != null) digitalTwin.dispose();
     } finally {
       super.closePeer();
@@ -390,6 +424,10 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
 
   @Override
   public ContextScope getRootContextScope() {
+    return rootContext();
+  }
+
+  private ClientContextScope rootContext() {
     var ret = this;
     while (ret.parentScope instanceof ClientContextScope contextScope) {
       ret = contextScope;

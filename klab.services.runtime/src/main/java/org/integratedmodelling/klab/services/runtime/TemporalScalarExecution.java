@@ -9,17 +9,21 @@ import org.integratedmodelling.klab.api.services.runtime.ScalarComputation;
 
 /** Scanner binding shared by inline process outputs and downstream scalar quality actuators. */
 final class TemporalScalarExecution {
+  enum Inputs { CURRENT, PRIOR, INTEGRAL }
+
   static boolean run(
       ScalarComputation computation,
       Observation target,
       Map<String, Observation> inputs,
       Scheduler.Event event,
       ContextScope scope,
-      boolean priorInputs,
+      Inputs snapshot,
       ShardExecution shardExecution) {
     var writes = scope.getCurrentTransaction().getTemporalWrites();
     if (writes == null) throw new IllegalStateException("Temporal computation has no write set");
-    var strategy = target.getContextualizationData().getNativeShardingStrategy();
+    var owner = snapshot == Inputs.INTEGRAL
+        ? org.integratedmodelling.klab.runtime.storage.StorageReads.source(target, scope) : target;
+    var strategy = owner.getContextualizationData().getNativeShardingStrategy();
     var metrics = new ShardExecution.Metrics();
     try (var resources = new org.integratedmodelling.klab.runtime.language.ScanResources()) {
       var eventSupport = event.getBoundary() == Scheduler.Event.Boundary.NONE || event.getEvent() == null
@@ -32,11 +36,11 @@ final class TemporalScalarExecution {
             org.integratedmodelling.klab.runtime.storage.StorageReads.request(target, event, layout,
                 List.of(), Storage.Scanner.class, eventSupport)));
       }
-      var partitions = eventOutput == null ? writes.writeLayout(target) : eventOutput.description().partitions();
+      var partitions = eventOutput == null ? writes.writeLayout(owner) : eventOutput.description().partitions();
       var readers = new LinkedHashMap<String, List<? extends Storage.Scanner>>();
       var names = computation.inputNames() == null ? inputs.keySet() : computation.inputNames();
       for (var name : names) {
-        var input = name.equals("self") ? target : inputs.get(name);
+        var input = name.equals("self") ? owner : inputs.get(name);
         if (input == null) throw new IllegalArgumentException("Unknown scalar input " + name);
         var source = org.integratedmodelling.klab.runtime.storage.StorageReads.source(input, scope);
         var layout = new Data.ShardingStrategy(strategy.getCurve(), partitions.size(), 0, 0, null);
@@ -46,8 +50,10 @@ final class TemporalScalarExecution {
             targetSupport == null ? null : targetSupport.encode(), partitions, StorageScan.semantics(input.getObservable()), Storage.Scanner.class,
             StorageScan.Access.READ_ONLY, StorageScan.Precision.LOSSLESS, StorageScan.Coverage.MISSING_OUTSIDE,
             input.getObservable().is(org.integratedmodelling.klab.api.knowledge.SemanticType.CLASS) ? StorageScan.Sampling.MAJORITY : StorageScan.Sampling.NEAREST, StorageScan.Budget.defaults(), org.integratedmodelling.klab.runtime.storage.StorageReads.rate(input));
-        var session = resources.add(writes.read(source, request,
-            priorInputs || source.getId() == target.getId() ? TemporalWriteSet.Access.PRIOR : TemporalWriteSet.Access.CURRENT));
+        var session = resources.add(snapshot == Inputs.INTEGRAL && name.equals("self")
+            ? writes.readPreviousIntegral(source, request)
+            : writes.read(source, request, snapshot != Inputs.CURRENT || source.getId() == target.getId()
+                ? TemporalWriteSet.Access.PRIOR : TemporalWriteSet.Access.CURRENT));
         org.integratedmodelling.klab.runtime.storage.StorageReads.record(scope, target.getId() + ":" + name, session.description());
         var scans = session.scanners();
         if (!scans.stream().map(scanner -> scanner.view().partition()).toList().equals(partitions))
@@ -55,7 +61,7 @@ final class TemporalScalarExecution {
         readers.put(name.equals("self") ? "__prior_self" : name, scans);
       }
       var output = eventOutput == null
-          ? writes.scan(target, strategy, strategy.getScannerClass(), TemporalWriteSet.Access.WRITE)
+          ? writes.scan(owner, strategy, strategy.getScannerClass(), TemporalWriteSet.Access.WRITE)
           : eventOutput.scanners();
       if (output.size() != partitions.size()) throw new IllegalStateException("Temporal output layout changed");
       for (int n = 0; n < output.size(); n++) {

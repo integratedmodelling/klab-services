@@ -9,6 +9,8 @@ import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.InstantiationResolution;
+import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
+import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.knowledge.InstantiationResolution.Mode;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -35,19 +37,32 @@ final class InstantiationPlanning {
     var result = new IdentityHashMap<Observation, Planner>();
     var groups = new HashMap<Group, Shared>();
     var prepared = new ArrayList<Prepared>();
+    var definitionBinding = ObservationBehavior.definition(outcomes.getTarget());
     var origin = InstantiationResolution.annotation(outcomes.getTarget().getAnnotations());
     if (origin != null && outcomes.getTarget() instanceof ObservationImpl implementation
         && implementation.getAnnotationPriorities().getOrDefault(InstantiationResolution.ANNOTATION,
             ObservationImpl.DEFINITION_ANNOTATIONS) < ObservationImpl.DEFINITION_ANNOTATIONS)
       origin = null; // A merged model annotation is not an originating-observation override.
     for (var child : outcomes.getOutcomes()) {
+      String producerBinding = outcomes instanceof ContextualizationScopeImpl invocation
+          ? invocation.memberBehavior(child) : null;
       var contribution = outcomes.getInstantiationResolution(child);
       var authored = InstantiationResolution.annotation(child.getAnnotations());
-      if (authored == null && origin == null
-          && (contribution == null || contribution.declaration().annotation() == null)) continue;
+      boolean hasPolicy = authored != null || origin != null
+          || (contribution != null && contribution.declaration().annotation() != null);
+      if (!hasPolicy && definitionBinding == null && producerBinding == null) continue;
       if (!(child instanceof ObservationImpl))
-        throw new IllegalArgumentException("Instantiation policy requires mutable child observations");
+        throw new IllegalArgumentException("Instantiation declarations require mutable child observations");
       var effective = (ObservationImpl) Observation.forTransport(child);
+      if (producerBinding != null)
+        effective.mergeAnnotations(List.of(Annotation.of(ObservationBehavior.NAME, "behavior", producerBinding)),
+            ObservationImpl.MODEL_ANNOTATIONS);
+      if (definitionBinding != null)
+        effective.mergeAnnotations(List.of(definitionBinding), ObservationImpl.DEFINITION_ANNOTATIONS);
+      if (!hasPolicy) {
+        prepared.add(new Prepared(child, effective, null));
+        continue;
+      }
       if (contribution != null && contribution.declaration().annotation() != null)
         effective.mergeAnnotations(List.of(contribution.declaration().annotation()), ObservationImpl.MODEL_ANNOTATIONS);
       if (origin != null) effective.mergeAnnotations(List.of(origin), ObservationImpl.DEFINITION_ANNOTATIONS);
@@ -92,7 +107,8 @@ final class InstantiationPlanning {
       });
       mutable.setAnnotations(item.effective().getAnnotations());
       mutable.setAnnotationPriorities(item.effective().getAnnotationPriorities());
-      mutable.getMetadata().put(MODE, item.effective().getMetadata().get(MODE));
+      if (item.effective().getMetadata().containsKey(MODE))
+        mutable.getMetadata().put(MODE, item.effective().getMetadata().get(MODE));
       if (item.planner() != null) result.put(mutable, item.planner());
     }
     return result;

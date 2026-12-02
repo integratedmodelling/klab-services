@@ -1,8 +1,6 @@
 package org.integratedmodelling.klab.runtime.language;
 
 import java.util.List;
-import java.util.Objects;
-import java.util.stream.Stream;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
@@ -43,22 +41,22 @@ public class KimNamespaceVisitor extends KimObservableVisitor {
               + "model each Configuration is illegal; model Configuration resolves it after emergence",
               Notification.LexicalContext.of(output, context.getDocument())));
       }
+      boolean checkedProcedure = false;
       for (var contextualizable : safe(model.getContextualization())) {
-        var target = contextualizable.getTarget();
-        if (contextualizable.getTargetId() != null && !contextualizable.getTargetId().isBlank()) {
-          target =
-              Stream.concat(
-                      safe(model.getObservables()).stream(), safe(model.getDependencies()).stream())
-                  .filter(observable -> matches(contextualizable.getTargetId(), observable))
-                  .findFirst()
-                  .orElse(null);
-        } else if (target == null && !safe(model.getObservables()).isEmpty()) {
-          target = safe(model.getObservables()).iterator().next();
+        if (contextualizable.getAction() == Contextualizable.Action.DO) {
+          if (!checkedProcedure && ModelActionValidation.missingQualityValue(model))
+            diagnostics.add(error(ModelActionValidation.MISSING_QUALITY_VALUE, contextualizable, context));
+          checkedProcedure = true;
+          continue;
         }
+        var target = ModelActionValidation.target(model, contextualizable);
+        var problem = ModelActionValidation.problem(model, contextualizable, target);
+        if (problem != null) diagnostics.add(error(problem, contextualizable, context));
         if (target == null) {
           diagnostics.add(
               error(
-                  "Unknown contextualization target " + contextualizable.getTargetId(),
+                  "Unknown contextualization target " + contextualizable.getTargetId()
+                      + ". Use a name that identifies one declared output or dependency.",
                   contextualizable,
                   context));
           continue;
@@ -69,11 +67,6 @@ public class KimNamespaceVisitor extends KimObservableVisitor {
         validateMappingTarget(contextualizable, target, context, diagnostics);
       }
       return diagnostics;
-    }
-
-    private static boolean matches(String targetId, KimObservable observable) {
-      return Objects.equals(targetId, observable.getFormalName())
-          || Objects.equals(targetId, observable.getCodeName());
     }
 
     private static void validateMappingTarget(

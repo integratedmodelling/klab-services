@@ -381,6 +381,26 @@ class RuntimeAgentBaseTest {
   }
 
   @Test
+  void observationWithoutResumeKeepsItsStateAndDoesNotReplayMain() {
+    var original = new BackgroundRuntimeAgent();
+    var checkpoint = original.checkpointState();
+    original.stop();
+    var lifecycle = new org.integratedmodelling.klab.runtime.kactors.ObservationExecution(checkpoint);
+    var restored = lifecycle.construct(() -> {
+      var actor = new BackgroundRuntimeAgent();
+      actor.restoreObservationState();
+      return actor;
+    });
+    try {
+      assertEquals(0, restored.run().getErrorCode());
+      assertEquals(1, restored.mainReturned.getCount());
+      assertEquals("running", restored.status());
+    } finally {
+      restored.stop();
+    }
+  }
+
+  @Test
   void specializedScopesRetainTheirTypeWhenDerivingSubScopes() {
     var session = mock(org.integratedmodelling.klab.api.scope.SessionScope.class);
     var script = new StubScript(session);

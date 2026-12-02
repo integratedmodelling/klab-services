@@ -23,6 +23,8 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Cohort;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Observable;
+import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
+import org.integratedmodelling.klab.api.knowledge.Contextualization;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -43,6 +45,7 @@ import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
 import org.integratedmodelling.klab.services.runtime.MemberClassifierExecutor;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.SchedulerImpl;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
+import org.integratedmodelling.klab.services.runtime.neo4j.ObservationBindingStore;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.jgrapht.Graph;
@@ -184,6 +187,8 @@ public class DigitalTwinImpl implements DigitalTwin {
   }
 
   private final KnowledgeGraphNeo4j knowledgeGraph;
+  private final ObservationBehaviors observationBehaviors;
+  private ObservationBehaviors.Prepared newContextBehavior;
   private final StorageManager storageManager;
   private final ContextScope rootScope;
   private final Scheduler scheduler;
@@ -945,6 +950,8 @@ public class DigitalTwinImpl implements DigitalTwin {
     private Observation target;
     private final Activity activity;
     private final ServiceContextScope scope;
+    /** Set only for provisional children submitted under another request authority. */
+    private Map<Observation, ServiceContextScope> behaviorAuthorities;
     private final Queue<Throwable> failures;
     private boolean temporalDispatchFailed;
     private final Graph<RuntimeAsset, RelationshipEdge> graph;
@@ -3674,20 +3681,47 @@ public class DigitalTwinImpl implements DigitalTwin {
       }
     }
 
+    private Map<Observation, ObservationBehaviors.Prepared> preparedBehaviors = Map.of();
+
+    private Map<Observation, String> declaredBehaviors() {
+      Map<Observation, String> declarations = null;
+      for (var vertex : graph.vertexSet()) {
+        if (!(vertex instanceof Observation original) || original.getId() >= 0) continue;
+        var observation = (Observation) staged(original);
+        var annotation = ObservationBehavior.annotation(observation.getAnnotations());
+        if (annotation == null || observation.isEmpty()
+            || observation.getObservable().getContextualization() == Contextualization.INSTANTIATION) continue;
+        if (declarations == null) declarations = new IdentityHashMap<>();
+        declarations.put(observation, ObservationBehavior.urn(annotation));
+      }
+      return declarations == null ? Map.of() : declarations;
+    }
+
     private long commitWithCycle() {
+      final Map<Observation, String> bindings;
+      final Map<Observation, ServiceContextScope> authorities;
       final List<Runnable> admissions;
       final long stamp;
       synchronized (graph) {
         var root = rootAttempt();
         if (root.attemptState == AttemptState.FAILED) return -1;
         requireOpen();
-        if (parent != null || consequenceCommitAdmissions.isEmpty()) return commitLocked();
+        if (parent != null) return commitLocked();
+        try {
+          bindings = declaredBehaviors();
+        } catch (RuntimeException invalid) {
+          failLocked(invalid);
+          scope.error(invalid);
+          return -1;
+        }
+        if (bindings.isEmpty() && consequenceCommitAdmissions.isEmpty()) return commitLocked();
         if (root.preparingAttributions > 0) {
           failLocked(
               new IllegalStateException(
                   "Cannot admit commit while semantic preparation is active"));
           return -1;
         }
+        authorities = bindings.isEmpty() || behaviorAuthorities == null ? Map.of() : new IdentityHashMap<>(behaviorAuthorities);
         admissions = List.copyOf(consequenceCommitAdmissions);
         stamp = classificationMutationStamp[0];
         root.preparingAttributions++;
@@ -3695,11 +3729,26 @@ public class DigitalTwinImpl implements DigitalTwin {
       try {
         // Service checks bind this consequence cycle and must not run under the graph monitor.
         for (var admission : admissions) admission.run();
+        if (!bindings.isEmpty()) {
+          if (observationBehaviors == null)
+            throw new IllegalStateException("The hosting Runtime cannot execute observation behaviors");
+          if (authorities.isEmpty()) {
+            preparedBehaviors = observationBehaviors.prepare(scope, bindings);
+          } else {
+            var groups = new IdentityHashMap<ServiceContextScope, Map<Observation, String>>();
+            bindings.forEach((observation, urn) -> groups
+                .computeIfAbsent(authorities.getOrDefault(observation, scope), ignored -> new IdentityHashMap<>())
+                .put(observation, urn));
+            preparedBehaviors = new IdentityHashMap<>();
+            groups.forEach((caller, declarations) -> preparedBehaviors.putAll(observationBehaviors.prepare(caller, declarations)));
+          }
+        }
       } catch (RuntimeException failure) {
         synchronized (graph) {
           rootAttempt().preparingAttributions--;
           failLocked(failure);
         }
+        scope.error(failure);
         return -1;
       } catch (Error failure) {
         synchronized (graph) {
@@ -3712,10 +3761,15 @@ public class DigitalTwinImpl implements DigitalTwin {
         rootAttempt().preparingAttributions--;
         if (rootAttempt().attemptState == AttemptState.FAILED) return -1;
         requireOpen();
-        if (classificationMutationStamp[0] != stamp
-            || !admissions.equals(consequenceCommitAdmissions)) {
-          failLocked(
-              new IllegalStateException("Consequence inputs changed during commit admission"));
+        try {
+          var current = declaredBehaviors();
+          if (classificationMutationStamp[0] != stamp || !admissions.equals(consequenceCommitAdmissions)
+              || bindings.size() != current.size() || bindings.entrySet().stream()
+                  .anyMatch(entry -> !entry.getValue().equals(current.get(entry.getKey()))))
+            throw new IllegalStateException("Transaction inputs changed during commit admission");
+        } catch (RuntimeException invalid) {
+          failLocked(invalid);
+          scope.error(invalid);
           return -1;
         }
         return commitLocked();
@@ -3847,6 +3901,13 @@ public class DigitalTwinImpl implements DigitalTwin {
                   if (asset.getId() <= 0) {
                     throw new KlabInternalErrorException(
                         "Knowledge graph did not persist " + asset.getClass().getSimpleName());
+                  }
+                  if (asset instanceof Observation observation && !preparedBehaviors.isEmpty()) {
+                    var prepared = preparedBehaviors.get(observation);
+                    if (prepared != null) {
+                      var binding = prepared.persist(kgTransaction, observation);
+                      afterCommitActions.add(() -> observationBehaviors.launch(binding, prepared, observation));
+                    }
                   }
                   stored.add(asset);
                 }
@@ -4033,6 +4094,8 @@ public class DigitalTwinImpl implements DigitalTwin {
                 committedMembershipChanges.addAll(
                     kgTransaction.publishCessations(lifecyclePublication));
                 publishedCessations.addAll(lifecycleWrites);
+                if (observationBehaviors != null) for (var cessation : lifecycleWrites)
+                  afterCommitActions.add(() -> observationBehaviors.retire(cessation.observationId()));
               }
               if (!schedulerJournal.isEmpty()) {
                 var snapshot =
@@ -4406,6 +4469,13 @@ public class DigitalTwinImpl implements DigitalTwin {
         try {
           var ret = new TransactionImpl(this, activity, runtimeAssets);
           if (scope instanceof ServiceContextScope serviceContextScope) {
+            var root = rootAttempt();
+            if (serviceContextScope.getUser() != root.scope.getUser()) {
+              for (var asset : runtimeAssets) if (asset instanceof Observation o && o.getId() < 0) {
+                if (root.behaviorAuthorities == null) root.behaviorAuthorities = new IdentityHashMap<>();
+                if (root.behaviorAuthorities.putIfAbsent(o, serviceContextScope) == null) classificationMutationStamp[0]++;
+              }
+            }
             serviceContextScope.registerTransaction(ret);
           }
           return ret;
@@ -4606,19 +4676,41 @@ public class DigitalTwinImpl implements DigitalTwin {
         id -> new GraphModel.KnowledgeGraph.Node(asset));
   }
 
+  public DigitalTwinImpl(RuntimeService service, ServiceContextScope scope, String scopeId,
+      UserScope userScope, KnowledgeGraphNeo4j database) {
+    this(service, scope, scopeId, userScope, database, scope.getConfiguration().getBehaviorUrn() != null
+        && (scope.getConfiguration().getId() == null || database.getAuthorizedConfiguration(scopeId, userScope) == null));
+  }
+
   public DigitalTwinImpl(
       RuntimeService service,
       ServiceContextScope scope, // root scope used by the scheduler
       String scopeId, // the ID to use. The scope may or may not have it according to state
       UserScope userScope,
-      KnowledgeGraphNeo4j database) {
+      KnowledgeGraphNeo4j database, boolean creating) {
     this.rootScope = scope;
     this.configuration =
         DigitalTwin.Configuration.builder(scope.getConfiguration())
             .id(scopeId)
             .serviceId(service.serviceId())
             .build();
-    this.knowledgeGraph = (KnowledgeGraphNeo4j) database.contextualize(configuration, userScope);
+    var localRuntime = service instanceof org.integratedmodelling.klab.services.runtime.RuntimeService local ? local : null;
+    ObservationBindingStore.Binding contextBinding = null;
+    if (configuration.getBehaviorUrn() != null && creating) {
+      if (localRuntime == null || !(userScope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope caller))
+        throw new IllegalStateException("A configured behavior requires an authenticated hosting Runtime");
+      newContextBehavior = ObservationBehaviors.prepareContext(scope.forRequest(caller),
+          localRuntime.getComponentRegistry(), configuration.getBehaviorUrn());
+      contextBinding = newContextBehavior.intent(ObservationBindingStore.CONTEXT);
+      ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
+          .setBehaviorUrn(contextBinding.urn());
+    }
+    this.knowledgeGraph = contextBinding == null
+        ? (KnowledgeGraphNeo4j) database.contextualize(configuration, userScope)
+        : (KnowledgeGraphNeo4j) database.contextualize(configuration, userScope, contextBinding);
+    var requested = (org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) scope.getConfiguration();
+    requested.setBehavior(null);
+    requested.setBehaviorUrn(configuration.getBehaviorUrn());
     if (configuration.getWorldviewCommitment() != null)
       ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
               scope.getConfiguration())
@@ -4637,9 +4729,26 @@ public class DigitalTwinImpl implements DigitalTwin {
     this.resolutionCycles = new ResolutionCycles(service, scopeId);
     this.scheduler = new SchedulerImpl(scope, this);
     this.consequenceEngine = new ConsequenceEngine(scope, scopeId);
-    if (service
-        instanceof org.integratedmodelling.klab.services.runtime.RuntimeService localRuntime)
+    if (localRuntime != null) {
       localRuntime.installConsequenceHandlers(consequenceEngine, resolutionCycles);
+      observationBehaviors = new ObservationBehaviors(knowledgeGraph, localRuntime.getComponentRegistry());
+    } else observationBehaviors = null;
+  }
+
+  public org.integratedmodelling.klab.api.actors.Agent observationAgent(long id, ServiceContextScope requester) {
+    return observationBehaviors == null ? null : observationBehaviors.handle(id, requester);
+  }
+
+  public synchronized void connectObservationBehaviors(ServiceContextScope requester, boolean newTwin) {
+    if (observationBehaviors == null) return;
+    if (newContextBehavior != null) {
+      var prepared = newContextBehavior;
+      newContextBehavior = null;
+      prepared.batch().scope.setDigitalTwin(this);
+      observationBehaviors.markNew();
+      observationBehaviors.launch(prepared.intent(ObservationBindingStore.CONTEXT), prepared, null);
+    } else if (newTwin) observationBehaviors.markNew();
+    else observationBehaviors.connect(requester, configuration.getBehaviorUrn() != null);
   }
 
   public ResolutionCycles getResolutionCycles() {
@@ -4709,6 +4818,7 @@ public class DigitalTwinImpl implements DigitalTwin {
 
   @Override
   public void dispose() {
+    if (observationBehaviors != null) observationBehaviors.close(false);
     resolutionCycles.close();
     ((SchedulerImpl) scheduler).close();
     consequenceEngine.close();
@@ -4719,6 +4829,7 @@ public class DigitalTwinImpl implements DigitalTwin {
 
   /** Release process-local resources without deleting a persistent context or its data files. */
   public void shutdown() {
+    if (observationBehaviors != null) observationBehaviors.close(true);
     resolutionCycles.close();
     ((SchedulerImpl) scheduler).close();
     consequenceEngine.close();
