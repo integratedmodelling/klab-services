@@ -32,6 +32,16 @@ The worldview language (`.kwv`), model language k.IM (`.kim`) and behavior langu
 (`.kactor`) share observable semantics. Parseable syntax, valid meaning, admitted resolution
 and successful scientific execution are separate claims.
 
+### Writing a typed worldview declaration
+
+Write `process WaterFlow;` for a process with no narrower parent. The `process` keyword
+already supplies the root-domain process type. In the `imod` worldview, `imod:Process`
+is the alias for `odo:Process`. Write `process Runoff is hydrology:WaterFlow;` when the
+intended claim is that runoff is a kind of water flow. When revising an example, read the
+whole parent expression. In `temperature WaterTemperature is imod:Temperature of earth:WaterBody;`
+the `of` operand identifies the bearer and belongs in the declaration.
+[Taxonomic specialization and equivalence](DOMAIN_CONTEXT_PACK.md#74-taxonomic-specialization-and-equivalence)
+
 ### Inherence, containment and application
 
 | Relation | Contract | Example or counterexample |

@@ -559,11 +559,13 @@ It is distinct from the generic-quality root fallback:
 ontology generic in domain root version 1.0.0;
 
 abstract quality Quality is core odo:Quality;
-quality UnspecifiedQuality is generic:Quality;
+quality UnspecifiedQuality;
 ```
 
-This last parent supplies no specific measurable kind. The explicit `abstract`
-declaration flag is local and is separate from quality-type inheritance.
+The `quality` keyword already gives UnspecifiedQuality the type bound by
+`generic:Quality`. LeafAreaIndex needs its named Ratio parent because that
+parent supplies a more specific measurable kind. The `abstract` flag belongs
+to the declaration that carries it.
 Effective resolution eligibility can also depend on unresolved identity
 requirements, including inherited requirements; see
 [Identity requirements](IDENTITY_REQUIREMENTS.md). See section 15 for the
@@ -1236,10 +1238,17 @@ CLASSIFICATION and `of Subject` selects CHARACTERIZATION. Observational containm
 does not change these activities or supply their targets.
 
 For configurations, binary `of` means **emergence from the operand**, normalized
-to `odo:emergesFrom`. It never creates `odo:isInherentTo` or a native bearer. Thus
-`configuration Network is imod:Configuration of imod:Relationship` and the explicit
-`is imod:Configuration emerges from imod:Relationship` declaration share the same
-canonical declaration trigger list. Resolved aliases use their effective head kind.
+to `odo:emergesFrom`. It never creates `odo:isInherentTo` or a native bearer. To
+define a Network that emerges from relationships, declare its trigger directly.
+
+```kwv
+configuration Network emerges from imod:Relationship;
+```
+
+The `configuration` keyword supplies the fundamental type. The parent-expression form
+`configuration Network is imod:Configuration of imod:Relationship;` supplies the same
+trigger through its `of` operand.
+Resolved aliases use their effective head kind.
 Nested expressions compile to the same emergence restriction; alternatives inside
 a boolean parent keep their branch scope and are not lifted as unconditional triggers.
 Unary derivations are interpreted by their resulting kind, not the original operand.

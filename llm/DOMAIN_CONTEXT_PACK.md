@@ -831,20 +831,31 @@ In worldview declarations:
   generalize the scope of observable clauses; and
 - `equals Other` asserts genuine semantic equivalence.
 
-Do **not** add an explicit derivation from ODO-IM merely to restate the declaration type. A
-declaration such as:
+The following hydrology declarations introduce a process and then specialize it.
 
 ```kwv
-thing Reservoir;
+process WaterFlow
+    "Movement of water through a hydrological system."
+;
+
+process Runoff
+    "Water flow over land toward a receiving water body."
+    is hydrology:WaterFlow
+;
 ```
 
-already carries the foundational inheritance associated with `thing`. Do not add `is
-imod:Subject`, `is core odo:Subject`, or another generic parent only to make that built-in type
-chain visible. Record it as `implicit_type_inheritance` in the proposal rather than as an explicit
-axiom.
+`process` establishes the type of WaterFlow through the root domain's process binding.
+In this worldview `imod:Process` is an alias for `odo:Process`. An explicit parent naming
+only that alias adds no meaning. The same rule applies to other declaration keywords and the
+corresponding bindings in the active worldview. For a proposal with only foundational ancestry,
+record `type_inheritance.odo_im_chain: implicit` and `alignment.action: implicit_type_only`.
 
-Use ordinary `is` only for a genuine domain or worldview parent that makes the concept narrower.
-Choose the narrowest defensible parent compatible with the declaration keyword. Multiple topical
+When revising an existing example, check the whole expression against the binding. Keep a
+qualified parent such as `is imod:Temperature of earth:WaterBody` when it specifies the bearer.
+Keep a parent such as `imod:Ratio` on a generic `quality` declaration when it supplies the
+specific quality kind.
+
+For a named specialization, choose the narrowest defensible parent compatible with the keyword. Multiple topical
 similarities do not justify multiple parents. Never use `equals` for synonyms that differ in
 scope, measurement convention, perspective, or community usage.
 
@@ -1203,7 +1214,7 @@ ODO's `ExtensivePhysicalProperty` hierarchy. Intensive and nonphysical propertie
 invalid. Matching retains the ordered identity pair and a model supplies the partial
 quantity directly. See [contextualized and quantitative expressions](../docs/OBSERVABLES.md#10-contextualized-expressions).
 
-Write a quality's native bearer explicitly: `is imod:Temperature of earth:Water`.
+The parent expression `is imod:Temperature of earth:WaterBody` gives the quality an explicit native bearer.
 Legacy quality-within-subject and process-within-subject declarations are invalid
 containment pairs; migrate the intended native bearer to `of`. A realm's requirement
 that its bearer be within the realm is a separate semantic commitment (Section 5.4).
@@ -2057,9 +2068,11 @@ Clause order is flexible in the grammar, but proposals should use parentage firs
 restrictions, effects and emergence, metadata, and child taxonomies. Each clause family occurs at
 most once per concept definition.
 
-`<type>` is semantically active: it establishes the declaration's ODO-IM inheritance chain. Omit
-the optional `is` clause when there is no genuine additional domain/worldview specialization. Do
-not generate a generic ODO-IM parent clause from `type_inheritance` metadata.
+The keyword supplies the declaration's foundational type through the root-domain binding.
+Emit the optional `is` clause only when its full expression contributes a narrower meaning,
+such as a named domain parent or a native bearer. Keep implicit ancestry in the proposal's
+`type_inheritance` metadata. The [WaterFlow and Runoff example](#74-taxonomic-specialization-and-equivalence)
+shows both choices.
 
 For recognition only, a generalized-scope alias in the **root domain** uses the exceptional form:
 
@@ -2076,6 +2089,8 @@ attach it as an explicit parent to every `thing`.
 
 ### 11.3 Representative declarations
 
+The two hydrology processes below show where to stop at the keyword and where to name a parent.
+
 ```kwv
 thing Reservoir
     "A bounded constructed substantial that stores a material in context."
@@ -2088,8 +2103,12 @@ reactive agent ReservoirOperator
 ;
 
 temperature WaterTemperature
-    "Temperature inhering in a water body or water material."
-    is imod:Temperature of earth:Water
+    "Temperature of a water body."
+    is imod:Temperature of earth:WaterBody
+;
+
+process WaterMovement
+    "Movement of water between locations."
 ;
 
 process Infiltration
@@ -2333,9 +2352,11 @@ traceable gaps is preferable to a large taxonomy built from weak lexical associa
 ## 14. Compact instruction to the analyzing agent
 
 > Analyze the supplied literature as evidence about observable meaning, not as a bag of terms.
-> First validate the requested tier. A Tier-1 declaration's keyword already supplies its
-> foundational ODO-IM inheritance; add `is` only for a genuine additional specialization of an
-> upper concept outside the domain. Every Tier-2+ request must include the authoritative Tier-1
+> First validate the requested tier. A Tier-1 declaration's keyword supplies its foundational
+> ODO-IM inheritance through the root-domain binding. Write `process WaterFlow;` when the keyword
+> supplies all the ancestry. Add a named parent for a genuine specialization of an upper concept
+> outside the domain. Preserve a parent expression that defines a bearer or another restriction.
+> Every Tier-2+ request must include the authoritative Tier-1
 > domain ontology context, and every proposed lower-tier concept must expose a complete
 > specialization path to Tier 1. If that context is missing, return `missing_tier_1_context` and no
 > concept corpus; never invent the foundation. Keep context concepts out of the target list unless

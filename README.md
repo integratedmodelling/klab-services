@@ -2,6 +2,8 @@
 
 `klab-services` is the Java 21 reference implementation of k.LAB's distributed semantic-modelling and digital-twin service stack, version 1.0. The version of k.LAB in daily use is still 0.11, in the separate [klab](https://github.com/integratedmodelling/klab) repository, currently in maintenance-only mode. Version 1.0 is used in pilot projects and will become the official k.LAB release as soon as practical.
 
+To make your first observation in Modeler, work with digital twins, or build a Java client, start with the [k.LAB Handbook](https://integratedmodelling.github.io/klab-handbook/).
+
 k.LAB accepts an observation request expressed as meaning in context -
 conceptually, `observe <observable> in <context>` - and turns it into a
 semantically validated, executable dataflow that creates live scientific artifacts resolving the request. The [observable expression language](docs/OBSERVABLES.md) supplies the query and semantic annotation grammar used to express meaning and catalog candidate assets. The result of an `observe` query is an _observation_, hosted in a _digital twin_ of configurable persistence, indissolubly linked to its semantics, provenance and lifecycle state. The k.LAB paradigm enables independent providers to contribute data, models, components and compute to a shared semantic knowledge commons, and make it immediately actionable without moving every asset into one platform or specifically planning for interoperability.

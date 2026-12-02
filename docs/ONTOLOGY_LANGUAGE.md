@@ -89,7 +89,6 @@ ontology hydrology
 
 process WaterFlow
     "Movement of water through a hydrological system."
-    is imod:Process
 ;
 
 volume WaterVolume
@@ -106,6 +105,11 @@ process Runoff
 
 The preamble names and versions the ontology, imports the ontologies it references, and places it
 in a worldview domain. Each following statement declares one concept and ends with a semicolon.
+
+`process` gives WaterFlow its fundamental type. In this worldview the root domain binds
+`imod:Process` to `odo:Process`, so WaterFlow already inherits that meaning. Runoff names
+`hydrology:WaterFlow` as its parent because overland runoff is a particular kind of water flow.
+WaterVolume also needs its `is` clause because the expression specifies the Region that bears the volume.
 
 Whitespace and indentation are not semantically significant, but clauses should be placed on
 separate lines for reviewability. Xtext's standard single-line `//` and multi-line `/* ... */`
@@ -212,7 +216,7 @@ Every top-level concept statement has this shape:
 <annotation>*
 [abstract] [subjective] <concept-type> <ConceptName>
     ["Human-readable definition"]
-    <clauses>
+    [definition clauses]
     [metadata <map>]
 ;
 ```
@@ -428,8 +432,11 @@ is core <concept-ref>
 equals <concept-ref>
 ```
 
-`is` declares specialization. `equals` declares an alias or semantic equivalence. `is core`
-connects a worldview concept to a foundational concept imported by the root ontology.
+`is` declares specialization. In a typed declaration, omit a plain parent that merely repeats
+the keyword's root-domain core alias. Naming that parent explicitly is valid. Write an `is`
+clause when the parent contributes meaning, as WaterFlow does for Runoff. A qualified parent
+expression can also contribute meaning. Here removing `is imod:Temperature of earth:Atmosphere`
+would discard AirTemperature's native bearer.
 
 ```kwv
 process Runoff
@@ -439,7 +446,11 @@ process Runoff
 temperature AirTemperature
     is imod:Temperature of earth:Atmosphere
 ;
+```
 
+The root ontology uses `is core` to establish the binding that WaterFlow relies on.
+
+```kwv
 abstract process Process
     is core odo:Process
 ;
@@ -776,7 +787,7 @@ A worldview contribution should:
 
 - declare one clear domain and a meaningful version;
 - import only ontologies it semantically depends on;
-- choose the observational type before choosing a parent;
+- choose the observational type, then name a parent only if it adds a specialization or restriction;
 - use `is` for specialization, `equals` only for equivalence, and `inherits` for predicates;
 - state applicability, relationship endpoints, and required dimensions explicitly;
 - use disjoint or sealed partitions only when completeness and exclusivity are defensible;
