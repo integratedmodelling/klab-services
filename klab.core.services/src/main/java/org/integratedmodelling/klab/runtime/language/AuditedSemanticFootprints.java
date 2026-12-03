@@ -21,7 +21,8 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
  * must still be accounted for by the execution witness.
  *
  * <p>Complete content inventories cover generator revisions dc6b7e7, d782839, 3af2f65,
- * and the event geometry fallback based on 3af2f65, including its package check.
+ * and the event geometry fallback based on 3af2f65, including its package check and the random URN
+ * type lookup fix.
  * ZIP packaging, manifest Built-Date/Built-By and POM CRLF/LF are not executable identity.
  * Every other entry and manifest attribute remains checked. Unknown content is not independence.
  */
@@ -140,6 +141,11 @@ public final class AuditedSemanticFootprints {
         "bf9cd6b48cc97f18f9373ec481d8f0055e546d8313f9e3c9e4ec87325d731020");
     // Only the embedded POM changed to bind check-generators-semantic-audit.
     results.put("b7cbde080e6cacd1db5509f7f07468dea9037e88f29c26235705b83d5bfc853f", fallback);
+    // The URN type fix changes only RandomGeneratorAdapter in the audited archive.
+    var namespaceTypes = new Reviewed(fallback.categoryKind(), fallback.category(), Map.of(
+        ADAPTER, "75daf6ad6da6747567c06cbfcc2356c4b2a24f26060d8e6609fccaf47802a5cd",
+        SHAPES, fallback.adapter().get(SHAPES)));
+    results.put("2953193f5d5fdbbc70e30407d1f9a73763a3796c18476cee05e75b16bccb0a32", namespaceTypes);
     return Map.copyOf(results);
   }
 

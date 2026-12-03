@@ -25,6 +25,9 @@ import java.util.jar.JarFile;
 import javassist.Modifier;
 import org.apache.commons.collections4.MultiValuedMap;
 import org.apache.commons.collections4.multimap.HashSetValuedHashMap;
+import org.integratedmodelling.klab.api.collections.DomainObject;
+import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import org.h2.util.IOUtils;
 import org.integratedmodelling.common.lang.ServiceInfoImpl;
 import org.integratedmodelling.common.logging.Logging;
@@ -1163,6 +1166,15 @@ public class ComponentRegistry {
     return published.components().values().stream().flatMap(Collection::stream)
         .filter(/* TODO permissions: same visibility as getComponents */ c -> true)
         .toList();
+  }
+
+  /** Read the published descriptor snapshot without checking for updates or loading components. */
+  public DomainObject documentation(
+      Set<FixtureDocumentation.Kind> kinds, Set<String> targets, UserScope scope) {
+    return new ComponentDocumentation(kinds, targets, service.serviceId(), descriptor -> {
+      var implementation = functionImplementations.get(descriptor);
+      return implementation == null ? null : implementation.method;
+    }).harvest(getInstalledComponents(scope), scope);
   }
 
   private final AtomicBoolean checkingComponentUpdates = new AtomicBoolean();
@@ -4183,6 +4195,9 @@ public class ComponentRegistry {
         }
       }
       this.adapterInfo = scanAdapterClass(implementationClass);
+      if (!annotation.description().isBlank()) {
+        this.adapterInfo.getMetadata().put(Metadata.DC_DESCRIPTION, annotation.description());
+      }
       for (var parameter : annotation.parameters()) {
         this.parameters.add(
             new ParameterImpl(

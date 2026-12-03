@@ -7,6 +7,8 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.function.Function;
+import org.integratedmodelling.klab.api.collections.DomainObject;
+import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import org.integratedmodelling.klab.api.authentication.ExternalAuthenticationCredentials;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -479,6 +481,23 @@ public class ResourcesMerger implements ResourcesService {
   public <T> T info(
       String urn, KlabAsset.KnowledgeClass assetClass, Class<T> infoClass, UserScope scope) {
     return first(service -> service.info(urn, assetClass, infoClass, scope));
+  }
+
+  @Override
+  public DomainObject documentation(
+      Set<FixtureDocumentation.Kind> kinds, Set<String> targets, UserScope scope) {
+    if (kinds.isEmpty()) {
+      return FixtureDocumentation.catalog();
+    }
+    var requestedKinds = Set.copyOf(kinds);
+    var requestedTargets = Set.copyOf(targets);
+    var responses = services().stream()
+        .map(service -> CompletableFuture.supplyAsync(
+            () -> service.documentation(requestedKinds, requestedTargets, scope), CANDIDATE_QUERIES)
+            .exceptionally(failure -> null))
+        .toList();
+    return FixtureDocumentation.merge(
+        responses.stream().map(CompletableFuture::join).filter(Objects::nonNull).toList());
   }
 
   @Override

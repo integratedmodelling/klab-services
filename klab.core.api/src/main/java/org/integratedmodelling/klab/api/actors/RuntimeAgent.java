@@ -267,11 +267,14 @@ public interface RuntimeAgent {
     private String failure;
 
     private String contactPermit;
-    private boolean handlerDirected;
+    // Absent on ordinary reports so clients predating directed messages can still decode them.
+    private Boolean handlerDirected;
 
     /** A tell addressed to the executing actor. Client listeners observe actor reports separately. */
-    public boolean isHandlerDirected() { return handlerDirected; }
-    public void setHandlerDirected(boolean handlerDirected) { this.handlerDirected = handlerDirected; }
+    public boolean isHandlerDirected() { return Boolean.TRUE.equals(handlerDirected); }
+    public void setHandlerDirected(boolean handlerDirected) {
+      this.handlerDirected = handlerDirected ? Boolean.TRUE : null;
+    }
 
     public String getContactPermit() { return contactPermit; }
     public void setContactPermit(String permit) { contactPermit = permit; }

@@ -18,6 +18,7 @@ import org.integratedmodelling.common.services.ResourcesCapabilitiesImpl;
 import org.integratedmodelling.common.services.client.resources.ProjectRequest;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.ServicesAPI;
+import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.data.*;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
@@ -40,6 +41,16 @@ import org.integratedmodelling.klab.common.data.DataRequest;
 import org.integratedmodelling.klab.rest.ResourceContextualizationRequest;
 
 public class ResourcesClient extends BaseServiceClient implements ResourcesService {
+
+  @Override
+  public <T> T info(String urn, KnowledgeClass assetClass, Class<T> infoClass, UserScope scope) {
+    if (infoClass == String.class
+        && !FixtureDocumentation.infoKinds(assetClass, urn).isEmpty()) {
+      return requestClient(scope).accepting(List.of("text/markdown"))
+          .get(ServicesAPI.INFO, infoClass, "urn", urn, "knowledgeClass", assetClass);
+    }
+    return super.info(urn, assetClass, infoClass, scope);
+  }
 
   @Override
   protected Utils.Http.Client requestClient(Scope scope) { return client.withResourceSupplierScope(scope); }

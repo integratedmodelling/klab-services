@@ -6,6 +6,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.integratedmodelling.klab.api.collections.DomainObject;
+import org.integratedmodelling.klab.api.collections.Parameters;
+import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
@@ -73,6 +76,31 @@ import org.integratedmodelling.klab.api.utils.Utils;
  * @author Ferd
  */
 public interface ResourcesService extends KlabService {
+
+  /**
+   * Read a documentation catalog from this service. An empty set of kinds requests an empty
+   * catalog. An empty set of targets selects all visible fixtures of the requested kinds.
+   * Targets are exact fixture identifiers, optionally suffixed with a version using '@'.
+   * Agent entries contain their verbs when both kinds are requested.
+   */
+  default DomainObject documentation(
+      Set<FixtureDocumentation.Kind> kinds, Set<String> targets, UserScope scope) {
+    if (kinds.isEmpty()) {
+      return FixtureDocumentation.catalog();
+    }
+    var result = query(
+        Parameters.create(
+            FixtureDocumentation.KINDS,
+            kinds.stream().sorted().map(Enum::name).toList(),
+            FixtureDocumentation.TARGETS,
+            targets.stream().sorted().toList()),
+        KnowledgeClass.INFORMATION,
+        DomainObject.class,
+        scope);
+    return result == null || result.isEmpty()
+        ? FixtureDocumentation.catalog()
+        : result.getFirst();
+  }
 
   /** Retrieve a versioned workflow schema. */
   Workflow getWorkflow(String workflowId, UserScope scope);

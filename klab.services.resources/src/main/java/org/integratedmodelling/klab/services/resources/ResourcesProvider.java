@@ -25,6 +25,8 @@ import org.integratedmodelling.common.services.ResourcesCapabilitiesImpl;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.klab.api.configuration.Setting;
+import org.integratedmodelling.klab.api.collections.DomainObject;
+import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -2004,6 +2006,19 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
 
   @Override
   public <T> T info(String urn, KnowledgeClass assetClass, Class<T> infoClass, UserScope scope) {
+    if (infoClass == String.class) {
+      var kinds = FixtureDocumentation.infoKinds(assetClass, urn);
+      if (!kinds.isEmpty()) {
+        var catalog = documentation(kinds, Set.of(urn), scope);
+        var markdown = catalog.getChildren().stream()
+            .flatMap(entry -> java.util.stream.Stream.concat(
+                java.util.stream.Stream.of(entry), entry.getChildren().stream()))
+            .map(entry -> entry.get(FixtureDocumentation.MARKDOWN, String.class))
+            .distinct()
+            .collect(Collectors.joining("\n\n---\n\n"));
+        return markdown.isEmpty() ? null : infoClass.cast(markdown);
+      }
+    }
     if (isCommonInformationClass(assetClass, infoClass)) {
       return super.info(urn, assetClass, infoClass, scope);
     }
@@ -2036,6 +2051,19 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   public <T> List<T> query(
       Parameters<String> query, KnowledgeClass assetClass, Class<T> infoClass, UserScope scope) {
     query = query == null ? Parameters.create() : query;
+    if (assetClass == KnowledgeClass.INFORMATION && infoClass == DomainObject.class
+        && query.containsKey(FixtureDocumentation.KINDS)) {
+      var kinds = EnumSet.noneOf(FixtureDocumentation.Kind.class);
+      for (var kind : query.getList(FixtureDocumentation.KINDS, String.class)) {
+        try {
+          kinds.add(FixtureDocumentation.Kind.valueOf(kind));
+        } catch (IllegalArgumentException invalid) {
+          throw new KlabIllegalArgumentException("Unknown documentation fixture kind " + kind);
+        }
+      }
+      var targets = Set.copyOf(query.getList(FixtureDocumentation.TARGETS, String.class));
+      return List.of(infoClass.cast(documentation(kinds, targets, scope)));
+    }
     if (assetClass == KnowledgeClass.MODEL && infoClass == ResourceSet.class
         && scope instanceof ContextScope context && context.getResolutionCycleBinding() != null)
       return (List<T>) List.of(modelCandidates(
@@ -2104,6 +2132,15 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         .map(asset -> info(asset.getUrn(), assetClass, infoClass, scope))
         .filter(Objects::nonNull)
         .toList();
+  }
+
+  @Override
+  public DomainObject documentation(Set<FixtureDocumentation.Kind> kinds, Set<String> targets,
+      UserScope scope) {
+    var registry = getComponentRegistry();
+    return kinds.isEmpty() || registry == null
+        ? FixtureDocumentation.catalog()
+        : registry.documentation(kinds, targets, scope);
   }
 
   @Override
