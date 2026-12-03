@@ -55,6 +55,21 @@ class AuthorityBootstrapPlanTest {
     advertise("1.1.0-SNAPSHOT");var source=source();var bootstrap=bootstrap();
     assertThrows(IllegalStateException.class,()->bootstrap.prepare(source,scope,AuthorityBootstrap.key(source,scope),()->false));assertEquals(0,producers.get());
   }
+
+  @Test void manualUpdatePinsTheExactResourcesBuildBeforeBootstrap() {
+    var bootstrap = bootstrap();
+    var worldview = source();
+    var version = Version.create("1.0.0-SNAPSHOT");
+    var hash = "0123456789abcdef0123456789abcdef";
+    var selected = new AuthorityBootstrap.ComponentUpdate("klab.authority.taxa", version, "source", hash);
+    assertEquals(bootstrap.selectionRevision(worldview, scope),
+        bootstrap.selectionRevision(worldview, scope, selected));
+    var wrongSource = new AuthorityBootstrap.ComponentUpdate("klab.authority.taxa", version, "other", hash);
+    assertThrows(IllegalStateException.class, () -> bootstrap.selectionRevision(worldview, scope, wrongSource));
+    var staleHash = new AuthorityBootstrap.ComponentUpdate("klab.authority.taxa", version, "source", "stale");
+    assertThrows(IllegalStateException.class, () -> bootstrap.selectionRevision(worldview, scope, staleHash));
+    assertEquals(0, producers.get());
+  }
   @Test void excludedOwnerCannotReachProducer() {
     rights.setExcludedUsers(Set.of("owner"));var source=source();var bootstrap=bootstrap();
     assertThrows(IllegalStateException.class,()->bootstrap.prepare(source,scope,AuthorityBootstrap.key(source,scope),()->false));assertEquals(0,producers.get());

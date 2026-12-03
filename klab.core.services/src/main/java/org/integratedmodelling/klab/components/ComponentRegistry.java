@@ -31,6 +31,7 @@ import org.integratedmodelling.klab.api.documentation.FixtureDocumentation;
 import org.h2.util.IOUtils;
 import org.integratedmodelling.common.lang.ServiceInfoImpl;
 import org.integratedmodelling.common.logging.Logging;
+import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -588,7 +589,7 @@ public class ComponentRegistry {
     if (component.importType() != Extensions.ComponentImportType.DEPENDENCY) {
       return updateComponent(componentId, component.version());
     }
-    return switch (refreshDependencyComponent(component, scope)) {
+    return switch (refreshDependencyComponent(component, scope, true)) {
       case UPDATED ->
           ResourceSet.empty(
               Notification.info("Component " + component.id() + " was updated successfully"));
@@ -1346,11 +1347,11 @@ public class ComponentRegistry {
       return DependencyRefreshResult.NO_CHANGE;
     }
 
-    return refreshDependencyComponent(dependency, scope);
+    return refreshDependencyComponent(dependency, scope, false);
   }
 
   private DependencyRefreshResult refreshDependencyComponent(
-      Extensions.ComponentDescriptor dependency, Scope scope) {
+      Extensions.ComponentDescriptor dependency, Scope scope, boolean manual) {
 
     if (dependency.mavenCoordinates() != null
         && dependency.mavenCoordinates().contains("SNAPSHOT")) {
@@ -1379,7 +1380,7 @@ public class ComponentRegistry {
     }
 
     if (dependency.sourceServiceId() == null || scope == null) {
-      return DependencyRefreshResult.NO_CHANGE;
+      return manual ? DependencyRefreshResult.FAILED : DependencyRefreshResult.NO_CHANGE;
     }
     var source =
         scope
@@ -1388,16 +1389,23 @@ public class ComponentRegistry {
                 candidate -> Objects.equals(candidate.serviceId(), dependency.sourceServiceId()))
             .orElse(null);
     if (source == null) {
-      return DependencyRefreshResult.NO_CHANGE;
+      return manual ? DependencyRefreshResult.FAILED : DependencyRefreshResult.NO_CHANGE;
     }
     rememberSourceService(source);
     try {
+      if (manual && source instanceof BaseServiceClient client) {
+        client.invalidateCapabilities();
+      }
+      var capabilities = source.capabilities(scope);
       var sourceDescriptor =
-          source.capabilities(scope).getComponents().stream()
+          capabilities == null ? null : capabilities.getComponents().stream()
               .filter(candidate -> Objects.equals(candidate.id(), dependency.id()))
               .filter(candidate -> Objects.equals(candidate.version(), dependency.version()))
               .findFirst()
               .orElse(null);
+      if (sourceDescriptor == null && manual) {
+        return DependencyRefreshResult.FAILED;
+      }
       if (!isInstalledDependencyUpdateAvailable(dependency, sourceDescriptor)) {
         return DependencyRefreshResult.NO_CHANGE;
       }
@@ -1514,7 +1522,7 @@ public class ComponentRegistry {
           "Unable to inspect or retrieve the dependency source: "
               + Objects.toString(t.getMessage(), t.getClass().getSimpleName()),
           Map.of());
-      return DependencyRefreshResult.NO_CHANGE;
+      return manual ? DependencyRefreshResult.FAILED : DependencyRefreshResult.NO_CHANGE;
     }
   }
 

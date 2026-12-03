@@ -59,6 +59,54 @@ test("Runtime administrator configures SILO and explicitly enables the Spark pil
     ["SPARK_PILOT_ENABLED","true"]]);
 });
 
+test("Reasoner administration picks up a captured component while the manifest is pending", async ({ page }) => {
+  await dashboard(page, true);
+  await page.clock.install();
+  const config = {
+    serviceType: "REASONER", title: "k.LAB Reasoner service", logoUrl: "klab-logo.svg",
+    authentication: { enabled: true }, panels: [], pages: [], links: [], modules: {},
+  };
+  let manifestRequests = 0;
+  let accepted = false;
+  let releaseManifest!: () => void;
+  const manifestReady = new Promise<void>(resolve => { releaseManifest = resolve; });
+  await page.route("**/public/ui/config", async route => {
+    if (++manifestRequests > 1 && accepted) await manifestReady;
+    await route.fulfill({ json: config });
+  });
+  await page.route("**/public/capabilities", route => route.fulfill({ json: {
+    permissions: ["ADMINISTER"], semanticSessionId: "reasoner", knowledgeRevision: accepted ? 1 : 0,
+    components: accepted ? [{
+      id: "klab.authority.land", importType: "DEPENDENCY",
+      version: { major: 1, minor: 0, build: 0, modifier: "SNAPSHOT" },
+    }] : [],
+  } }));
+  await page.route("**/settings?view=editor", route => route.fulfill({ json: [{
+    name: "UPDATE_COMPONENT", page: "SERVICES", kind: "action",
+    description: "Update an installed component", value: null, configured: false,
+  }] }));
+  await page.route("**/set/UPDATE_COMPONENT", route => {
+    expect(route.request().postDataJSON()).toEqual({ component: "klab.authority.land", version: "1.0.0-SNAPSHOT" });
+    return route.fulfill({ json: 1 });
+  });
+  await page.route("**/jobs/status/1", route => route.fulfill({ json: { status: "FINISHED" } }));
+  await page.route("**/jobs/retrieve/1", route => route.fulfill({
+    json: { result: true, message: "Component was updated in the accepted worldview" },
+  }));
+  try {
+    await page.goto("/ui/administration");
+    await expect(page.getByText("No installed components support updates.")).toBeVisible();
+    accepted = true;
+    await page.clock.fastForward(10_000);
+    await expect(page.getByText("klab.authority.land", { exact: true })).toBeVisible();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Update component", exact: true }).click();
+    await expect(page.getByText("Component was updated in the accepted worldview", { exact: true })).toBeVisible();
+  } finally {
+    releaseManifest();
+  }
+});
+
 test("service settings save through jobs, leave SMTP passwords write-only, and read logs by cursor", async ({ page }) => {
   test.setTimeout(60_000);
   await dashboard(page, true);

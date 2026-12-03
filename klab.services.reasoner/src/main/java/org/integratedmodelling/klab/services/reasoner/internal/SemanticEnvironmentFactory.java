@@ -66,14 +66,24 @@ public final class SemanticEnvironmentFactory
 
   public Worldview refreshAuthoritySelection(
       Worldview source, org.integratedmodelling.klab.api.scope.Scope owner) {
-    if (bootstrap == null || source.getAuthorityBindings().isEmpty()) return source;
+    return refreshAuthoritySelection(source, owner, null);
+  }
+
+  Worldview refreshAuthoritySelection(
+      Worldview source, org.integratedmodelling.klab.api.scope.Scope owner,
+      AuthorityBootstrap.ComponentUpdate update) {
+    if (bootstrap == null || source.getAuthorityBindings().isEmpty()) {
+      if (update != null) throw new IllegalStateException("The worldview has no captured authority selection");
+      return source;
+    }
     var snapshot = BeanIngestionPreflight.snapshot(source);
     repositories.freeze(snapshot);
     snapshot
         .getMetadata()
         .put(
             org.integratedmodelling.klab.components.AuthorityComponentResolver.SELECTION_METADATA,
-            bootstrap.selectionRevision(snapshot, owner));
+            update == null ? bootstrap.selectionRevision(snapshot, owner)
+                : bootstrap.selectionRevision(snapshot, owner, update));
     return snapshot;
   }
 

@@ -4,6 +4,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
+import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
@@ -16,6 +17,21 @@ public final class AuthorityBootstrap {
   static final String CONTRACT = "owned-authority-bootstrap-v1";
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON = JacksonConfiguration.newObjectMapper();
   record Plan(List<ComponentDescriptor> components, ResourceSet resources, String revision) {}
+
+  /** Exact Resources build selected by a manual component update. */
+  public record ComponentUpdate(String id, Version version, String sourceServiceId, String fileHash) {
+    public boolean matches(ComponentDescriptor component) {
+      return id.equals(component.id()) && version.equals(component.version())
+          && sourceServiceId.equals(component.sourceServiceId()) && fileHash.equals(component.fileHash());
+    }
+
+    boolean selectedBy(Plan plan) {
+      return plan.resources().getResults().stream().anyMatch(resource ->
+          sourceServiceId.equals(resource.getServiceId())
+              && (id + "@" + version).equals(resource.getResourceUrn())
+              && fileHash.equals(resource.getMetadata().get("authority.bootstrap.expected.md5")));
+    }
+  }
   @FunctionalInterface interface Resolver { Plan resolve(Worldview source, Scope owner); }
   @FunctionalInterface interface Producer {
     CapturedAuthorityCatalog produce(Worldview source, Scope owner, Plan plan,
@@ -66,6 +82,15 @@ public final class AuthorityBootstrap {
     catch (RuntimeException unavailable) {
       return "unavailable:" + unavailable.getClass().getSimpleName();
     }
+  }
+
+  String selectionRevision(Worldview source, Scope owner, ComponentUpdate update) {
+    var plan = resolver.resolve(source, owner);
+    if (!update.selectedBy(plan)) {
+      throw new IllegalStateException(
+          "The worldview no longer selects the requested build from Resources for " + update.id());
+    }
+    return plan.revision();
   }
 
   static String key(Worldview source, Scope owner) {

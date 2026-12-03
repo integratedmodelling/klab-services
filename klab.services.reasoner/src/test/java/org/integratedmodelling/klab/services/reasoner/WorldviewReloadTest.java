@@ -7,13 +7,17 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.impl.ServiceStatusImpl;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
+import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime;
+import org.integratedmodelling.klab.services.reasoner.internal.AuthorityBootstrap.ComponentUpdate;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator;
 import org.junit.jupiter.api.Test;
 
@@ -134,5 +138,53 @@ class WorldviewReloadTest {
     assertTrue(notifications(result).stream().anyMatch(n ->
         n.getMessage().contains("Exact authorized provider metadata unavailable")));
     verify(runtime).beginPreflight(source, scope, true);
+  }
+
+  @Test void capturedComponentUpdateWaitsForTheRequestedResourcesBuild() throws Exception {
+    var before = provider("old");
+    var updated = provider("new");
+    var update = new ComponentUpdate(before.id(), before.version(), before.sourceServiceId(), "new");
+    var capabilities = resources.capabilities(scope);
+    when(capabilities.getComponents()).thenReturn(List.of(updated));
+    when(scope.findService(eq(ResourcesService.class), any())).thenReturn(Optional.of(resources));
+    when(runtime.metadata()).thenReturn(metadata(2, before), metadata(3, updated));
+    doAnswer(invocation -> {
+      invocation.<java.util.function.LongConsumer>getArgument(4).accept(10);
+      return ResourceSet.empty();
+    }).when(reasoner).loadKnowledgeEntry(eq(source), eq(scope), any(), eq(true), any(), eq(update));
+    when(runtime.awaitGeneration(10, Duration.ofMinutes(5)))
+        .thenReturn(status(10, CandidatePublicationCoordinator.LogicalStatus.VALID));
+
+    var result = reasoner.updateInstalledComponent(before.id(), before.version());
+
+    assertFalse(org.integratedmodelling.klab.utilities.Utils.Resources.hasErrors(result));
+    assertTrue(result.getNotifications().getFirst().getMessage().contains("updated in the accepted worldview"));
+    verify(runtime, times(1)).awaitGeneration(10, Duration.ofMinutes(5));
+  }
+
+  @Test void capturedComponentAlreadyAtTheAdvertisedHashDoesNotReload() throws Exception {
+    var installed = provider("same");
+    var capabilities = resources.capabilities(scope);
+    when(capabilities.getComponents()).thenReturn(List.of(installed));
+    when(scope.findService(eq(ResourcesService.class), any())).thenReturn(Optional.of(resources));
+    when(runtime.metadata()).thenReturn(metadata(2, installed));
+    clearInvocations(resources);
+
+    var result = reasoner.updateInstalledComponent(installed.id(), installed.version());
+
+    assertTrue(result.getNotifications().getFirst().getMessage().contains("already up to date"));
+    verify(resources, times(1)).capabilities(scope);
+    verify(resources, never()).list(eq(Worldview.class), any());
+    verify(runtime, never()).awaitGeneration(anyLong(), any());
+  }
+
+  private static Extensions.ComponentDescriptor provider(String hash) {
+    return new Extensions.ComponentDescriptor("klab.authority.land", Version.create("1.0.0-SNAPSHOT"),
+        "LAND", null, hash, null, null, List.of(), List.of(), List.of(), Map.of(), Map.of(), Map.of(),
+        Map.of(), Map.of(), "resources-source", 1, Extensions.ComponentImportType.DEPENDENCY, null, 0);
+  }
+
+  private static AcceptedSemanticRuntime.Metadata metadata(long generation, Extensions.ComponentDescriptor component) {
+    return new AcceptedSemanticRuntime.Metadata(generation, null, List.of(component));
   }
 }

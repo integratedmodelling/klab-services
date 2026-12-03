@@ -120,10 +120,8 @@ class ComponentSynchronizationRegressionTest {
     var scope=mock(UserScope.class);
     when(scope.findService(eq(ResourcesService.class),any())).thenReturn(Optional.of(source));
     try {
-      var refresh=ComponentRegistry.class.getDeclaredMethod("refreshDependencyComponent",Extensions.ComponentDescriptor.class,
-          org.integratedmodelling.klab.api.scope.Scope.class); refresh.setAccessible(true);
       // No plugin manager: allow actual selection/download/staging, deliberately prevent activation.
-      var result=refresh.invoke(registry,promoted,scope);
+      var result=registry.updateComponent(ID, VERSION, scope);
       var pending=directory.resolve("pending-updates");
       List<Path> staged;
       if(Files.isDirectory(pending)) {
@@ -132,7 +130,8 @@ class ComponentSynchronizationRegressionTest {
       assertTrue(staged.size()<=1);
       for(var candidate:staged) assertEquals("older-remote-revision",marker(candidate));
       assertEquals("fresh-local-revision",marker(fresh));
-      System.out.println("TIMESTAMP_OBSERVATION result="+result+" local=2000 remote=3000 stagedCount="+staged.size());
+      assertTrue(result.getNotifications().stream().anyMatch(n -> n.getMessage().contains("could not be updated")));
+      verify(source, times(1)).exportAsset(anyString(), eq(KnowledgeClass.COMPONENT), anyString(), any(), any());
       assertEquals(1,staged.size(),"Timestamp precedence is deliberately unchanged by this fix");
     } finally { stop(registry); }
   }

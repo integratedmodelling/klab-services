@@ -231,7 +231,7 @@ public abstract class BaseService implements KlabService {
       var report =
           remove
               ? componentRegistry.removeComponent(component, version)
-              : componentRegistry.updateComponent(component, version, serviceScope);
+              : updateInstalledComponent(component, version);
       var success =
           report.getNotifications().stream()
               .noneMatch(
@@ -258,6 +258,10 @@ public abstract class BaseService implements KlabService {
           false,
           Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
     }
+  }
+
+  protected ResourceSet updateInstalledComponent(String component, Version version) {
+    return componentRegistry.updateComponent(component, version, serviceScope);
   }
 
   private Map<String, Object> componentActionResult(

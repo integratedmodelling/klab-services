@@ -3,7 +3,7 @@ import { accessToken, invalidateServiceAuthentication } from "./auth";
 interface ServiceRequestInit extends RequestInit { includeProblemDetail?: boolean }
 
 export interface ServiceApi {
-  get<T = Record<string, unknown>>(path: string, authenticated?: boolean): Promise<T>;
+  get<T = Record<string, unknown>>(path: string, authenticated?: boolean, init?: RequestInit): Promise<T>;
   request<T = unknown>(path: string, init?: ServiceRequestInit): Promise<T>;
   text?(path: string, init?: RequestInit): Promise<string>;
 }
@@ -41,7 +41,7 @@ async function request<T>(path: string, init: ServiceRequestInit = {}, authentic
 }
 
 export const serviceApi: ServiceApi = {
-  get: (path, authenticated) => request(path, {}, authenticated),
+  get: (path, authenticated, init) => request(path, init, authenticated),
   request,
   text: async (path, init = {}) => {
     const headers = new Headers(init.headers); headers.set("Accept", "text/plain");

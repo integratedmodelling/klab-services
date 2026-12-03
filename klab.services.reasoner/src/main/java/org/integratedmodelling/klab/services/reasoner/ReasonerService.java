@@ -24,11 +24,13 @@ import org.integratedmodelling.common.lang.Axiom;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.ReasonerCapabilitiesImpl;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
+import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.ServiceClientCatalog;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
@@ -55,6 +57,7 @@ import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValida
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
+import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.api.utils.Utils.CamelCase;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.indexing.Indexer;
@@ -65,6 +68,7 @@ import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration.ProjectConfiguration;
 import org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime;
+import org.integratedmodelling.klab.services.reasoner.internal.AuthorityBootstrap.ComponentUpdate;
 import org.integratedmodelling.klab.services.reasoner.internal.CapturedAuthorityWebUi;
 import org.integratedmodelling.klab.services.reasoner.internal.AuthorityRepositories;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest;
@@ -1779,9 +1783,72 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     return ret;
   }
 
+  @Override
+  protected ResourceSet updateInstalledComponent(String componentId, Version version) {
+    if (candidateRuntime == null || semanticOnly) {
+      return super.updateInstalledComponent(componentId, version);
+    }
+    var installed = candidateRuntime.metadata().components().stream()
+        .filter(component -> componentId.equals(component.id())
+            && (version == null || version.equals(component.version())))
+        .findFirst()
+        .orElse(null);
+    if (installed == null) {
+      return super.updateInstalledComponent(componentId, version);
+    }
+
+    // Captured authorities belong to the immutable accepted generation. Updating the host
+    // registry would leave that generation using the old provider.
+    var scope = serviceScope();
+    var sourceId = installed.sourceServiceId();
+    var source = sourceId == null ? null
+        : scope.findService(ResourcesService.class, service -> sourceId.equals(service.serviceId()))
+            .orElse(null);
+    if (source == null) {
+      return ResourceSet.empty(
+          Notification.error("Source Resources service is unavailable for " + componentId));
+    }
+    if (source instanceof BaseServiceClient client) {
+      client.invalidateCapabilities();
+    }
+    var capabilities = source.capabilities(scope);
+    var advertised = capabilities == null ? null : capabilities.getComponents().stream()
+        .filter(component -> componentId.equals(component.id())
+            && installed.version().equals(component.version()))
+        .findFirst()
+        .orElse(null);
+    if (advertised == null || advertised.fileHash() == null || advertised.fileHash().isBlank()) {
+      return ResourceSet.empty(Notification.error(
+          "Source Resources service did not advertise a verifiable build of "
+              + componentId + " " + installed.version()));
+    }
+    if (advertised.fileHash().equals(installed.fileHash())) {
+      return ResourceSet.empty(Notification.info("Component " + componentId + " is already up to date"));
+    }
+
+    var update = new ComponentUpdate(componentId, installed.version(), sourceId, advertised.fileHash());
+    List<Notification> notifications = new ArrayList<>();
+    var report = ResourceSet.empty();
+    if (reloadWorldview(update, notifications)) {
+      report.getNotifications().add(candidateRuntime.metadata().components().stream().anyMatch(update::matches)
+          ? Notification.info("Component " + componentId + " was updated in the accepted worldview")
+          : Notification.error(
+              "The requested build of " + componentId + " is not active in the accepted worldview"));
+    } else {
+      report.getNotifications().add(Notification.error("Component " + componentId + " could not be updated"));
+      report.getNotifications().addAll(notifications);
+    }
+    return report;
+  }
+
   /** Rediscover using the service's authority, then report the outcome of this exact reload. */
   public Map<String, Object> reloadWorldview() {
     List<Notification> notifications = new ArrayList<>();
+    boolean success = reloadWorldview(null, notifications);
+    return Map.of("result", success, "notifications", List.copyOf(notifications));
+  }
+
+  private boolean reloadWorldview(ComponentUpdate update, List<Notification> notifications) {
     boolean success = false;
     try {
       long generation;
@@ -1795,10 +1862,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           var discovered = WorldviewSources.discover(serviceScope());
           if (discovered == null) {
             notifications.add(Notification.error("No worldview is available from Resources services"));
-            return Map.of("result", false, "notifications", List.copyOf(notifications));
+            return false;
           }
-          var loaded = loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION,
-              true, receipt -> submittedGeneration[0] = receipt);
+          java.util.function.LongConsumer receipt = value -> submittedGeneration[0] = value;
+          var loaded = update == null
+              ? loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION, true, receipt)
+              : loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION, true, receipt, update);
           notifications.addAll(loaded.getNotifications());
           for (var resource : Utils.Collections.join(
               loaded.getNamespaces(), loaded.getBehaviors(), loaded.getResources(),
@@ -1834,8 +1903,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       success = false;
       notifications.add(Notification.error("Worldview reload failed: " + failure.getMessage()));
     }
-    success &= !Utils.Notifications.hasErrors(notifications);
-    return Map.of("result", success, "notifications", List.copyOf(notifications));
+    return success && !Utils.Notifications.hasErrors(notifications);
   }
 
   @Override
@@ -3146,7 +3214,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     if (acceptedMetadata != null) {
       var owned = acceptedMetadata.components();
       ret.getComponents()
-          .removeIf(component -> owned.stream().anyMatch(c -> c.id().equals(component.id())));
+          .removeIf(component -> owned.stream().anyMatch(c -> c.id().equals(component.id())
+              && c.version().equals(component.version())));
       ret.getComponents().addAll(owned);
     }
     // A request may straddle a complete mutation. Never label a newer publication with an
@@ -3545,6 +3614,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   ResourceSet loadKnowledgeEntry(
       Worldview worldview, Scope scope, CandidatePublicationCoordinator.Cancellation cancellation,
       boolean force, java.util.function.LongConsumer submittedGeneration) {
+    return loadKnowledgeEntry(worldview, scope, cancellation, force, submittedGeneration, null);
+  }
+
+  ResourceSet loadKnowledgeEntry(
+      Worldview worldview, Scope scope, CandidatePublicationCoordinator.Cancellation cancellation,
+      boolean force, java.util.function.LongConsumer submittedGeneration, ComponentUpdate update) {
     if (org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.enabled())
       org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.emit(
           org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.Event.LOAD_REQUEST,
@@ -3586,19 +3661,23 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         && worldview != null
         && !worldview.getOntologies().isEmpty()) {
       try {
-        attempt = force
-            ? candidateRuntime.beginPreflight(worldview, scope, true)
-            : candidateRuntime.beginPreflight(worldview, scope);
+        attempt = update != null
+            ? candidateRuntime.beginComponentUpdate(worldview, scope, update)
+            : force ? candidateRuntime.beginPreflight(worldview, scope, true)
+                : candidateRuntime.beginPreflight(worldview, scope);
       } catch (RuntimeException failure) {
-        candidateRuntime.invalidate(
-            org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.Reason
-                .PREFLIGHT_EXCEPTION);
+        if (update == null) {
+          candidateRuntime.invalidate(CandidateTrace.Reason.PREFLIGHT_EXCEPTION);
+        }
         return ResourceSet.empty(Notification.error(
             "Authoritative bean preflight unavailable: " + failure.getMessage()));
       }
       if (!attempt.retry()) return ResourceSet.empty();
       worldview = attempt.snapshot();
     } else if (candidateRuntime != null && !semanticOnly) {
+      if (update != null) {
+        return ResourceSet.empty(Notification.error("Authoritative worldview is unavailable or contains no ontologies"));
+      }
       candidateRuntime.invalidate(
           org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.Reason
               .EMPTY_INPUT);

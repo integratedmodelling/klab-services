@@ -21,6 +21,8 @@ const refreshing = ref(false);
 const error = ref("");
 let refreshTimer: number | undefined;
 let refreshGeneration = 0;
+let manifestRevision: string | undefined;
+let pendingManifestRevision: string | undefined;
 const pageName = ref(pageNameFromLocation());
 const query = new URLSearchParams(window.location.search);
 const twinEmbed = pageName.value === "session-monitor" && query.has("twin") && query.get("embed") === "1";
@@ -110,7 +112,7 @@ onMounted(async () => {
   }
   window.addEventListener("popstate", updateRoute);
   try {
-    config.value = await serviceApi.get<DashboardConfiguration>("public/ui/config");
+    config.value = await serviceApi.get<DashboardConfiguration>("public/ui/config", false, { cache: "no-store" });
     document.title = config.value.title;
     if (twinEmbed) return;
     await initializeAuthentication(config.value.authentication);
@@ -127,6 +129,8 @@ onBeforeUnmount(() => {
   headerObserver?.disconnect();
   if (headerMeasureFrame !== undefined) cancelAnimationFrame(headerMeasureFrame);
   window.clearInterval(refreshTimer);
+  refreshGeneration++;
+  pendingManifestRevision = undefined;
   window.removeEventListener("popstate", updateRoute);
 });
 
@@ -172,26 +176,42 @@ async function refresh(): Promise<void> {
   try {
     const [newStatus, newCapabilities] = await Promise.all([
       serviceApi.get("public/status"),
-      serviceApi.get("public/capabilities", authState.authenticated),
+      serviceApi.get("public/capabilities", authState.authenticated, { cache: "no-store" }),
     ]);
     if (generation !== refreshGeneration) return;
-    // The shell can open before its first worldview is accepted. Its initial manifest then
-    // contains only locally installed pages. Refresh it when the Reasoner publishes a generation.
-    if (config.value?.serviceType === "REASONER" &&
-        (newCapabilities.knowledgeRevision !== capabilities.value?.knowledgeRevision ||
-         newCapabilities.semanticSessionId !== capabilities.value?.semanticSessionId)) {
-      const manifest = await serviceApi.get<DashboardConfiguration>("public/ui/config");
-      if (generation !== refreshGeneration) return;
-      config.value = manifest;
-    }
     status.value = newStatus;
     capabilities.value = newCapabilities;
     error.value = "";
+    if (config.value?.serviceType === "REASONER") void refreshReasonerManifest(manifestKey(newCapabilities));
   } catch (reason) {
     if (generation !== refreshGeneration) return;
     error.value = reason instanceof Error ? reason.message : "Service data is unavailable";
   } finally {
     if (generation === refreshGeneration) refreshing.value = false;
+  }
+}
+
+function manifestKey(data: Record<string, unknown>) {
+  return JSON.stringify([data.semanticSessionId, data.knowledgeRevision]);
+}
+
+async function refreshReasonerManifest(revision: string) {
+  // Authority pages follow the accepted worldview. Administration can already use its inventory
+  // while the dashboard manifest is being built.
+  if (revision === manifestRevision || revision === pendingManifestRevision) return;
+  pendingManifestRevision = revision;
+  try {
+    const manifest = await serviceApi.get<DashboardConfiguration>("public/ui/config", false, { cache: "no-store" });
+    if (pendingManifestRevision !== revision || !capabilities.value
+        || manifestKey(capabilities.value) !== revision) return;
+    config.value = manifest;
+    manifestRevision = revision;
+  } catch (reason) {
+    if (pendingManifestRevision === revision) {
+      error.value = reason instanceof Error ? reason.message : "The dashboard configuration is unavailable";
+    }
+  } finally {
+    if (pendingManifestRevision === revision) pendingManifestRevision = undefined;
   }
 }
 

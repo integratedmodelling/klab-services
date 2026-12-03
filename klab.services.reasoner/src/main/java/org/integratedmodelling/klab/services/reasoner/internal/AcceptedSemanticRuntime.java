@@ -431,15 +431,30 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
 
   /** Explicit administrator reloads bypass unchanged-input suppression and failure backoff. */
   public PreflightAttempt beginPreflight(Worldview snapshot, Scope scope, boolean force) {
+    return beginPreflight(snapshot, scope, force, null);
+  }
+
+  public PreflightAttempt beginComponentUpdate(
+      Worldview snapshot, Scope scope, AuthorityBootstrap.ComponentUpdate update) {
+    return beginPreflight(snapshot, scope, true, update);
+  }
+
+  private PreflightAttempt beginPreflight(
+      Worldview snapshot, Scope scope, boolean force, AuthorityBootstrap.ComponentUpdate update) {
     synchronized (lifecycle) {
       if (closed)
         return new PreflightAttempt(null, "", coordinator.status().inputGeneration(), false);
-      if (force) {
+      // The exact component hash is part of the selection key. A component update can retain
+      // other successful captures, and a rejected selection need not invalidate pending work.
+      if (force && update == null) {
         coordinator.invalidate();
         factory.invalidateBootstrap();
       }
     }
-    var owned = BeanIngestionPreflight.snapshot(refreshAuthoritySelection(snapshot, scope));
+    var owned = BeanIngestionPreflight.snapshot(
+        update == null
+            ? refreshAuthoritySelection(snapshot, scope)
+            : factory.refreshAuthoritySelection(snapshot, scope, update));
     var key = preflightKey(owned, scope);
     synchronized (lifecycle) {
       if (closed

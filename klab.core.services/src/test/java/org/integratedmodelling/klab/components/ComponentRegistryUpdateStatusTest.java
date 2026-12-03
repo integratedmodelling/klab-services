@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.CALLS_REAL_METHODS;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -21,9 +22,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import org.integratedmodelling.common.services.ResourcesCapabilitiesImpl;
+import org.integratedmodelling.common.services.client.ResourcesClient;
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.extension.MavenComponentCache;
 import org.integratedmodelling.klab.services.base.BaseService;
@@ -245,7 +249,7 @@ class ComponentRegistryUpdateStatusTest {
   }
 
   @Test
-  void explicitDependencyUpdateReportsNoChangeWithoutANewerSource() {
+  void explicitDependencyUpdateReportsNoChangeOnlyAfterCheckingItsSource() {
     var cache = mock(MavenComponentCache.class);
     var service = mock(BaseService.class);
     when(service.serviceId()).thenReturn("runtime-service");
@@ -255,12 +259,28 @@ class ComponentRegistryUpdateStatusTest {
         .thenReturn(Optional.empty());
     var registry = new ComponentRegistry(service, null, cache, List.of(component));
 
-    var report = registry.updateComponent("test.component", component.version(), null);
+    var scope = mock(Scope.class);
+    var source = mock(ResourcesClient.class);
+    var capabilities = new ResourcesCapabilitiesImpl();
+    capabilities.getComponents().add(descriptor(Extensions.ComponentImportType.MAVEN, 1000L, 1000L));
+    when(source.serviceId()).thenReturn("resources-service");
+    when(source.capabilities(scope)).thenReturn(capabilities);
+    when(scope.findService(eq(ResourcesService.class), any()))
+        .thenReturn(Optional.of(source), Optional.empty());
+
+    var report = registry.updateComponent("test.component", component.version(), scope);
 
     assertFalse(
         org.integratedmodelling.klab.api.utils.Utils.Notifications.hasErrors(
             report.getNotifications()));
     assertTrue(report.getNotifications().getFirst().getMessage().contains("already up to date"));
+    var calls = inOrder(source);
+    calls.verify(source).invalidateCapabilities();
+    calls.verify(source).capabilities(scope);
+
+    var unavailable = registry.updateComponent("test.component", component.version(), scope);
+    assertTrue(org.integratedmodelling.klab.api.utils.Utils.Notifications.hasErrors(
+        unavailable.getNotifications()));
   }
 
   @Test
