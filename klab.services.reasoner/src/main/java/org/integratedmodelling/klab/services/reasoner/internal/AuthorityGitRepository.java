@@ -56,16 +56,25 @@ final class AuthorityGitRepository {
     } catch (IOException e) { throw new IllegalStateException("Cannot open the authority repository cache", e); }
   }
 
-  synchronized Version read(ObjectId revision, String path) {
+  record Blob(String id, byte[] bytes) {}
+
+  synchronized Blob readBlob(ObjectId revision, String path, int maxBytes) {
     try (var repository = open(); var walk = new RevWalk(repository);
          var tree = TreeWalk.forPath(repository, path, walk.parseCommit(revision).getTree())) {
-      if (tree == null) return new Version(revision, ObjectId.zeroId().name(), null, RepositoryCodelists.EMPTY);
+      if (tree == null) return new Blob(ObjectId.zeroId().name(), null);
       if (!FileMode.REGULAR_FILE.equals(tree.getFileMode(0)))
-        throw new IllegalArgumentException("The authority codelist document must be a regular file");
+        throw new IllegalArgumentException("The authority repository document must be a regular file: " + path);
       var id = tree.getObjectId(0);
-      var json = new String(repository.open(id, Constants.OBJ_BLOB).getBytes(MAX_BYTES), StandardCharsets.UTF_8);
-      return new Version(revision, id.name(), json, RepositoryCodelists.parse(json));
-    } catch (IOException e) { throw new IllegalStateException("Cannot read the authority codelist document", e); }
+      var bytes = repository.open(id, Constants.OBJ_BLOB).getBytes(maxBytes);
+      return new Blob(id.name(), bytes);
+    } catch (IOException e) { throw new IllegalStateException("Cannot read authority repository document " + path, e); }
+  }
+
+  synchronized Version read(ObjectId revision, String path) {
+    var blob = readBlob(revision, path, MAX_BYTES);
+    if (blob.bytes() == null) return new Version(revision, blob.id(), null, RepositoryCodelists.EMPTY);
+    var json = new String(blob.bytes(), StandardCharsets.UTF_8);
+    return new Version(revision, blob.id(), json, RepositoryCodelists.parse(json));
   }
 
   synchronized Version commit(String path, Version base, RepositoryCodelists document, String message,

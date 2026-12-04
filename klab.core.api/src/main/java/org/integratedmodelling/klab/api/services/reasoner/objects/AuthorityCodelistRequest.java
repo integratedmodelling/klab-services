@@ -17,7 +17,7 @@ public record AuthorityCodelistRequest(
   }
   public enum Operation {
     LIST, SUBMIT, REVIEW, CREATE, UPDATE, DELETE, CREATE_LIST, DELETE_LIST, GET_DEFINITION, UPDATE_DEFINITION,
-    RENAME_LIST, RENAME_CATALOG, LIST_CATALOGS;
+    RENAME_LIST, RENAME_CATALOG, LIST_CATALOGS, RELOAD_REPOSITORY;
 
     public boolean listsNames() { return this == LIST || this == LIST_CATALOGS; }
     public boolean requiresAdministrator() { return !listsNames() && this != SUBMIT && this != GET_DEFINITION; }

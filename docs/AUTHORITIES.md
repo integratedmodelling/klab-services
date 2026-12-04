@@ -80,6 +80,7 @@ document maps each namespace to its list ID, proposal policy and published alias
 When migrating a binding, export its published mappings and list policies from the Reasoner's
 codelist listing before adding the repository URL. An absent binding document starts empty.
 An authority without a repository continues to use its existing provider and service-local lists.
+
 At bootstrap, the Reasoner verifies the revision recorded by the producer against the frozen
 Git document for each repository-backed binding, including an empty document. A binding that
 uses service-local lists proves its revision against its proposal ledger.
@@ -150,6 +151,35 @@ definition in a separate 11,198-byte response. Displaying its Explorer tooltip i
 additional requests. In the repository regression, two bindings shared one public fetch and
 two document reads across five unchanged polls. A hundred lookups in a published codelist
 made zero Git or provider calls.
+
+### Named LAND comparison profiles
+
+A LAND worldview can select reviewed comparison profiles by ID instead of embedding their maps:
+
+```kwv
+harmonizedComparison: (
+    "persistent-land-snow-ice",
+    "persistent-inland-open-water"
+)
+```
+
+Each ID is a lowercase name (letters, digits and hyphens, at most 64 characters).
+Publish a complete profile JSON object at `profiles/<id>.json` in the binding's configured
+Git repository. Its `id` must match the filename. A single ID, a legacy inline map, and
+a tuple mixing IDs with inline maps also work. Only explicitly selected files are read.
+Use the [LAND snow](https://github.com/integratedmodelling/klab.authority.land/blob/main/docs/HARMONIZED_COMPARISON.md)
+and [inland-water](https://github.com/integratedmodelling/klab.authority.land/blob/main/docs/HARMONIZED_INLAND_WATER.md)
+profiles as examples.
+
+The Reasoner reads the selected profiles and the native definitions from one Git commit
+per repository, validates the candidate, and captures the resulting profile maps for
+replay. A malformed, missing or misnamed file is not accepted. The Crosswalking preview
+for a named profile stays on the accepted capture, including its native-rule overrides.
+A source rule that no longer matches a profile's pin is not projected, and a profile
+does not change native class membership. In **Codelists**, **Reload from Git** forces a
+new capture without redeploying the component. Choosing different profile names is a
+worldview edit and requires a worldview reload; modifying the selected profile files
+only requires reloading the Git configuration.
 
 ## Java Provider Contract
 

@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Function;
 import org.eclipse.jgit.lib.ObjectId;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.lang.kim.KimConceptStatement;
@@ -12,26 +13,35 @@ import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodel
 public final class AuthorityRepositories {
   public static final String REVISION = "authority.repository.revision";
   private static final String DOCUMENT = "authority.repository.document";
-  private final Path directory;
+  private static final String NAMED_PROFILES_REVISION = "authority.repository.named-profiles-revision";
+  private final Function<String, AuthorityGitRepository> createMirror;
   private final Map<String, AuthorityGitRepository> mirrors = new HashMap<>();
   private final Map<Route, AuthorityGitRepository.Version> documents = new HashMap<>();
+  private final Map<Route, Capture> captures = new HashMap<>();
   private Map<String, Route> lastRoutes = Map.of();
 
-  public AuthorityRepositories(Path directory) { this.directory = directory; }
+  public AuthorityRepositories(Path directory) {
+    this(url -> new AuthorityGitRepository(directory.resolve(CachedAuthority.digest(url)), url));
+  }
 
-  record Route(String url, String path) {
+  AuthorityRepositories(Function<String, AuthorityGitRepository> createMirror) {
+    this.createMirror = createMirror;
+  }
+
+  record Route(String url, String path, List<String> profiles) {
     static Route of(Authority.ConfigurationRequest request) {
+      var profiles = AuthorityRepositoryProfiles.names(request);
       if (!(request.parameters().get("repository") instanceof String url)) return null;
       var urn = (String) request.parameters().get("urn");
       for (String segment : List.of(urn, request.worldview(), request.name()))
         if (!segment.matches("[a-zA-Z0-9][a-zA-Z0-9_.@-]*"))
           throw new IllegalArgumentException("Invalid authority repository path segment");
-      return new Route(url, "authorities/" + urn + "/" + request.worldview() + "/" + request.name() + "/codelists.json");
+      return new Route(url, "authorities/" + urn + "/" + request.worldview() + "/" + request.name() + "/codelists.json", profiles);
     }
   }
 
   synchronized AuthorityGitRepository mirror(String url) {
-    return mirrors.computeIfAbsent(url, u -> new AuthorityGitRepository(directory.resolve(CachedAuthority.digest(u)), u));
+    return mirrors.computeIfAbsent(url, createMirror);
   }
 
   synchronized AuthorityGitRepository.Version read(Route route, ObjectId head) {
@@ -42,19 +52,39 @@ public final class AuthorityRepositories {
     return next;
   }
 
-  private Map<String, AuthorityGitRepository.Version> versions(Map<String, Route> routes) {
+  record Capture(AuthorityGitRepository.Version lists, Map<String, AuthorityGitRepository.Blob> profiles) {}
+
+  synchronized Capture capture(Route route, ObjectId head) {
+    var previous = captures.get(route);
+    if (previous != null && previous.lists().head().equals(head)) return previous;
+    var next = new Capture(read(route, head),
+        AuthorityRepositoryProfiles.read(mirror(route.url()), head, route.profiles()));
+    captures.put(route, next);
+    return next;
+  }
+
+  private Map<String, Capture> versions(Map<String, Route> routes) {
     var heads = new HashMap<String, ObjectId>();
-    var result = new TreeMap<String, AuthorityGitRepository.Version>();
+    var result = new TreeMap<String, Capture>();
     routes.forEach((name, route) -> result.put(name,
-        read(route, heads.computeIfAbsent(route.url(), u -> mirror(u).head(false)))));
+        capture(route, heads.computeIfAbsent(route.url(), u -> mirror(u).head(false)))));
     return result;
   }
 
-  private static String revision(Map<String, AuthorityGitRepository.Version> versions) {
+  static String revision(Map<String, Capture> versions) {
     if (versions.isEmpty()) return null;
     var proof = new StringBuilder();
-    versions.forEach((name, v) -> proof.append(name).append('=').append(v.blob()).append('\n'));
+    versions.forEach((name, capture) -> {
+      proof.append(name).append('=').append(capture.lists().blob()).append('\n');
+      capture.profiles().forEach((id, blob) -> proof.append(name).append("/profiles/").append(id)
+          .append('=').append(blob.id()).append('\n'));
+    });
     return CachedAuthority.digest(proof.toString());
+  }
+
+  /** Force-refresh this repository even inside its normal polling interval. Never publishes Git edits. */
+  public synchronized void forceFetch(String url) {
+    mirror(url).head(true);
   }
 
   /** Poll only the routes from the previous source capture. Source changes have a separate key. */
@@ -67,15 +97,20 @@ public final class AuthorityRepositories {
     for (var statement : owned.allConceptStatements()) {
       if (statement.getAuthorityRequired() == null) continue;
       statement.getMetadata().remove(DOCUMENT);
+      statement.getMetadata().remove(NAMED_PROFILES_REVISION);
       statement.getMetadata().remove(KimConceptStatement.REPOSITORY_CODELIST_NAMESPACES);
-      if (!statement.getAuthorityParameters().containsKey("repository")) continue;
+      if (!statement.getAuthorityParameters().containsKey("repository")
+          && !"klab.authority.land".equals(statement.getAuthorityParameters().get("urn"))) continue;
       var request = new Authority.ConfigurationRequest(owned.getUrn(), statement.getAuthorityRequired(),
           statement.getNamespace() + ":" + statement.getUrn(), statement.getAuthorityParameters());
-      routes.put(request.name(), Route.of(request));
+      var route = Route.of(request);
+      if (route == null) continue;
+      routes.put(request.name(), route);
       declarations.put(request.name(), statement);
     }
     var versions = versions(routes);
-    versions.forEach((name, version) -> {
+    versions.forEach((name, capture) -> {
+      var version = capture.lists();
       var metadata = declarations.get(name).getMetadata();
       metadata.put(DOCUMENT, version.json() == null ? "{\"format\":1,\"codelists\":{}}" : version.json());
       var namespaces = new TreeMap<String, String>();
@@ -86,15 +121,28 @@ public final class AuthorityRepositories {
       if (parameters.containsKey("repositoryEntryDefinitions"))
         throw new IllegalArgumentException("repositoryEntryDefinitions is supplied by the authority repository");
       if (!overrides.isEmpty()) parameters.put("repositoryEntryDefinitions", overrides);
+      if (!capture.profiles().isEmpty()) {
+        parameters.put(AuthorityRepositoryProfiles.PARAMETER, AuthorityRepositoryProfiles.resolve(
+            parameters.get(AuthorityRepositoryProfiles.PARAMETER), capture.profiles()));
+        metadata.put(NAMED_PROFILES_REVISION, revision(Map.of(name, capture)));
+      }
     });
     owned.getMetadata().remove(REVISION);
     if (!versions.isEmpty()) owned.getMetadata().put(REVISION, revision(versions));
     lastRoutes = Map.copyOf(routes);
+    captures.keySet().retainAll(routes.values());
   }
 
   public static RepositoryCodelists frozen(KimConceptStatement statement) {
     if (statement.getMetadata().get(DOCUMENT) instanceof String json) return RepositoryCodelists.parse(json);
     throw new IllegalStateException("Authority repository was not captured for publication");
+  }
+
+  /** A named profile and its referenced native rules must come from the same admitted capture. */
+  public static Authority.PreviewData frozenProfilePreview(KimConceptStatement statement) {
+    if (!(statement.getMetadata().get(NAMED_PROFILES_REVISION) instanceof String revision)) return null;
+    var lists = frozen(statement);
+    return new Authority.PreviewData(revision, lists.entryDefinitions(), lists.catalogNames());
   }
 
   public Authority.PreviewData previewData(Authority.ConfigurationRequest request, boolean fresh) {

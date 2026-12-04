@@ -118,6 +118,7 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
     }
     public long generation() { return slot.generation; }
     public Map<String, String> sourceHashes() { return slot.input.sourceHashes(); }
+    public List<String> sourceOrder() { return slot.input.sourceOrder(); }
     public Lease retain() {
       synchronized (CandidatePublicationCoordinator.this) {
         if (released.get() || slot.disposed) throw new IllegalStateException("Accepted-state lease is closed");

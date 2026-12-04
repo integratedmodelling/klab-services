@@ -1,12 +1,14 @@
 import { createApp, h } from "vue";
 import { Quasar } from "quasar";
 import FullPageExtension from "../src/components/FullPageExtension.vue";
+import { serviceApi } from "../src/services/api";
 import "@quasar/extras/material-icons/material-icons.css";
 import "quasar/dist/quasar.css";
 import "../src/styles/theme.css";
 import "../src/styles.css";
-const calls: unknown[] = [];
-Object.assign(window, { calls });
+const calls: unknown[] = [], changes: unknown[] = [];
+Object.assign(window, { calls, changes });
+window.addEventListener("klab-authority-definitions", event => changes.push((event as CustomEvent).detail));
 const proposal = { id: "p1", namespace: "taxonomy.species", alias: "FelisCatus", identity: "3DXV3", status: "PENDING" };
 const extra: Record<string, { entries: unknown[] }> = {};
 let namespace = "taxonomy.species", catalog = "species", revision = 7;
@@ -43,9 +45,16 @@ const context = {
       return { status: "OK", matches, total: count, nextOffset: command.offset + matches.length < count ? command.offset + matches.length : -1 };
     }
     if (path !== "api/v1/authority/codelists") throw Error("Unexpected request");
-    if (command.authority !== "TAXA") return { revision: 1, proposals: [], codelists: {
-      [command.authority.toLowerCase() + ".classes"]: { entries: [] }
-    } };
+    if (command.operation === "RELOAD_REPOSITORY" && location.search.includes("reload-http"))
+      return serviceApi.request(path, init);
+    if (command.authority !== "TAXA") {
+      const repository = command.authority === "LAND" && location.search.includes("repository")
+        ? { revision: "git-before", writable: !location.search.includes("readonly") } : undefined;
+      return { revision: 1, proposals: [], repository, codelists: {
+        [command.authority.toLowerCase() + ".classes"]: { entries: repository
+          ? [{ code: "OldWater", value: "old-water" }] : [] }
+      } };
+    }
     if (command.operation === "GET_DEFINITION") return { revision: 7, editor: {
       title: "Interpretation rule · Forest", schema: JSON.stringify({ type: "object", properties: {
         composition: {type:"string"}, minimum: {type:"number"} }, required: ["composition", "minimum"] }),

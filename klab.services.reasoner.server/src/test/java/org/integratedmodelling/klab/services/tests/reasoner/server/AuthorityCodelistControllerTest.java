@@ -36,7 +36,7 @@ class AuthorityCodelistControllerTest {
         .andExpect(status().isForbidden());
     mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization).contentType("application/json").content(body))
         .andExpect(status().isForbidden());
-    for (var operation : List.of("CREATE", "UPDATE", "DELETE", "CREATE_LIST", "DELETE_LIST")) {
+    for (var operation : List.of("CREATE", "UPDATE", "DELETE", "CREATE_LIST", "DELETE_LIST", "RELOAD_REPOSITORY")) {
       mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization)
           .contentType("application/json").content(body.replace("REVIEW", operation)))
           .andExpect(status().isForbidden());
@@ -49,5 +49,11 @@ class AuthorityCodelistControllerTest {
     when(service.authorityCodelists(any(), same(scope))).thenReturn(new AuthorityCodelistResponse(0, Map.of(), List.of()));
     mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization).contentType("application/json").content(body))
         .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+    mvc.perform(post(ServicesAPI.REASONER.AUTHORITY_CODELISTS).principal(authorization)
+        .contentType("application/json").content(body.replace("REVIEW", "RELOAD_REPOSITORY")))
+        .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+    verify(service).authorityCodelists(argThat(command ->
+        command.operation() == AuthorityCodelistRequest.Operation.RELOAD_REPOSITORY
+            && command.authority().equals("TAXA")), same(scope));
   }
 }

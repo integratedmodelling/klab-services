@@ -1,6 +1,9 @@
 import { accessToken, invalidateServiceAuthentication } from "./auth";
 
-interface ServiceRequestInit extends RequestInit { includeProblemDetail?: boolean }
+interface ServiceRequestInit extends RequestInit {
+  /** True uses the default HTTP 400; pass explicit statuses for a narrower action's errors. */
+  includeProblemDetail?: boolean | readonly number[];
+}
 
 export interface ServiceApi {
   get<T = Record<string, unknown>>(path: string, authenticated?: boolean, init?: RequestInit): Promise<T>;
@@ -22,7 +25,10 @@ async function send(path: string, init: ServiceRequestInit = {},
   if (!response.ok) {
     if (token && response.status === 401) invalidateServiceAuthentication();
     let detail = "";
-    if (includeProblemDetail && response.status === 400) {
+    const exposeDetail = typeof includeProblemDetail === "boolean"
+      ? includeProblemDetail && response.status === 400
+      : includeProblemDetail?.includes(response.status);
+    if (exposeDetail) {
       const problem = await response.json().catch(() => undefined);
       if (typeof problem?.detail === "string") detail = " · " + problem.detail;
     }

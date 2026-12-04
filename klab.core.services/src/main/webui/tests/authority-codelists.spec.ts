@@ -170,3 +170,102 @@ test("reader searches with pagination, empty results and provider failures", asy
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+
+test("LAND Git reload refreshes visible codelists and broadcasts even if the codelist blob stays the same", async ({ page }) => {
+  const request = "**/api/v1/authority/codelists";
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route(request, async route => {
+    await wait;
+    await route.fulfill({ json: { revision: 2, proposals: [], repository: { revision: "git-after", writable: false },
+      codelists: { "land.classes": { entries: [{ code: "NewWater", value: "new-water" }] } } } });
+  });
+  await page.goto("/tests/authority-codelists.html?inventory&repository&readonly&reload-http");
+  await page.getByRole("tab", { name: "LAND", exact: true }).click();
+  await expect(page.getByText("OldWater", { exact: true })).toBeVisible();
+  const reload = page.getByRole("button", { name: "Reload from Git", exact: true });
+  await expect(reload).toBeEnabled();
+  await reload.click();
+  await expect(page.getByRole("button", { name: "Reloading from Git…" })).toBeDisabled();
+  await expect(page.getByText("Checking Git for an updated authority configuration…")).toBeVisible();
+  release();
+  await expect(page.getByText("Reloaded authority configuration from Git.")).toBeVisible();
+  await expect(page.getByText("NewWater", { exact: true })).toBeVisible();
+  await expect(page.getByText("OldWater", { exact: true })).toHaveCount(0);
+  await reload.click();
+  await expect(page.getByText("Reloaded authority configuration from Git.")).toBeVisible();
+  const state = await page.evaluate(() => {
+    const { calls, changes } = window as unknown as {
+      calls: { operation: string }[]; changes: { authority: string }[];
+    };
+    return { calls, changes };
+  });
+  expect(state.calls.filter(command => command.operation === "RELOAD_REPOSITORY")).toEqual([
+    { operation: "RELOAD_REPOSITORY", authority: "LAND", expectedRevision: 1 },
+    { operation: "RELOAD_REPOSITORY", authority: "LAND", expectedRevision: 2 },
+  ]);
+  expect(state.calls.filter(command => command.operation === "LIST")).toHaveLength(2);
+  expect(state.changes.map(change => change.authority)).toEqual(["LAND", "LAND"]);
+});
+
+test("LAND Git reload reports server conflict and outage diagnostics without replacing accepted rows", async ({ page }) => {
+  let status = 409;
+  await page.route("**/api/v1/authority/codelists", route => route.fulfill({ status,
+    contentType: "application/problem+json", body: JSON.stringify({ detail: status === 409
+      ? "The proposed revision has an invalid rule; the previous revision is retained."
+      : "Git mirror could not be contacted." }) }));
+  await page.goto("/tests/authority-codelists.html?inventory&repository&reload-http");
+  await page.getByRole("tab", { name: "LAND", exact: true }).click();
+  const reload = page.getByRole("button", { name: "Reload from Git", exact: true });
+  await reload.click();
+  await expect(page.getByRole("alert")).toContainText("The proposed revision has an invalid rule");
+  await expect(page.getByText("OldWater", { exact: true })).toBeVisible();
+  status = 503;
+  await reload.click();
+  await expect(page.getByRole("alert")).toContainText("Git mirror could not be contacted.");
+  await expect(page.getByText("OldWater", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { changes: unknown[] }).changes)).toEqual([]);
+});
+
+test("Git reload has no reader or local-only control and protects unsaved edits", async ({ page }) => {
+  for (const search of ["inventory&repository&reader", "inventory"]) {
+    await page.goto("/tests/authority-codelists.html?" + search);
+    await page.getByRole("tab", { name: "LAND", exact: true }).click();
+    await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("land.classes");
+    await expect(page.getByRole("button", { name: "Reload from Git", exact: true })).toHaveCount(0);
+  }
+  await page.goto("/tests/authority-codelists.html?inventory&repository");
+  await page.getByRole("tab", { name: "LAND", exact: true }).click();
+  const reload = page.getByRole("button", { name: "Reload from Git", exact: true });
+  await expect(reload).toBeEnabled();
+  const alias = page.getByLabel("Alias", { exact: true });
+  await alias.fill("UnsavedLandCode");
+  await expect(reload).toBeDisabled();
+  await alias.clear();
+  await expect(reload).toBeEnabled();
+});
+
+
+test("switching authorities during a Git reload loads the new binding and ignores the old reply", async ({ page }) => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/authority/codelists", async route => {
+    await wait;
+    await route.fulfill({ json: { revision: 2, proposals: [], repository: { revision: "git-after", writable: true },
+      codelists: { "land.classes": { entries: [{ code: "NewWater", value: "new-water" }] } } } });
+  });
+  await page.goto("/tests/authority-codelists.html?inventory&repository&reload-http");
+  await page.getByRole("tab", { name: "LAND", exact: true }).click();
+  await page.getByRole("button", { name: "Reload from Git", exact: true }).click();
+  await page.getByRole("tab", { name: "TAXA", exact: true }).click();
+  await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("taxonomy.species");
+  await expect(page.getByText("ManagedCat", { exact: true })).toBeVisible();
+  release();
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    changes: { authority: string }[];
+  }).changes.map(change => change.authority))).toEqual(["LAND"]);
+  await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("taxonomy.species");
+  await expect(page.getByText("NewWater", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Reloaded authority configuration from Git.")).toHaveCount(0);
+});

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import ProposalFieldEditor from "@klab-dashboard/workspaces/ProposalFieldEditor.vue";
 import type { ProposalField } from "@klab-dashboard/workspaces/proposal-schema";
@@ -11,7 +11,11 @@ interface Snapshot { revision: number; proposals: Proposal[]; codelists: Record<
   repository?: { revision: string; writable: boolean };
   catalogNames?: Record<string, string>;
   policies?: Record<string, { listId: string; providerDeclared: boolean; acceptsProposals: boolean; entryEditor?: boolean }> }
-const snapshot = ref<Snapshot | null>(null), busy = ref(false), error = ref("");
+const snapshot = ref<Snapshot | null>(null), activeOperation = ref<string | null>(null), error = ref("");
+const reloadNotice = ref("");
+let commandSequence = 0;
+const busy = computed(() => activeOperation.value !== null);
+const reloading = computed(() => activeOperation.value === "RELOAD_REPOSITORY");
 const selected = ref<Proposal | null>(null), approvedAlias = ref(""), rationale = ref("");
 const administrator = computed(() => Array.isArray(props.context.capabilities?.permissions)
   && props.context.capabilities.permissions.includes("ADMINISTER"));
@@ -23,6 +27,9 @@ const rule = ref<{ alias: string; title: string; revision: number; field: Propos
 const managed = new Set<string>();
 const editorHeading = ref<HTMLElement | null>(null);
 const writable = computed(() => administrator.value && (snapshot.value?.repository?.writable ?? true));
+const canReload = computed(() => administrator.value && !!snapshot.value?.repository);
+const editOpen = computed(() => !!(creatingList.value || rename.value || selected.value
+  || (writable.value && rule.value) || editing.value !== null || codeAlias.value || identity.value));
 const namespaces = computed(() => Object.keys(snapshot.value?.codelists || {}).sort());
 const entries = computed(() => snapshot.value?.codelists[namespace.value]?.entries || []);
 const policy = computed(() => snapshot.value?.policies?.[namespace.value]);
@@ -82,23 +89,33 @@ watch(namespace, () => { resetEditor(); if (rename.value?.kind === "codelist") r
 const pending = computed(() => snapshot.value?.proposals.filter(p => p.status === "PENDING") || []);
 async function command(operation: string, values: Record<string, unknown> = {}) {
   if (busy.value || !props.authority) return false;
-  busy.value = true; error.value = "";
+  const reload = operation === "RELOAD_REPOSITORY";
+  if (reload && (!canReload.value || editOpen.value)) return false;
+  const authority = props.authority;
+  const sequence = ++commandSequence;
+  activeOperation.value = operation;
+  error.value = ""; reloadNotice.value = "";
   try {
     const response = await props.context.api.request<Snapshot>("api/v1/authority/codelists", {
-      method: "POST", includeProblemDetail: true, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operation, authority: props.authority, expectedRevision: snapshot.value?.revision || 0, ...values })
+      method: "POST", includeProblemDetail: reload ? [400, 409, 503] : true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation, authority, expectedRevision: snapshot.value?.revision || 0, ...values })
     });
     if (operation === "GET_DEFINITION") {
+      if (sequence !== commandSequence) return false;
       if (!response.editor) throw new Error("The authority did not return an entry editor");
       rule.value = { alias: String(values.alias), revision: response.revision, title: response.editor.title,
         field: JSON.parse(response.editor.schema), value: readRule(response.editor.value) };
-      await nextTick(); editorHeading.value?.focus();
+      await nextTick();
+      if (sequence !== commandSequence) return false;
+      editorHeading.value?.focus();
       return true;
     }
-    snapshot.value = response;
-    if (operation === "LIST") { rename.value = null; renamed.value = ""; }
-    if (["UPDATE_DEFINITION", "CREATE", "UPDATE", "DELETE", "CREATE_LIST", "DELETE_LIST", "RENAME_LIST", "RENAME_CATALOG", "REVIEW"].includes(operation)) {
-      const change = { authority: props.authority, service: document.baseURI };
+    const repositoryRevision = response?.repository?.revision;
+    if (reload && !repositoryRevision) throw new Error("The Reasoner did not return a Git revision.");
+    // A Git edit can change the binding or comparison profiles without changing the codelist blob.
+    // Notify listeners for the initiating binding even if this panel has since switched elsewhere.
+    if (reload || ["UPDATE_DEFINITION", "CREATE", "UPDATE", "DELETE", "CREATE_LIST", "DELETE_LIST", "RENAME_LIST", "RENAME_CATALOG", "REVIEW"].includes(operation)) {
+      const change = { authority, service: document.baseURI };
       window.dispatchEvent(new CustomEvent("klab-authority-definitions", { detail: change }));
       try {
         const channel = new BroadcastChannel("klab-authority-definitions");
@@ -106,16 +123,22 @@ async function command(operation: string, values: Record<string, unknown> = {}) 
         channel.close();
       } catch { /* The receiving view also refreshes on its next activation. */ }
     }
+    if (sequence !== commandSequence) return false;
+    snapshot.value = response;
+    if (operation === "LIST" || reload) { rename.value = null; renamed.value = ""; }
+    if (reload) reloadNotice.value = "Reloaded authority configuration from Git.";
     rule.value = null;
     selected.value = null;
     if (!namespaces.value.includes(namespace.value)) namespace.value = namespaces.value[0] || "";
     return true;
   } catch (cause) {
+    if (sequence !== commandSequence) return false;
     const message = cause instanceof Error ? cause.message : String(cause);
-    error.value = message.startsWith("409") ? `${message}. Refresh to see the published revision.` : message;
+    const detail = message.startsWith("409") ? `${message}. Refresh to see the published revision.` : message;
+    error.value = reload ? `Could not reload authority configuration from Git. ${detail}` : detail;
     return false;
   }
-  finally { busy.value = false; }
+  finally { if (sequence === commandSequence) activeOperation.value = null; }
 }
 function select(proposal: Proposal) { selected.value = proposal; approvedAlias.value = proposal.alias; rationale.value = ""; }
 async function review(decision: string) {
@@ -128,18 +151,28 @@ async function remove(namespace: string, alias: string) {
   if (await command("DELETE", { namespace, alias, message: "Removed by administrator" })) resetEditor();
 }
 watch(() => props.authority, () => {
+  commandSequence++;
+  activeOperation.value = null;
   snapshot.value = null; selected.value = null; creatingList.value = false; newNamespace.value = "";
-  rename.value = null; renamed.value = "";
+  rename.value = null; renamed.value = ""; reloadNotice.value = "";
   resetEditor();
   void command("LIST");
 }, { immediate: true });
+onBeforeUnmount(() => { commandSequence++; });
 </script>
 <template>
   <section class="codelists">
     <header class="list-heading">
       <h2>Codelists</h2>
-      <button type="button" :disabled="busy" @click="command('LIST')">{{ busy ? 'Loading…' : 'Refresh' }}</button>
+      <div class="controls">
+        <button type="button" :disabled="busy" @click="command('LIST')">{{ activeOperation === 'LIST' ? 'Loading…' : 'Refresh' }}</button>
+        <button v-if="canReload" type="button" :disabled="busy || editOpen" @click="command('RELOAD_REPOSITORY')">
+          {{ reloading ? 'Reloading from Git…' : 'Reload from Git' }}
+        </button>
+      </div>
     </header>
+      <p v-if="canReload && editOpen" class="reload-tip">Finish or cancel the current edit before reloading from Git.</p>
+      <p v-if="reloading || reloadNotice" role="status">{{ reloading ? 'Checking Git for an updated authority configuration…' : reloadNotice }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <template v-if="snapshot">
         <section class="review" aria-label="Code management">
@@ -240,7 +273,8 @@ watch(() => props.authority, () => {
 </template>
 <style scoped>
 .codelists { min-width: 0; font-size: 16px; line-height: 1.5; }
-.list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.list-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.reload-tip { color: var(--klab-muted); }
 .list-heading h2 { margin: 0; font: 600 1.5rem/1.3 var(--klab-font); letter-spacing: -.02em; }
 .codelists h3 { margin: 24px 0 16px; font-size: 20px; line-height: 1.4; font-weight: 600; }
 .codelists h4 { margin: 24px 0 16px; font-size: 16px; line-height: 1.5; font-weight: 600; }

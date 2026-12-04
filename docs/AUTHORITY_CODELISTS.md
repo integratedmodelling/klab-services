@@ -120,6 +120,10 @@ those notifications. Removing an annotation does not delete a community proposal
   that have no namespace yet. Provider entry IDs and source editions stay stable.
 - Provider pages can request `LIST_CATALOGS` to refresh just the catalog names from Git.
   The response omits entries and private review history.
+- `RELOAD_REPOSITORY`: force-fetch the configured Git repository and validate its
+  configuration in a new accepted Reasoner generation. Takes only the worldview-local
+  authority name. Available to administrators regardless of Git write credentials.
+  It never writes to Git. A rejected capture does not replace the previous generation.
 - `GET_DEFINITION` retrieves the selected entry's provider form and value.
   `UPDATE_DEFINITION` validates the edited value with the authority and commits it using
   the revision returned when the form opened.
@@ -135,6 +139,14 @@ Open **Authorities** at `/ui/authorities`, choose the worldview-local authority,
 access to the authority can browse published codes. Administrators review pending proposals, accept with the proposed
 or another alias, or reject with an explanation. With a service-local ledger, accepted
 community entries are read-only.
+
+Administrators can use **Reload from Git** on a Git-backed binding to apply changes without
+restarting or redeploying the authority. The Reasoner keeps serving the last accepted
+generation while validating the new capture. If authored worldview sources have changed
+since that generation, use the normal worldview reload first. If Git cannot be fetched
+or a candidate fails validation, the page reports the failure and the accepted generation
+stays available. Other bindings sharing the same repository are captured from the same
+Git commit.
 
 On a writable Git-backed binding, **Rename codelist** changes the selected k.IM namespace.
 **Rename catalog** lets you select the catalog independently of the namespace. Each rename

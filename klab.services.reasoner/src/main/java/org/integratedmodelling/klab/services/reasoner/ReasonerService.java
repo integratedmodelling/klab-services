@@ -82,6 +82,7 @@ import org.integratedmodelling.klab.services.reasoner.internal.CoreOntology;
 import org.integratedmodelling.klab.services.reasoner.internal.CoreOntology.NS;
 import org.integratedmodelling.klab.services.reasoner.internal.IngestionNotifications;
 import org.integratedmodelling.klab.services.reasoner.internal.SemanticsBuilder;
+import org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironmentFactory;
 import org.integratedmodelling.klab.services.reasoner.internal.WorldviewSources;
 import org.integratedmodelling.klab.services.reasoner.owl.WorldviewDocumentation;
 import org.integratedmodelling.klab.services.reasoner.owl.ConsequenceRuleIndex;
@@ -253,6 +254,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                       .ROLE_ADMINISTRATOR))
         throw new SecurityException("Codelist review requires an administrator");
     }
+    if (operation == AuthorityCodelistRequest.Operation.RELOAD_REPOSITORY)
+      return reloadAuthorityRepository(request, scope);
     if (candidateRuntime != null && !semanticOnly) {
       try (var lease = candidateRuntime.lease()) {
         var actor = lease.state().actor();
@@ -269,6 +272,36 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       }
     }
     return localAuthorityCodelists(request, scope);
+  }
+
+  private record AuthorityRepositoryReload(String url, long generation, Map<String, String> sources,
+                                           List<String> sourceOrder) {}
+
+  private AuthorityCodelistResponse reloadAuthorityRepository(AuthorityCodelistRequest request, Scope scope) {
+    var runtime = candidateRuntime;
+    if (runtime == null || semanticOnly)
+      throw new UnsupportedOperationException("Reload requires the accepted semantic runtime");
+    AuthorityRepositoryReload reload;
+    try (var lease = runtime.lease()) {
+      var actor = lease.state().actor();
+      actor.authorizedAuthority(request.authority(), scope);
+      var binding = actor.authorityBindings.get(request.authority());
+      if (binding == null)
+        throw new java.util.NoSuchElementException("Authority is not configured");
+      if (!(binding.request().parameters().get("repository") instanceof String url))
+        throw new UnsupportedOperationException("This authority has no configured Git repository");
+      reload = new AuthorityRepositoryReload(url, lease.generation(), lease.sourceHashes(), lease.sourceOrder());
+    }
+    List<Notification> notifications = new ArrayList<>();
+    if (!reloadWorldview(null, notifications, reload)) {
+      var diagnostic = notifications.stream()
+          .filter(n -> n.getLevel().severity >= Notification.Level.Error.severity)
+          .map(Notification::getMessage).filter(Objects::nonNull).distinct().findFirst()
+          .orElse("Validation or authority synchronization did not complete");
+      throw new UnsupportedOperationException("Authority Git reload was not applied: " + diagnostic);
+    }
+    return authorityCodelists(new AuthorityCodelistRequest(AuthorityCodelistRequest.Operation.LIST,
+        request.authority(), null, null, null, null, 0, null, null, null, null), scope);
   }
 
   private synchronized AuthorityCodelistResponse localAuthorityCodelists(AuthorityCodelistRequest request, Scope scope) {
@@ -342,7 +375,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     Authority.PreviewData published = null;
     if (binding.request().parameters().containsKey("repository")) {
       if (repositories == null) throw new IllegalStateException("The live authority repository is unavailable");
-      published = repositories.previewData(binding.request(), refresh);
+      // Named profiles and any native definition overrides they pin must stay on the
+      // same accepted revision. A rejected or not-yet-validated Git edit cannot alter this preview.
+      published = worldview.allConceptStatements().stream()
+          .filter(statement -> name.equals(statement.getAuthorityRequired()))
+          .map(AuthorityRepositories::frozenProfilePreview).filter(Objects::nonNull)
+          .findFirst().orElse(null);
+      if (published == null) published = repositories.previewData(binding.request(), refresh);
     }
     return binding.provider().preview(binding.id(), page, json, this, published);
   }
@@ -1849,6 +1888,11 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   private boolean reloadWorldview(ComponentUpdate update, List<Notification> notifications) {
+    return reloadWorldview(update, notifications, null);
+  }
+
+  private boolean reloadWorldview(ComponentUpdate update, List<Notification> notifications,
+                                  AuthorityRepositoryReload authorityReload) {
     boolean success = false;
     try {
       long generation;
@@ -1863,6 +1907,16 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           if (discovered == null) {
             notifications.add(Notification.error("No worldview is available from Resources services"));
             return false;
+          }
+          if (authorityReload != null) {
+            if (runtime == null || runtime.status().acceptedGeneration() != authorityReload.generation()
+                || !authorityReload.sources().equals(SemanticEnvironmentFactory.sources(discovered))
+                || !authorityReload.sourceOrder().equals(SemanticEnvironmentFactory.sourceOrder(discovered))) {
+              notifications.add(Notification.error(
+                  "Worldview sources changed. Reload the worldview before reloading its authority repository."));
+              return false;
+            }
+            authorityRepositories.forceFetch(authorityReload.url());
           }
           java.util.function.LongConsumer receipt = value -> submittedGeneration[0] = value;
           var loaded = update == null
