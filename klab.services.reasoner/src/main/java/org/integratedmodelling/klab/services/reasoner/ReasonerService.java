@@ -1917,6 +1917,14 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
               return false;
             }
             authorityRepositories.forceFetch(authorityReload.url());
+            // Fetch first, then reuse the accepted generation only if component selection,
+            // repository content, source order and all other preflight inputs still match.
+            if (!runtime.shouldRetryPreflight(discovered, serviceScope())) {
+              var status = runtime.status();
+              if (status.acceptedGeneration() == authorityReload.generation()
+                  && status.logicalStatus() == CandidatePublicationCoordinator.LogicalStatus.VALID)
+                return true;
+            }
           }
           java.util.function.LongConsumer receipt = value -> submittedGeneration[0] = value;
           var loaded = update == null

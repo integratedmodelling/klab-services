@@ -207,6 +207,27 @@ class AcceptedSemanticRuntimePreflightTest {
       verify(factory,times(1)).capture(any(),same(scope));
     }
   }
+  @Test void rejectedBindingIsReportedWithoutRetryingTheSameInput() throws Exception {
+    bootstrapEnabled();
+    var source = world("rejected binding");
+    String diagnostic = "AUTHORITY_BINDING_REJECTED: LAND (test.provider) during configuration";
+    when(factory.build(any(), any())).thenThrow(new AuthorityBindings.Rejected(diagnostic,
+        new IllegalArgumentException("private configuration")));
+    try (var runtime = runtime()) {
+      runtime.submit(source, scope);
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var rejection = runtime.status();
+      assertEquals(CandidatePublicationCoordinator.LogicalStatus.INVALID, rejection.logicalStatus());
+      assertEquals(List.of(diagnostic), rejection.diagnostics());
+      clock.addAndGet(Duration.ofHours(1).toNanos());
+      assertFalse(runtime.shouldRetryPreflight(source, scope));
+      assertFalse(runtime.beginPreflight(source, scope).retry());
+      assertEquals(rejection.inputGeneration(), runtime.status().inputGeneration());
+      assertTrue(runtime.shouldRetryPreflight(world("corrected binding"), scope));
+      verify(factory, times(1)).build(any(), any());
+    }
+  }
+
   @Test void bootstrapPendingAndFailureKeepPreviousAcceptedGenerationAvailable() throws Exception {
     bootstrapEnabled();var entered=new java.util.concurrent.CountDownLatch(1);var finish=new java.util.concurrent.CountDownLatch(1);
     when(factory.build(any(),any())).thenAnswer(i->{

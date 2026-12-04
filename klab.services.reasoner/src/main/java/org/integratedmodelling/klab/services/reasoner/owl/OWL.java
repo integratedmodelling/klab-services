@@ -155,7 +155,9 @@ public class OWL {
       com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(65_536).recordStats().build();
   private final com.github.benmanes.caffeine.cache.Cache<OWLClass, List<OWLClassExpression>> specializationParents =
       com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(5_000).recordStats().build();
-  private final com.github.benmanes.caffeine.cache.Cache<OWLClass, List<OWLSemanticClauseSupport.Bound>> clauseBounds =
+  private record ClauseBoundsKey(OWLClass root, boolean applicabilityOnly) {}
+
+  private final com.github.benmanes.caffeine.cache.Cache<ClauseBoundsKey, List<OWLSemanticClauseSupport.Bound>> clauseBounds =
       com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(2_000).recordStats().build();
 
   private void clearInferenceAnswers() {
@@ -165,19 +167,24 @@ public class OWL {
     clauseBounds.invalidateAll();
   }
 
-  synchronized List<OWLSemanticClauseSupport.Bound> clauseBounds(OWLClass root,
+  synchronized List<OWLSemanticClauseSupport.Bound> clauseBounds(OWLClass root, boolean applicabilityOnly,
       java.util.function.Supplier<List<OWLSemanticClauseSupport.Bound>> compute, Runnable checkpoint) {
     requireAvailableClosure();
     flushReasoner();
     prepareSpecializationCache();
     checkpoint.run();
-    var known = clauseBounds.getIfPresent(root);
+    var key = new ClauseBoundsKey(root, applicabilityOnly);
+    var known = clauseBounds.getIfPresent(key);
+    if (known == null && applicabilityOnly) {
+      var all = clauseBounds.getIfPresent(new ClauseBoundsKey(root, false));
+      if (all != null) return all.stream().filter(OWLSemanticClauseSupport.Bound::applicability).toList();
+    }
     if (known != null) return known;
     long revision = inferenceRevision.get();
     var result = compute.get();
     checkpoint.run();
     prepareSpecializationCache();
-    if (revision == inferenceRevision.get()) clauseBounds.put(root, result);
+    if (revision == inferenceRevision.get()) clauseBounds.put(key, result);
     return result;
   }
 
@@ -214,18 +221,14 @@ public class OWL {
   synchronized boolean properSubclass(OWLClass child, OWLClass parent) {
     requireAvailableClosure();
     if (child != null && parent != null && !child.equals(parent)
-        && reasoner instanceof org.semanticweb.HermiT.Reasoner
+        && reasoner instanceof org.semanticweb.HermiT.Reasoner hermit
         && hasPinnedBufferingReasoner() && !reasonerSynchronizing
-        && !reasoner.isPrecomputed(InferenceType.CLASS_HIERARCHY)
-        && reasoner.getPendingChanges().isEmpty()) {
-      var ontology = reasoner.getRootOntology();
-      var imports = org.semanticweb.owlapi.model.parameters.Imports.INCLUDED;
-      if (ontology.containsClassInSignature(child.getIRI(), imports)
-          && ontology.containsClassInSignature(parent.getIRI(), imports)) {
-        var factory = ontology.getOWLOntologyManager().getOWLDataFactory();
-        return isEntailed(factory.getOWLSubClassOfAxiom(child, parent))
-            && !isEntailed(factory.getOWLSubClassOfAxiom(parent, child));
-      }
+        && !hermit.isPrecomputed(InferenceType.CLASS_HIERARCHY)
+        // HermiT tests membership in the buffered ontology here, even when the manager has edits.
+        && hermit.isDefined(child) && hermit.isDefined(parent)) {
+      var factory = manager.getOWLDataFactory();
+      return isEntailed(factory.getOWLSubClassOfAxiom(child, parent))
+          && !isEntailed(factory.getOWLSubClassOfAxiom(parent, child));
     }
     return getSubClasses(parent, false).containsEntity(child);
   }

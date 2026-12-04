@@ -301,10 +301,15 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
             logicalStatus = LogicalStatus.FAILED;
             diagnostics = List.of("Candidate builder returned previously owned state; isolation failed");
           } else if (failure != null || result == null) {
-            logicalStatus = failure instanceof CancellationException
-                ? LogicalStatus.CANCELLED : LogicalStatus.FAILED;
-            diagnostics = List.of(failure == null ? "Candidate builder returned no result"
-                : "Candidate build failed: " + failure.getMessage());
+            if (failure instanceof AuthorityBindings.Rejected rejected) {
+              logicalStatus = LogicalStatus.INVALID;
+              diagnostics = List.of(rejected.getMessage());
+            } else {
+              logicalStatus = failure instanceof CancellationException
+                  ? LogicalStatus.CANCELLED : LogicalStatus.FAILED;
+              diagnostics = List.of(failure == null ? "Candidate builder returned no result"
+                  : "Candidate build failed: " + failure.getMessage());
+            }
           } else if (!result.isolationVerified()) {
             logicalStatus = LogicalStatus.FAILED;
             diagnostics = List.of("Candidate mutable boundaries were not verified isolated");

@@ -39,9 +39,10 @@ public final class AuthorityBootstrap {
   }
   static final String CLEANUP_FAILURE_CODE = "AUTHORITY_BOOTSTRAP_OWNED_CLEANUP_FAILED";
   /** Only sanitized value data crosses the provider failure boundary or enters memoization. */
-  private record Failure(String message, boolean cleanupFailed) {
-    IllegalStateException exception() {
-      var result = new IllegalStateException(message);
+  private record Failure(String message, boolean cleanupFailed, boolean bindingRejected) {
+    RuntimeException exception() {
+      RuntimeException result = bindingRejected
+          ? new AuthorityBindings.Rejected(message, null) : new IllegalStateException(message);
       if (cleanupFailed) result.addSuppressed(new IllegalStateException(CLEANUP_FAILURE_CODE));
       return result;
     }
@@ -231,9 +232,11 @@ public final class AuthorityBootstrap {
             source.getAuthorityBindings().size()),failure);
       } catch (Throwable loggingUnavailable) { /* Logging must never replace the bootstrap failure. */ }
       // Provider exceptions can contain private parameters, URLs, or headers.
+      boolean bindingRejected = failure instanceof AuthorityBindings.Rejected;
       var sanitized = new Failure(failure instanceof AuthorityIdentityResolver.LookupFailure lookup
-          ? lookup.diagnostic() : "AUTHORITY_BOOTSTRAP_FAILED: "+failure.getClass().getSimpleName(),
-          failure instanceof OwnedCleanupFailure || failure.getSuppressed().length > 0);
+          ? lookup.diagnostic() : bindingRejected ? failure.getMessage()
+          : "AUTHORITY_BOOTSTRAP_FAILED: "+failure.getClass().getSimpleName(),
+          failure instanceof OwnedCleanupFailure || failure.getSuppressed().length > 0, bindingRejected);
       remember(expectedKey,new Outcome(startedEpoch,null,sanitized,null,null));
       throw sanitized.exception();
     }
@@ -270,7 +273,7 @@ public final class AuthorityBootstrap {
     if (previous == null || previous.failure() != null) return;
     outcomes.entrySet().removeIf(entry -> Objects.equals(previous.providerInput(), entry.getValue().providerInput()));
     remember(key, new Outcome(epoch.get(), null,
-        new Failure("AUTHORITY_IDENTITY_CACHE_MISS: retry live capture", false), null, null));
+        new Failure("AUTHORITY_IDENTITY_CACHE_MISS: retry live capture", false, false), null, null));
   }
 
   static Plan resolve(Worldview source, Scope owner) { return resolve(source,owner,null); }
@@ -401,7 +404,7 @@ public final class AuthorityBootstrap {
       // immutable prior catalog can answer known codes even if the live provider cannot boot.
       // Unseen codes still fail in the captured resolver and keep that candidate unaccepted.
       if (error instanceof Exception && !(error instanceof java.util.concurrent.CancellationException)
-          && !(error instanceof SecurityException)) {
+          && !(error instanceof SecurityException || error instanceof AuthorityBindings.Rejected)) {
         cancellation.checkpoint();
         var retained = store.previous();
         if (retained != null && source.getAuthorityBindings().stream().allMatch(retained::supports)) return retained;

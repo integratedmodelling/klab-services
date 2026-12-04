@@ -14,6 +14,25 @@ import org.integratedmodelling.klab.api.knowledge.Worldview;
 public final class AuthorityBindings {
   public record Binding(Authority.ConfigurationRequest request, Authority provider, String id) {}
 
+  /** The selected provider explicitly rejected the binding during configuration or validation. */
+  static final class Rejected extends IllegalArgumentException {
+    Rejected(String diagnostic, RuntimeException cause) {
+      super(diagnostic, cause);
+    }
+
+    static RuntimeException classify(Authority.ConfigurationRequest request, Authority provider,
+        String phase, RuntimeException failure) {
+      if (!(failure instanceof IllegalArgumentException || failure instanceof KlabValidationException))
+        return failure;
+      var name = org.integratedmodelling.klab.components.OwnedBootstrapDiagnostics.identifier(request.name());
+      var urn = org.integratedmodelling.klab.components.OwnedBootstrapDiagnostics.identifier(provider.getUrn());
+      var rejected = new Rejected("AUTHORITY_BINDING_REJECTED: " + name + " (" + urn + ") during " + phase,
+          failure);
+      for (var suppressed : failure.getSuppressed()) rejected.addSuppressed(suppressed);
+      return rejected;
+    }
+  }
+
   private final Map<String, Binding> bindings = new LinkedHashMap<>();
   private final java.nio.file.Path cacheRoot;
   private final Map<String, AuthorityCodelists> codelists = new LinkedHashMap<>();
@@ -61,7 +80,12 @@ public final class AuthorityBindings {
         && !request.worldview().equals(capabilities.getWorldview()))
       throw new KlabValidationException("Authority is incompatible with worldview " + request.worldview());
     Authority hosted = cacheRoot == null ? provider : new CachedAuthority(provider, cacheRoot, true, ownedCapture);
-    String id = WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request);
+    String id;
+    try {
+      id = WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request);
+    } catch (RuntimeException failure) {
+      throw Rejected.classify(request, provider, "configuration", failure);
+    }
     if (id == null || id.isBlank())
       throw new KlabValidationException("Authority returned an empty configuration ID: " + request.name());
     var binding = new Binding(request, hosted, id);
@@ -91,7 +115,7 @@ public final class AuthorityBindings {
       bindings.remove(binding.request().name());
       try { binding.provider().releaseConfiguration(binding.id()); }
       catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-      throw failure;
+      throw Rejected.classify(binding.request(), binding.provider(), "validation", failure);
     }
   }
 

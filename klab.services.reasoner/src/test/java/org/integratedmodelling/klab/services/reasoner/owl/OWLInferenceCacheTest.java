@@ -38,6 +38,12 @@ class OWLInferenceCacheTest {
     field.setAccessible(true);
     field.set(owl, delegate);
     try {
+      var change = f.getOWLSubClassOfAxiom(names.get(3), names.get(1));
+      owl.manager.addAxiom(ont, change);
+      assertFalse(owl.properSubclass(names.get(3), names.get(1)));
+      assertTrue(owl.properSubclass(names.get(0), names.get(1)));
+      assertFalse(delegate.isPrecomputed(org.semanticweb.owlapi.reasoner.InferenceType.CLASS_HIERARCHY));
+      assertFalse(delegate.getPendingChanges().isEmpty());
       for (var parent : names) {
         var expected = reference.getSubClasses(parent, false);
         for (var child : names) {
@@ -46,8 +52,6 @@ class OWLInferenceCacheTest {
         }
       }
       for (var name : names) assertFalse(owl.properSubclass(name, name));
-      var change = f.getOWLSubClassOfAxiom(names.get(3), names.get(1));
-      owl.manager.addAxiom(ont, change);
       assertEquals(reference.getSubClasses(names.get(1), false).containsEntity(names.get(3)),
           owl.properSubclass(names.get(3), names.get(1)));
       owl.flushReasoner();
@@ -66,20 +70,20 @@ class OWLInferenceCacheTest {
         loads.incrementAndGet();
         return List.of();
       };
-      w.owl.clauseBounds(root, load, () -> {});
-      w.owl.clauseBounds(root, load, () -> {});
+      w.owl.clauseBounds(root, false, load, () -> {});
+      w.owl.clauseBounds(root, false, load, () -> {});
       var relation = w.factory.getOWLSubClassOfAxiom(root, w.c("AuthorityRoot"));
       w.owl.manager.addAxiom(w.ontology.getOWLOntology(), relation);
       assertThrows(IllegalStateException.class,
-          () -> w.owl.clauseBounds(root, () -> { throw new IllegalStateException(); }, () -> {}));
-      w.owl.clauseBounds(root, load, () -> {});
+          () -> w.owl.clauseBounds(root, false, () -> { throw new IllegalStateException(); }, () -> {}));
+      w.owl.clauseBounds(root, false, load, () -> {});
       w.owl.manager.addAxiom(w.ontology.getOWLOntology(), relation);
-      w.owl.clauseBounds(root, load, () -> {});
+      w.owl.clauseBounds(root, false, load, () -> {});
       assertEquals(2, loads.get());
       var extra = w.owl.manager.createOntology();
-      w.owl.clauseBounds(root, load, () -> {});
+      w.owl.clauseBounds(root, false, load, () -> {});
       w.owl.manager.removeOntology(extra);
-      w.owl.clauseBounds(root, load, () -> {});
+      w.owl.clauseBounds(root, false, load, () -> {});
       assertEquals(4, loads.get());
     }
   }

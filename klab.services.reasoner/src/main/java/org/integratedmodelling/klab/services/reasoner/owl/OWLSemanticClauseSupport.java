@@ -32,10 +32,12 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
       OWLClassExpression restriction,
       boolean semantic) {}
 
-  private final Map<String, List<Bound>> cache =
+  private record BoundsKey(String urn, boolean applicabilityOnly) {}
+
+  private final Map<BoundsKey, List<Bound>> cache =
       new LinkedHashMap<>(64, .75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, List<Bound>> entry) {
+        protected boolean removeEldestEntry(Map.Entry<BoundsKey, List<Bound>> entry) {
           return size() > 512;
         }
       };
@@ -431,17 +433,23 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
   }
 
   private List<Bound> bounds(Concept concept, Runnable checkpoint) {
+    return bounds(concept, false, checkpoint);
+  }
+
+  private List<Bound> bounds(Concept concept, boolean applicabilityOnly, Runnable checkpoint) {
     checkpoint.run();
     synchronized (owl) {
       var root = owl.getOWLClass(concept);
       if (root == null) throw new IllegalArgumentException("No ontology class for " + concept.getUrn());
       if (owl.hasReasoner())
-        return owl.clauseBounds(root, () -> computeBounds(root, checkpoint), checkpoint);
-      return cache.computeIfAbsent(concept.getUrn(), key -> computeBounds(root, checkpoint));
+        return owl.clauseBounds(root, applicabilityOnly,
+            () -> computeBounds(root, applicabilityOnly, checkpoint), checkpoint);
+      return cache.computeIfAbsent(new BoundsKey(concept.getUrn(), applicabilityOnly),
+          key -> computeBounds(root, applicabilityOnly, checkpoint));
     }
   }
 
-  private List<Bound> computeBounds(OWLClass root, Runnable checkpoint) {
+  private List<Bound> computeBounds(OWLClass root, boolean applicabilityOnly, Runnable checkpoint) {
     var previous = propertyMemos.get();
     var previousAxioms = assertedAxioms.get();
     try (var properties = new BoundPropertyMemo(owl)) {
@@ -467,12 +475,15 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
         } else {
           // Match the reasoner's import scope: an unsatisfiable root also entails
           // subclasshood of names in unrelated manager ontologies.
+          if (applicabilityOnly) result.removeIf(bound -> !bound.applicability());
           var established = new HashSet<>(result);
           for (var owner : owl.reasonerClassSignature()) {
             checkpoint.run();
             if (owner.isOWLThing() || owner.equals(root)) continue;
             var inherited = new ArrayList<Bound>();
             visit(owner, true, new HashSet<>(), inherited, checkpoint);
+            // Only owners contributing a requested bound can affect the result.
+            if (applicabilityOnly) inherited.removeIf(bound -> !bound.applicability());
             if (!established.containsAll(inherited)
                 && entails(
                     owl.manager.getOWLDataFactory().getOWLSubClassOfAxiom(root, owner))) {
@@ -484,6 +495,7 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
       }
       var computed =
           result.stream()
+              .filter(bound -> !applicabilityOnly || bound.applicability())
               .distinct()
               .sorted(
                   Comparator.comparing((Bound b) -> b.role().name())
@@ -762,15 +774,14 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
   public boolean applicableTo(Concept concept, Concept target) {
     var candidate = owl.getOWLClass(target.isCollective() ? target.singular() : target);
     return candidate != null
-        && bounds(concept).stream()
-            .filter(Bound::applicability)
+        && bounds(concept, true, NO_CHECKPOINT).stream()
             .allMatch(bound -> specializes(candidate, bound.filler(), new HashSet<>()));
   }
 
   /** Conservatively prove that every bearer allowed by source is also allowed by target. */
   public boolean attributionApplicabilityEntails(Concept source, Concept target) {
-    var sourceBounds = bounds(source).stream().filter(Bound::applicability).toList();
-    return bounds(target).stream().filter(Bound::applicability).allMatch(required ->
+    var sourceBounds = bounds(source, true, NO_CHECKPOINT);
+    return bounds(target, true, NO_CHECKPOINT).stream().allMatch(required ->
         sourceBounds.stream().anyMatch(asserted ->
             specializes(asserted.filler(), required.filler(), new HashSet<>())));
   }
@@ -796,7 +807,7 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
     if (configuration == null || !configuration.is(SemanticType.CONFIGURATION))
       throw new IllegalArgumentException(
           "Configuration applicability requires configuration semantics");
-    if (context == null) return bounds(configuration).stream().noneMatch(Bound::applicability);
+    if (context == null) return bounds(configuration, true, NO_CHECKPOINT).isEmpty();
     return applicableTo(configuration, context);
   }
 
