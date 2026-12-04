@@ -767,6 +767,14 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
             .allMatch(bound -> specializes(candidate, bound.filler(), new HashSet<>()));
   }
 
+  /** Conservatively prove that every bearer allowed by source is also allowed by target. */
+  public boolean attributionApplicabilityEntails(Concept source, Concept target) {
+    var sourceBounds = bounds(source).stream().filter(Bound::applicability).toList();
+    return bounds(target).stream().filter(Bound::applicability).allMatch(required ->
+        sourceBounds.stream().anyMatch(asserted ->
+            specializes(asserted.filler(), required.filler(), new HashSet<>())));
+  }
+
   /**
    * Resolve transported names canonically inside the selected OWL actor without exposing raw
    * lookup.

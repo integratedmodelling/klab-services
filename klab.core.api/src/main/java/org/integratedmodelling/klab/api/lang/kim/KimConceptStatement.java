@@ -202,6 +202,11 @@ public interface KimConceptStatement extends KlabStatement {
 
   List<KimConcept> getTraitsInherited();
 
+  /** Predicates implied when this named predicate is positively attributed to a bearer. */
+  default List<KimConcept> getAttributionInheritedPredicates() {
+    return List.of();
+  }
+
   List<KimConcept> getRequiredRealms();
 
   List<KimConcept> getRequiredIdentities();

@@ -553,6 +553,15 @@ public interface Reasoner extends KlabService {
   Collection<Concept> traits(Semantics concept);
 
   /**
+   * True only for a directionally implied positive predicate on the supplied bearer,
+   * under this Reasoner's accepted worldview. Does not report named subsumption or equality.
+   */
+  default boolean entailsAttributedPredicate(
+      Semantics asserted, Semantics required, Semantics bearer) {
+    return false;
+  }
+
+  /**
    * Return all identities.
    *
    * @param concept

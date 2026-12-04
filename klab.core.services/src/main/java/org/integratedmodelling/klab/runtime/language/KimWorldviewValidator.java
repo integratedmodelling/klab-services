@@ -108,6 +108,7 @@ public class KimWorldviewValidator extends KimValidator implements KimOntologyVi
       if (statement.getDeclaredInherent() != null
           || !statement.getChildren().isEmpty()
           || !statement.getTraitsInherited().isEmpty()
+          || !statement.getAttributionInheritedPredicates().isEmpty()
           || !statement.getAppliesTo().isEmpty()
           || !statement.getQualitiesAffected().isEmpty()
           || !statement.getObservablesCreated().isEmpty()

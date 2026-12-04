@@ -472,6 +472,13 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
       return ret;
     }
 
+    // A denied lexical reference (including a named denial alias) may carry the
+    // negation flag without a NOT operator. Do not recover its positive base by accident.
+    if (kimConcept.isNegated()
+        && kimConcept.getSemanticModifier() != UnarySemanticOperator.NOT
+        && ret.getMetadata().get(CoreOntology.NS.IS_NEGATION_OF) == null)
+      ret = (ConceptImpl) reasoner.owl().makeNegation(ret);
+
     // transform with the unary op if any
     if (kimConcept.getSemanticModifier() != null) {
 
@@ -586,6 +593,8 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
         }
       }
 
+      // Each accepted lexical predicate is explicitly attributed at this expression node.
+      reasoner.owl().recordAssertedPredicates(ret, Utils.Collections.join(attributes, realms, identities));
       if (!identities.isEmpty()) {
         reasoner
             .owl()
@@ -766,6 +775,11 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
         throw new KlabValidationException(
             "The inherited inherent is outside the dependent's applies to domain");
     }
+
+    var attributionConflict = reasoner.attributionConflictDetail(ret);
+    if (attributionConflict != null && ret.getNotifications().stream().noneMatch(n ->
+        n.getLevel() == Notification.Level.Error && attributionConflict.equals(n.getMessage())))
+      ret.getNotifications().add(Notification.error(attributionConflict));
 
     if (ret != resolvedConcept) {
       reasoner.owl().setDisplayLabel(ret,

@@ -477,8 +477,32 @@ identity Snow
 ;
 ```
 
-`inherits` attaches predicate-like concepts. It is not the taxonomy clause: use `is` for
-parentage.
+Plain `inherits` attaches a restriction to the declaration itself. It does not copy
+that restriction onto an observable to which the declared predicate is later
+attributed. Use `is` for named parentage.
+
+#### Same-bearer inheritance with `on attribution`
+
+```kwv
+identity SelfEstablishedVegetation
+    applies to land:CoverPatch
+    inherits land:SelfEstablished on attribution
+;
+```
+
+With this opt-in form, positively attributing `SelfEstablishedVegetation` to a
+cover patch also entails `SelfEstablished` on that same patch, provided the target's
+applicability admits every bearer the source can qualify. Identities, realms and
+attributes can imply one another across kinds. Roles and other concept kinds are
+not admitted. This is a directional, transitive implication, not a named parent,
+and cannot create an observation.
+
+An implied predicate is counted once even when explicitly repeated. Missing or
+negated sources and assertions confined to one alternative are not evidence for
+the implication. An explicit denial of an implied predicate on the same bearer is
+inconsistent. Implication cycles and unproven applicability containment are
+rejected. The implication does not transfer to another operand, bearer, time or
+spatial support.
 
 ### 7.4. `applies to`
 
@@ -788,7 +812,7 @@ A worldview contribution should:
 - declare one clear domain and a meaningful version;
 - import only ontologies it semantically depends on;
 - choose the observational type, then name a parent only if it adds a specialization or restriction;
-- use `is` for specialization, `equals` only for equivalence, and `inherits` for predicates;
+- use `is` for specialization and `equals` only for equivalence; distinguish a declaration-local `inherits` restriction from `inherits … on attribution` on the same bearer;
 - state applicability, relationship endpoints, and required dimensions explicitly;
 - use disjoint or sealed partitions only when completeness and exclusivity are defensible;
 - provide definitions with boundaries, examples, and counterexamples;

@@ -105,6 +105,22 @@ return `owl:Nothing` semantics rather than Java `null`.
 - Union subsumption requires every union operand to be subsumed. An intersection is known to be
   subsumed when any operand is subsumed; otherwise the OWL reasoner is allowed to decide.
 
+### Same-bearer predicate comparison
+
+`inherits … on attribution` contributes effective identity, realm and attribute
+findings to a positive attribution on one bearer. It does not alter asserted
+taxonomy, the authored observable identity, or a source authority's class rule.
+In a semantic comparison, a candidate that attributes X can meet a requirement
+for Y if X implies Y on that bearer; Y alone does not meet a requirement for X.
+Repeating an implied predicate adds no cost. A contradictory explicit denial
+prevents a match.
+
+Worldview-bound LAND mediation can consult this implication only for positive
+qualifications on the same validated participant, bearer and observation
+support. Missing, alternative-only or negative source evidence is not a
+positive assertion. This does not change ordinary ontology entailment or make
+absent statements false.
+
 ## Capabilities and service state
 
 | Operation | Local | Remote | Behavior |

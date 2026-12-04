@@ -2684,7 +2684,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           new Class<?>[] {Semantics.class, Semantics.class, Semantics.class},
           new Object[] {target, other, context});
     if (owl != null) owl.requireAvailableClosure();
-    if (!eligibleDistanceRequest(other)) return -10000;
+    if (!eligibleDistanceRequest(other) || attributionConflict(target) || attributionConflict(other)) return -10000;
     int perspectiveDistance = observerDistance(target, other);
     if (perspectiveDistance < 0) return perspectiveDistance;
     int distance = semanticMatcher.semanticDistance(target, other, context);
@@ -2860,6 +2860,140 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     return cls.isEmpty() ? null : effectiveConcept(cls.iterator().next());
   }
 
+  private volatile Map<Concept, Set<Concept>> attributionRules = Map.of();
+
+  private static boolean attributionPredicate(Concept predicate) {
+    return predicate != null && !predicate.is(SemanticType.NOTHING)
+        && !predicate.is(SemanticType.ROLE) && predicate.getQualifier() == null
+        && (predicate.is(SemanticType.IDENTITY) || predicate.is(SemanticType.REALM)
+            || predicate.is(SemanticType.ATTRIBUTE))
+        && predicate.getMetadata().get(NS.IS_NEGATION_OF) == null;
+  }
+
+  private void compileAttributionRules(
+      org.integratedmodelling.klab.runtime.language.WorldviewDeclarationRegistry declarations,
+      Runnable checkpoint) {
+    var applicability = new org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport(owl);
+    Map<Concept, Set<Concept>> rules = new LinkedHashMap<>();
+    for (var declaration : declarations.ordered()) {
+      var authored = declaration.statement().getAttributionInheritedPredicates();
+      if (authored.isEmpty()) continue;
+      checkpoint.run();
+      var source = owl.existingMeaning(declaration.urn());
+      if (declaration.statement().isAlias() || declaration.statement().getUpperConceptDefined() != null
+          || !attributionPredicate(source))
+        throw new KlabValidationException("ATTRIBUTION_SOURCE_INVALID: " + declaration.urn());
+      Set<Concept> targets = new LinkedHashSet<>();
+      for (var reference : authored) {
+        var name = reference.getName();
+        var target = name == null ? null : owl.existingMeaning(
+            name.contains(":") ? name : declaration.ontology().getUrn() + ":" + name);
+        if (reference.isNegated() || !attributionPredicate(target))
+          throw new KlabValidationException("ATTRIBUTION_TARGET_INVALID: " + declaration.urn()
+              + " -> " + reference.getUrn());
+        if (!applicability.attributionApplicabilityEntails(source, target))
+          throw new KlabValidationException("ATTRIBUTION_SCOPE_NOT_CONTAINED: " + declaration.urn()
+              + " -> " + target.getUrn());
+        targets.add(target);
+      }
+      rules.put(source, Set.copyOf(targets));
+    }
+    Set<Concept> checked = new HashSet<>();
+    Set<Concept> active = new HashSet<>();
+    class Cycles {
+      void visit(Concept source) {
+        if (checked.contains(source)) return;
+        if (!active.add(source))
+          throw new KlabValidationException("ATTRIBUTION_CYCLE: " + source.getUrn());
+        for (var target : rules.get(source))
+          for (var next : rules.keySet())
+            if (target.equals(next) || applicability.specializes(target, next)) visit(next);
+        active.remove(source);
+        checked.add(source);
+      }
+    }
+    var cycles = new Cycles();
+    rules.keySet().forEach(cycles::visit);
+    attributionRules = Map.copyOf(rules);
+    if (!rules.isEmpty()) {
+      for (var declaration : declarations.ordered()) {
+        checkpoint.run();
+        var conflict = attributionConflictDetail(owl.existingMeaning(declaration.urn()));
+        if (conflict != null) throw new KlabValidationException(conflict);
+      }
+    }
+  }
+
+  /** Same-bearer derived predicates, never stored as OWL classes or restrictions. */
+  private Set<Concept> effectiveAttribution(Collection<Concept> seeds, Concept bearer) {
+    var rules = attributionRules;
+    if (rules.isEmpty() || bearer == null || bearer.is(SemanticType.NOTHING)) return Set.of();
+    var applicability = new org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport(owl);
+    Set<Concept> derived = new LinkedHashSet<>();
+    Set<Concept> visited = new HashSet<>();
+    var queue = new ArrayDeque<Concept>(seeds);
+    while (!queue.isEmpty()) {
+      var seed = queue.removeFirst();
+      if (!attributionPredicate(seed) || !visited.add(seed)
+          || !applicability.applicableTo(seed, bearer)) continue;
+      for (var edge : rules.entrySet()) {
+        if (!seed.equals(edge.getKey()) && !applicability.specializes(seed, edge.getKey())) continue;
+        for (var target : edge.getValue())
+          if (applicability.applicableTo(target, bearer) && derived.add(target)) queue.addLast(target);
+      }
+    }
+    return derived;
+  }
+
+  @Override
+  public boolean entailsAttributedPredicate(Semantics asserted, Semantics required, Semantics bearer) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("entailsAttributedPredicate",
+          new Class<?>[] {Semantics.class, Semantics.class, Semantics.class},
+          new Object[] {asserted, required, bearer});
+    if (attributionRules.isEmpty() || asserted == null || required == null || bearer == null
+        || !attributionPredicate(asserted.asConcept()) || !attributionPredicate(required.asConcept())
+        || asserted.asConcept().equals(required.asConcept())) return false;
+    var applicability = new org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport(owl);
+    return effectiveAttribution(List.of(asserted.asConcept()), bearer.asConcept()).stream()
+        .anyMatch(implied -> implied.equals(required.asConcept())
+            || applicability.specializes(implied, required.asConcept()));
+  }
+
+  boolean hasAttributionRules() {
+    return !attributionRules.isEmpty();
+  }
+
+  boolean assertedAttribution(Concept predicate, Semantics bearer) {
+    return !attributionRules.isEmpty() && bearer != null && attributionPredicate(predicate)
+        && owl.directlyAttributedPredicates(bearer.asConcept()).contains(predicate);
+  }
+
+  private boolean attributionConflict(Semantics bearer) {
+    return attributionConflictDetail(bearer) != null;
+  }
+
+  /** Source-meaning diagnostic for a denial contradicting a same-bearer attribution. */
+  public String attributionConflictDetail(Semantics bearer) {
+    if (attributionRules.isEmpty() || bearer == null) return null;
+    var asserted = owl.directlyAttributedPredicates(bearer.asConcept());
+    var denied = asserted.stream().map(p -> p.getMetadata().get(NS.IS_NEGATION_OF))
+        .filter(String.class::isInstance).map(String.class::cast).map(owl::existingMeaning)
+        .filter(Objects::nonNull).toList();
+    if (denied.isEmpty()) return null;
+    var applicability = new org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport(owl);
+    for (var source : asserted) {
+      for (var implied : effectiveAttribution(List.of(source), bearer.asConcept())) {
+        for (var denial : denied) {
+          if (implied.equals(denial) || applicability.specializes(implied, denial))
+            return "ATTRIBUTION_CONFLICT: " + source.getUrn() + " entails " + implied.getUrn()
+                + " on " + bearer.getUrn() + ", which explicitly denies " + denial.getUrn();
+        }
+      }
+    }
+    return null;
+  }
+
   @Override
   public Collection<Concept> traits(Semantics concept) {
     if (candidateRuntime != null && !semanticOnly)
@@ -2875,6 +3009,9 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     ret.addAll(
         this.owl.getRestrictedClasses(
             concept.asConcept(), this.owl.getProperty(NS.HAS_ATTRIBUTE_PROPERTY)));
+    if (!attributionRules.isEmpty())
+      ret.addAll(effectiveAttribution(owl.directlyAttributedPredicates(concept.asConcept()),
+          concept.asConcept()));
     return ret;
   }
 
@@ -3371,6 +3508,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     }
 
     String original = trait.getMetadata().get(NS.ORIGINAL_TRAIT, String.class);
+    if (original == null) original = trait.getMetadata().get(NS.IS_NEGATION_OF, String.class);
     if (original != null && !original.equals(trait.getUrn()))
       return lexicalRoot(owl().getConcept(original), visited);
 
@@ -3539,7 +3677,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     if (candidateRuntime != null && !semanticOnly)
       return candidateRuntime.invoke(
           "satisfiable", new Class<?>[] {Semantics.class}, new Object[] {ret});
-    return this.owl.isSatisfiable(ret);
+    return this.owl.isSatisfiable(ret) && !attributionConflict(ret);
   }
 
   @Override
@@ -3783,6 +3921,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     knowledgeReady = false;
     invalidateSemanticCaches();
     this.worldview = worldview;
+    attributionRules = Map.of();
     this.observationReasoner = new ObservationReasoner(this);
 
     long ingestionStarted = System.nanoTime();
@@ -4500,7 +4639,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           new Object[] {o1, o2, flags});
     if (owl != null) owl.requireAvailableClosure();
 
-    if (observerDistance(o1, o2) < 0) return false;
+    if (observerDistance(o1, o2) < 0 || attributionConflict(o1) || attributionConflict(o2)) return false;
     if (o1 == o2 || o1.equals(o2)) {
       return true;
     }
@@ -4540,7 +4679,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       if (core1 == null
           || core2 == null
           || !(mustBeSameCoreType ? core1.equals(core2) : is(core1, core2))) {
-        return false;
+        if (!semanticMatcher.sameAttributionHead(o2.asConcept(), o1.asConcept(), serviceScope()))
+          return false;
       }
     }
 
@@ -5356,6 +5496,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       }
       compilationCheckpoint(cancellation, CandidateTrace.Phase.DESCRIPTION_RECONCILE);
       compilationCheckpoint(cancellation, CandidateTrace.Phase.ONTOLOGY_REGISTER);
+      var attributionDeclarations = worldview == null || scopes.keySet().containsAll(worldview.getOntologies())
+          ? registry
+          : new org.integratedmodelling.klab.runtime.language.WorldviewDeclarationRegistry(
+              worldview.getOntologies());
+      compileAttributionRules(attributionDeclarations,
+          () -> compilationCheckpoint(cancellation, CandidateTrace.Phase.ONTOLOGY_REGISTER));
       try (var phase = CandidateTrace.phase(CandidateTrace.Phase.ONTOLOGY_REGISTER, null)) {
         for (var entry : scopes.entrySet()) {
           compilationCheckpoint(cancellation, CandidateTrace.Phase.ONTOLOGY_REGISTER);

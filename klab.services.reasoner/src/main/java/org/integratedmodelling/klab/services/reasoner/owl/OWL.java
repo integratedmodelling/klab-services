@@ -1929,6 +1929,12 @@ public class OWL {
      */
     Map<Concept, List<Concept>> pairs = new HashMap<>();
     for (Concept t : fillers) {
+      // A lexical-family property has the positive family as its OWL range.
+      // Route a denial through the generic attribute property, not that range.
+      if (t.getMetadata().get(NS.IS_NEGATION_OF) != null) {
+        restrictSome(target, property, t, ontology);
+        continue;
+      }
       Concept base =
           scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class).lexicalRoot(t);
       if (base == null) {
@@ -2248,6 +2254,55 @@ public class OWL {
     ontology.define(
         List.of(Axiom.AnnotationAssertion(concept.getName(), NS.DISPLAY_LABEL_PROPERTY, label)));
     concept.getMetadata().put(Metadata.DISPLAY_LABEL, label);
+  }
+
+  private static final IRI ASSERTED_PREDICATE =
+      IRI.create(DEFAULT_ONTOLOGY_PREFIX + "/klab.owl#assertedAttribution");
+
+  /** Keep authored same-node predicate evidence separate from legacy OWL restrictions. */
+  public synchronized void recordAssertedPredicates(Concept bearer, Collection<Concept> predicates) {
+    var cls = getOWLClass(bearer);
+    if (cls == null || predicates.isEmpty()) return;
+    var factory = manager.getOWLDataFactory();
+    var property = factory.getOWLAnnotationProperty(ASSERTED_PREDICATE);
+    var ontology = getOntology(bearer.getNamespace()).ontology;
+    for (var predicate : predicates) {
+      var predicateClass = getOWLClass(predicate);
+      if (predicateClass != null)
+        manager.addAxiom(ontology, factory.getOWLAnnotationAssertionAxiom(
+            property, cls.getIRI(), predicateClass.getIRI()));
+    }
+  }
+
+  /** Read positive/denied evidence, never unions or the fillers of semantic modifiers. */
+  public synchronized Set<Concept> directlyAttributedPredicates(Concept bearer) {
+    Set<Concept> result = new LinkedHashSet<>();
+    Set<OWLClassExpression> visited = new HashSet<>();
+    var ontologies = manager.getOntologies();
+    class Evidence {
+      void visit(OWLClassExpression expression) {
+        if (expression == null || !visited.add(expression)) return;
+        if (expression instanceof OWLObjectIntersectionOf intersection) {
+          intersection.operands().forEach(this::visit);
+        } else if (expression instanceof OWLClass named) {
+          for (var ontology : ontologies) {
+            for (var axiom : ontology.getAnnotationAssertionAxioms(named.getIRI())) {
+              if (axiom.getProperty().getIRI().equals(ASSERTED_PREDICATE)
+                  && axiom.getValue() instanceof IRI iri) {
+                var predicate = getConceptFor(manager.getOWLDataFactory().getOWLClass(iri));
+                if (predicate != null) result.add(predicate);
+              }
+            }
+            for (var axiom : ontology.getSubClassAxiomsForSubClass(named))
+              visit(axiom.getSuperClass());
+            for (var axiom : ontology.getEquivalentClassesAxioms(named))
+              axiom.classExpressions().forEach(this::visit);
+          }
+        }
+      }
+    }
+    new Evidence().visit(getOWLClass(bearer));
+    return result;
   }
 
   public synchronized void finalizeConcept(ConceptImpl concept) {
