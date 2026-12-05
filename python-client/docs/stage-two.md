@@ -1,5 +1,7 @@
 # Stage 2 scientific qualification
 
+**Distribution `develop/202612051343` passed daily selection on a single STAC observation.** The installed Python client selected January 1, January 2 and January 1 again. Native GeoTIFFs and indexed samples agreed with the two daily staging sources in every trial. [Results and build comparison](#selecting-two-dates-on-one-stac-observation)
+
 **Normal distribution `develop/202612051251` with geospatial component `98dc46e` passed the USGS and both control-band cases.** Python point reads and standalone GeoTIFFs agreed with the staging sources cell by cell. Rasterio recovered metres, the grid and the missing-cell mask directly from each file. [Component change](https://github.com/integratedmodelling/klab.component.geospatial/commit/98dc46e04f3d04d6a67a3915fe90ab52a2d69e2f) · [Before and after measurements](stage-two-results.json)
 
 ## Normal distribution and exporter qualification
@@ -84,11 +86,44 @@ On distribution `develop/202612051251`, the installed Python client produced one
 
 The daily STAC inputs contained different values and different missing cells. Against the 1 and 2 January 2020 sources, separately bounded observations matched all 40 indexed values (including missing values), both file masks and both band units. Their combined output has date descriptions in chronological order. Zero-based missing (row, column) positions were (0, 3) and (2, 1) on the first day and (1, 3) and (3, 1) on the second.
 
-A single observation covering both dates failed the same comparison. Selecting day one, day two and day one again returned the identical latest-valid mosaic for all three reads. All 20 cells appeared valid. The point-read mismatch counts were 18, 2 and 18. The adapter fetched both source TIFFs for the wide observation and only the appropriate TIFF for each bounded observation. Use one observation per date for this resource until the native path can store and select distinct transitions. [Per-cell comparison counts, source hashes and trials](stage-two-series.json)
+A single observation covering both dates failed the same comparison. Selecting day one, day two and day one again returned the identical latest-valid mosaic for all three reads. All 20 cells appeared valid. The point-read mismatch counts were 18, 2 and 18. The adapter fetched both source TIFFs for the wide observation and only the appropriate TIFF for each bounded observation. On that earlier build, use one observation per date. [Per-cell comparison counts, source hashes and trials](stage-two-series.json)
+
+## Selecting two dates on one STAC observation
+
+The four-service distribution `develop/202612051343` was built from services commit `c7a8fd502` with the same geospatial component `98dc46e` and staging inputs as the failing build. The model was `staging.vxii.test.pythonparity.datedelevation` in project `klab.staging.vxii`. Each trial created one fresh two-day observation. The sequence below used that same observation for every read and export.
+
+| Selection, UTC | Northwest elevation | Missing cells, zero-based (row, column) | Disagreements in 20 point reads | Disagreements in TIFF values / mask |
+|---|---:|---|---:|---:|
+| January 1 | 0 m | (0, 3), (2, 1) | 0 | 0 / 0 |
+| January 2 | 1020 m | (1, 3), (3, 1) | 0 | 0 / 0 |
+| January 1 again | 0 m | (0, 3), (2, 1) | 0 | 0 / 0 |
+
+All exports retained the source 5 × 4 EPSG:3857 grid, 18 valid cells and the metre band unit. At the southwest cell, the last millisecond before midnight returned 16 m and the first millisecond of January 2 returned 1000.125 m. The two-band file from the same observation was byte-identical to the earlier independently bounded daily stack. [Trial results, source and binary hashes](stage-two-stac.json)
+
+### Where the mosaic came from
+
+Both Python read paths sent the requested interval. The older Runtime ran the direct STAC quality once at initialization, with the whole two-day geometry. The adapter correctly mosaicked all matching items. With only an initialization state in storage, the Runtime returned that state for both dates.
+
+The Runtime now recognizes a direct numeric STAC resource with a declared time dimension and a bounded observation grid spanning multiple intervals. It registers the grid cadence with the existing scheduler. Each interval runs the adapter with that interval's shard geometry and commits an independent storage revision, including missing cells. The ordinary initialization mosaic remains available to consumers that request initialization. New observations use the fix; previously committed mosaics require recomputation.
+
+### Cost on the staging source
+
+Times are wall-clock medians with ranges across three fresh-twin trials after one excluded warm-up. Observation time includes session and context creation, the study region and the elevation job. Selection time includes the three exports, all 60 point reads and local comparisons.
+
+| Per two-day observation | Before | After |
+|---|---:|---:|
+| Create and observe | 4.375 s (4.360–4.844) | 6.891 s (4.859–8.125) |
+| January 1 / January 2 / January 1 sequence | 3.844 s (3.703–3.984) | 4.000 s (3.922–4.109) |
+| Source manifest / raster GETs during observation | 1 / 2 | 3 / 4 |
+| Source requests during the three selections | 0 | 0 |
+| Runtime HTTP requests during the selections | 66 | 66 |
+| Response body bytes during the selections | 1,579,095 | 1,579,020 |
+
+The extra work at observation creation preserves the original aggregate and acquires and commits one additional measurement per modeled interval. On this single-partition grid that added one manifest and one daily raster read per interval. Subsequent reads, including the repeat selection, used committed storage. One-day observations continued to match their independently bounded source. The unchanged USGS DEM (400 cells), constant grid (20 cells) and two staging bands (20 cells each) also passed the point, unit, mask and grid checks on the rebuilt distribution. All four standalone controls retained two requests per native file export. The focused Java suites passed 57 tests covering temporal transactions, recovery, plan admission and ordinary initialization.
 
 ## Remaining work to close stage 2
 
-1. **Strengthen slice and category provenance.** Trace the wide observation from STAC time filtering through Runtime storage events. Commit distinct transitions and repeat the day-one/day-two/day-one comparison on the same observation. Add an authored categorical codebook with a valid zero code, check all labels and masks, and expose the source member IDs behind a filtered result.
+1. **Strengthen slice and category provenance.** Extend the two-date check to composed models, a remote-only adapter, irregular sampling and larger partitioned grids. The qualification above covers the direct embedded numeric STAC model and daily cadence. Add an authored categorical codebook with a valid zero code, check all labels and masks, and expose the source member IDs behind a filtered result.
 2. **Broaden application coverage.** Add a vector source with attributes, a native single-request multiband export, and a Python entry point for submitting a named table. Keep the existing native table read as the interoperability check. Qualify a bounded multi-cell endpoint before making large remote scans a supported workflow.
 
 ## Reproduce from the repository root
@@ -103,7 +138,7 @@ python python-client/tests/live/stage_two_sources.py C:/data/USGS_1_n38w080_2021
 python python-client/tests/live/stage_two.py $fixtures --provision-only
 python python-client/tests/live/stage_two.py $fixtures --report rasters.json
 python python-client/tests/live/stage_two_views.py $fixtures --provision --report views.json
-python python-client/tests/live/stage_two_series.py $fixtures ./series-results
+python python-client/tests/live/stage_two_series.py $fixtures ./series-results --check-boundaries --selected-stack
 ```
 
 The runners emit per-case evidence, release the test scopes, and exit nonzero for unresolved comparisons. Preserve the JSON when repeating these tests on a different distribution. [Source preparation](../tests/live/stage_two_sources.py) · [Raster runner](../tests/live/stage_two.py) · [Table and view runner](../tests/live/stage_two_views.py)

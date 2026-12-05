@@ -61,8 +61,10 @@ Stage 2 verified source-aligned elevation values, two native raster bands, point
 missingness, a polygon and a committed Java table. The normal distribution
 qualified the Resources catalog fix. The updated exporter passed the unit and
 NoData checks on the same build. Ordered multiband export and independently date-bounded observations matched
-their sources. Selecting different dates on one committed STAC observation
-returned the same mosaic. Native temporal selection and categorical provenance remain open.
+their sources. On `develop/202612051343`, the same observation also returned the
+correct daily values, units and different masks in a day-one/day-two/day-one sequence
+for a direct numeric STAC model. Categorical provenance and broader source and model
+coverage remain open.
 [Scientific qualification and completion criteria](stage-two.md)
 
 | Stage | Work | Evidence required to close |

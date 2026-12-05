@@ -116,7 +116,26 @@ export_raster_stack("elevations.tif", [
 ], max_bytes=64 * 1024**2)
 ```
 
-For dated inputs, each band also accepts a third argument, a `ScanSlice`. On the qualified STAC deployment, constrain each observation's geometry to its own day when creating it. A later slice selector on a single multi-day observation can return the full-period mosaic. [Changing-date comparison](stage-two.md#ordered-bands-and-a-changing-source-on-the-qualified-build)
+For a numeric STAC resource observed on a bounded daily grid, pass a `ScanSlice` as the third argument to each band. On distribution `develop/202612051343`, both bands can use the **same observation**. Supply UTC epoch milliseconds for the beginning and end of each interval. The same selector works with `fetch_data` and `export_to_file`.
+
+```python
+from klab_client import ScanSlice
+
+day_ms = 86_400_000
+jan_1 = 1_577_836_800_000  # 2020-01-01 00:00 UTC
+
+def daily_slice(start):
+    end = start + day_ms
+    return ScanSlice("TEMPORAL_TRANSITION", f"{start}-{end}", start, end)
+
+export_raster_stack("daily-elevation.tif", [
+    RasterExportBand("2020-01-01", elevation, daily_slice(jan_1)),
+    RasterExportBand("2020-01-02", elevation, daily_slice(jan_1 + day_ms)),
+])
+```
+
+Create a fresh observation on the fixed distribution. An existing observation computed on `202612051251` can contain only the whole-period mosaic. For that older build, keep the separately bounded daily observation workflow. [Qualification and deployment scope](stage-two.md#selecting-two-dates-on-one-stac-observation)
+
 
 ### Read a native observation table
 

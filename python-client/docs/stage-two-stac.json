@@ -1,0 +1,522 @@
+{
+  "project": "klab.staging.vxii",
+  "namespace": "staging.vxii.test.pythonparity.datedelevation",
+  "geospatial_commit": "98dc46e04f3d04d6a67a3915fe90ab52a2d69e2f",
+  "client_commit": "56c065330f2d68a1b7b866b64fd6854d65e4e189",
+  "workload": "One two-day 5 x 4 quality in a fresh twin per trial. Each selection reads 20 D2_XY offsets and one native GeoTIFF. Trial zero is warm-up.",
+  "unit": "m",
+  "date_sequence": [
+    "2020-01-01",
+    "2020-01-02",
+    "2020-01-01"
+  ],
+  "reference": {
+    "distribution": "202612051251",
+    "services_commit": "b111e0ff92af52ae9bfe828a5530473b5973cdd5",
+    "runtime_jar_sha256": "8d6bc6066281afa512b263638f375902847897f033206cd60d4dc83be3552d0e",
+    "api_jar_sha256": "61de5908b2e0272111050042b5122e6fc12a26c7bd91575eda5b04bc9aabe00f",
+    "trials": [
+      {
+        "observation": 44901,
+        "observe_seconds": 4.86,
+        "source_GETs_at_observation": {
+          "series.json": 1,
+          "elevation-2020-01-01.tif": 1,
+          "elevation-2020-01-02.tif": 1
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 3.687,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526365,
+          526365,
+          526365
+        ],
+        "point_differences": [
+          18,
+          2,
+          18
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          16,
+          0,
+          16
+        ],
+        "raster_mask_differences": [
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "observation": 44967,
+        "observe_seconds": 4.36,
+        "source_GETs_at_observation": {
+          "series.json": 1,
+          "elevation-2020-01-01.tif": 1,
+          "elevation-2020-01-02.tif": 1
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 3.703,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526365,
+          526365,
+          526365
+        ],
+        "point_differences": [
+          18,
+          2,
+          18
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          16,
+          0,
+          16
+        ],
+        "raster_mask_differences": [
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "observation": 45033,
+        "observe_seconds": 4.844,
+        "source_GETs_at_observation": {
+          "series.json": 1,
+          "elevation-2020-01-01.tif": 1,
+          "elevation-2020-01-02.tif": 1
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 3.844,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526365,
+          526365,
+          526365
+        ],
+        "point_differences": [
+          18,
+          2,
+          18
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          16,
+          0,
+          16
+        ],
+        "raster_mask_differences": [
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "observation": 45099,
+        "observe_seconds": 4.375,
+        "source_GETs_at_observation": {
+          "series.json": 1,
+          "elevation-2020-01-01.tif": 1,
+          "elevation-2020-01-02.tif": 1
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 3.984,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526365,
+          526365,
+          526365
+        ],
+        "point_differences": [
+          18,
+          2,
+          18
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          16,
+          0,
+          16
+        ],
+        "raster_mask_differences": [
+          2,
+          2,
+          2
+        ]
+      }
+    ],
+    "warm_observe_seconds": {
+      "median": 4.375,
+      "range": [
+        4.36,
+        4.844
+      ]
+    },
+    "warm_selection_sequence_seconds": {
+      "median": 3.844,
+      "range": [
+        3.703,
+        3.984
+      ]
+    }
+  },
+  "candidate": {
+    "distribution": "202612051343",
+    "services_commit": "c7a8fd502c836433937f7a50e7c6cf9c61fd158a",
+    "runtime_jar_sha256": "6eaf730a5f3cd7bc9c480c6b170e303908d11d598bdfb2a4ef049fcc88c68258",
+    "api_jar_sha256": "64849982db30bce2273f503772a505c17e8c9ad27fa7bb2171cd065f14c84260",
+    "trials": [
+      {
+        "observation": 45245,
+        "observe_seconds": 12.719,
+        "source_GETs_at_observation": {
+          "series.json": 3,
+          "elevation-2020-01-01.tif": 2,
+          "elevation-2020-01-02.tif": 2
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 4.5,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526327,
+          526366,
+          526327
+        ],
+        "point_differences": [
+          0,
+          0,
+          0
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          0,
+          0,
+          0
+        ],
+        "raster_mask_differences": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "observation": 45325,
+        "observe_seconds": 6.891,
+        "source_GETs_at_observation": {
+          "series.json": 3,
+          "elevation-2020-01-01.tif": 2,
+          "elevation-2020-01-02.tif": 2
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 3.922,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526327,
+          526366,
+          526327
+        ],
+        "point_differences": [
+          0,
+          0,
+          0
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          0,
+          0,
+          0
+        ],
+        "raster_mask_differences": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "observation": 45405,
+        "observe_seconds": 8.125,
+        "source_GETs_at_observation": {
+          "series.json": 3,
+          "elevation-2020-01-01.tif": 2,
+          "elevation-2020-01-02.tif": 2
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 4.109,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526327,
+          526366,
+          526327
+        ],
+        "point_differences": [
+          0,
+          0,
+          0
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          0,
+          0,
+          0
+        ],
+        "raster_mask_differences": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "observation": 45485,
+        "observe_seconds": 4.859,
+        "source_GETs_at_observation": {
+          "series.json": 3,
+          "elevation-2020-01-01.tif": 2,
+          "elevation-2020-01-02.tif": 2
+        },
+        "source_GETs_during_reads": 0,
+        "selection_sequence_seconds": 4.0,
+        "selection_requests": [
+          22,
+          22,
+          22
+        ],
+        "selection_response_bytes": [
+          526327,
+          526366,
+          526327
+        ],
+        "point_differences": [
+          0,
+          0,
+          0
+        ],
+        "raster_value_differences_on_source_valid_cells": [
+          0,
+          0,
+          0
+        ],
+        "raster_mask_differences": [
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "warm_observe_seconds": {
+      "median": 6.891,
+      "range": [
+        4.859,
+        8.125
+      ]
+    },
+    "warm_selection_sequence_seconds": {
+      "median": 4.0,
+      "range": [
+        3.922,
+        4.109
+      ]
+    }
+  },
+  "daily_source_checks": [
+    {
+      "source": "elevation-2020-01-01.tif",
+      "source_sha256": "ef2f5423fe813ca2be16ed4273af873f2fdaa6935ebe919458d6d3a19baa4155",
+      "unit": "m",
+      "valid": 18,
+      "mask_differences": 0,
+      "value_differences": 0,
+      "missing": [
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "source": "elevation-2020-01-02.tif",
+      "source_sha256": "d534d2907f6844e5d6c579f3425cf732cec2aa174cb6d6216aeedc88f691ca87",
+      "unit": "m",
+      "valid": 18,
+      "mask_differences": 0,
+      "value_differences": 0,
+      "missing": [
+        [
+          1,
+          3
+        ],
+        [
+          3,
+          1
+        ]
+      ]
+    }
+  ],
+  "selected_stack_sha256": "28b2543183c8245a773e7acd14ec41702eebe47fca27687d8678ea620f764682",
+  "midnight_checks": [
+    {
+      "start_ms": 1577923199999,
+      "source": "elevation-2020-01-01.tif",
+      "metres": 16.0
+    },
+    {
+      "start_ms": 1577923200000,
+      "source": "elevation-2020-01-02.tif",
+      "metres": 1000.125
+    }
+  ],
+  "bounded_controls": [
+    {
+      "date": "2020-01-01",
+      "observation": 45521,
+      "band": 1,
+      "source_band": 1,
+      "source": "elevation-2020-01-01.tif",
+      "source_sha256": "ef2f5423fe813ca2be16ed4273af873f2fdaa6935ebe919458d6d3a19baa4155",
+      "unit": "m",
+      "valid": 18,
+      "mask_differences": 0,
+      "value_differences": 0,
+      "missing": [
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "point_differences": 0
+    },
+    {
+      "date": "2020-01-02",
+      "observation": 45543,
+      "band": 1,
+      "source_band": 1,
+      "source": "elevation-2020-01-02.tif",
+      "source_sha256": "d534d2907f6844e5d6c579f3425cf732cec2aa174cb6d6216aeedc88f691ca87",
+      "unit": "m",
+      "valid": 18,
+      "mask_differences": 0,
+      "value_differences": 0,
+      "missing": [
+        [
+          1,
+          3
+        ],
+        [
+          3,
+          1
+        ]
+      ],
+      "point_differences": 0
+    }
+  ],
+  "static_controls": [
+    {
+      "case": "usgs",
+      "observation": 45565,
+      "source_sha256": "867fed69d5879c27eb0eb245aabaeb6abe990bb8979856bdd79fdd911152882d",
+      "unit": "m",
+      "coverage": 1.0,
+      "source_missing": 0,
+      "grid_matches": true,
+      "values_match": true,
+      "mask_matches": true,
+      "point_differences": [
+        0,
+        0,
+        0
+      ],
+      "export_requests": 2,
+      "response_bytes": 529285,
+      "export_median_seconds": 1.078
+    },
+    {
+      "case": "constant",
+      "observation": 45583,
+      "source_sha256": "6adddf8e66bbf0a0e1b894fcbf60df441a79f6cea0b6912d1f5c2f4243f9965e",
+      "unit": "m",
+      "coverage": 1.0,
+      "source_missing": 0,
+      "grid_matches": true,
+      "values_match": true,
+      "mask_matches": true,
+      "point_differences": [
+        0,
+        0,
+        0
+      ],
+      "export_requests": 2,
+      "response_bytes": 526245,
+      "export_median_seconds": 1.078
+    },
+    {
+      "case": "control",
+      "observation": 45601,
+      "source_sha256": "89a423584dbae8b5ce512f7c0fb108c2f3472a2c1f5090a5db7eb6bcd49834b4",
+      "unit": "m",
+      "coverage": 1.0,
+      "source_missing": 2,
+      "grid_matches": true,
+      "values_match": true,
+      "mask_matches": true,
+      "point_differences": [
+        0,
+        0,
+        0
+      ],
+      "export_requests": 2,
+      "response_bytes": 526245,
+      "export_median_seconds": 1.25
+    },
+    {
+      "case": "band1",
+      "observation": 45619,
+      "source_sha256": "89a423584dbae8b5ce512f7c0fb108c2f3472a2c1f5090a5db7eb6bcd49834b4",
+      "unit": "m",
+      "coverage": 1.0,
+      "source_missing": 2,
+      "grid_matches": true,
+      "values_match": true,
+      "mask_matches": true,
+      "point_differences": [
+        0,
+        0,
+        0
+      ],
+      "export_requests": 2,
+      "response_bytes": 526245,
+      "export_median_seconds": 1.125
+    }
+  ]
+}
