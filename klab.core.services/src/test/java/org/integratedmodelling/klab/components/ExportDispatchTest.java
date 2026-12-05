@@ -80,8 +80,9 @@ class ExportDispatchTest {
     }
     @Exporter(schema="png", mediaType="image/png", knowledgeClass=KlabAsset.KnowledgeClass.OBSERVATION,
         description="Keyed overload")
-    public String keyed(Observation observation, Storage.KeyScanner<?> scanner, Parameters<String> parameters) {
-      return "keyed:" + parameters.get("viewportX");
+    public String keyed(Observation observation, org.integratedmodelling.klab.api.data.mediation.classification.DataKey key,
+                        Storage.KeyScanner<?> scanner, Parameters<String> parameters) {
+      return key.getLabels().getFirst() + ":" + parameters.get("viewportX");
     }
   }
 
@@ -111,7 +112,12 @@ class ExportDispatchTest {
     when(scanner.get()).thenReturn(0f);
     assertEquals("ffe8e6b5:123", language.execute(call, scope, String.class,
         restored, scanner, Parameters.create("viewportX", 123)));
+    var keyed = mock(Storage.KeyScanner.class);
+    var key = mock(org.integratedmodelling.klab.api.data.mediation.classification.DataKey.class);
+    when(keyed.key()).thenReturn(key);
+    when(key.getLabels()).thenReturn(List.of("keyed"));
     assertEquals("keyed:456", language.execute(call, scope, String.class,
-        restored, mock(Storage.KeyScanner.class), Parameters.create("viewportX", 456)));
+        restored, keyed, Parameters.create("viewportX", 456)));
+    verify(keyed).key();
   }
 }

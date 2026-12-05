@@ -1,0 +1,201 @@
+{
+  "distribution": "develop/202612051422",
+  "klab.core.services.jar_sha256": "b97ece88e2236058d29462ff0110c335bd43c2833c3e5892f6e334748b6cd433",
+  "reference_distribution": "develop/202612051343",
+  "geospatial_revision": "98dc46e",
+  "local_staging_commit": "85b5a0c",
+  "measurement": {
+    "warmup": 1,
+    "warm_trials": 3,
+    "trial_fields": ["http_requests", "request_body_bytes", "response_body_bytes"],
+    "point_order": "D2_XY, columns west to east, south to north within each column",
+    "raster_order": "north-first rows, west-first columns"
+  },
+  "native_lookup": {
+    "observation": 46118,
+    "observable": "type of agency:Appropriateness of earth:Terrestrial earth:Region",
+    "source": "resources.ferdinando.villa:staging:pythonparity:levelground",
+    "source_sha256": "d38b6a49a3dfac4007c328423ddd27e732456c7a1f625a820d9837a0b7af10ea",
+    "source_legend": {
+      "0": "Appropriate",
+      "25": "Inappropriate"
+    },
+    "source_codes": [
+      [0, 25, 25, null, 0],
+      [25, 25, 0, 25, 25],
+      [25, null, 25, 0, 25],
+      [25, 0, 25, 25, 0]
+    ],
+    "namespace": "staging.vxii.test.pythonparity.levelground",
+    "exports": {
+      "trials": [
+        [2, 0, 526230],
+        [2, 0, 526230],
+        [2, 0, 526230]
+      ],
+      "median_seconds": 1.156
+    },
+    "points": {
+      "trials": [
+        [20, 3090, 356],
+        [20, 3090, 356],
+        [20, 3090, 356]
+      ],
+      "median_seconds": 0.797
+    },
+    "worldview": "_uu_wv:70268503456599",
+    "agency_sha256": "fdd30024858d2284e307c3d293077d187a39b39bb30d187aa3ac442de7c0f6cd",
+    "point_concepts": ["agency:Inappropriate", "agency:Inappropriate", "agency:Inappropriate", "agency:Appropriate", "agency:Appropriate", null, "agency:Inappropriate", "agency:Inappropriate", "agency:Inappropriate", "agency:Inappropriate", "agency:Appropriate", "agency:Inappropriate", "agency:Inappropriate", "agency:Appropriate", "agency:Inappropriate", null, "agency:Appropriate", "agency:Inappropriate", "agency:Inappropriate", "agency:Appropriate"],
+    "dictionary": {
+      "0": "Missing",
+      "1": "Inappropriate",
+      "2": "Appropriate"
+    },
+    "labels": [
+      ["Appropriate", "Inappropriate", "Inappropriate", null, "Appropriate"],
+      ["Inappropriate", "Inappropriate", "Appropriate", "Inappropriate", "Inappropriate"],
+      ["Inappropriate", null, "Inappropriate", "Appropriate", "Inappropriate"],
+      ["Inappropriate", "Appropriate", "Inappropriate", "Inappropriate", "Appropriate"]
+    ],
+    "codes": [
+      [2, 1, 1, null, 2],
+      [1, 1, 2, 1, 1],
+      [1, null, 1, 2, 1],
+      [1, 2, 1, 1, 2]
+    ],
+    "sha256": "efd44614c030ca3ff36780a7905eef85636ce72010f7bd48a010aceb010bc1fa",
+    "bytes": 676
+  },
+  "fresh_twin": {
+    "observation": 46140,
+    "points": {
+      "trials": [
+        [20, 3090, 356],
+        [20, 3090, 356],
+        [20, 3090, 356]
+      ],
+      "median_seconds": 0.656
+    },
+    "exports": {
+      "trials": [
+        [2, 0, 526230],
+        [2, 0, 526230],
+        [2, 0, 526230]
+      ],
+      "median_seconds": 1.125
+    },
+    "sha256": "efd44614c030ca3ff36780a7905eef85636ce72010f7bd48a010aceb010bc1fa"
+  },
+  "expression": {
+    "observation": 46162,
+    "namespace": "staging.vxii.test.pythonparity.keyedslope",
+    "source": "resources.ferdinando.villa:staging:pythonparity:slopeclasses",
+    "source_codes": [
+      [0, 5, 25, null, 0],
+      [25, 5, 0, 5, 25],
+      [5, null, 25, 0, 5],
+      [25, 0, 5, 25, 0]
+    ],
+    "source_sha256": "d78dd73e048f434abc89b902c6f4053fdacd3e1906d6fa73699cbbaa0153999a",
+    "points": {
+      "trials": [
+        [20, 3090, 356],
+        [20, 3090, 356],
+        [20, 3090, 356]
+      ],
+      "median_seconds": 0.578
+    },
+    "exports": {
+      "trials": [
+        [2, 0, 526230],
+        [2, 0, 526230],
+        [2, 0, 526230]
+      ],
+      "median_seconds": 1.282
+    },
+    "sha256": "efd44614c030ca3ff36780a7905eef85636ce72010f7bd48a010aceb010bc1fa"
+  },
+  "numeric_control": [
+    {
+      "build": "202612051343",
+      "observation": 46100,
+      "unit": "m",
+      "source_sha256": "89a423584dbae8b5ce512f7c0fb108c2f3472a2c1f5090a5db7eb6bcd49834b4",
+      "point_requests": [20, 20, 20],
+      "point_differences": [0, 0, 0],
+      "point_received_bytes": [82, 82, 82],
+      "export_received_bytes": [526245, 526245, 526245],
+      "export_requests": [2, 2, 2],
+      "point_median_seconds": 0.109,
+      "export_median_seconds": 1.031,
+      "export": {
+        "grid_matches": true,
+        "file_bytes": 691,
+        "units": "m",
+        "mask_matches": true,
+        "values_match": true,
+        "valid_values_match": true,
+        "at_source_missing": ["nan", "nan"],
+        "values": 18,
+        "nodata": "nan",
+        "requests": 2,
+        "sent": 0,
+        "received": 526245
+      }
+    },
+    {
+      "build": "202612051422",
+      "observation": 46184,
+      "unit": "m",
+      "source_sha256": "89a423584dbae8b5ce512f7c0fb108c2f3472a2c1f5090a5db7eb6bcd49834b4",
+      "point_requests": [20, 20, 20],
+      "point_differences": [0, 0, 0],
+      "point_received_bytes": [82, 82, 82],
+      "export_received_bytes": [526245, 526245, 526245],
+      "export_requests": [2, 2, 2],
+      "point_median_seconds": 0.141,
+      "export_median_seconds": 1.063,
+      "export": {
+        "grid_matches": true,
+        "file_bytes": 691,
+        "units": "m",
+        "mask_matches": true,
+        "values_match": true,
+        "valid_values_match": true,
+        "at_source_missing": ["nan", "nan"],
+        "values": 18,
+        "nodata": "nan",
+        "requests": 2,
+        "sent": 0,
+        "received": 526245
+      }
+    },
+    {
+      "build": "202612051422",
+      "observation": 46202,
+      "unit": "m",
+      "source_sha256": "89a423584dbae8b5ce512f7c0fb108c2f3472a2c1f5090a5db7eb6bcd49834b4",
+      "point_requests": [20, 20, 20],
+      "point_differences": [0, 0, 0],
+      "point_received_bytes": [82, 82, 82],
+      "export_received_bytes": [526245, 526245, 526245],
+      "export_requests": [2, 2, 2],
+      "point_median_seconds": 0.094,
+      "export_median_seconds": 0.984,
+      "export": {
+        "grid_matches": true,
+        "file_bytes": 691,
+        "units": "m",
+        "mask_matches": true,
+        "values_match": true,
+        "valid_values_match": true,
+        "at_source_missing": ["nan", "nan"],
+        "values": 18,
+        "nodata": "nan",
+        "requests": 2,
+        "sent": 0,
+        "received": 526245
+      }
+    }
+  ]
+}

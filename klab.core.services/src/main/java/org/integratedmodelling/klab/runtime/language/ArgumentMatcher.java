@@ -6,6 +6,7 @@ import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.data.mediation.classification.DataKey;
 import org.integratedmodelling.klab.api.data.mediation.classification.LookupTable;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
@@ -48,6 +49,7 @@ public class ArgumentMatcher {
     List<Object> payload = new ArrayList<>(call.getParameters().getUnnamedArguments());
     payload.add(call);
     payload.add(scope);
+    boolean needsDataKey = false;
 
     /* check what we need and how the method's needs map to sharding, geometry and storage.
      */
@@ -92,6 +94,8 @@ public class ArgumentMatcher {
             payload.add(session.scanners().getFirst());
           }
         }
+      } else if (parameterType == DataKey.class) {
+        needsDataKey = true;
       } else if (Resource.class.isAssignableFrom(parameterType)) {
 
       } else if (Geometry.class.isAssignableFrom(parameterType)) {
@@ -133,6 +137,13 @@ public class ArgumentMatcher {
       }
     }
 
+    if (needsDataKey) {
+      // The key describes the selected scan. Its position in the Java signature is immaterial.
+      var scanner = findArgument(Storage.KeyScanner.class, payload.toArray());
+      var key = scanner == null ? null : scanner.key();
+      if (key == null) return null;
+      payload.add(key);
+    }
     if (scope instanceof ServiceUserScope serviceUserScope) {
       // add the service and the user identity
       payload.add(serviceUserScope.getService());

@@ -130,6 +130,23 @@ integer dictionary keys within the storage dtype's safe integer range. A fractio
 or unknown valid value raises an error. Read `cells.valid` to distinguish a missing
 cell from any class. [Staging verification and member trace](stage-two.md#categorical-rasters-and-filtered-members)
 
+### Read labels from a native keyed GeoTIFF
+
+A native `type of` observation can carry its class dictionary inside its GeoTIFF.
+With the Python client's `analysis` extra installed, run this from the repository root.
+The example reads the saved file offline.
+
+```sh
+python python-client/examples/read_keyed_geotiff.py python-client/tests/fixtures/keyed-levelground.tif
+```
+
+In a notebook, use the example's `read_labels(path)` function to get an xarray
+dataset. Read `cells.category` for display labels, `cells.valid` for the mask and
+`cells.value` for the file's numeric keys. Each export carries its own key-to-label
+mapping in `TIFFTAG_IMAGEDESCRIPTION`. For qualified concept URNs such as
+`agency:Appropriate`, use the live observation's `fetch_data` point reads.
+[Offline reader](../examples/read_keyed_geotiff.py) · [Sample GeoTIFF](../tests/fixtures/keyed-levelground.tif) · [Source comparison](stage-two.md#native-worldview-backed-keyed-raster)
+
 ### Write several observations into one GeoTIFF
 
 Install the `analysis` extra. Pass synchronous observations on the same grid in the desired output order. Each must export one georeferenced floating-point band in its reported units. The writer copies the grid and per-band units and stores each missing sample as NaN. It completes the file before publishing the destination.

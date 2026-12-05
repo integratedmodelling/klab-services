@@ -338,25 +338,25 @@ public class ScalarComputationGroovy implements ScalarComputation {
       }
 
       // buffer creation
+      var targetType = resolveShardingStrategy(target).getDataType();
       codeInfo
           .getBodyInitializationStatements()
           .add(
               "def selfBuffer = ("
-                  + getScannerType(target, codeInfo)
+                  + getScannerType(targetType)
                   + ") scanners.get(\"self\")\n");
 
-      codeInfo
-          .getMainCodeBlocks()
-          .add(
-              "({ -> def __result = null; "
-                  + String.join("; ", codeStatements)
-                  + "; return __result })()");
+      var result = "({ -> def __result = null; " + String.join("; ", codeStatements)
+          + "; return __result })()";
+      // Disambiguate KeyScanner.add(null) from Groovy's Iterator extension overloads.
+      codeInfo.getMainCodeBlocks().add(targetType == Storage.Type.KEYED
+          ? "(org.integratedmodelling.klab.api.knowledge.Concept) (" + result + ")" : result);
       if (scalarBuffers.containsKey(Dataflow.SELF_ID))
         codeInfo
             .getBodyInitializationStatements()
             .add(
                 "def priorSelfBuffer = ("
-                    + getScannerType(target, codeInfo)
+                    + getScannerType(targetType)
                     + ") (scanners.get(\"__prior_self\") ?: scanners.get(\"self\"))\ndef priorSelfIsOutput = priorSelfBuffer.is(selfBuffer)");
 
       for (String var : scalarBuffers.keySet()) {
@@ -370,7 +370,7 @@ public class ScalarComputationGroovy implements ScalarComputation {
                 "def "
                     + info.name
                     + "Buffer = ("
-                    + getScannerType(info.observation, codeInfo)
+                    + getScannerType(resolveShardingStrategy(info.observation).getDataType())
                     + ") scanners.get(\""
                     + info.name
                     + "\")\n");
@@ -439,11 +439,8 @@ public class ScalarComputationGroovy implements ScalarComputation {
       }
     }
 
-    private String getScannerType(Observation observation, TemplateCodeInfo codeInfo) {
-
-      var shardingStrategy = resolveShardingStrategy(observation);
-
-      return switch (shardingStrategy.getDataType()) {
+    private String getScannerType(Storage.Type type) {
+      return switch (type) {
         case DOUBLE -> "Storage.DoubleScanner";
         case FLOAT -> "Storage.FloatScanner";
         case INTEGER -> "Storage.IntScanner";

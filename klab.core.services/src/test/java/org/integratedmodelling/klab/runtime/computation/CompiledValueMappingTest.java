@@ -221,7 +221,12 @@ class CompiledValueMappingTest {
   }
 
   @Test
-  void classificationWritesConceptsThroughAKeyScanner() {
+  void classificationWritesConceptsAndUnmatchedCellsThroughAKeyScanner() {
+    checkClassifiedSample(0.75, true);
+    checkClassifiedSample(2.0, false);
+  }
+
+  private void checkClassifiedSample(double sample, boolean matchesHigh) {
     var reasoner = mock(Reasoner.class);
     var scope = mock(ContextScope.class);
     when(scope.getService(Reasoner.class)).thenReturn(reasoner);
@@ -234,7 +239,7 @@ class CompiledValueMappingTest {
         new ArrayList<>(
             List.of(
                 new PairImpl<>(concept("test:Low"), interval(null, 0.5, true, true)),
-                new PairImpl<>(concept("test:High"), interval(0.5, null, false, true)))));
+                new PairImpl<>(concept("test:High"), interval(0.5, 1.0, false, true)))));
     var target = observation(Storage.Type.KEYED);
     var builder =
         ScalarComputationGroovy.builder(target, scope, mock(Actuator.class), Map.of());
@@ -243,7 +248,7 @@ class CompiledValueMappingTest {
             new ServiceCallImpl(
                 RuntimeService.CoreFunctor.CONSTANT_RESOLVER.getServiceCallName(),
                 "value",
-                0.75)));
+                sample)));
     assertTrue(
         builder.add(
             new ServiceCallImpl(
@@ -255,7 +260,7 @@ class CompiledValueMappingTest {
 
     var output = new ArrayKeyScanner(null, null, null);
     assertTrue(computation.execute(Map.of("self", output), null, scope));
-    assertEquals(List.of(high, high, high), output.written);
+    assertEquals(java.util.Collections.nCopies(3, matchesHigh ? high : null), output.written);
   }
 
   private static Observation numericObservation() {

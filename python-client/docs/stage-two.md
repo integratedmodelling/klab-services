@@ -143,9 +143,36 @@ The study region was itself terrestrial and belonged to the cohort. Counting onl
 
 The independent graph and Reasoner audit ran only when explicitly requested by the test. It used 36, 36 and 26 HTTP requests per warm trace (medians 0.281, 0.219 and 0.188 s). The ordinary count read retained its 20 point requests. The audit checks the committed selection on this single-predicate staging case. Multi-predicate, observer-dependent and multi-producer selection remain to be qualified.
 
+## Native worldview-backed keyed raster
+
+On distribution `develop/202612051422` with geospatial component `98dc46e`, Python recovered both class labels and the validity mask from a standalone GeoTIFF. A fresh twin produced a byte-identical file. The offline check opened only the 676 exported bytes in a Rasterio memory file, with sidecar lookup disabled. [GeoTIFF](../tests/fixtures/keyed-levelground.tif) · [Offline reader](../examples/read_keyed_geotiff.py) · [Per-cell evidence and timings](stage-two-keyed.json)
+
+The staging project supplies `levelground.tif`, a 4 × 5 EPSG:3857 raster, and a private k.IM lookup table. The model observes `type of agency:Appropriateness of earth:Terrestrial earth:Region`. For this test criterion, level ground is appropriate. The source TIFF independently records its numeric codes, angular units, labels and NoData value. The twin records the committed worldview and the fingerprint of the `agency` ontology. Python point reads returned the corresponding concept URNs or null for all 20 cells.
+
+| Source cell | Cells | Runtime point result | Native GeoTIFF in both lookup runs |
+|---|---:|---|---|
+| 0° | 6 | `agency:Appropriate` | Valid key 2, labeled `Appropriate` |
+| 25° | 12 | `agency:Inappropriate` | Valid key 1, labeled `Inappropriate` |
+| −32768 (NoData) | 2 | null | Masked NaN at (0, 3) and (2, 1), indexed from the upper left |
+
+The output is a classification with no band unit. Runtime reserves internal key 0 for missing. Readers must use the exported mask and the file's own dictionary because key assignment can vary. Inverting the independent source legend on the decoded labels recovered every original numeric code, including all six zeroes. A separate expression model collapsed 5° and 25° from the three-class slope source into the same concept and produced the same labels and mask. That many-to-one mapping discards the distinction between the two positive slopes.
+
+The previous distribution (`202612051343`) failed to dispatch the native lookup table, could not write an unmatched concept cell, and returned HTTP 500 on a keyed export even for a six-cell all-valid crop. The fixed Runtime admits the built-in lookup executor, writes a typed missing concept through the keyed scanner, and binds the selected scanner's dictionary when an exporter requests it. The focused Java suites passed 21 tests, including a check for one dictionary fetch per keyed dispatch.
+
+| Workload, three warm trials per observation | Requests per trial | Response-body bytes per trial | Median wall time |
+|---|---:|---:|---|
+| 20 keyed point reads, first / fresh twin | 20 | 356 | 0.797 / 0.656 s |
+| Native keyed export and local verification, first / fresh twin | 2 | 526,230 | 1.156 / 1.125 s |
+| Numeric control, 20 points, previous / fixed / fixed repeat | 20 | 82 | 0.109 / 0.141 / 0.094 s |
+| Numeric control export, previous / fixed / fixed repeat | 2 | 526,245 | 1.031 / 1.063 / 0.984 s |
+
+Reading the saved labels made zero service requests. The numeric control matched the source values, metre unit, grid and mask on both builds. Its first fixed-build scan took 32 ms longer than the reference across 20 reads. The difference disappeared on a fresh twin with the same request and byte counts.
+
+The TIFF dictionary contains display labels. Full concept URNs and the worldview fingerprint are available from the live observation and twin. File-only reconstruction of semantic identity would require those identifiers in the export, especially for classes with identical display labels.
+
 ## Remaining work to close stage 2
 
-1. **Strengthen slice and category provenance.** Extend the two-date check to composed models, a remote-only adapter, irregular sampling and larger partitioned grids. Qualify an end-to-end native keyed raster with a worldview-backed dictionary, including how a source zero maps into keyed storage and how an exported file recovers labels. Extend the single-predicate member trace to multiple classifiers and producers.
+1. **Strengthen slice and category provenance.** Extend the two-date check to composed models, a remote-only adapter, irregular sampling and larger partitioned grids. Extend keyed interchange to preserve full semantic identity offline and verify classes with duplicate display labels. Exercise multi-partition keyed exports and extend the single-predicate member trace to multiple classifiers and producers.
 2. **Broaden application coverage.** Add a vector source with attributes, a native single-request multiband export, and a Python entry point for submitting a named table. Keep the existing native table read as the interoperability check. Qualify a bounded multi-cell endpoint before making large remote scans a supported workflow.
 
 ## Reproduce from the repository root
@@ -162,6 +189,9 @@ python python-client/tests/live/stage_two.py $fixtures --report rasters.json
 python python-client/tests/live/stage_two_views.py $fixtures --provision --report views.json
 python python-client/tests/live/stage_two_series.py $fixtures ./series-results --check-boundaries --selected-stack
 python python-client/tests/live/stage_two_categories.py $fixtures ./category-results --provision
+python python-client/tests/live/stage_two_keyed.py $fixtures ./keyed-results --lookup --provision
+python python-client/tests/live/stage_two_keyed.py $fixtures ./keyed-expression --provision
+python python-client/examples/read_keyed_geotiff.py ./keyed-results/keyed-slope.tif
 python python-client/tests/live/stage_two_views.py $fixtures --cases category --report filtered-members.json
 ```
 

@@ -2687,6 +2687,7 @@ public class CompiledDataflow {
         if (callInfo == null
             && preset != RuntimeService.CoreFunctor.PROCEDURE
             && preset != RuntimeService.CoreFunctor.EXPRESSION_RESOLVER
+            && preset != RuntimeService.CoreFunctor.LUT_RESOLVER
             && preset != RuntimeService.CoreFunctor.CONSTANT_RESOLVER) {
           scope.error("Cannot compile executor for " + actuator);
           // FIXME this doesn't get to the clients. Should add notifications to the (empty) dataflow
