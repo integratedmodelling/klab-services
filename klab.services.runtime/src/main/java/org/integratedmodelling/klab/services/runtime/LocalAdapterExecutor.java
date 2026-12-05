@@ -30,6 +30,11 @@ public class LocalAdapterExecutor extends AbstractExecutor
   }
 
   @Override
+  protected java.util.List<String> temporalOutputPorts() {
+    return SampledResource.outputPorts(resource, observation);
+  }
+
+  @Override
   public boolean validate() {
     return adapter.validate(
         resource, scope, ResourceAdapter.Validator.LifecyclePhase.PreContextualization);

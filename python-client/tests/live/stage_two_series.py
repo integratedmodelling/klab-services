@@ -165,9 +165,14 @@ def run(args):
                     define(client, ns, urn, True)
                     result = records["dates"] = dict(source_requests=requests, selections=[])
                     try:
+                        began = time.monotonic()
                         target = observe(client, stack, tg, ns)
+                        result["observe_seconds"] = round(time.monotonic() - began, 3)
+                        result["observe_source_requests"] = list(requests)
                         result["observation"] = target.id
                         for i in (0,1,0):
+                            began = time.monotonic()
+                            first_request, first_source = len(meter.events), len(requests)
                             start = START+i*DAY
                             selector = ScanSlice("TEMPORAL_TRANSITION",f"{start}-{start+DAY}",start,start+DAY)
                             path = args.output / ("selected-"+NAMES[i]+".tif")
@@ -181,12 +186,41 @@ def run(args):
                                 check["matches_full_period_mosaic"] = bool(
                                     np.array_equal(np.ma.getmaskarray(actual),np.ma.getmaskarray(mosaic))
                                     and np.array_equal(actual.compressed(),mosaic.compressed()))
-                            values = target.fetch_data(range(20),curve="D2_XY",slice=selector).values
+                            sample = target.fetch_data(range(20),curve="D2_XY",slice=selector)
+                            assert sample.units == check["unit"]
+                            values = sample.values
                             with rasterio.open(files[i]) as ds:
                                 expected = ds.read(1,masked=True)[::-1,:].T.flatten()
                                 check["point_differences"] = sum((v is not None if np.ma.is_masked(e)
                                     else v is None or float(v)!=float(e)) for v,e in zip(values,expected,strict=True))
-                            result["selections"].append(dict(date=NAMES[i], **check))
+                            events = meter.events[first_request:]
+                            result["selections"].append(dict(date=NAMES[i], seconds=round(time.monotonic()-began, 3),
+                                requests=len(events), response_bytes=sum(e[3] for e in events),
+                                source_requests=requests[first_source:], **check))
+                        if args.check_boundaries:
+                            boundaries = result["midnight"] = []
+                            midnight = START + DAY
+                            for instant, source in ((midnight - 1, files[0]), (midnight, files[1])):
+                                interval = ScanSlice("TEMPORAL_TRANSITION", f"{instant}-{instant+1}", instant, instant+1)
+                                sample = target.fetch_data([0], curve="D2_XY", slice=interval)
+                                with rasterio.open(source) as src:
+                                    expected = float(src.read(1)[-1, 0])
+                                assert float(sample.values[0]) == expected and sample.units == "m"
+                                boundaries.append(dict(start_ms=instant, source=source.name, metres=expected))
+                        if args.selected_stack and all(
+                            not any(row[key] for key in ("point_differences", "mask_differences", "value_differences"))
+                            for row in result["selections"]
+                        ):
+                            selected_bands = []
+                            for index, name in enumerate(NAMES):
+                                start = START + index * DAY
+                                selector = ScanSlice("TEMPORAL_TRANSITION", f"{start}-{start+DAY}", start, start+DAY)
+                                selected_bands.append(RasterExportBand(name, target, selector))
+                            output = args.output / "selected-dates.tif"
+                            export_raster_stack(output, selected_bands, overwrite=True, max_bytes=4194304)
+                            stacked = compare(output, [(path, 1) for path in files], NAMES)
+                            assert all(not (r["value_differences"] or r["mask_differences"]) for r in stacked)
+                            result["selected_stack"] = dict(sha256=digest(output), bands=stacked)
                     except Exception as exc:
                         result["error"] = client.transport.redact(str(exc)).splitlines()[0][:500]
                     bounded = result["bounded"] = []
@@ -217,6 +251,8 @@ def run(args):
                     print(json.dumps(result),flush=True)
     (args.output/"series-results.json").write_text(json.dumps(records,indent=2), encoding="utf-8")
     dated = records.get("dates", {})
+    if any(row["source_requests"] for row in dated.get("selections", [])):
+        raise AssertionError("Reading a committed slice contacted the STAC source")
     return "error" in dated or any(r["point_differences"] or r["mask_differences"] or r["value_differences"]
                                  for r in dated.get("selections",[])+dated.get("bounded",[]))
 
@@ -225,5 +261,7 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory",type=Path)
     parser.add_argument("output",type=Path)
+    parser.add_argument("--check-boundaries", action="store_true", help="Check both sides of UTC midnight")
+    parser.add_argument("--selected-stack", action="store_true", help="Also combine verified slices of one observation")
     parser.add_argument("--cases",nargs="+",choices=("bands","dates"),default=("bands","dates"))
     raise SystemExit(run(parser.parse_args()))

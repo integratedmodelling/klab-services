@@ -25,7 +25,9 @@ import org.integratedmodelling.klab.api.lang.TriFunction;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
+import org.integratedmodelling.klab.runtime.storage.TemporalHistory;
 import org.integratedmodelling.klab.services.runtime.CompiledDataflow;
 import org.integratedmodelling.klab.services.runtime.EventSupport;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
@@ -577,6 +579,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
               : switch (registration.role()) {
                 case EVENT_INSTANTIATOR -> Activity.Type.INSTANTIATION;
                 case PROCESS -> Activity.Type.SIMULATION;
+                case SAMPLED_RESOURCE -> Activity.Type.forContextualization(
+                    observation.getObservable().getContextualization());
                 default ->
                     throw new IllegalStateException("Unexpected scheduled role " + registration.role());
               };
@@ -1127,7 +1131,14 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
       if (causingEvent.getType() != Event.Type.INITIALIZATION)
         throw new UnsupportedOperationException(
             "Temporal execution must enter the transactional dispatcher");
-      if (!transactionExecutor.run(geometry, causingEvent, scope)) return false;
+      if (transactionExecutor.getActuator().getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE) {
+        // Keep the ordinary whole-period INIT available to consumers. Each scheduled interval
+        // is an independent measurement: a missing cell cannot inherit a previous value.
+        var previous = observation.getMetadata().put(TemporalHistory.EPHEMERAL, true);
+        scope.getCurrentTransaction().afterRollback(
+            () -> restoreMetadata(observation, TemporalHistory.EPHEMERAL, previous));
+        if (!execute(transactionExecutor::run, observation, geometry, causingEvent, scope)) return false;
+      } else if (!transactionExecutor.run(geometry, causingEvent, scope)) return false;
       if (!EventSupport.individual(observation))
         stageOccurrence(observation, transactionExecutor.getActuator(), scope);
       return true;

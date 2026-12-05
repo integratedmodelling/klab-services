@@ -528,7 +528,15 @@ public class CompiledDataflow {
     return Optional.of(Geometry.create(completed.support()));
   }
 
-  private final Map<String, CallDescriptors> callInfo = new HashMap<>();
+  private final Map<Object, CallDescriptors> callInfo = new HashMap<>();
+
+  // Different registered resources share the same core functor, but have independent adapters
+  // and temporal supports. Preserve the existing functor-level cache for non-resource calls.
+  private Object descriptorKey(ServiceCall call) {
+    return RuntimeService.CoreFunctor.URN_RESOLVER.getServiceCallName().equals(call.getUrn())
+        ? List.copyOf(call.getParameters().getList("urns", String.class))
+        : call.getUrn();
+  }
 
   public void createStorage() {
 
@@ -697,7 +705,8 @@ public class CompiledDataflow {
 
   // use the cache to return the call info
   private CallDescriptors getCallInfo(ServiceCall call, Observation observation) {
-    var ret = callInfo.get(call.getUrn());
+    var key = descriptorKey(call);
+    var ret = callInfo.get(key);
     if (ret == null) {
       var preset = RuntimeService.CoreFunctor.classify(call);
       AdapterDescriptor adapterDescriptor = null;
@@ -769,7 +778,7 @@ public class CompiledDataflow {
 
       if (adapterDescriptor != null || serviceInfo != null) {
         ret = new CallDescriptors(adapterDescriptor, serviceInfo, resource, embeddedAdapter);
-        callInfo.put(call.getUrn(), ret);
+        callInfo.put(key, ret);
       }
     }
 
@@ -842,7 +851,7 @@ public class CompiledDataflow {
         declaredScalar = true;
         continue;
       }
-      var selected = callInfo.get(call.getUrn());
+      var selected = callInfo.get(descriptorKey(call));
       if (!SemanticExecutionFootprints.call(componentRegistry, selected, call, executionScope))
         return java.util.Optional.empty();
     }
@@ -1166,6 +1175,9 @@ public class CompiledDataflow {
    * preparation. Classification dispatch uses the explicit operation contract.
    */
   static void validateSupportedPlan(Actuator actuator) {
+    if (actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
+        && !SampledResource.directQuality(actuator))
+      throw new IllegalArgumentException("Sampled resource plan requires a single numeric resource quality");
     var requestData =
         actuator
             .getData()
@@ -2702,6 +2714,8 @@ public class CompiledDataflow {
                 }
                 scalarBuilder = null;
               }
+              if (preset == RuntimeService.CoreFunctor.URN_RESOLVER)
+                SampledResource.configure(actuator, callInfo.resource());
               ContextualExecutor executor =
                   callInfo.embeddedAdapter() != null
                       ? new LocalAdapterExecutor(
@@ -2917,7 +2931,8 @@ public class CompiledDataflow {
           return false;
         }
       }
-      if (actuator.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION) {
+      if (actuator.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION
+          && actuator.getExecutionRole() != Actuator.ExecutionRole.SAMPLED_RESOURCE) {
         contextScope = (ServiceContextScope) executionScope(contextScope);
         if (event.getType() == Scheduler.Event.Type.INITIALIZATION) {
           // A process has no INIT value. Its input qualities still require their ordinary INIT.

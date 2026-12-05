@@ -80,7 +80,7 @@ public interface Actuator extends Serializable, RuntimeAsset {
   /** Separate typed ports: never coerced to scalar Observation dependencies. */
   default java.util.Map<String,MemberQualityInputPlan> getMemberQualityInputs() { return java.util.Map.of(); }
 
-  enum ExecutionRole { INITIALIZATION, PROCESS, EVENT_INSTANTIATOR, EVENT }
+  enum ExecutionRole { INITIALIZATION, PROCESS, EVENT_INSTANTIATOR, EVENT, SAMPLED_RESOURCE }
 
   default ExecutionRole getExecutionRole() { return ExecutionRole.INITIALIZATION; }
 

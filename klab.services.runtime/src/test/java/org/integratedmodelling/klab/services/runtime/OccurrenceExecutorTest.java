@@ -110,6 +110,35 @@ class OccurrenceExecutorTest {
     verify(twin,never()).getStorageManager();
   }
 
+  @Test void onlyDirectMultiIntervalStacQualitiesAcquireARevalidatedSchedule() {
+    var twoDays = Geometry.create("T1(3){ttype=GRID,tstart=1577836800000,tend=1578009600000,tscope=1,tunit=DAY}");
+    var quality = observation("elevation", SemanticType.QUALITY, 101);
+    quality.setGeometry(twoDays);
+    var resource = mock(org.integratedmodelling.klab.api.knowledge.Resource.class);
+    when(resource.getAdapterType()).thenReturn("stac");
+    when(resource.getType()).thenReturn(org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER);
+    var plan = new ActuatorImpl();
+    plan.setObservation(quality);
+    plan.getComputation().add(new ServiceCallImpl("klab.core.urn.resolver"));
+    SampledResource.configure(plan, resource);
+    assertEquals(Actuator.ExecutionRole.INITIALIZATION, plan.getExecutionRole());
+    when(resource.getGeometry()).thenReturn(twoDays);
+    quality.setGeometry(Geometry.create("T1(2){ttype=GRID,tstart=1577836800000,tend=1577923200000,tscope=1,tunit=DAY}"));
+    SampledResource.configure(plan, resource);
+    assertTrue(plan.getOccurrenceSchedules().isEmpty());
+    quality.setGeometry(twoDays);
+    SampledResource.configure(plan, resource);
+    assertEquals(Actuator.ExecutionRole.SAMPLED_RESOURCE, plan.getExecutionRole());
+    assertEquals(Time.Resolution.Type.DAY, plan.getOccurrenceSchedules().get(0).unit());
+    var restored = Utils.Json.parseObject(Utils.Json.asString(plan), Actuator.class);
+    SampledResource.configure(restored, resource);
+    assertEquals(plan.getOccurrenceSchedules(), restored.getOccurrenceSchedules());
+    when(resource.getAdapterType()).thenReturn("raster");
+    assertThrows(IllegalArgumentException.class, () -> SampledResource.configure(restored, resource));
+    restored.getComputation().clear();
+    assertThrows(IllegalArgumentException.class, () -> CompiledDataflow.validateSupportedPlan(restored));
+  }
+
   private ObservationImpl observation(String name, SemanticType type, long id) {
     var concept = new ConceptImpl();
     concept.setUrn("test:" + name); concept.setName(name); concept.setNamespace("test");

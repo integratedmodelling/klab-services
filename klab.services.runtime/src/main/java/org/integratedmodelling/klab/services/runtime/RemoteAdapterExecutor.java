@@ -115,6 +115,11 @@ public class RemoteAdapterExecutor extends AbstractExecutor
   }
 
   @Override
+  protected java.util.List<String> temporalOutputPorts() {
+    return SampledResource.outputPorts(resource, observation);
+  }
+
+  @Override
   public boolean validate() {
     // TODO send the validation request to the service
     return true;
