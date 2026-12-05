@@ -78,10 +78,18 @@ versus one identified in the inspected 11-member source. The staged source
 files were retained in local staging-project commit `771b01d`.
 [Per-case observations, trial budgets and outcomes](stage-two-results.json)
 
+## Ordered bands and a changing source on the qualified build
+
+On distribution `develop/202612051251`, the installed Python client produced one EPSG:3857 GeoTIFF with both staging bands in source order. Both 4 × 5 bands retained metres, the valid zero in the first band and all 18 valid cells per band. Values, grid and masks matched the source exactly. Native export still takes one observation per request. Python assembles the file locally. Each band used the same two requests and 526,245 response bytes as a standalone export. The pair took four requests, zero request-body bytes and 1,052,490 response bytes in each of three warm trials. Median wall time was 2.157 s.
+
+The daily STAC inputs contained different values and different missing cells. Against the 1 and 2 January 2020 sources, separately bounded observations matched all 40 indexed values (including missing values), both file masks and both band units. Their combined output has date descriptions in chronological order. Zero-based missing (row, column) positions were (0, 3) and (2, 1) on the first day and (1, 3) and (3, 1) on the second.
+
+A single observation covering both dates failed the same comparison. Selecting day one, day two and day one again returned the identical latest-valid mosaic for all three reads. All 20 cells appeared valid. The point-read mismatch counts were 18, 2 and 18. The adapter fetched both source TIFFs for the wide observation and only the appropriate TIFF for each bounded observation. Use one observation per date for this resource until the native path can store and select distinct transitions. [Per-cell comparison counts, source hashes and trials](stage-two-series.json)
+
 ## Remaining work to close stage 2
 
-1. **Strengthen slice and category provenance.** Supply a two-date staging source with different values and missing positions per date. Match each selected slice against its own source. Add an authored categorical codebook with a valid zero code, check all labels and masks, and expose the source member IDs behind a filtered result.
-2. **Broaden application coverage.** Add a vector source with attributes, a multiband artifact that preserves band order and metadata in one export, and a Python entry point for submitting a named table. Keep the existing native table read as the interoperability check. Qualify a bounded multi-cell endpoint before making large remote scans a supported workflow.
+1. **Strengthen slice and category provenance.** Trace the wide observation from STAC time filtering through Runtime storage events. Commit distinct transitions and repeat the day-one/day-two/day-one comparison on the same observation. Add an authored categorical codebook with a valid zero code, check all labels and masks, and expose the source member IDs behind a filtered result.
+2. **Broaden application coverage.** Add a vector source with attributes, a native single-request multiband export, and a Python entry point for submitting a named table. Keep the existing native table read as the interoperability check. Qualify a bounded multi-cell endpoint before making large remote scans a supported workflow.
 
 ## Reproduce from the repository root
 
@@ -95,6 +103,7 @@ python python-client/tests/live/stage_two_sources.py C:/data/USGS_1_n38w080_2021
 python python-client/tests/live/stage_two.py $fixtures --provision-only
 python python-client/tests/live/stage_two.py $fixtures --report rasters.json
 python python-client/tests/live/stage_two_views.py $fixtures --provision --report views.json
+python python-client/tests/live/stage_two_series.py $fixtures ./series-results
 ```
 
 The runners emit per-case evidence, release the test scopes, and exit nonzero for unresolved comparisons. Preserve the JSON when repeating these tests on a different distribution. [Source preparation](../tests/live/stage_two_sources.py) · [Raster runner](../tests/live/stage_two.py) · [Table and view runner](../tests/live/stage_two_views.py)

@@ -46,6 +46,7 @@ from klab_client.connection_models import (DeploymentProfile, ConnectionIdentity
     ServiceSelectionError, ReadinessError, ProfileIOError)
 from klab_client.credentials import CredentialProvider, CredentialGrant, IssuedTokenProvider, HubCertificateProvider, CertificateError
 from klab_client.exports import ExportFormat, ExportResult, ExportIOError
+from klab_client.raster_stack import RasterExportBand, export_raster_stack
 from klab_client.analysis import (AnalysisArtifact, RasterBandAxis, RasterDescriptor, RasterAnalysis, TracedAnalysis,
     async_export_for_analysis, export_for_analysis, open_raster, trace_analysis)
 from klab_client.durable_notifications import (NotificationCursor, NotificationBatch, NotificationResyncRequired,
@@ -162,6 +163,7 @@ __all__ = [
     "HubCertificateProvider", "CertificateError",
     "Client", "Context", "Session", "Job", "JobStatus", "ScientificData", "Endpoint",
     "ExportFormat", "ExportResult", "ExportIOError",
+    "RasterExportBand", "export_raster_stack",
     "AnalysisArtifact", "RasterBandAxis", "RasterDescriptor", "RasterAnalysis", "async_export_for_analysis", "export_for_analysis", "open_raster",
     "NotificationCursor", "NotificationBatch", "NotificationResyncRequired", "read_notifications", "async_read_notifications",
     "DraftRevision", "DraftConflict", "read_draft", "write_draft",

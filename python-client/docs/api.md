@@ -103,6 +103,21 @@ slice, traversal order and missingness through analysis. `to_dataframe()` adapts
 a finite indexed read. [Saved-handle table example](../examples/read_scientific_table.py)
 and [raster exploration example](../examples/explore_exported_raster.py)
 
+### Write several observations into one GeoTIFF
+
+Install the `analysis` extra. Pass synchronous observations on the same grid in the desired output order. Each must export one georeferenced floating-point band in its reported units. The writer copies the grid and per-band units and stores each missing sample as NaN. It completes the file before publishing the destination.
+
+```python
+from klab_client import RasterExportBand, export_raster_stack
+
+export_raster_stack("elevations.tif", [
+    RasterExportBand("first survey", first_observation),
+    RasterExportBand("second survey", second_observation),
+], max_bytes=64 * 1024**2)
+```
+
+For dated inputs, each band also accepts a third argument, a `ScanSlice`. On the qualified STAC deployment, constrain each observation's geometry to its own day when creating it. A later slice selector on a single multi-day observation can return the full-period mosaic. [Changing-date comparison](stage-two.md#ordered-bands-and-a-changing-source-on-the-qualified-build)
+
 ### Read a native observation table
 
 Pass the ID of a committed table observation and the context in which it was

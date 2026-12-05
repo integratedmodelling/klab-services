@@ -60,8 +60,9 @@ as a future access-control check. [Qualification record](stage-one.md)
 Stage 2 verified source-aligned elevation values, two native raster bands, point
 missingness, a polygon and a committed Java table. The normal distribution
 qualified the Resources catalog fix. The updated exporter passed the unit and
-NoData checks on the same build. Changing temporal values and categorical
-provenance remain open.
+NoData checks on the same build. Ordered multiband export and independently date-bounded observations matched
+their sources. Selecting different dates on one committed STAC observation
+returned the same mosaic. Native temporal selection and categorical provenance remain open.
 [Scientific qualification and completion criteria](stage-two.md)
 
 | Stage | Work | Evidence required to close |
