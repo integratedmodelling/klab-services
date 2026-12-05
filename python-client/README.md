@@ -1,5 +1,29 @@
-# k.LAB Python client scaffold
+# k.LAB Python client
 
-This package contains Python abstractions and client-side implementation skeletons mirroring key
-interfaces in `klab.core.api` and their reference client-side implementation style from
-`klab.core.common`.
+Use Python to connect to k.LAB services, submit observations, monitor their jobs and
+inspect a digital twin or its scientific results. The SDK includes synchronous and
+native asyncio clients. A k.LAB deployment supplies the worldview, models, computation
+and access rights.
+
+From the repository root, install in a virtual environment with Python 3.11 or newer.
+
+```sh
+python -m pip install ./python-client
+python python-client/examples/offline_scientific_read.py
+```
+
+The second command round-trips a scientific snapshot in a fresh process, including
+an exact integer, a decimal, zero and a missing value. It runs without a server.
+
+| What you want to do | Where to start |
+|---|---|
+| Connect an application, observe, recover a job or release a scope | [Application guide](docs/applications.md) |
+| Choose a service or API, inspect a graph, read data or subscribe to events | [API and monitoring guide](docs/api.md) |
+| Decide whether Python can replace a Java workflow | [Java parity and staged completion plan](docs/java-parity.md) |
+| Reproduce the integration or assess its test coverage | [Branch audit and verification](docs/integration.md) |
+
+This is a development SDK for applications with an explicit service configuration.
+Core workflows passed Python, loopback HTTP and simulator tests. A Java serializer
+round trip checked the observation request against distribution `202612051034`. An authenticated run
+against the current Java distribution remains a release milestone. The parity guide
+identifies operations that require an experimental provider.

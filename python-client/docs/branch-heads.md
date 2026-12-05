@@ -1,0 +1,123 @@
+# Dobbes branch heads
+
+Snapshot of the 117 Dobbes-authored tips on the remote on 5 December 2026. **Included** means that the selected SDK tip contains the branch tip in its Git ancestry. The integration imports the client subtree and selected client tests. The full commits retain server, worker and acceptance-harness history. [Integration decisions](integration.md)
+
+| Branch | Audited commit | Disposition |
+|---|---|---|
+| `docs/agent-ready-roadmap-handoffs` | [2647e3f13](https://github.com/integratedmodelling/klab-services/commit/2647e3f13084d26261462283614ed3e7bae3e353) | Included |
+| `docs/java-gap-canonical-consolidation` | [a36784562](https://github.com/integratedmodelling/klab-services/commit/a36784562a81baf7775250fb409045f33df3383c) | Same client tree; newer Java gap evidence |
+| `docs/python-ab-completion-checkpoint` | [f75a294d7](https://github.com/integratedmodelling/klab-services/commit/f75a294d7133fe3a1c2a97b0769e3db691dac90d) | Included |
+| `docs/python-full-roadmap-handoff` | [8c1c6806e](https://github.com/integratedmodelling/klab-services/commit/8c1c6806ef5610d14a934e65ee5e11808eebb6a2) | Included |
+| `docs/python-post-ab-delivery-review` | [fc0723364](https://github.com/integratedmodelling/klab-services/commit/fc0723364ba18c43a3cc08245c106201c288a0b8) | Included |
+| `docs/python-post-ab-review-publication` | [884c5bc0f](https://github.com/integratedmodelling/klab-services/commit/884c5bc0f4cec8f07b437aa0df38735d55b0077e) | Included |
+| `docs/python-roadmap-acceptance-map` | [31235192e](https://github.com/integratedmodelling/klab-services/commit/31235192e6b5d58485b3f44657ffc1016386ddb5) | Included |
+| `docs/semantic-query-contract-review` | [7ef8946f5](https://github.com/integratedmodelling/klab-services/commit/7ef8946f50b689d0f7574716fedd9f294d3f4e5b) | Included |
+| `feat/python-annotated-input-provenance` | [a2c54ca9a](https://github.com/integratedmodelling/klab-services/commit/a2c54ca9a5fb97f09dc7cd3ce3ba07aa4b87dc2e) | Included |
+| `feat/python-boundary-coverage-controls` | [9baeae38c](https://github.com/integratedmodelling/klab-services/commit/9baeae38c0aec09885972705d85d60d96f639253) | Included |
+| `feat/python-candidate-source-inspection` | [370c42744](https://github.com/integratedmodelling/klab-services/commit/370c4274485cec5a0062ac9989fe15d62342d46c) | Included |
+| `feat/python-conditional-authoring` | [2ff29e210](https://github.com/integratedmodelling/klab-services/commit/2ff29e210b4c1941a7b940ee24be173de034b1a9) | Included |
+| `feat/python-declared-multiband-analysis` | [527e94bc4](https://github.com/integratedmodelling/klab-services/commit/527e94bc423cb5e1f9ae3e7b54c42791566f9e02) | Included |
+| `feat/python-declared-raster-categories` | [19078f547](https://github.com/integratedmodelling/klab-services/commit/19078f5471e7f4078315210aa6fe4e7dd0bd0e8c) | Included |
+| `feat/python-dependency-inspection` | [a1a781f54](https://github.com/integratedmodelling/klab-services/commit/a1a781f547671406bcfea146644558ceb4d84351) | Included |
+| `feat/python-durable-notification-reference` | [289ba5325](https://github.com/integratedmodelling/klab-services/commit/289ba532513fab5a9c8777802642e7f80522b8e4) | Included |
+| `feat/python-execution-dependency-explanation` | [4dd1a2819](https://github.com/integratedmodelling/klab-services/commit/4dd1a2819d9cb320ac140e6a2c919040a1644d86) | Included |
+| `feat/python-explicit-collaborator-rights` | [32852ca9c](https://github.com/integratedmodelling/klab-services/commit/32852ca9cd6b0951b0c8a341758f2358bdf8efaf) | Included |
+| `feat/python-final-candidate-acceptance` | [9ebb76ad9](https://github.com/integratedmodelling/klab-services/commit/9ebb76ad9a81bb0d6b579514c3bd88f6093422ac) | Included |
+| `feat/python-final-roadmap-reconciliation` | [1cf10234c](https://github.com/integratedmodelling/klab-services/commit/1cf10234c945e8076d08cfb2b9a065871d9eaf6e) | Included |
+| `feat/python-integrated-notebook-acceptance` | [87cc87c16](https://github.com/integratedmodelling/klab-services/commit/87cc87c164a30b4dec432a4d2ef5d06e7ffc58e0) | Included |
+| `feat/python-integrated-onboarding-acceptance` | [4c21ec9ec](https://github.com/integratedmodelling/klab-services/commit/4c21ec9ec67e2c30be5b7e63fdefb90cde31ebd6) | Included |
+| `feat/python-integrated-packaging-readiness` | [57c9b3dd7](https://github.com/integratedmodelling/klab-services/commit/57c9b3dd7c93dfa7dc9815267c3f3a37440f16b0) | Included |
+| `feat/python-integrated-restoration-acceptance` | [abfc54bda](https://github.com/integratedmodelling/klab-services/commit/abfc54bda8978115228cdc4c6141a24858b80b3e) | Included |
+| `feat/python-integrated-safety-acceptance` | [8867bb4af](https://github.com/integratedmodelling/klab-services/commit/8867bb4af42b8cd57b635e56e12cd92f9e051d6d) | Included |
+| `feat/python-integrated-scientific-snapshots` | [336ea7604](https://github.com/integratedmodelling/klab-services/commit/336ea76043b65284bbed7ac268582f7f74679b62) | Included |
+| `feat/python-managed-agent-reference` | [683218a24](https://github.com/integratedmodelling/klab-services/commit/683218a24f376f168b47a0177b8201c8133976bb) | Included |
+| `feat/python-managed-behavior-workflow` | [4ed4352bf](https://github.com/integratedmodelling/klab-services/commit/4ed4352bfaaf387cbdd9219ade942941c5188e98) | Included |
+| `feat/python-material-selection-effects` | [df2e1f102](https://github.com/integratedmodelling/klab-services/commit/df2e1f1020bf38b0bfbfcc90467e53d1dc8c3b78) | Included |
+| `feat/python-native-commit-inspection` | [c3cb53d99](https://github.com/integratedmodelling/klab-services/commit/c3cb53d994151b22ff65da7c86f24226295cfa01) | Included |
+| `feat/python-operation-test-attribution` | [10caa5027](https://github.com/integratedmodelling/klab-services/commit/10caa5027b57126e579b62b9b66e21f8d968ab1c) | Included |
+| `feat/python-provider-job-restoration` | [1b65f3721](https://github.com/integratedmodelling/klab-services/commit/1b65f37213cea75162abd2a141233b9025914a0a) | Included |
+| `feat/python-public-copied-composition` | [001ca0e2b](https://github.com/integratedmodelling/klab-services/commit/001ca0e2bfffb7aa298fe615c5e92e1314927601) | Included |
+| `feat/python-read-plan-analysis-provenance` | [69dc80736](https://github.com/integratedmodelling/klab-services/commit/69dc80736527401aa559da1177c59f3c91644fa3) | Included |
+| `feat/python-reference-assertion-supplement` | [24b46614c](https://github.com/integratedmodelling/klab-services/commit/24b46614cc7e09ae32bca145e6575f933013c6ea) | Included |
+| `feat/python-reference-graph-convergence` | [7c25a73f3](https://github.com/integratedmodelling/klab-services/commit/7c25a73f3ad2ace805835cdddbaf053ebcdd6d37) | Included |
+| `feat/python-reference-raster-labels` | [1863a62ae](https://github.com/integratedmodelling/klab-services/commit/1863a62ae8c8816492fa1ba3654c6056ed05350f) | Included |
+| `feat/python-remaining-operation-assertions` | [969bd9ace](https://github.com/integratedmodelling/klab-services/commit/969bd9ace16e9fee88647e4a69c6eb3e8131a0b5) | Included |
+| `feat/python-resource-binary-contextualization` | [059d42a88](https://github.com/integratedmodelling/klab-services/commit/059d42a88658fdee948b874fad64f0021fb6fc44) | Included |
+| `feat/python-reviewed-operation-assertions` | [be2a72342](https://github.com/integratedmodelling/klab-services/commit/be2a72342040c9675ec070e59bcd9845571b937f) | Included |
+| `feat/python-revision-aware-validation` | [213ae23f1](https://github.com/integratedmodelling/klab-services/commit/213ae23f1d9ee43469b394cef377a89772bb3f5a) | Included |
+| `feat/python-revision-safe-drafts` | [c96b74c59](https://github.com/integratedmodelling/klab-services/commit/c96b74c5946475ad5b16faeaf5f521ce07c82a74) | Included |
+| `feat/python-scoped-read-plan-reference` | [dd8ee781d](https://github.com/integratedmodelling/klab-services/commit/dd8ee781d452914a18517ee67a9b4fd082b8d75b) | Included |
+| `feat/python-selected-reference-windows` | [49aa07469](https://github.com/integratedmodelling/klab-services/commit/49aa07469140d0de2ee888f8c0ffd57308ba1166) | Included |
+| `feat/python-simulator-durable-recovery` | [929eef272](https://github.com/integratedmodelling/klab-services/commit/929eef2729bfa089bb2a7d42eedf2ef3d184aa73) | Included |
+| `feat/python-source-bound-dependency-graphs` | [ffd3fb185](https://github.com/integratedmodelling/klab-services/commit/ffd3fb185d26b10fd243b85cef86f5e11c7b8c55) | Included |
+| `feat/python-whole-tree-type-contracts` | [77d3c854a](https://github.com/integratedmodelling/klab-services/commit/77d3c854ad9d1b35d71b2a375d23e04258f648a5) | Included |
+| `feat/python-worker-cancellation-containment` | [14dca6345](https://github.com/integratedmodelling/klab-services/commit/14dca6345f06f2d8b707b946558a019d4c752853) | Included |
+| `feat/python-worker-memory-budgets` | [488cda5f8](https://github.com/integratedmodelling/klab-services/commit/488cda5f89f277f5bc3d4f0c3765b9a8b53c48b7) | Included |
+| `feat/python-worker-output-custody` | [9a44d9fca](https://github.com/integratedmodelling/klab-services/commit/9a44d9fca7a11d6397f88ce1687fc954e12e0c0d) | Included |
+| `feat/python-worker-vertical` | [42f3dab01](https://github.com/integratedmodelling/klab-services/commit/42f3dab01cbadfb121daf6aaaa3d546855a5c225) | Included |
+| `feature/pal-assumption-explicit-demo` | [53fe77fe6](https://github.com/integratedmodelling/klab-services/commit/53fe77fe6195c8213adf14644c0b42b41fafc0c4) | Included |
+| `feature/python-ab-completion` | [a8f1138b8](https://github.com/integratedmodelling/klab-services/commit/a8f1138b8c55b7f06bb042d43fde627ae0812b2b) | Included |
+| `feature/python-agent-amqp` | [a7bebf28c](https://github.com/integratedmodelling/klab-services/commit/a7bebf28cd781581a7c5a1f87d8ac27484a0beea) | Included |
+| `feature/python-agent-contracts` | [f3c1bbdb2](https://github.com/integratedmodelling/klab-services/commit/f3c1bbdb28bfaa207624f99ded6826e29cdbb389) | Included |
+| `feature/python-agent-control-journal` | [643962d6f](https://github.com/integratedmodelling/klab-services/commit/643962d6fbeb01d5f36ae1249ec628b69154557d) | Included |
+| `feature/python-agent-status` | [c066425ca](https://github.com/integratedmodelling/klab-services/commit/c066425ca217a2ca366cd89203aeae82b0ce4ae1) | Included |
+| `feature/python-async-agent-previews` | [8839cdaf0](https://github.com/integratedmodelling/klab-services/commit/8839cdaf0a381dc941547132170376377bfa7060) | Included |
+| `feature/python-async-agent-registration` | [d53158e08](https://github.com/integratedmodelling/klab-services/commit/d53158e08bab0edce1b94d17bcf27852e2b2e5aa) | Included |
+| `feature/python-async-analysis-export` | [493c34906](https://github.com/integratedmodelling/klab-services/commit/493c349066fe0c88a6f93d59afc35f693bcfb609) | Included |
+| `feature/python-async-graph-browser` | [d22ae0b60](https://github.com/integratedmodelling/klab-services/commit/d22ae0b60746f7b79e7631ec6289f524dd44b450) | Included |
+| `feature/python-authoring` | [1d68c8048](https://github.com/integratedmodelling/klab-services/commit/1d68c804811a320d245cca3bdef328062d9a0249) | Included |
+| `feature/python-behavior-source-authoring` | [6ca8eecb7](https://github.com/integratedmodelling/klab-services/commit/6ca8eecb7d80fdb6b7209bbd97905b16d67029f9) | Included |
+| `feature/python-data-access-contracts` | [745e60f28](https://github.com/integratedmodelling/klab-services/commit/745e60f283af2834e4391d2cd9d3b4aa31d94e81) | Additional scan/window contract |
+| `feature/python-event-contracts` | [1b80d65ff](https://github.com/integratedmodelling/klab-services/commit/1b80d65fffd32ee9a914176c578a13ca262e170e) | Included |
+| `feature/python-experiment-runner` | [9db975b21](https://github.com/integratedmodelling/klab-services/commit/9db975b21146093a7962d29e28345a762519befd) | Selected SDK tree |
+| `feature/python-federation-contracts` | [0c113c338](https://github.com/integratedmodelling/klab-services/commit/0c113c33897005c6586db1402d6cee22d92ca4d9) | Additional federation contract |
+| `feature/python-graph-browsing` | [5e8e29ab5](https://github.com/integratedmodelling/klab-services/commit/5e8e29ab5d8b1e1d5b656d5a31d93499a85c5cfc) | Included |
+| `feature/python-graph-projection` | [4633260e2](https://github.com/integratedmodelling/klab-services/commit/4633260e2a041153bf731be7839fa2d9a5a76715) | Included |
+| `feature/python-ide-state-audit` | [c23f3f947](https://github.com/integratedmodelling/klab-services/commit/c23f3f9472e97b70bee2559ec7b20ab63d8686d5) | Included |
+| `feature/python-job-binding` | [06234b7d1](https://github.com/integratedmodelling/klab-services/commit/06234b7d100967de6647ab84090d6f7a2b898dcb) | Included |
+| `feature/python-native-async` | [ccf642b78](https://github.com/integratedmodelling/klab-services/commit/ccf642b78b9b4ff6e84380bbb7c3ffbe5accfe08) | Included |
+| `feature/python-notebook-http-acceptance` | [5b73cf9eb](https://github.com/integratedmodelling/klab-services/commit/5b73cf9eb88883e145bb2a9e795c06f1916acdde) | Included |
+| `feature/python-offline-snapshot-acceptance` | [89593c927](https://github.com/integratedmodelling/klab-services/commit/89593c927691054a50bf96180b299cdad82d1d05) | Included |
+| `feature/python-project-locks` | [c4b0c43c4](https://github.com/integratedmodelling/klab-services/commit/c4b0c43c468f554af8a30a483e7ffd954edf1832) | Included |
+| `feature/python-scientific-tables` | [d51a8f95f](https://github.com/integratedmodelling/klab-services/commit/d51a8f95f09abf2ad9b71580f01100491991e4e5) | Included |
+| `feature/python-scope-selection-guards` | [61ba48db8](https://github.com/integratedmodelling/klab-services/commit/61ba48db89bc984b2722d70c30fe1372c105abd5) | Included |
+| `feature/python-service-simulator` | [ba5f4d825](https://github.com/integratedmodelling/klab-services/commit/ba5f4d8252159e0d637468ffdd6f9a2e18617ec9) | Included |
+| `feature/python-simulator-exports` | [0939e0b76](https://github.com/integratedmodelling/klab-services/commit/0939e0b7676ef448dd40d16fac9ac841e9d9079c) | Included |
+| `feature/python-simulator-input-binding` | [b2851e997](https://github.com/integratedmodelling/klab-services/commit/b2851e997a4e44af83768315a5f1c6e0bda2f1f7) | Included |
+| `feature/python-simulator-lifecycle` | [4ea09a003](https://github.com/integratedmodelling/klab-services/commit/4ea09a003fa01024335339a5cad132b94bc3f7c6) | Included |
+| `feature/python-simulator-partial-refresh` | [c62179253](https://github.com/integratedmodelling/klab-services/commit/c6217925370a552c48ca6615e645fc774b5821ae) | Included |
+| `feature/python-simulator-resource-imports` | [ae535a721](https://github.com/integratedmodelling/klab-services/commit/ae535a721f0de237f9f3f0cb79c41d88e52499ce) | Included |
+| `feature/python-simulator-scientific-adapters` | [8bc1a662f](https://github.com/integratedmodelling/klab-services/commit/8bc1a662f8106dccc6b3aed3faf4669cdb56c776) | Included |
+| `feature/python-simulator-semantics` | [8e4336ebf](https://github.com/integratedmodelling/klab-services/commit/8e4336ebf2f7317e3a75df9ed5b1beb2301ca6ed) | Included |
+| `feature/python-source-previews` | [9e35e5d73](https://github.com/integratedmodelling/klab-services/commit/9e35e5d737436934aa8047b7fe09c360633d43f8) | Included |
+| `feature/python-support-gates` | [6a3502abf](https://github.com/integratedmodelling/klab-services/commit/6a3502abf7d9d5a6b95dcb171447ae01564f4020) | Included |
+| `feature/python-temporal-export-selection` | [092ae4a82](https://github.com/integratedmodelling/klab-services/commit/092ae4a8254a5eff7d7f3b9f990e17071ddb7775) | Included |
+| `fix/broker-context-authorization` | [19b49e776](https://github.com/integratedmodelling/klab-services/commit/19b49e776aafb830e99df025e2e7df959f2a63ce) | Included |
+| `fix/cached-scope-runtime-origin` | [f7944360d](https://github.com/integratedmodelling/klab-services/commit/f7944360d127351da83648415f2522aa3a0069c5) | Included |
+| `fix/empty-ontology-change` | [c7d525930](https://github.com/integratedmodelling/klab-services/commit/c7d52593036cf57f713f453cdfa9334d942652ee) | Included |
+| `fix/h2gis-host-baseline-20261104` | [c4ee5fd47](https://github.com/integratedmodelling/klab-services/commit/c4ee5fd47d274e46cdbace54f14f5a013eca9aa1) | Included |
+| `fix/isolated-local-federation-broker-20261104` | [54defe14f](https://github.com/integratedmodelling/klab-services/commit/54defe14fe44d83723c70f7e0333fc933d127471) | Included |
+| `fix/local-runtime-cold-scope` | [485105d0b](https://github.com/integratedmodelling/klab-services/commit/485105d0b888b33d3af1033df1c036c21dc2b7bb) | Included |
+| `fix/model-resolution-admission` | [60f76cdb1](https://github.com/integratedmodelling/klab-services/commit/60f76cdb117624ec0107d57a718ad42e5a516f1f) | Included |
+| `fix/model-transport-serialization` | [f7fc43870](https://github.com/integratedmodelling/klab-services/commit/f7fc4387086bfe16a81a31a25e6c6eb8d9a0a241) | Included |
+| `fix/native-reconnect-parent` | [d65d86f60](https://github.com/integratedmodelling/klab-services/commit/d65d86f60b0ae35c118e193ca029566ce3ae0c77) | Included |
+| `fix/python-direct-geometry-size-validation` | [43acd7618](https://github.com/integratedmodelling/klab-services/commit/43acd7618fcf5c30415274025710484f443d4db6) | Included |
+| `fix/python-fixture-copy-order` | [4194ac29e](https://github.com/integratedmodelling/klab-services/commit/4194ac29e2a71f7ede371e651049a09f6c60982b) | Included |
+| `fix/python-source-credential-preflight` | [d56fda651](https://github.com/integratedmodelling/klab-services/commit/d56fda6515e96178e74c9f4a2dbde643e577b980) | Included |
+| `fix/resources-empty-workspace-delete` | [484fb10b5](https://github.com/integratedmodelling/klab-services/commit/484fb10b5b69602cf0dac82abc02e8aa26ad72b0) | Included |
+| `fix/runtime-notification-routing` | [e3fc91345](https://github.com/integratedmodelling/klab-services/commit/e3fc91345502ecb0a48e0de957326279fdc5ca0d) | Included |
+| `fix/selected-query-input-closeout-20261104` | [33b0a39b6](https://github.com/integratedmodelling/klab-services/commit/33b0a39b64d858ee3c278b7c793f1524d7d979d1) | Included |
+| `fix/selection-submission-fixtures` | [382f860c1](https://github.com/integratedmodelling/klab-services/commit/382f860c1786f9ba005b973dd8a030abef1f5561) | Included |
+| `fix/semantic-generation-restoration` | [23642a583](https://github.com/integratedmodelling/klab-services/commit/23642a58353d635c330ffe27f4e43231adec20c2) | Included |
+| `fix/service-error-handler-registration` | [7b455bcbe](https://github.com/integratedmodelling/klab-services/commit/7b455bcbe608e23019b6b34c5dfeb2e805a0bfa9) | Included |
+| `integration/python-backend-closeout-20261104` | [88ede3937](https://github.com/integratedmodelling/klab-services/commit/88ede39374b0c7d2a47b7d5e234588e7e02f4e62) | Included |
+| `milestone/dependency-closeout-20261104` | [ef289f4fa](https://github.com/integratedmodelling/klab-services/commit/ef289f4fa5dc90e1eab978258192d526a5ca494b) | Earlier integration; empty client delta from common ancestor |
+| `test/python-bootstrap-renewal-outage-controls` | [84b1cbea6](https://github.com/integratedmodelling/klab-services/commit/84b1cbea66f23aec2399f030a2e2bc1b3c428bec) | Included |
+| `test/python-coordinator-composition-reference` | [592066a2c](https://github.com/integratedmodelling/klab-services/commit/592066a2cede122a207657d5fd2d453dbfee8c7c) | Included |
+| `test/python-notebook-principal-races` | [004a93196](https://github.com/integratedmodelling/klab-services/commit/004a931960741608e84a4c22169d8c98f90e884e) | Included |
+| `test/python-operation-coverage-custody` | [1df52f511](https://github.com/integratedmodelling/klab-services/commit/1df52f51188ec828915873f94d5ffb127dde2fb9) | Included |
+| `test/python-provenance-dependency-workflow` | [ca32b1f2f](https://github.com/integratedmodelling/klab-services/commit/ca32b1f2fabd43ebca6119009fcd1152040d1ac8) | Included |
+| `test/python-revision-convergence-workflow` | [449fa72ff](https://github.com/integratedmodelling/klab-services/commit/449fa72ffc18648b4eb9f8acbeea89693bb9cafb) | Included |
+| `test/python-selection-workflow-audit` | [f38a332e8](https://github.com/integratedmodelling/klab-services/commit/f38a332e8d3f2b98ddd3d51abfc8c8c2ac15d3ce) | Included |
+| `test/python-supported-operation-inventory` | [68f7f0941](https://github.com/integratedmodelling/klab-services/commit/68f7f09416477add8d1be275b11dd175f2a8920c) | Included |
+| `test/runtime-fixture-compatibility` | [9f17b6a2b](https://github.com/integratedmodelling/klab-services/commit/9f17b6a2b6bb49d9bebd5d60228634d1ffdb1861) | Included |
