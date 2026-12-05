@@ -8,6 +8,7 @@ import java.io.Serializable;
 import java.net.URL;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -173,6 +174,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   private final AtomicLong knowledgeRevision = new AtomicLong();
   private final Map<String, String> loadedOntologySources = new HashMap<>();
   private final Map<String, Concept> declarationDomains = new HashMap<>();
+  private final Map<String, Concept> enclosedPredicateRoots = new ConcurrentHashMap<>();
   private final Map<String, List<Notification>> loadedOntologyDiagnostics = new HashMap<>();
   // Changed only under the existing mutation monitor. A generation mismatch hides an old
   // publication during the interval between status settlement and publishing discovery data.
@@ -3561,6 +3563,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       return lexicalRoot(owl().getConcept(original), visited);
 
     if (trait.getMetadata().get(NS.BASE_DECLARATION) != null) return trait.asConcept();
+    var enclosingRoot = enclosedPredicateRoots.get(trait.asConcept().getUrn());
+    if (enclosingRoot != null) return enclosingRoot;
     if (trait.is(SemanticType.AUTHORITY_IDENTITY) && owningOntology == null) return null;
     // Lexical categories are supplied by the worldview boundary. Composition must not turn
     // this category check into an external ancestry request.
@@ -3986,6 +3990,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     authorityBindings.clear();
     loadedOntologySources.clear();
     declarationDomains.clear();
+    enclosedPredicateRoots.clear();
     loadedOntologyDiagnostics.clear();
     compileStagedOntologies(worldview.getOntologies(), scope, cancellation);
     long flushStarted = System.nanoTime();
@@ -4273,6 +4278,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         authorityBindings.releaseNamespace(resource.getResourceUrn());
         loadedOntologySources.remove(resource.getResourceUrn());
         declarationDomains.remove(resource.getResourceUrn());
+        enclosedPredicateRoots.keySet().removeIf(
+            urn -> urn.startsWith(resource.getResourceUrn() + ":"));
         loadedOntologyDiagnostics.remove(resource.getResourceUrn());
         var ontology = this.owl.getOntology(resource.getResourceUrn());
         if (ontology != null) {
@@ -4341,6 +4348,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       for (var resource : changes.getOntologies()) {
         loadedOntologySources.remove(resource.getResourceUrn());
         declarationDomains.remove(resource.getResourceUrn());
+        enclosedPredicateRoots.keySet().removeIf(
+            urn -> urn.startsWith(resource.getResourceUrn() + ":"));
       }
       Logging.INSTANCE.error("failed to update knowledge", t);
       this.advisories.add(Notification.error(t));
@@ -5822,7 +5831,15 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         this.owl.addTrait(main, trait, ontology);
       }
     }
-    if (taxonomic && !concept.getTraitsInherited().isEmpty()) ontology.define();
+    if (taxonomic && !concept.getTraitsInherited().isEmpty()) {
+      ontology.define();
+      if (kimObject != null) {
+        // Additional superclasses contribute entailment, while the enclosing declaration
+        // determines the predicate family used for classification. Resolve it once here.
+        var root = lexicalRoot(ontology.getConcept(kimObject.getUrn()));
+        if (root != null) enclosedPredicateRoots.put(main.getUrn(), root);
+      }
+    }
 
     org.integratedmodelling.klab.services.reasoner.owl.WorldviewDomainSupport.bind(
         owl, ontology.getName(), concept, declarationDomains.get(ontology.getName()));
@@ -6613,6 +6630,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     authorityBindings.clear();
     owl.reset();
     declarationDomains.clear();
+    enclosedPredicateRoots.clear();
     return super.shutdown();
   }
 

@@ -52,6 +52,8 @@ class AttributedPredicateInheritanceTest {
       identity Separate applies to land:CoverPatch;
       attribute FirstParent;
       attribute SecondParent;
+      abstract identity Hemisphere has children Western;
+      abstract identity Continent has children (African inherits land:Western);
       attribute OnlyParent inherits land:FirstParent;
       attribute BothParents is land:FirstParent inherits land:SecondParent;
       thing Legacy is land:CoverPatch inherits land:FirstParent;
@@ -86,6 +88,12 @@ class AttributedPredicateInheritanceTest {
       var both = actor.resolveConcept("land:BothParents");
       assertEquals(java.util.Set.of(first), java.util.Set.copyOf(actor.parents(only)));
       assertEquals(java.util.Set.of(first, second), java.util.Set.copyOf(actor.parents(both)));
+      var african = actor.resolveConcept("land:African");
+      var western = actor.resolveConcept("land:Western");
+      var continent = actor.resolveConcept("land:Continent");
+      assertTrue(actor.is(african, western));
+      assertTrue(actor.is(african, continent));
+      assertEquals(continent, actor.lexicalRoot(african));
       assertFalse(actor.hasTrait(only, first));
       assertTrue(actor.hasTrait(actor.resolveConcept("land:Legacy"), first));
     } finally {
