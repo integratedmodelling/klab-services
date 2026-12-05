@@ -225,11 +225,16 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
 
   private static ConsequenceRuleResponse query(
       Cycle cycle, Concept owner, KimConsequenceRule.Kind kind) {
+    return query(cycle, List.of(owner), kind);
+  }
+
+  private static ConsequenceRuleResponse query(
+      Cycle cycle, List<Concept> owners, KimConsequenceRule.Kind kind) {
     var result =
         cycle
             .reasoner()
             .consequenceRules(
-                new ConsequenceRuleQuery(List.of(owner), List.of(), Set.of(kind), cycle.epoch()));
+                new ConsequenceRuleQuery(owners, List.of(), Set.of(kind), cycle.epoch()));
     if (result == null
         || result.status() != ConsequenceRuleResponse.Status.COMPLETE
         || !cycle.epoch().equals(result.epoch()))
@@ -752,6 +757,7 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
     private final ConsequenceNativeInputs.Snapshot inputs;
     private final ServiceContextScope execution;
     private final SelectionProof selection;
+    private final Concept predicateTrigger;
     private SemanticDependencyRequest request;
     private SemanticDependencyWitness proof;
 
@@ -760,10 +766,20 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
         ConsequenceNativeInputs.Snapshot inputs,
         ServiceContextScope execution,
         SelectionProof selection) {
+      this(discovered, inputs, execution, selection, null);
+    }
+
+    RuleAdmission(
+        Discovered discovered,
+        ConsequenceNativeInputs.Snapshot inputs,
+        ServiceContextScope execution,
+        SelectionProof selection,
+        Concept predicateTrigger) {
       this.discovered = discovered;
       this.inputs = inputs;
       this.execution = execution;
       this.selection = selection;
+      this.predicateTrigger = predicateTrigger;
     }
 
     private void source() {
@@ -771,13 +787,14 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
       if (!current.binding().equals(discovered.cycle().binding())
           || !discovered.perspective().equals(perspective(execution)))
         throw new IllegalStateException("Consequence cycle or perspective changed");
-      var owner = meaning(inputs.observation(discovered.sourceId()));
-      var response = query(current, owner, discovered.entry().rule().kind());
+      var source = inputs.observation(discovered.sourceId());
+      var trigger = predicateTrigger == null ? meaning(source) : predicateTrigger;
+      var response = query(current, trigger, discovered.entry().rule().kind());
       if (!SemanticDependencyWitness.revalidates(
               discovered.candidates().witness(), response.witness())
           || response.rules().stream()
               .noneMatch(entry -> identity(entry).equals(discovered.sourceIdentity()))
-          || !current.reasoner().is(owner, discovered.entry().owner()))
+          || !matchesImplicationTrigger(current, source, discovered.entry().owner()))
         throw new IllegalStateException(
             "Authored consequence rule no longer revalidates within its cycle");
       if (selection != null) revalidateSelection(selection, execution);
@@ -1332,16 +1349,16 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
     scope = cycle.scope();
     var inputs = captureSource(arrival.recipientId(), List.of(), scope);
     var recipient = inputs.observation(arrival.recipientId());
-    if (!cycle.reasoner().hasRole(recipient.getObservable(), arrival.role()))
+    if (!hasPredicate(cycle.reasoner(), recipient.getObservable(), arrival.role()))
       return effect(
           Consequence.Outcome.DEFERRED,
-          "Conferred role is no longer accessible",
+          "Attributed predicate is no longer accessible",
           Resolution.UNRESOLVED);
     var role = cycle.reasoner().resolveObservable(arrival.role().getUrn());
     if (role == null)
       return effect(
           Consequence.Outcome.DEFERRED,
-          "Conferred role semantics are unavailable",
+          "Attributed predicate semantics are unavailable",
           Resolution.UNRESOLVED);
     var requestScope = scope.within(recipient);
     var request =
@@ -1386,16 +1403,20 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
   public Effect implications(Consequence.Cause cause, Arrival arrival, ServiceContextScope scope)
       throws Exception {
     active(scope);
+    if (arrival.role().is(SemanticType.REALM) || arrival.role().is(SemanticType.IDENTITY))
+      return effect(Consequence.Outcome.NO_ACTION,
+          "The changed source handles realm and identity implications", Resolution.NOT_REQUESTED);
     var cycle = cycle(scope);
     scope = cycle.scope();
     var inputs = captureSource(arrival.recipientId(), List.of(), scope);
     var recipient = inputs.observation(arrival.recipientId());
-    if (!cycle.reasoner().hasRole(recipient.getObservable(), arrival.role()))
+    if (!hasPredicate(cycle.reasoner(), recipient.getObservable(), arrival.role()))
       return effect(
           Consequence.Outcome.DEFERRED,
-          "Role trigger is no longer accessible",
+          "Attributed predicate trigger is no longer accessible",
           Resolution.UNRESOLVED);
     return imply(
+        cause,
         query(cycle, arrival.role(), KimConsequenceRule.Kind.IMPLIES),
         inputs,
         recipient,
@@ -1441,6 +1462,18 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
         if (SemanticType.isEnumerableSubstantial(trigger.getType())) {
           triggers.addAll(cycle.reasoner().realms(current.getObservable()));
           triggers.addAll(cycle.reasoner().identities(current.getObservable()));
+          if (commit.getAddedObservations().contains(id)) {
+            var attributes = cycle.reasoner().directTraits(current.getObservable()).stream()
+                .filter(trait -> trait.is(SemanticType.ATTRIBUTE))
+                .sorted(Comparator.comparing(Concept::getUrn)).toList();
+            if (attributes.size() == 1) triggers.add(attributes.getFirst());
+            else if (!attributes.isEmpty()) {
+              var candidates = query(cycle, attributes, KimConsequenceRule.Kind.IMPLIES);
+              // Revalidate each matching rule against the exact admitted trigger before use.
+              candidates.rules().stream().map(ConsequenceRuleResponse.Entry::owner)
+                  .distinct().forEach(triggers::add);
+            }
+          }
         }
         var handled = new HashSet<String>();
         for (var sourceTrigger : triggers) {
@@ -1448,7 +1481,7 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
           if (candidates.rules().isEmpty()) continue;
           var inputs = captureSource(id, List.of(), scope);
           if (!matchesImplicationTrigger(cycle, inputs.observation(id), sourceTrigger)) continue;
-          effects.add(imply(candidates, inputs, inputs.observation(id), cycle, scope, sourceTrigger, handled));
+          effects.add(imply(cause, candidates, inputs, inputs.observation(id), cycle, scope, sourceTrigger, handled));
         }
       } catch (InterruptedException cancellation) {
         throw cancellation;
@@ -1538,6 +1571,7 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
   }
 
   private Effect imply(
+      Consequence.Cause cause,
       ConsequenceRuleResponse response,
       ConsequenceNativeInputs.Snapshot inputs,
       Observation bearer,
@@ -1579,6 +1613,15 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
                   Consequence.Outcome.DEFERRED,
                   "Implied target is not a dependent, relationship or predicate",
                   Resolution.UNRESOLVED));
+          continue;
+        }
+        if (queryOwner.getType().stream().anyMatch(SemanticType::isPredicate)
+            && target.is(SemanticType.PREDICATE)
+            && target.getSemantics() != null
+            && entry.rule().secondaryInherency() == null
+            && cycle.reasoner().inherent(target) == null) {
+          effects.add(attributeImplication(cause, cycle, scope, bearer.getId(), queryOwner,
+              response, entry, target.getSemantics()));
           continue;
         }
         List<Observation> recipients;
@@ -1716,6 +1759,52 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
     return combine(effects, "Implied targets");
   }
 
+  private Effect attributeImplication(
+      Consequence.Cause cause, Cycle cycle, ServiceContextScope scope, long bearerId,
+      Concept trigger, ConsequenceRuleResponse candidates, ConsequenceRuleResponse.Entry entry,
+      Concept predicate) {
+    var inputs = captureSource(bearerId, List.of(), scope);
+    var bearer = inputs.observation(bearerId);
+    if (!matchesImplicationTrigger(cycle, bearer, entry.owner())
+        || !within(cycle, entry.rule(), bearer)
+        || hasPredicate(cycle.reasoner(), bearer.getObservable(), predicate))
+      return effect(Consequence.Outcome.NO_ACTION, "Predicate is already present or inapplicable",
+          Resolution.NOT_REQUESTED);
+    var execution = scope.forConsequence(cause);
+    var transaction = execution.getDigitalTwin().transaction(
+        Activity.of(Activity.Type.CLASSIFICATION), execution, RuntimeAsset.PROVENANCE_ASSET);
+    if (!(transaction instanceof DigitalTwinImpl.TransactionImpl guarded)) {
+      transaction.fail(null);
+      throw new IllegalStateException("Guarded consequence attribution is unavailable");
+    }
+    try {
+      guarded.guardConsequenceBaseline(inputs.reads(), execution);
+      var discovered = new Discovered(issuer, bearerId, perspective(execution), cycle, inputs,
+          candidates, entry, identity(entry), predicate.getUrn(), predicate);
+      var admission = new RuleAdmission(discovered, inputs, execution, null, trigger);
+      var result = guarded.stageConsequenceRoleSupports(
+          List.of(new ConsequenceRoleAttribution(bearer, bearer, predicate, entry.ruleId())),
+          execution, admission);
+      if (!result.supportChanged()) {
+        guarded.fail(null);
+        return effect(Consequence.Outcome.NO_ACTION, "Predicate is already present",
+            Resolution.NOT_REQUESTED);
+      }
+      if (guarded.commit() <= 0)
+        throw new IllegalStateException("Guarded predicate implication commit failed");
+      return new Effect(Consequence.Outcome.APPLIED, result.acquiredRecipientIds(),
+          "Implied predicate committed before characterization", Resolution.NOT_REQUESTED);
+    } catch (RuntimeException failure) {
+      guarded.fail(failure);
+      throw failure;
+    }
+  }
+
+  static boolean hasPredicate(Reasoner reasoner, Observable observable, Concept predicate) {
+    return predicate.is(SemanticType.ROLE) ? reasoner.hasRole(observable, predicate)
+        : reasoner.hasTrait(observable, predicate);
+  }
+
   private static boolean matchesImplicationTrigger(Cycle cycle, Observation source, Concept trigger) {
     if (trigger.is(SemanticType.ROLE))
       return cycle.reasoner().hasRole(source.getObservable(), trigger);
@@ -1725,6 +1814,8 @@ public final class DefaultRoleConsequenceRuntime implements RoleConsequenceRunti
     if (trigger.is(SemanticType.IDENTITY))
       return cycle.reasoner().identities(source.getObservable()).stream()
           .anyMatch(identity -> cycle.reasoner().is(identity, trigger));
+    if (trigger.is(SemanticType.ATTRIBUTE))
+      return cycle.reasoner().hasTrait(source.getObservable(), trigger);
     return cycle.reasoner().is(meaning(source), trigger);
   }
 

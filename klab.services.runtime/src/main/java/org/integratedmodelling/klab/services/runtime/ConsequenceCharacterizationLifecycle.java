@@ -49,7 +49,7 @@ final class ConsequenceCharacterizationLifecycle {
         || requested.getContextualization() != Contextualization.CHARACTERIZATION
         || requested.getSemantics() == null
         || requested.getSemantics().isCollective()
-        || !requested.is(SemanticType.ROLE)
+        || requested.getSemantics().getType().stream().noneMatch(SemanticType::isPredicate)
         || requested.getUrn() == null
         || recipient == null
         || recipient.getId() <= 0)
@@ -83,7 +83,7 @@ final class ConsequenceCharacterizationLifecycle {
         Activity.of(
             Activity.Type.CONSEQUENCE_SUBMISSION,
             scope.getActivity(),
-            "Post-conferral characterization");
+            "Predicate characterization");
     org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
         submission, scope.getObserver());
     // A durable recipient is an UPDATE target, never a newly CREATED observation.
@@ -92,7 +92,7 @@ final class ConsequenceCharacterizationLifecycle {
       admission.bind(execution.getCurrentTransaction(), execution);
       check(execution);
       var activity =
-          Activity.of(Activity.Type.RESOLUTION, submission, "Role characterization resolution");
+          Activity.of(Activity.Type.RESOLUTION, submission, "Predicate characterization resolution");
       org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
           activity, execution.getObserver());
       var resolution = execution.executing(activity);

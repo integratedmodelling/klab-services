@@ -41,6 +41,9 @@ public final class WorldviewDeclarationRegistry {
           && entry.statement().getUpperConceptDefined()==null)
         needed.add(urn(entry.ontology().getUrn(),entry.enclosing().getUrn()));
       structuralHeads(entry.statement().getDeclaredParent(),entry.ontology().getUrn(),needed);
+      if (taxonomicInheritance(entry.statement()))
+        for (var inherited : entry.statement().getTraitsInherited())
+          structuralHeads(inherited, entry.ontology().getUrn(), needed);
       var resolved = new LinkedHashSet<String>();
       for (var name : needed) resolved.add(denialOwners.getOrDefault(name, name));
       needed = resolved;
@@ -190,6 +193,10 @@ public final class WorldviewDeclarationRegistry {
     }
     return expression.getType()==null?Set.of():expression.getType();
   }
+  public static boolean taxonomicInheritance(KimConceptStatement statement) {
+    return statement.getType().stream().anyMatch(SemanticType::isPredicate);
+  }
+
   private static boolean observable(Set<SemanticType> type) {
     return !type.contains(SemanticType.NOTHING)&&(type.contains(SemanticType.OBSERVABLE)
         ||type.contains(SemanticType.CONFIGURATION)||type.contains(SemanticType.EXTENT)
@@ -206,6 +213,16 @@ public final class WorldviewDeclarationRegistry {
   }
   private void validateOperands(Declaration entry) {
     var s=entry.statement();var own=s.getType();
+    if (taxonomicInheritance(s) && !s.getTraitsInherited().isEmpty()) {
+      if (s.isAlias() || s.getUpperConceptDefined() != null
+          || (s.getDeclaredParent() == null && entry.enclosing() == null
+              && s.getTraitsInherited().size() > 1))
+        error("DECLARATION_INHERITANCE_INVALID: " + entry.urn(), entry);
+      for (var inherited : s.getTraitsInherited())
+        require(entry, inherited, "inherits", type -> !inherited.isNegated()
+            && !type.contains(SemanticType.NOTHING)
+            && Objects.equals(family(own), family(type)));
+    }
     for(var description:s.getObservablesDescribed()) {
       boolean source=switch(description.getSecond()) {
         case DESCRIBES,CLASSIFIES -> own.contains(SemanticType.QUALITY)
@@ -273,7 +290,7 @@ public final class WorldviewDeclarationRegistry {
       if (!validSource && rule.kind() == KimConsequenceRule.Kind.IMPLIES) {
         implicationError("SOURCE_INVALID", entry, rule,
             "declared as " + SemanticType.fundamentalType(own)
-                + ". Implies is allowed on roles, realms, identities, processes, configurations and relationships");
+                + ". Implies is allowed on roles, realms, identities, attributes, processes, configurations and relationships");
         continue;
       }
       if(!validSource)error("DECLARATION_CLAUSE_SOURCE_INVALID: "+entry.urn()+" "+rule.kind(),entry);

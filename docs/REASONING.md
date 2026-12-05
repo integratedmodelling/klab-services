@@ -107,19 +107,15 @@ return `owl:Nothing` semantics rather than Java `null`.
 
 ### Same-bearer predicate comparison
 
-`inherits … on attribution` contributes effective identity, realm and attribute
-findings to a positive attribution on one bearer. It does not alter asserted
-taxonomy, the authored observable identity, or a source authority's class rule.
-In a semantic comparison, a candidate that attributes X can meet a requirement
-for Y if X implies Y on that bearer; Y alone does not meet a requirement for X.
-Repeating an implied predicate adds no cost. A contradictory explicit denial
-prevents a match.
+LAND mediation can use an unconditional worldview implication `X implies Y`
+to satisfy a requirement for `Y` from a positive finding of `X` on the same
+validated participant, bearer and observation support. Implication is directional
+and transitive. Missing, negated or alternative-only source findings provide no
+implication evidence. Explicit denial of an implied predicate is inconsistent.
 
-Worldview-bound LAND mediation can consult this implication only for positive
-qualifications on the same validated participant, bearer and observation
-support. Missing, alternative-only or negative source evidence is not a
-positive assertion. This does not change ordinary ontology entailment or make
-absent statements false.
+Predicate parents introduced by `inherits` participate in ordinary subsumption.
+On a committed bearer, the consequence engine records implied predicates and
+then requests their characterization.
 
 ## Capabilities and service state
 

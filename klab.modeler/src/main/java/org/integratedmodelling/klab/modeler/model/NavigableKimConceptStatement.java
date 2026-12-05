@@ -76,11 +76,6 @@ public class NavigableKimConceptStatement extends NavigableKlabStatement<KimConc
   }
 
   @Override
-  public List<KimConcept> getAttributionInheritedPredicates() {
-    return delegate.getAttributionInheritedPredicates();
-  }
-
-  @Override
   public List<KimConcept> getTraitsInherited() {
     return delegate.getTraitsInherited();
   }

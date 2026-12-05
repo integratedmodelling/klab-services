@@ -37,6 +37,29 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Predicate parents and implications, 5 December 2026
+
+The local JDK 21 comparison ran the unchanged indexing request and two
+resolution-cycle validations from `SourceValidationProofReuseTest`. Every trial
+performed one full validation and two proof hits. After four warmups and nine
+measured trials per build, warm medians were 8.572 ms for the cached baseline
+(Reasoner JAR SHA-256 prefix `624f7db1de4b76d6`), 9.013 ms for the candidate,
+and 7.371 ms for the baseline rerun. Ranges were 7.019–14.328 ms, 7.634–10.785 ms
+and 5.811–11.259 ms respectively. The measurement includes fixture setup and
+actor startup.
+
+The focused Runtime test supplies one new attribute implication and replays
+it on the same bearer. The old rule path made zero durable predicate writes.
+The new contract requires one guarded semantic write on acquisition and zero
+on replay. The characterization request targets the actual bearer, and its
+`NO_MODEL` result preserves the attribution. To discover attribute triggers
+on a newly committed substantial, Runtime reads direct traits once and batches
+the rule lookup when it finds several attributes. Existing observations use
+newly committed attribution evidence for attribute triggers.
+
+The fixed 13-member and canonical VXII service runs require a deployed candidate
+and an authenticated staging stack. This comparison used focused local fixtures.
+
 ### k.IM model action validation, 2 December 2026
 
 The local JDK 21 check parsed and adapted a water-balance quality with one

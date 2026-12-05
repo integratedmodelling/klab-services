@@ -464,12 +464,14 @@ supplied by `within`. Native inherency in the target is preserved. In this decla
 a top-level `for` is the secondary clause; parentheses can preserve a native target
 `for` expression. Ordinary observable syntax outside this clause is unchanged.
 
-- A role implies a dependent, relationship or predicate by requesting normal optional
-  resolution of the target when the role is attributed. For a consequence-conferred
-  role, attempt the implications before characterization of that role.
-- A realm or identity can request the same target types from a committed substantial whose
-  observable semantics carry that realm or identity. The matching substantial is the default
-  recipient. A `within` condition specializes that substantial.
+- A role, realm, identity or attribute can imply a dependent, relationship or
+  predicate. A bare predicate target receives a same-bearer attribution after
+  the source attribution commits. The resulting commit triggers any further
+  implications before optional characterization of `P of B`, where `B` is the
+  actual bearer. A missing characterization model leaves the attribution intact.
+- A `within` condition checks the substantial bearer. Explicit `for` selects
+  recipients for the ordinary optional resolution route.
+
 - A process can request optional resolution of a dependent, relationship or non-role
   predicate after the process observation commits. Without `for`, use its single accessible
   bearer. With `for`, select matching substantial recipients. `within` checks the recipient.

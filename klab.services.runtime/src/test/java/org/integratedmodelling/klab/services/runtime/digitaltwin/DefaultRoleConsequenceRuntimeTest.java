@@ -277,6 +277,43 @@ class DefaultRoleConsequenceRuntimeTest {
     verify(f.role.f.reasoner).consequenceRules(argThat(query->query.ownerTriggers().equals(List.of(f.role.role))&&query.expectedEpoch().semanticSessionId().equals("session")));
     verify(f.role.f.scope).observation(any());verify(f.role.f.twin,never()).transaction(any(),any(),any());
   }
+  @Test void barePredicateImplicationCommitsOnceBeforeCharacterizingTheActualBearer()
+      throws Exception {
+    var f = new Fixture();
+    var bearer = f.role.recipient;
+    var source = f.role.role;
+    source.setType(EnumSet.of(SemanticType.ATTRIBUTE, SemanticType.PREDICATE));
+    var predicate = new ConceptImpl();
+    predicate.setUrn("test:Implied");
+    predicate.setType(EnumSet.of(SemanticType.ATTRIBUTE, SemanticType.PREDICATE));
+    var reasoner = f.role.f.reasoner;
+    when(reasoner.hasTrait(any(), eq(source))).thenReturn(true);
+    when(reasoner.hasTrait(f.role.after, predicate)).thenReturn(true);
+    f.authored(KimConsequenceRule.Kind.IMPLIES, predicate.getUrn(), source, null);
+    var target = f.target(predicate.getUrn(), SemanticType.PREDICATE, Observation.empty());
+    when(target.getSemantics()).thenReturn(predicate);
+    when(target.getContextualization()).thenReturn(Contextualization.CHARACTERIZATION);
+    var cause = new Consequence.Cause(
+        1, "context", 1, 2, 0, null, null, "implication", Consequence.Kind.ROLE_IMPLICATION);
+    doReturn(cause).when(f.role.f.scope).getConsequenceCause();
+    var arrival = new RoleConsequenceRuntime.Arrival(0, 41, source, null, false);
+
+    var effect = f.runtime.implications(cause, arrival, f.role.f.scope);
+    assertEquals(Consequence.Outcome.APPLIED, effect.outcome(), effect.reason());
+    assertEquals(f.role.after.getUrn(), bearer.getObservable().getUrn());
+    var repeated = f.runtime.implications(cause, arrival, f.role.f.scope);
+    assertEquals(Consequence.Outcome.NO_ACTION, repeated.outcome(), repeated.reason());
+    verify(f.role.f.storage, times(1)).updateSemantics(any(), eq(f.role.before.getUrn()));
+
+    when(f.localRuntime.characterizeConsequence(eq(bearer), eq(target), eq(f.role.f.scope)))
+        .thenReturn(Dataflow.ResolutionOutcome.NO_MODEL);
+    var attributed = new RoleConsequenceRuntime.Arrival(41, 41, predicate, "rule", true);
+    var characterization = f.runtime.characterize(cause, attributed, f.role.f.scope);
+    assertEquals(RoleConsequenceRuntime.Resolution.NO_MODEL, characterization.resolution());
+    verify(target.builder(f.role.f.scope)).of(bearer.getObservable().getSemantics());
+    verify(f.localRuntime, never()).submit(any(), any());
+  }
+
   @Test void committedProcessImpliesQualityInItsActualBearer() throws Exception {
     var f = new Fixture();
     var process = f.role.source;

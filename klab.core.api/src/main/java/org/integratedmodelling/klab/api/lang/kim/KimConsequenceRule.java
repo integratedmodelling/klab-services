@@ -32,7 +32,8 @@ public record KimConsequenceRule(
   public static boolean implicationSource(Set<SemanticType> type) {
     return !type.contains(SemanticType.NOTHING)
         && (type.contains(SemanticType.ROLE) || type.contains(SemanticType.REALM)
-            || type.contains(SemanticType.IDENTITY) || type.contains(SemanticType.PROCESS)
+            || type.contains(SemanticType.IDENTITY) || type.contains(SemanticType.ATTRIBUTE)
+            || type.contains(SemanticType.PROCESS)
             || type.contains(SemanticType.CONFIGURATION) || type.contains(SemanticType.RELATIONSHIP));
   }
 

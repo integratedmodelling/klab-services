@@ -13,9 +13,11 @@ import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 
-/** Read exact newly committed CLASSIFIED audit effects, never a global scan of existing roles. */
+/** Read exact newly committed predicate attributions from CLASSIFIED audit effects. */
 public final class RoleAttributionEvents {
   public static final String METADATA_KEY = "klab.consequence.roleAttributions";
+
+  public static final String IMPLIED_PREDICATES = "klab.consequence.impliedPredicates";
 
   private RoleAttributionEvents() {}
 
@@ -41,11 +43,12 @@ public final class RoleAttributionEvents {
       if (direct == null && classified == null)
         return unavailable("Classification has no attribution evidence");
       if (direct != null) {
-        var result = readRows(direct, true, boundRoleResolver, roles);
+        var result = readRows(direct, true, true, boundRoleResolver, roles);
         if (result != null) return unavailable(result);
       }
       if (classified != null) {
-        var result = readRows(classified, false, boundRoleResolver, roles);
+        var result = readRows(classified, false, Boolean.TRUE.equals(activity.getMetadata().get(IMPLIED_PREDICATES)),
+            boundRoleResolver, roles);
         if (result != null) return unavailable(result);
       }
     }
@@ -65,6 +68,7 @@ public final class RoleAttributionEvents {
   private static String readRows(
       Object data,
       boolean conferred,
+      boolean characterize,
       Function<String, Concept> resolver,
       List<RoleConsequenceRuntime.Arrival> roles) {
     if (!(data instanceof List<?> rows)) return "Malformed committed attribution evidence";
@@ -77,7 +81,7 @@ public final class RoleAttributionEvents {
       if (role == null) return "Bound role semantics are unavailable";
       if (!role.is(SemanticType.ROLE)) {
         if (conferred) return "Consequence attribution evidence does not identify a role";
-        continue;
+        if (role.getType().stream().noneMatch(SemanticType::isTrait)) continue;
       }
       var before = row.get("before");
       var after = row.get("after");
@@ -98,7 +102,7 @@ public final class RoleAttributionEvents {
         rule = name;
       }
       roles.add(
-          new RoleConsequenceRuntime.Arrival(source, recipient.longValue(), role, rule, conferred));
+          new RoleConsequenceRuntime.Arrival(source, recipient.longValue(), role, rule, characterize));
     }
     return null;
   }

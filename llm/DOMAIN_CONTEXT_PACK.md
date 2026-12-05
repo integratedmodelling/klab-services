@@ -784,36 +784,23 @@ Bare `inherits` remains a declaration-level restriction, not taxonomic specializ
 an instruction to add predicates to every observable using the declaring concept. Use `is`
 for a narrower kind.
 
-#### Inheritance on attribution
+#### Predicate implications
 
-The opt-in k.WV form `inherits <predicate refs> on attribution;` expresses a separate
-directional commitment. Use it at the end of the predicate declaration, before the declaration
-terminator. For example, with `example:Irrigated` declared and applicable to the same patch:
+Use `inherits` for taxonomic predicate parents and `implies` to establish a
+positive predicate on the same bearer. For example, with `example:Irrigated`
+declared and applicable to the same patch:
 
 ```kwv
 attribute FloodIrrigated
-    inherits example:Irrigated on attribution;
+    implies example:Irrigated
+;
 ```
 
-A positive attribution of `FloodIrrigated` entails an **effective** attribution of
-`Irrigated` to that same bearer, in that same operand position and on that same support, if
-the target predicate is applicable there. A candidate that carries only `Irrigated` does
-not thereby carry `FloodIrrigated`. The source predicate remains the authored attribution.
-Keep the proof of the derived attribution linked to its source; do not rewrite the authored
-expression or change its identity. Do not copy the target to a containing region, another
-participant, a neighboring operand, or a different observation interval.
-
-Limit initial proposals to identities, attributes and realms. Apply the receiving predicate's
-normal applicability constraints, particularly realm membership. Nothing is inferred from
-negation or missing evidence. The clause does not confer a role, create an observation, or
-schedule a runtime consequence. Keep this clause distinct from `is`, bare `inherits`,
-`applies to`, and `implies`/`confers`.
-
-Use this form in an executable proposal only for a matching language and Reasoner revision
-with verified support. Until then, state the intended attribution as a proposal and record the
-unverified gate. Include a positive same-bearer example and negative examples for the reverse
-direction, changed bearer or support, and unchanged behavior of an existing bare `inherits`
-declaration.
+A committed attribution of `FloodIrrigated` establishes `Irrigated` on the same
+bearer. Runtime then requests characterization of `Irrigated of B` in the
+scope of that bearer. Check applicability, keep the implication directional and
+verify the same participant and support when using it in LAND mediation. Include
+a positive case, a reversal and a case with a different bearer or support.
 
 ### 7.3 Inherency and other semantic modifiers
 
@@ -1172,7 +1159,7 @@ commit and intermediate child transactions do not trigger independent passes.
 | --- | --- |
 | `emerges from` | Detect a configuration from supported ingredient observations, then resolve its explanation separately. Configuration `of` is the same emergence relation. |
 | `confers` | A process or relationship attributes a role to eligible substantial recipients, retaining source, observer and support evidence. |
-| `implies` | Roles, realms, identities, processes and relationships can request optional target resolution. Configurations can attribute roles to substantial participants. |
+| `implies` | Roles, realms, identities, attributes, processes and relationships can request optional target resolution. Bare predicate targets can add same-bearer attributions. Configurations can attribute roles to substantial participants. |
 | Change processes | Assess qualities in occurrent contexts and recognize compatible current process writers before requesting additional work. |
 | Uncertainty | Assess qualities as a lowest-priority optional category; no default execution handler is installed, so execution is deferred without one. |
 | `requires` | Express integrity constraints; it does not schedule consequence execution. |

@@ -56,12 +56,9 @@ whole parent expression. In `temperature WaterTemperature is imod:Temperature of
 the `of` operand identifies the bearer and belongs in the declaration.
 [Taxonomic specialization and equivalence](DOMAIN_CONTEXT_PACK.md#74-taxonomic-specialization-and-equivalence)
 
-Distinguish `is` (taxonomic specialization), bare `inherits` (the declaration's own
-restriction), and opt-in `inherits <predicate refs> on attribution;` (effective positive
-predicate attribution on the same bearer, operand and support, without rewriting the
-expression). Scope the new form to identity, attribute and realm predicates and check the
-edition's parser and Reasoner before claiming executable support.
-[Inheritance on attribution](DOMAIN_CONTEXT_PACK.md#inheritance-on-attribution)
+Use `is` and predicate `inherits` for taxonomy. Use `implies` to establish a
+second predicate on the same bearer and request its characterization.
+[Predicate implications](DOMAIN_CONTEXT_PACK.md#predicate-implications)
 
 ### Inherence, containment and application
 

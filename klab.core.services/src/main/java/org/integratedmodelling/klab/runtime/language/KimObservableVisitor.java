@@ -363,8 +363,6 @@ public class KimObservableVisitor {
       visitConcept(rule.within(), context);
     }
     for (var concept : safe(statement.getTraitsInherited())) visitConcept(concept, context);
-    for (var concept : safe(statement.getAttributionInheritedPredicates()))
-      visitConcept(concept, context);
     for (var concept : safe(statement.getRequiredRealms())) visitConcept(concept, context);
     for (var concept : safe(statement.getRequiredIdentities())) visitConcept(concept, context);
     for (var concept : safe(statement.getEmergenceTriggers())) visitConcept(concept, context);

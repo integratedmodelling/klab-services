@@ -23,18 +23,6 @@ public class SemanticMatcher {
 
     boolean hasTrait(Semantics concept, Concept trait);
 
-    default boolean hasAttributionRules() { return false; }
-
-    default Concept withoutAttributionTraits(Concept concept, Scope scope) { return concept; }
-
-    default boolean assertedAttribution(Concept source, Semantics bearer) {
-      return false;
-    }
-
-    default boolean entailsAttributedPredicate(Concept source, Concept target, Semantics bearer) {
-      return false;
-    }
-
     Collection<Concept> roles(Semantics concept);
 
     boolean hasRole(Semantics concept, Concept role);
@@ -81,23 +69,6 @@ public class SemanticMatcher {
 
     private ServiceOperations(ReasonerService service) {
       this.service = service;
-    }
-
-    public boolean hasAttributionRules() {
-      return service.hasAttributionRules();
-    }
-
-    public Concept withoutAttributionTraits(Concept concept, Scope scope) {
-      return SemanticsBuilder.create(concept, service, scope)
-          .without(SemanticRole.modifiers()).without(SemanticRole.TRAIT).buildConcept();
-    }
-
-    public boolean assertedAttribution(Concept source, Semantics bearer) {
-      return service.assertedAttribution(source, bearer);
-    }
-
-    public boolean entailsAttributedPredicate(Concept source, Concept target, Semantics bearer) {
-      return service.entailsAttributedPredicate(source, target, bearer);
     }
 
     public Collection<Concept> traits(Semantics concept) {
@@ -308,11 +279,7 @@ public class SemanticMatcher {
     acceptedTraits.addAll(traitMatches.acceptedCandidates());
 
     for (Concept t : candidateTraits) {
-      if (!acceptedTraits.contains(t) && !operations.hasTrait(from, t)) {
-        int attribution = attributionRefinement(t, requiredTraits, candidateTraits, to);
-        if (attribution < 0) return -50;
-        distance += attribution;
-      }
+      if (!acceptedTraits.contains(t) && !operations.hasTrait(from, t)) return -50;
     }
 
     // same with roles.
@@ -493,7 +460,6 @@ public class SemanticMatcher {
     }
 
     if (!from.is(SemanticType.PREDICATE) && !core1.equals(core2)) {
-      if (sameAttributionHead(from, to, scope)) return 0;
       /*
        * in order to resolve an observation, the core observables must be equal;
        * subsumption is not OK (lidar elevation does not resolve elevation as it
@@ -565,36 +531,6 @@ public class SemanticMatcher {
     return new TraitMatches(distance, new HashSet<>(claimed.values()));
   }
 
-  private int attributionRefinement(
-      Concept candidate, Collection<Concept> required, Collection<Concept> candidates,
-      Semantics bearer) {
-    if (!operations.hasAttributionRules()) return -1;
-    boolean extraSource = false;
-    // A qualifying asserted seed may provide several jointly entailed findings. A
-    // raw alternative projected by legacy traits() is never evidence for this step.
-    for (var seed : candidates) {
-      if (!operations.assertedAttribution(seed, bearer)) continue;
-      if (required.stream().noneMatch(target -> seed.equals(target)
-          || operations.entailsAttributedPredicate(seed, target, bearer))) continue;
-      if (operations.entailsAttributedPredicate(seed, candidate, bearer)) return 0;
-      if (candidate.equals(seed)) extraSource = true;
-    }
-    return extraSource ? 1 : -1;
-  }
-
-  boolean sameAttributionHead(Concept required, Concept candidate, Scope scope) {
-    if (!operations.hasAttributionRules()) return false;
-    var demanded = operations.traits(required);
-    var supplied = operations.traits(candidate);
-    if (supplied.stream().filter(seed -> operations.assertedAttribution(seed, candidate))
-        .noneMatch(seed -> demanded.stream().anyMatch(target ->
-            operations.entailsAttributedPredicate(seed, target, candidate)))) return false;
-    var requiredHead = operations.withoutAttributionTraits(required, scope);
-    var candidateHead = operations.withoutAttributionTraits(candidate, scope);
-    return requiredHead != null && !requiredHead.is(SemanticType.NOTHING)
-        && requiredHead.equals(candidateHead);
-  }
-
   private boolean claimTrait(Concept candidate, List<TraitOptions> options,
       Map<Integer, Concept> claimed, Set<Integer> visited) {
     for (int row = 0; row < options.size(); row++) {
@@ -625,7 +561,6 @@ public class SemanticMatcher {
       ret = -50;
     } else if (from != null) {
       ret = assertedDistance(to, from);
-      if (ret < 0 && sameAttributionHead(from, to, operations.serviceScope())) ret = 0;
       if (ret >= 0) {
         var requested = operations.traits(from);
         var candidates = operations.traits(to);
@@ -635,8 +570,7 @@ public class SemanticMatcher {
         ret += matches.distance();
         for (Concept t : candidates) {
           if (!matches.acceptedCandidates().contains(t) && !operations.hasTrait(from, t)) {
-            int attribution = attributionRefinement(t, requested, candidates, to);
-            ret += attribution < 0 ? 10 : attribution;
+            ret += 10;
           }
         }
       }

@@ -47,21 +47,24 @@ class AttributedPredicateInheritanceTest {
       thing CoverPatch is land:Location;
       thing OtherPatch is land:Location;
       deniable attribute Natural applies to land:Location;
-      deniable attribute SelfEstablished applies to land:Location inherits land:Natural on attribution;
-      identity Vegetation applies to land:CoverPatch inherits land:SelfEstablished on attribution;
+      deniable attribute SelfEstablished applies to land:Location implies land:Natural;
+      identity Vegetation applies to land:CoverPatch implies land:SelfEstablished;
       identity Separate applies to land:CoverPatch;
-      attribute LegacyTarget;
-      identity Legacy applies to land:CoverPatch inherits land:LegacyTarget;
+      attribute FirstParent;
+      attribute SecondParent;
+      attribute OnlyParent inherits land:FirstParent;
+      attribute BothParents is land:FirstParent inherits land:SecondParent;
+      thing Legacy is land:CoverPatch inherits land:FirstParent;
       thing Reference is land:Vegetation land:CoverPatch;
       """;
 
   @Test
-  void matchesDirectionallyAndPreservesLegacyNamedTaxonomy() throws Exception {
+  void comparesImplicationsAndCompilesPredicateParents() throws Exception {
     var world = worldview("");
     var vegetation = world.getOntologies().getLast().getStatements().stream()
         .filter(s -> s.getUrn().endsWith("Vegetation")).findFirst().orElseThrow();
     assertTrue(vegetation.getTraitsInherited().isEmpty());
-    assertEquals(1, vegetation.getAttributionInheritedPredicates().size());
+    assertEquals(1, vegetation.getConsequenceRules().size());
     var actor = load(world);
     try {
       var x = actor.resolveConcept("land:Vegetation");
@@ -74,21 +77,17 @@ class AttributedPredicateInheritanceTest {
       assertFalse(actor.is(x, y));
       assertEquals(-1, actor.assertedDistance(x, y));
       var attributed = actor.resolveConcept("land:Vegetation land:CoverPatch");
-      var requested = actor.resolveConcept("land:SelfEstablished land:CoverPatch");
-      var redundant = actor.resolveConcept("land:Vegetation land:SelfEstablished land:CoverPatch");
-      assertTrue(actor.hasTrait(attributed, z));
+      assertFalse(actor.hasTrait(attributed, z));
       assertFalse(actor.directTraits(attributed).contains(z));
-      assertTrue(actor.hasTrait(actor.resolveConcept("land:Reference"), z));
-      assertTrue(actor.semanticDistance(requested, attributed) > 0);
-      assertTrue(actor.compatible(attributed, requested));
-      assertFalse(actor.compatible(requested, attributed));
-      assertTrue(actor.semanticDistance(attributed, requested) < 0);
-      assertEquals(0, actor.semanticDistance(attributed, redundant));
-      assertEquals(0, actor.semanticDistance(redundant, attributed));
-      assertTrue(actor.hasTrait(actor.resolveConcept("land:Legacy"),
-          actor.resolveConcept("land:LegacyTarget")));
-      assertFalse(actor.hasTrait(actor.resolveConcept("land:Legacy land:CoverPatch"),
-          actor.resolveConcept("land:LegacyTarget")));
+      assertFalse(actor.hasTrait(actor.resolveConcept("land:Reference"), z));
+      var first = actor.resolveConcept("land:FirstParent");
+      var second = actor.resolveConcept("land:SecondParent");
+      var only = actor.resolveConcept("land:OnlyParent");
+      var both = actor.resolveConcept("land:BothParents");
+      assertEquals(java.util.Set.of(first), java.util.Set.copyOf(actor.parents(only)));
+      assertEquals(java.util.Set.of(first, second), java.util.Set.copyOf(actor.parents(both)));
+      assertFalse(actor.hasTrait(only, first));
+      assertTrue(actor.hasTrait(actor.resolveConcept("land:Legacy"), first));
     } finally {
       actor.shutdown();
     }
@@ -119,15 +118,13 @@ class AttributedPredicateInheritanceTest {
   }
 
   @Test
-  void rejectsUncontainedDomainsCyclesAndRoles() throws Exception {
-    assertFailure("attribute Unbounded inherits land:Natural on attribution;",
+  void rejectsUncontainedDomainsAndCycles() throws Exception {
+    assertFailure("attribute Unbounded implies land:Natural;",
         "ATTRIBUTION_SCOPE_NOT_CONTAINED");
     assertFailure("""
-        attribute First inherits land:Second on attribution;
-        attribute Second inherits land:First on attribution;
+        attribute First implies land:Second;
+        attribute Second implies land:First;
         """, "ATTRIBUTION_CYCLE");
-    assertFailure("role Inadmissible inherits land:Natural on attribution;",
-        "ATTRIBUTION_SOURCE_INVALID");
   }
 
   private void assertFailure(String extra, String diagnostic) throws Exception {

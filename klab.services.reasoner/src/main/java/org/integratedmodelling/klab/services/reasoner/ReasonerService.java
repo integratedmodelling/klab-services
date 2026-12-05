@@ -2938,27 +2938,25 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     var applicability = new org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport(owl);
     Map<Concept, Set<Concept>> rules = new LinkedHashMap<>();
     for (var declaration : declarations.ordered()) {
-      var authored = declaration.statement().getAttributionInheritedPredicates();
+      var authored = declaration.statement().getConsequenceRules().stream()
+          .filter(rule -> rule.kind() == KimConsequenceRule.Kind.IMPLIES
+              && rule.secondaryInherency() == null && rule.within() == null)
+          .toList();
       if (authored.isEmpty()) continue;
       checkpoint.run();
       var source = owl.existingMeaning(declaration.urn());
-      if (declaration.statement().isAlias() || declaration.statement().getUpperConceptDefined() != null
-          || !attributionPredicate(source))
-        throw new KlabValidationException("ATTRIBUTION_SOURCE_INVALID: " + declaration.urn());
+      if (!attributionPredicate(source)) continue;
       Set<Concept> targets = new LinkedHashSet<>();
-      for (var reference : authored) {
-        var name = reference.getName();
-        var target = name == null ? null : owl.existingMeaning(
-            name.contains(":") ? name : declaration.ontology().getUrn() + ":" + name);
-        if (reference.isNegated() || !attributionPredicate(target))
-          throw new KlabValidationException("ATTRIBUTION_TARGET_INVALID: " + declaration.urn()
-              + " -> " + reference.getUrn());
+      for (var rule : authored) {
+        var reference = rule.target();
+        var target = ConsequenceRuleIndex.capturedMeaning(owl, reference);
+        if (!attributionPredicate(target)) continue;
         if (!applicability.attributionApplicabilityEntails(source, target))
           throw new KlabValidationException("ATTRIBUTION_SCOPE_NOT_CONTAINED: " + declaration.urn()
               + " -> " + target.getUrn());
         targets.add(target);
       }
-      rules.put(source, Set.copyOf(targets));
+      if (!targets.isEmpty()) rules.put(source, Set.copyOf(targets));
     }
     Set<Concept> checked = new HashSet<>();
     Set<Concept> active = new HashSet<>();
@@ -3022,15 +3020,6 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
             || applicability.specializes(implied, required.asConcept()));
   }
 
-  boolean hasAttributionRules() {
-    return !attributionRules.isEmpty();
-  }
-
-  boolean assertedAttribution(Concept predicate, Semantics bearer) {
-    return !attributionRules.isEmpty() && bearer != null && attributionPredicate(predicate)
-        && owl.directlyAttributedPredicates(bearer.asConcept()).contains(predicate);
-  }
-
   private boolean attributionConflict(Semantics bearer) {
     return attributionConflictDetail(bearer) != null;
   }
@@ -3071,9 +3060,6 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     ret.addAll(
         this.owl.getRestrictedClasses(
             concept.asConcept(), this.owl.getProperty(NS.HAS_ATTRIBUTE_PROPERTY)));
-    if (!attributionRules.isEmpty())
-      ret.addAll(effectiveAttribution(owl.directlyAttributedPredicates(concept.asConcept()),
-          concept.asConcept()));
     return ret;
   }
 
@@ -4741,8 +4727,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       if (core1 == null
           || core2 == null
           || !(mustBeSameCoreType ? core1.equals(core2) : is(core1, core2))) {
-        if (!semanticMatcher.sameAttributionHead(o2.asConcept(), o1.asConcept(), serviceScope()))
-          return false;
+        return false;
       }
     }
 
@@ -5254,7 +5239,10 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       if (ret != null) {
 
         Concept upperConceptDefined = null;
-        if (concept.getDeclaredParent() == null) {
+        if (concept.getDeclaredParent() == null
+            && (concept.getTraitsInherited().isEmpty()
+                || !org.integratedmodelling.klab.runtime.language.WorldviewDeclarationRegistry
+                    .taxonomicInheritance(concept))) {
           Concept parent = null;
           if (concept.getUpperConceptDefined() != null) {
             upperConceptDefined = parent = this.owl.getConcept(concept.getUpperConceptDefined());
@@ -5819,16 +5807,22 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       ontology.define();
     }
 
+    boolean taxonomic = org.integratedmodelling.klab.runtime.language.WorldviewDeclarationRegistry
+        .taxonomicInheritance(concept);
     for (KimConcept inherited : concept.getTraitsInherited()) {
       Concept trait = declare(inherited, ontology, monitor);
       if (trait == null || trait.is(SemanticType.NOTHING)) {
         monitor.error(
             "inherited " + inherited.getName() + " does not identify known concepts", inherited);
-        // return null;
+        return null;
+      }
+      if (taxonomic) {
+        ontology.add(Axiom.SubClass(trait.getNamespace() + ":" + trait.getName(), mainId));
       } else {
         this.owl.addTrait(main, trait, ontology);
       }
     }
+    if (taxonomic && !concept.getTraitsInherited().isEmpty()) ontology.define();
 
     org.integratedmodelling.klab.services.reasoner.owl.WorldviewDomainSupport.bind(
         owl, ontology.getName(), concept, declarationDomains.get(ontology.getName()));

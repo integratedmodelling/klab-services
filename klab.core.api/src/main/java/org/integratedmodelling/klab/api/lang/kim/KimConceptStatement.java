@@ -200,12 +200,9 @@ public interface KimConceptStatement extends KlabStatement {
 
   List<KimConcept> getTraitsConferred();
 
+  /** Authored inherits operands: parents for predicates and restrictions for other declarations. */
   List<KimConcept> getTraitsInherited();
 
-  /** Predicates implied when this named predicate is positively attributed to a bearer. */
-  default List<KimConcept> getAttributionInheritedPredicates() {
-    return List.of();
-  }
 
   List<KimConcept> getRequiredRealms();
 

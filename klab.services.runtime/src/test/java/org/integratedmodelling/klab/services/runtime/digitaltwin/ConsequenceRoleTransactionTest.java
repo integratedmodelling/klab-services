@@ -74,6 +74,23 @@ class ConsequenceRoleTransactionTest {
     var accounting=org.integratedmodelling.klab.utilities.Utils.Json.parseObject((String)f.activity.getMetadata().get(SemanticEvidenceBinding.DATA_KEY),SemanticEvidenceBinding.class);
     assertEquals(admission.semanticEvidence(),accounting);
   }
+  @Test void impliedAttributeStagesOnItsOwnBearerAndEmitsCharacterizationEvidence() {
+    role.setType(EnumSet.of(SemanticType.ATTRIBUTE, SemanticType.PREDICATE));
+    source = recipient;
+    reads = new KnowledgeGraph.ConsequenceReadSet(
+        "context", List.of(snapshot(recipient)), List.of(), List.of());
+    when(f.scope.getConsequenceCause()).thenReturn(new Consequence.Cause(
+        1, "context", 1, 2, 0, null, null, "implication", Consequence.Kind.ROLE_IMPLICATION));
+    when(f.reasoner.hasTrait(after, role)).thenReturn(true);
+
+    assertEquals(List.of(41L), stage());
+    assertSame(before, recipient.getObservable());
+    assertEquals(after.getUrn(), f.root.readObservation(recipient).getObservable().getUrn());
+    assertEquals(true, f.activity.getMetadata().get(RoleAttributionEvents.IMPLIED_PREDICATES));
+    assertTrue(f.activity.getMetadata().containsKey(org.integratedmodelling.klab.api.data.Metadata.IM_ATTRIBUTIONS));
+    verify(f.reasoner, times(1)).buildObservable(any(), eq(f.scope));
+  }
+
   @Test void absentOrMismatchedExecutionAccountingCannotPublishIntrinsicRole() {
     when(admission.semanticEvidence()).thenReturn(null);
     assertThrows(IllegalStateException.class,this::stage);assertSame(before,recipient.getObservable());

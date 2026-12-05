@@ -472,37 +472,20 @@ construct; validation must ensure that the type and alias are appropriate.
 ### 7.3. `inherits`
 
 ```kwv
-identity Snow
-    inherits physical:Solid, earth:Frozen
+attribute EstablishedVegetation
+    is land:Vegetated
+    inherits land:SelfEstablished
 ;
 ```
 
-Plain `inherits` attaches a restriction to the declaration itself. It does not copy
-that restriction onto an observable to which the declared predicate is later
-attributed. Use `is` for named parentage.
+For predicates, `inherits` adds a taxonomic parent of the same kind. A top-level
+predicate without `is` uses its inherited predicate as its parent. With `is`,
+the inherited predicate adds another parent. A nested predicate also retains its
+enclosing parent. The Reasoner compiles these parents as OWL subclass axioms.
 
-#### Same-bearer inheritance with `on attribution`
-
-```kwv
-identity SelfEstablishedVegetation
-    applies to land:CoverPatch
-    inherits land:SelfEstablished on attribution
-;
-```
-
-With this opt-in form, positively attributing `SelfEstablishedVegetation` to a
-cover patch also entails `SelfEstablished` on that same patch, provided the target's
-applicability admits every bearer the source can qualify. Identities, realms and
-attributes can imply one another across kinds. Roles and other concept kinds are
-not admitted. This is a directional, transitive implication, not a named parent,
-and cannot create an observation.
-
-An implied predicate is counted once even when explicitly repeated. Missing or
-negated sources and assertions confined to one alternative are not evidence for
-the implication. An explicit denial of an implied predicate on the same bearer is
-inconsistent. Implication cycles and unproven applicability containment are
-rejected. The implication does not transfer to another operand, bearer, time or
-spatial support.
+On a non-predicate declaration, `inherits` attaches a predicate restriction to
+the declaring concept. Use a predicate's [`implies` clause](#77-emerges-from-and-implies)
+to establish a separate attribution when that predicate is attributed to a bearer.
 
 ### 7.4. `applies to`
 
@@ -605,8 +588,11 @@ Write multiple consequences as comma-separated entries in that clause. Each entr
 form `<target> [for <substantial>] [within <bearer>]`. A top-level `for` selects a recipient.
 Use `of` for native target inherency, or parenthesize a target with its own `for` expression.
 
-Semantic validation admits roles, realms, identities, processes, configurations and
-relationships as sources. After a process resolves, its implication can request optional
+Semantic validation admits roles, realms, identities, attributes, processes,
+configurations and relationships as sources. A predicate that uses `implies P`
+to name another predicate attributes `P` to the same bearer after the original
+attribution commits. The consequence engine then requests characterization of
+`P of B` in the scope of the actual bearer `B`. After a process resolves, its implication can request optional
 resolution of a quality on the process's actual bearer. A configuration can imply a role.
 Processes and relationships use `confers` for role attribution. See the
 [consequence contract](CONSEQUENCE_ENGINE.md#implication) for target types and recipient rules.
@@ -812,7 +798,7 @@ A worldview contribution should:
 - declare one clear domain and a meaningful version;
 - import only ontologies it semantically depends on;
 - choose the observational type, then name a parent only if it adds a specialization or restriction;
-- use `is` for specialization and `equals` only for equivalence; distinguish a declaration-local `inherits` restriction from `inherits … on attribution` on the same bearer;
+- use `is` and predicate `inherits` for taxonomic specialization, `equals` for equivalence, and `implies` for same-bearer attribution;
 - state applicability, relationship endpoints, and required dimensions explicitly;
 - use disjoint or sealed partitions only when completeness and exclusivity are defensible;
 - provide definitions with boundaries, examples, and counterexamples;

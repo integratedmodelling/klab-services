@@ -2443,8 +2443,12 @@ public class DigitalTwinImpl implements DigitalTwin {
               throw new IllegalArgumentException(
                   "Roles can only be attributed to individual substantials");
             var role = attributionConceptSnapshot(value.role());
-            if (!role.is(SemanticType.ROLE) || role.is(SemanticType.NOTHING))
-              throw new IllegalArgumentException("A consequence must attribute a legal role");
+            if (role.is(SemanticType.NOTHING)
+                || (!role.is(SemanticType.ROLE)
+                    && (cause.kind() != org.integratedmodelling.klab.api.digitaltwin.Consequence.Kind.ROLE_IMPLICATION
+                        || role.getType().stream().noneMatch(SemanticType::isTrait)
+                        || source.getId() != member.getId())))
+              throw new IllegalArgumentException("A consequence must attribute a legal predicate");
             inputs.add(
                 new ConsequenceRoleInput(
                     value,
@@ -2468,22 +2472,27 @@ public class DigitalTwinImpl implements DigitalTwin {
         var batch = new LinkedHashMap<ObservationImpl, PreparedAttribution>();
         var preparedRows = new ArrayList<ConsequenceRoleAdmission.Prepared>();
         var audit = new ArrayList<Map<String, Object>>();
+        var predicates = new ArrayList<Map<String, Object>>();
         for (var input : inputs) {
           requireAttributionExecution(executionScope);
           var prepared = batch.get(input.member());
           var before = prepared == null ? input.observable() : prepared.after();
           // Additive role inheritance does not impose classifier-family exclusivity. Existing
           // roles remain, and normal builder applicability/satisfiability decides compatibility.
-          boolean acquired = !reasoner.hasRole(before, input.role());
+          boolean isRole = input.role().is(SemanticType.ROLE);
+          boolean acquired = !DefaultRoleConsequenceRuntime.hasPredicate(reasoner, before, input.role());
+          if (!isRole && !acquired) continue;
           var after = before;
           if (acquired) {
-            var builder = before.builder(executionScope).withRole(input.role());
+            var builder = before.builder(executionScope);
+            if (isRole) builder.withRole(input.role());
+            else builder.withTrait(input.role());
             after = builder.buildObservable();
             if (after == null
                 || Utils.Notifications.hasErrors(builder.getNotifications())
                 || !reasoner.satisfiable(after.getSemantics())
-                || !reasoner.hasRole(after, input.role()))
-              throw new IllegalArgumentException("Incompatible consequence role attribution");
+                || !DefaultRoleConsequenceRuntime.hasPredicate(reasoner, after, input.role()))
+              throw new IllegalArgumentException("Incompatible consequence predicate attribution");
             var snapshots =
                 new HashSet<String>(
                     prepared != null
@@ -2507,6 +2516,12 @@ public class DigitalTwinImpl implements DigitalTwin {
                   input.role(),
                   before,
                   after));
+          if (!isRole) {
+            predicates.add(new LinkedHashMap<>(Map.of("memberId", input.member().getId(),
+                "predicate", input.role().getUrn(), "ruleId", input.request().ruleId(),
+                "before", before.getUrn(), "after", after.getUrn())));
+            continue;
+          }
           var item = new LinkedHashMap<String, Object>();
           item.put("sourceId", input.source().getId());
           item.put("recipientId", input.member().getId());
@@ -2633,6 +2648,19 @@ public class DigitalTwinImpl implements DigitalTwin {
                 "recipientObserverSemantics",
                 item.get("recipientObserverSemantics"));
           }
+          for (var item : predicates) {
+            item.put("authority", authority);
+            var member = batch.keySet().stream()
+                .filter(observation -> item.get("memberId").equals(observation.getId()))
+                .findFirst().orElseThrow();
+            link(activity, member, GraphModel.Relationship.CLASSIFIED,
+                "predicate", item.get("predicate"), "before", item.get("before"),
+                "after", item.get("after"), "ruleId", item.get("ruleId"));
+          }
+          if (!predicates.isEmpty()) {
+            activity.getMetadata().put(Metadata.IM_ATTRIBUTIONS, predicates);
+            activity.getMetadata().put(RoleAttributionEvents.IMPLIED_PREDICATES, true);
+          }
           var previousAudit = activity.getMetadata().get("klab.consequence.roleAttributions");
           var combined = new ArrayList<Object>();
           if (previousAudit instanceof List<?> previous) combined.addAll(previous);
@@ -2653,7 +2681,7 @@ public class DigitalTwinImpl implements DigitalTwin {
                     throw new IllegalStateException(
                         "Consequence source or recipient changed before commit");
               });
-          if (!audit.isEmpty())
+          if (!audit.isEmpty() || !predicates.isEmpty())
             consequenceCommitAdmissions.add(
                 () -> {
                   admission.admitCommit();
@@ -2667,7 +2695,7 @@ public class DigitalTwinImpl implements DigitalTwin {
           rootAttempt().preparingAttributions--;
           registered = false;
           return new ConsequenceRoleSupportResult(
-              batch.keySet().stream().map(Observation::getId).toList(), !audit.isEmpty());
+              batch.keySet().stream().map(Observation::getId).toList(), !audit.isEmpty() || !predicates.isEmpty());
         }
       } catch (RuntimeException failure) {
         synchronized (graph) {

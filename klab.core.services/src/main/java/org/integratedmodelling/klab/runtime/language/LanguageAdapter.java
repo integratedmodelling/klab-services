@@ -2003,9 +2003,6 @@ public class LanguageAdapter {
     definition
         .getInheritedPredicates()
         .forEach(value -> ret.getTraitsInherited().add(adapt.apply(value)));
-    definition
-        .getAttributionInheritedPredicates()
-        .forEach(value -> ret.getAttributionInheritedPredicates().add(adapt.apply(value)));
     definition.getAffected().forEach(value -> ret.getQualitiesAffected().add(adapt.apply(value)));
     definition.getCreated().forEach(value -> ret.getObservablesCreated().add(adapt.apply(value)));
     definition.getAffectedBy().forEach(value -> ret.getAffectedBy().add(adapt.apply(value)));

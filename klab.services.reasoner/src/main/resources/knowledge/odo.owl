@@ -548,14 +548,7 @@ Dr. Greta Adamo (greta.adamo@bc3research.org)</dc:contributor>
     
 
 
-    <!-- http://integratedmodelling.org/odo#inherits -->
 
-    <owl:ObjectProperty rdf:about="http://integratedmodelling.org/odo#inherits">
-        <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#AsymmetricProperty"/>
-        <rdfs:domain rdf:resource="http://integratedmodelling.org/odo#Observable"/>
-        <rdfs:range rdf:resource="http://integratedmodelling.org/odo#Predicate"/>
-        <rdfs:comment>Specifies the predicate inherited in an observable</rdfs:comment>
-    </owl:ObjectProperty>
     
 
 

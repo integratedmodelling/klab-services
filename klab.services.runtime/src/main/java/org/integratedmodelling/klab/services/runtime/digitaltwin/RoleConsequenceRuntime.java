@@ -66,7 +66,7 @@ public interface RoleConsequenceRuntime {
     }
   }
 
-  /** An exact newly committed role attribution, not all roles found in a context scan. */
+  /** An exact newly committed predicate attribution. */
   record Arrival(
       long sourceId, long recipientId, Concept role, String ruleId, boolean characterize) {
     public Arrival {

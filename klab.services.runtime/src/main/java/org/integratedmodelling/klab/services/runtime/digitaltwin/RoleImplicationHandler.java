@@ -7,7 +7,7 @@ import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.Consequence;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 
-/** Execute newly attributed role implications before optional conferred-role characterization. */
+/** Apply implications before optional characterization of newly attributed predicates. */
 public final class RoleImplicationHandler implements ConsequenceEngine.Handler {
   private final RoleConsequenceRuntime runtime;
 

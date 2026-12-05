@@ -157,7 +157,6 @@ public class KimConceptStatementImpl extends KimStatementImpl implements KimConc
 
   private List<KimConcept> traitsConferred = new ArrayList<>();
   private List<KimConcept> traitsInherited = new ArrayList<>();
-  private List<KimConcept> attributionInheritedPredicates = new ArrayList<>();
   private List<KimConcept> requiredRealms = new ArrayList<>();
   private List<KimConcept> requiredIdentities = new ArrayList<>();
   private List<KimConcept> emergenceTriggers = new ArrayList<>();
@@ -319,13 +318,10 @@ public class KimConceptStatementImpl extends KimStatementImpl implements KimConc
     this.traitsConferred = traitsConferred;
   }
 
-  @Override
-  public List<KimConcept> getAttributionInheritedPredicates() {
-    return attributionInheritedPredicates;
-  }
 
   public void setAttributionInheritedPredicates(List<KimConcept> predicates) {
-    attributionInheritedPredicates = predicates == null ? new ArrayList<>() : new ArrayList<>(predicates);
+    if (predicates != null && !predicates.isEmpty())
+      throw new IllegalArgumentException("Use implies for an attribution consequence");
   }
 
   public void setTraitsInherited(List<KimConcept> traitsInherited) {
