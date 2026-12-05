@@ -132,9 +132,9 @@ def temporal(case, focus, opts, src, meter):
         raise ValueError("Selected temporal reads/exports lack complete source evidence")
 
 
-def category(case, focus, opts, meter):
+def category(case, focus, area, opts, meter):
     graph = focus.digital_twin.knowledge_graph
-    source_group = None
+    case["study_region"] = area.id
     for label, definition in (("all", "count of (each earth:Region)"),
                               ("terrestrial", "count of (each earth:Terrestrial earth:Region)")):
         target = focus.observe(ObservationRequest(definition, options=opts)).result(timeout=120)
@@ -146,39 +146,64 @@ def category(case, focus, opts, meter):
             return values
         values = measure(case[label], meter, read_count)
         case[label]["count"] = values[0]
-        if label == "terrestrial":
-            # A filtered view may be transient. Read the original members again after classification.
-            members = graph.neighbors(source_group, direction="outgoing", relationships=("HAS_CHILD", "HAS_MEMBER"))
-            labels = {link.target.id: link.target.raw.get("observable", {}).get("urn")
-                      for link in members.links if link.target.kind == "observation"}
-            case[label]["source_observables"] = sorted(set(labels.values()))
+        if label == "all":
+            deps = graph.neighbors(target, direction="incoming", relationships=("AFFECTS",))
+            groups = [link.source for link in deps.links if link.source.kind == "observation"
+                      and link.source.raw.get("observable", {}).get("urn") == "each earth:Region"]
+            assert deps.next_offset is None and len(groups) == 1
+            members = member_labels(graph, groups[0])
+            assert len(members) == values[0]
+            case[label].update(source=groups[0].id, member_ids=sorted(members))
+            continue
+
+        def trace():
+            canonical = graph_observation(focus, target.id)
+            inputs = json.loads(canonical.metadata["klab.collective.selection-inputs"])
+            proof = json.loads(inputs["selected"])
+            assert proof["scopeId"] == focus.id and proof["requested"] == "each earth:Terrestrial earth:Region"
+            assert proof["sourceIds"] and len(set(proof["sourceIds"])) == len(proof["sourceIds"])
+            cohort = None
+            for source_id in proof["sourceIds"]:
+                source = graph_observation(focus, source_id)
+                links = graph.neighbors(source, direction="outgoing", relationships=("CONTRIBUTED_TO",))
+                cohorts = [link.target for link in links.links if link.target.kind == "cohort"]
+                assert links.next_offset is None and [c.id for c in cohorts] == [proof["cohortId"]]
+                cohort = cohorts[0]
+            members = member_labels(graph, cohort, relationships=("HAS_MEMBER",))
+            captured = {m["id"]: m["observable"] for m in proof["members"]}
+            assert len(captured) == len(proof["members"]) and captured == members, (captured, members)
             explorer = SemanticExplorer(focus.client)
-            qualifies = {v: explorer.is_a(v, "earth:Terrestrial earth:Region") for v in set(labels.values())}
-            count = sum(qualifies[v] for v in labels.values())
-            case[label]["matched_source_members"] = count
-            if members.next_offset is None and len(labels) == case["all"]["count"] and all(v == count for v in values):
-                case[label]["matched_members"] = count
-                continue
-        edge = graph.neighbors(target, direction="incoming", relationships=("AFFECTS",))
-        groups = [link.source for link in edge.links if link.source.kind == "observation"]
-        case[label + "_inputs"] = [{"id": g.id, "observable": g.raw.get("observable", {}).get("urn"),
-                                    "children": g.raw.get("childrenCount")} for g in groups]
-        expected = "each earth:Region" if label == "all" else "each earth:Terrestrial earth:Region"
-        selected = [g for g in groups if g.raw.get("observable", {}).get("urn") == expected]
-        if len(selected) != 1:
-            raise ValueError(f"No unique {expected} input for {label} count")
-        group = selected[0]
-        case[label].update(source=group.id, children=group.raw.get("childrenCount"))
-        members = graph.neighbors(group, direction="outgoing", relationships=("HAS_CHILD", "HAS_MEMBER"))
-        ids = {link.target.id for link in members.links if link.target.kind == "observation"}
-        case[label]["member_count"] = len(ids)
-        if members.next_offset is not None or not all(v == len(ids) for v in values):
-            raise ValueError(f"{label} cell counts disagree with the membership page")
-        if source_group is None:
-            source_group = group
-            source_ids = ids
-        elif not ids <= source_ids:
-            raise ValueError("Selected members differ from source identities")
+            matches = {meaning: explorer.is_a(meaning, "earth:Terrestrial earth:Region")
+                       for meaning in set(members.values())}
+            selected = sorted(mid for mid, meaning in members.items() if matches[meaning])
+            assert selected == sorted(proof["selectedIds"]), (selected, proof["selectedIds"], members)
+            assert len(selected) == values[0]
+            return dict(cohort=proof["cohortId"], sources=proof["sourceIds"], selected_ids=selected,
+                        members=members, matched_members=len(selected), predicate=proof["requested"])
+
+        case[label]["trace"] = {}
+        case[label].update(measure(case[label]["trace"], meter, trace))
+
+
+def graph_observation(focus, oid):
+    from klab_client.dto import observation_from_wire
+    rows = focus.client.runtime.query_knowledge_graph(
+        {"type": "QUERY", "resultType": "OBSERVATION", "id": oid, "limit": 2}, focus)
+    assert len(rows) == 1 and rows[0]["id"] == oid
+    return observation_from_wire(rows[0], focus)
+
+
+def member_labels(graph, source, relationships=("HAS_CHILD", "HAS_MEMBER")):
+    labels = {}
+    offset = 0
+    while offset is not None:
+        page = graph.neighbors(source, direction="outgoing", relationships=relationships, offset=offset)
+        for link in page.links:
+            if link.target.kind == "observation":
+                meaning = link.target.raw["observable"]["urn"]
+                assert labels.setdefault(link.target.id, meaning) == meaning
+        offset = page.next_offset
+    return labels
 
 
 def run(args):
@@ -218,7 +243,7 @@ def run(args):
                         elif name == "temporal":
                             temporal(case, focus, opts, src, meter)
                         else:
-                            category(case, focus, opts, meter)
+                            category(case, focus, area, opts, meter)
                 except Exception as exc:
                     case["error"] = client.transport.redact(str(exc) or type(exc).__name__)[:800]
                 results.append(case)

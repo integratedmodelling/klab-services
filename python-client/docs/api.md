@@ -103,6 +103,33 @@ slice, traversal order and missingness through analysis. `to_dataframe()` adapts
 a finite indexed read. [Saved-handle table example](../examples/read_scientific_table.py)
 and [raster exploration example](../examples/explore_exported_raster.py)
 
+### Read source-authored category labels
+
+The staging slope raster declares three discrete classes in its Resources metadata.
+Its numeric GeoTIFF export uses floating-point storage. To apply the source dictionary
+to that export, install the `analysis` extra and retrieve the codebook once. Use the
+URN of the resource used by the observation's model.
+
+```python
+import json
+from klab_client import RasterCategories, categorize_raster, open_raster
+
+metadata = client.resources.retrieve(resource_urn, "RESOURCE").raw["metadata"]["delegate"]
+codes = json.loads(metadata["categoryLabels"])
+dictionary = RasterCategories(tuple((int(k), v) for k, v in codes.items()),
+                              f"{resource_urn} sha256={metadata['sourceSha256']}")
+observation.export_to_file("classes.tif", media_type="image/tiff;application=geotiff")
+cells = categorize_raster(open_raster("classes.tif"), dictionary,
+                          allow_integral_float=True).dataset
+print(cells.category.where(cells.valid))
+```
+
+`categoryLabels` is part of this staging resource's schema. The original codes stay
+in `cells.value`, including valid zeroes. The opt-in accepts only exact matches to
+integer dictionary keys within the storage dtype's safe integer range. A fractional
+or unknown valid value raises an error. Read `cells.valid` to distinguish a missing
+cell from any class. [Staging verification and member trace](stage-two.md#categorical-rasters-and-filtered-members)
+
 ### Write several observations into one GeoTIFF
 
 Install the `analysis` extra. Pass synchronous observations on the same grid in the desired output order. Each must export one georeferenced floating-point band in its reported units. The writer copies the grid and per-band units and stores each missing sample as NaN. It completes the file before publishing the destination.

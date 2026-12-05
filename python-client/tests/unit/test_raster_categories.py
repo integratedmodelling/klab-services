@@ -75,6 +75,27 @@ def test_explicit_input_and_allocation_budgets_before_label_buffers(tmp_path):
         with pytest.raises(InvalidRequestError): categorize_raster(source, dictionary(), max_bytes=budget)
 
 
+@pytest.mark.parametrize("dtype,bound", [("float32", 2**24), ("float64", 2**53)])
+def test_numeric_export_requires_exact_valid_dictionary_matches(tmp_path, dtype, bound):
+    source = raster(tmp_path)
+    ds = source.dataset.copy(deep=True)
+    ds["value"] = ds.value.astype(dtype)
+    ds.value.values[~ds.valid.values] = np.nan
+    numeric = replace(source, dataset=ds)
+    mapped = categorize_raster(numeric, dictionary(), allow_integral_float=True).dataset
+    assert mapped.category.values.tolist() == [["bare", "forest", ""], ["water", "bare", "forest"]]
+    np.testing.assert_array_equal(mapped.value.values, ds.value.values)
+    for bad in (7.5, 11., np.nan, np.inf):
+        ds.value.values[1, 0] = bad
+        with pytest.raises(UnsupportedOperationError):
+            categorize_raster(numeric, dictionary(), allow_integral_float=True)
+    ds.value.values[1, 0] = bound
+    for code in (bound, bound + 1):
+        with pytest.raises(UnsupportedOperationError, match="safe integer range"):
+            categorize_raster(numeric, RasterCategories(dictionary().entries + ((code, "large"),), "source"),
+                              allow_integral_float=True)
+
+
 def test_exact_signed64_codes_do_not_round_and_unsigned_unknown_does_not_alias(tmp_path):
     source = raster(tmp_path)
     dataset = source.dataset.copy(deep=True)

@@ -40,7 +40,7 @@ environment determine which operations will work in a deployment.
 | Runtime service, Observation, Geometry | **Client, partial API.** Typed requests, constrained observation, Runtime jobs, geometry and observation DTOs, native point reads, selected export and typed native table reads | Full scale/time/geometry algebra, scheduler, named table submission from Python, service-side mutations and executable observation strategies |
 | DigitalTwin and KnowledgeGraph | **Partial.** `context.digital_twin`, `KnowledgeGraph`, observation pages, structured queries, bounded neighbor pages, local projections, cached commit inspection, provenance and execution evidence | Java's `ClientDigitalTwin` and `ClientKnowledgeGraph` ingest transitions, recover history, maintain semantic revisions and provide a broader typed asset/query interface. Python needs a verified transition model, graph recovery and matching lifecycle semantics |
 | Jobs, notifications, agents | **Client, partial API.** Sync/async poll, wait, cancel, handles, bounded live activity subscription, deferred agent registration, AMQP commands and status decoding | Reattachment and queue discovery across restart, native agent lookup by context or observation, broker revocation, incarnation checks and confirmed disposal on current Java |
-| Storage and scientific adapters | **Client, partial API.** Source-checked USGS and individual band reads and GeoTIFF exports with units and masks, polygon export, streamed files, raster/vector/table adapters and offline snapshots | Time discovery and changing slices, category dictionaries, multiple bands in one export and bounded large remote scans |
+| Storage and scientific adapters | **Client, partial API.** Source-checked USGS and daily STAC reads and exports, source-declared raster labels and masks, filtered count member receipts, polygon export, streamed files, raster/vector/table adapters and offline snapshots | Time discovery across model types, native keyed raster dictionaries, server-side multiband export and bounded large remote scans |
 | Sharing, replay, drafts, dependencies and federation | **Reference** for durable cursors, conditional publication, explicit collaborator grants, execution explanations, leased blocks, managed behaviors and copied composition. Selected-provider routing is implemented | Adopt and version the provider contracts, agree authority and revision semantics, and run independent native acceptance per feature. Cross-runtime migration and transparent failover remain open |
 | Python computation worker and service simulator | Separate Dobbes packages supporting the reference environment. Neither is required to install or import the SDK | Decide deployment and maintenance ownership before integrating a worker into a Java service distribution |
 
@@ -63,8 +63,9 @@ qualified the Resources catalog fix. The updated exporter passed the unit and
 NoData checks on the same build. Ordered multiband export and independently date-bounded observations matched
 their sources. On `develop/202612051343`, the same observation also returned the
 correct daily values, units and different masks in a day-one/day-two/day-one sequence
-for a direct numeric STAC model. Categorical provenance and broader source and model
-coverage remain open.
+for a direct numeric STAC model. Source-authored raster labels, valid zeroes, missing
+cells and the exact members behind a filtered region count also passed. Native keyed
+raster interchange and broader source and model coverage remain open.
 [Scientific qualification and completion criteria](stage-two.md)
 
 | Stage | Work | Evidence required to close |

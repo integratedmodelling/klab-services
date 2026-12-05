@@ -65,7 +65,7 @@ The unchanged build's constant workload used 20 requests and 3,090 / 120 body by
 * **Native table.** A Java Engine attached to the Python-owned twin and submitted the Java harness's named table. Python read the committed table through the native Runtime job endpoint. The nested count equaled the grid's 20 locations, both input observations had revisions, and the impedance/resistance aliases referred to one input. For table observation 44080 the primary source was 44082 and the committed plan was 44083. Three warm reads each used four HTTP requests, five bytes sent and 3,812 bytes received. Median 0.531 s. Decoder regressions cover nested headers, exact 64-bit counts, malformed rectangles, context and plan evidence, and all three missing statuses. [Application API](api.md#read-a-native-observation-table)
 * **Temporal.** The daily grid covered 2020-01-01 through 2020-01-03 UTC. Initialization plus two transitions produced a time dimension of size three. Both explicitly selected days returned all 20 expected values through point reads and export. Each point trial used 20 requests and 4,150 / 120 body bytes. The three-run medians were 0.125 s and 0.110 s. Both exports lacked the metre unit. A constant source cannot detect an exporter silently selecting the same day twice.
 * **Vector.** The Runtime exported the staged observation's 500 × 400 m EPSG:3857 footprint as one GeoJSON polygon. Its closed boundary matched the independently transformed source corners to six decimal places in longitude and latitude. This qualifies polygon export. A source vector layer with features, attributes and missing attributes still needs a separate round trip.
-* **Category.** The Java staging selection namespace generated classified regions. Python read the native unfiltered count and matched it against individual graph member IDs. In one twin all 20 cells returned eight and the source contained eight members. The terrestrial count was one. Re-reading that source and checking its distinct classified observables with the Reasoner found zero terrestrial members, and the filtered observation had no incoming observation dependency identifying its selected collection. The sources of the two counts could differ. A separate twin gave 12 total, two filtered, and one matching member in the inspected source. This remains an unreconciled selection result. Neither run establishes a raster code-to-label mapping.
+* **Category.** The Java staging selection namespace generated classified regions. Python read the native unfiltered count and matched it against individual graph member IDs. In one twin all 20 cells returned eight and the source contained eight members. The terrestrial count was one. Re-reading that source and checking its distinct classified observables with the Reasoner found zero terrestrial members, and the filtered observation had no incoming observation dependency identifying its selected collection. The sources of the two counts could differ. A separate twin gave 12 total, two filtered, and one matching member in the inspected source. The later cohort trace explains the discrepancy and the separate raster check establishes the code-to-label mapping. [Categorical qualification](#categorical-rasters-and-filtered-members)
 
 ## Restoration after the earlier comparison
 
@@ -121,9 +121,31 @@ Times are wall-clock medians with ranges across three fresh-twin trials after on
 
 The extra work at observation creation preserves the original aggregate and acquires and commits one additional measurement per modeled interval. On this single-partition grid that added one manifest and one daily raster read per interval. Subsequent reads, including the repeat selection, used committed storage. One-day observations continued to match their independently bounded source. The unchanged USGS DEM (400 cells), constant grid (20 cells) and two staging bands (20 cells each) also passed the point, unit, mask and grid checks on the rebuilt distribution. All four standalone controls retained two requests per native file export. The focused Java suites passed 57 tests covering temporal transactions, recovery, plan admission and ordinary initialization.
 
+## Categorical rasters and filtered members
+
+Distribution `develop/202612051343` passed two different categorical checks with the installed Python wheel. The raster case uses an authored dictionary of three discrete slope classes. The region-count case uses the staging project's semantic classifier and the Runtime knowledge graph. [Per-cell values, labels, member IDs and measurements](stage-two-categories.json)
+
+**Raster.** The fixture `resources/python-parity/slopeclasses.tif` in `klab.staging.vxii` is a north-first 4 × 5 Int16 GeoTIFF. Its image description maps the representative slopes 0°, 5° and 25° to `Level`, `Gentle` and `Steep`. Each class occurs six times. The source reserves −32768 for missing cells at zero-based (row, column) **(0, 3)** and **(2, 1)**. The Resources asset records the same codebook and the source SHA-256. The runner checks the source file against the fixture specification before observing it.
+
+All 20 Python point reads matched the source in southwest-first column order. The native Float64 GeoTIFF matched the source grid, angular unit, valid values and mask in north-first row order. Python labeled every valid cell using the dictionary retrieved from Resources. All six zeroes retained their label. Numeric export encodes missing cells as NaN and omits the source dictionary. An application receiving just that export still needs the source codebook. [Python example](api.md#read-source-authored-category-labels)
+
+On observation 45819 the three warm 20-point scans each used 20 HTTP requests (0.110 s median). Each export and local label comparison used two requests (1.125 s median), 526,256 response-body bytes and a 702-byte file. These request counts match the earlier same-size numeric controls. The label operation added zero requests after the one-time resource lookup. A fresh observation (45961) reused the registration and produced a byte-identical GeoTIFF.
+
+**Filtered counts.** Read the persisted `klab.collective.selection-inputs` metadata on the committed count observation. Its model alias `selected` identifies the requested semantics, the producer IDs, the cohort ID, the member snapshot and the selected IDs. Follow each producer's `CONTRIBUTED_TO` edge to that cohort and enumerate its outgoing `HAS_MEMBER` edges. The runner compared every member ID and observable to the snapshot, asked the Reasoner once per distinct meaning whether it specialized `earth:Terrestrial earth:Region`, and compared the resulting ID set with the receipt. Every one of the 20 count cells matched the size of that set in each run.
+
+| Filtered count observation | Producer | Cohort | Generated regions | Cohort members | Selected region IDs | Count at every cell |
+|---|---:|---:|---:|---:|---|---:|
+| 45792 | 45758 | 45751 | 8 | 9 | 45753 | 1 |
+| 45881 | 45838 | 45831 | 11 | 12 | 45833 | 1 |
+| 45937 | 45912 | 45905 | 5 | 6 | 45907, 45918 | 2 |
+
+The study region was itself terrestrial and belonged to the cohort. Counting only the producer's generated children omitted it, explaining the earlier one-member discrepancy. In the third twin the other selected member was generated region 45918. The four remaining members were two estuarine, one freshwater and one lacustrine region. A fresh twin can produce different classifications. These IDs identify the measured disposable twins.
+
+The independent graph and Reasoner audit ran only when explicitly requested by the test. It used 36, 36 and 26 HTTP requests per warm trace (medians 0.281, 0.219 and 0.188 s). The ordinary count read retained its 20 point requests. The audit checks the committed selection on this single-predicate staging case. Multi-predicate, observer-dependent and multi-producer selection remain to be qualified.
+
 ## Remaining work to close stage 2
 
-1. **Strengthen slice and category provenance.** Extend the two-date check to composed models, a remote-only adapter, irregular sampling and larger partitioned grids. The qualification above covers the direct embedded numeric STAC model and daily cadence. Add an authored categorical codebook with a valid zero code, check all labels and masks, and expose the source member IDs behind a filtered result.
+1. **Strengthen slice and category provenance.** Extend the two-date check to composed models, a remote-only adapter, irregular sampling and larger partitioned grids. Qualify an end-to-end native keyed raster with a worldview-backed dictionary, including how a source zero maps into keyed storage and how an exported file recovers labels. Extend the single-predicate member trace to multiple classifiers and producers.
 2. **Broaden application coverage.** Add a vector source with attributes, a native single-request multiband export, and a Python entry point for submitting a named table. Keep the existing native table read as the interoperability check. Qualify a bounded multi-cell endpoint before making large remote scans a supported workflow.
 
 ## Reproduce from the repository root
@@ -139,6 +161,8 @@ python python-client/tests/live/stage_two.py $fixtures --provision-only
 python python-client/tests/live/stage_two.py $fixtures --report rasters.json
 python python-client/tests/live/stage_two_views.py $fixtures --provision --report views.json
 python python-client/tests/live/stage_two_series.py $fixtures ./series-results --check-boundaries --selected-stack
+python python-client/tests/live/stage_two_categories.py $fixtures ./category-results --provision
+python python-client/tests/live/stage_two_views.py $fixtures --cases category --report filtered-members.json
 ```
 
 The runners emit per-case evidence, release the test scopes, and exit nonzero for unresolved comparisons. Preserve the JSON when repeating these tests on a different distribution. [Source preparation](../tests/live/stage_two_sources.py) · [Raster runner](../tests/live/stage_two.py) · [Table and view runner](../tests/live/stage_two_views.py)

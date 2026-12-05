@@ -37,11 +37,13 @@ class CategoricalRasterAnalysis:
     semantics: str = "CALLER_DECLARED_CATEGORIES_NOT_NATIVE_CLASSIFICATION"
 
 
-def categorize_raster(raster, dictionary, *, max_bytes=DEFAULT_ANALYSIS_BYTES):
-    """Copy a local integer raster and add exact labels without changing its codes.
+def categorize_raster(raster, dictionary, *, allow_integral_float=False, max_bytes=DEFAULT_ANALYSIS_BYTES):
+    """Add exact labels to a detached raster without changing its codes.
 
     Unknown valid codes refuse. Missingness comes only from the existing mask,
     never from a zero/negative code or an unknown-label coercion. No network I/O.
+    For numeric GeoTIFF exports of an integer-coded source, allow_integral_float
+    accepts exact dictionary matches inside the dtype's safe integer range.
     """
     if not isinstance(raster, RasterAnalysis) or not isinstance(dictionary, RasterCategories):
         raise InvalidRequestError("Categorical analysis requires an explicit raster and RasterCategories")
@@ -51,7 +53,15 @@ def categorize_raster(raster, dictionary, *, max_bytes=DEFAULT_ANALYSIS_BYTES):
     source_dataset: Any = raster.dataset  # Optional xarray type is loaded only by analysis extra.
     values = source_dataset["value"].values
     valid = source_dataset["valid"].values
-    if (values.dtype.kind not in "iu" or valid.dtype.kind != "b" or values.shape != valid.shape
+    if type(allow_integral_float) is not bool:
+        raise InvalidRequestError("allow_integral_float requires a boolean")
+    if allow_integral_float and values.dtype.kind == "f":
+        limit = 1 << (np.finfo(values.dtype).nmant + 1)
+        if any(abs(code) >= limit for code, _ in dictionary.entries):
+            raise UnsupportedOperationError("Category dictionary exceeds the floating dtype's safe integer range")
+    elif values.dtype.kind not in "iu":
+        raise UnsupportedOperationError("Exact category dictionaries require integer codes")
+    if (valid.dtype.kind != "b" or values.shape != valid.shape
             or source_dataset["value"].dims != source_dataset["valid"].dims):
         raise UnsupportedOperationError("Exact category dictionaries require integer codes and a matching boolean mask")
     if "category" in source_dataset:

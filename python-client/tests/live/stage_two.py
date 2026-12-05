@@ -16,7 +16,7 @@ from klab_client.credentials import LOCAL_SERVICE_URLS
 from klab_client.errors import MissingAssetError
 
 from stage_one import Measurements
-from stage_two_sources import PROJECT, NODATA, digest
+from stage_two_sources import PROJECT, digest
 
 PREFIX = "staging.vxii.test.pythonparity"
 OBSERVABLE = "geography:Elevation in m"
@@ -53,18 +53,20 @@ def add(client, kind, urn, body):
         raise RuntimeError(f"No {kind} registration receipt")
 
 
-def resource(client, path, host, service_id, provision, band=0):
+def resource(client, path, host, service_id, provision, band=0, *, metadata=None):
     name = path.stem + (f"band{band}" if band else "")
     urn = f"{host}:staging:pythonparity:{name}"
     with rasterio.open(path) as ds:
         geom = geometry(ds).to_wire()
+        nodata = ds.nodata
     checksum = digest(path)
+    declared = {**(metadata or {}), "sourceSha256": checksum}
     existing = lookup(client, urn, "RESOURCE")
     if existing is None and provision:
         params = dict(geom["dimensions"][0]["parameters"])
-        params["delegate"] = {"noData": NODATA, "band": band, "interpolation": "nearest"}
+        params["delegate"] = {"noData": nodata, "band": band, "interpolation": "nearest"}
         meta = {"@CLASS": "org.integratedmodelling.klab.api.collections.impl.MetadataImpl",
-                "delegate": {"sourceSha256": checksum}, "unnamedKeys": []}
+                "delegate": declared, "unnamedKeys": []}
         add(client, "RESOURCE", urn, {"urn": urn, "localName": name, "serviceId": service_id,
             "version": {"major": 1, "minor": 0, "build": 0}, "adapterType": "raster",
             "type": "NUMBER", "geometry": geom, "localProjectName": PROJECT,
@@ -72,7 +74,8 @@ def resource(client, path, host, service_id, provision, band=0):
         existing = lookup(client, urn, "RESOURCE")
     if existing is None:
         print("Catalog retrieval returned no resource:", urn)
-    elif existing.get("localProjectName") != PROJECT or existing["metadata"]["delegate"].get("sourceSha256") != checksum:
+    elif existing.get("localProjectName") != PROJECT or any(
+            existing["metadata"]["delegate"].get(k) != v for k, v in declared.items()):
         raise RuntimeError(f"Existing resource identity/source mismatch: {urn}")
     return urn
 
