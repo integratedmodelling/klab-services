@@ -419,3 +419,28 @@ def test_cancelling_one_async_wait_leaves_sibling_job_usable():
             assert (await second).id == 42
             assert not any("/cancel/" in path or "release" in path for path in calls)
     asyncio.run(scenario())
+
+
+def test_async_reconnect_handles_runtime_challenge_with_one_acknowledgement():
+    async def run():
+        routes = []
+        def handler(request):
+            route = request.url.path.rsplit("/", 1)[-1]
+            routes.append(route)
+            if route == "connect":
+                assert request.headers["klab-scope-advertisement"] == "check"
+                if routes.count(route) == 1:
+                    return httpx.Response(200, headers={"klab-scope-advertisement": "required"}, json={})
+                return httpx.Response(200, json={"id": "test.twin"})
+            if route == "capabilities":
+                return httpx.Response(200, json={"serviceId": "runtime-id", "type": "RUNTIME"})
+            if route == "status":
+                return httpx.Response(200, json={"operational": True})
+            assert route == "notifyUserScope"
+            return httpx.Response(200, json=True)
+
+        async with AsyncClient("https://runtime.example", http_transport=httpx.MockTransport(handler)) as client:
+            assert (await client.attach_context("test.twin")).id == "test.twin"
+        assert routes == ["connect", "capabilities", "status", "notifyUserScope", "connect"]
+
+    asyncio.run(run())

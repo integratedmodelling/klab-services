@@ -11,12 +11,12 @@ results have been removed.
 
 The integrated wheel passed offline, loopback HTTP, Java serialization and independent
 simulator checks, including a 400-cell observation and recovery after a simulator restart.
-Scientific acceptance
-on the current four-service Java distribution is still open. In particular,
-a successful job in a fixture cannot establish an expected model, correct units
-or numerical accuracy for an application on a different worldview.
-The original native DEM and GeoTIFF investigations remain relevant to this
-decision. [Dobbes' native engineering handoff](https://github.com/integratedmodelling/klab-services/blob/a36784562a81baf7775250fb409045f33df3383c/docs/java-service-contract-gaps/JAVA_GAPS_FOR_FERDINANDO.md)
+On 5 December 2026 the installed Python wheel and the native Java client also
+submitted the same modeled count to one authorized twin on distribution
+`202612051034`. Both read all four cells and matched the input collection's
+child count. Python performed the Engine certificate exchange and recovered from
+a cold Runtime scope advertisement. The independent DEM and GeoTIFF checks remain
+in stage 2. [Stage 1 qualification and remaining checks](stage-one.md)
 
 ## Coverage by Java abstraction
 
@@ -28,7 +28,7 @@ environment determine which operations will work in a deployment.
 
 | Java surface | Python equivalents and usable behavior | Remaining work |
 |---|---|---|
-| Engine and authentication | **Partial.** `Engine` / `Connection`, credential providers, service references, selection, identity checks, peer advertisement, readiness, renewal and local shutdown | Java also boots, stops and installs local services, manages certificates for multiple users, and selects a software distribution. Python needs an agreed boundary for process/distribution management and a production issuer acceptance run |
+| Engine and authentication | **Partial.** `Engine` / `Connection`, credential providers, service references, selection, identity checks, peer advertisement, readiness, renewal and local shutdown | Java also boots, stops and installs local services, manages certificates for multiple users, and selects a software distribution. Python needs an agreed boundary for process/distribution management and support for managing multiple authenticated users |
 | Modeler | **Partial.** `Modeler` / `ModelerImpl` track the selected user, session and context. `observe()` submits via that context. `Authoring` exposes a subset of project/document work | Default-context policy, navigator, workspace synchronization, service lifecycle, distribution UI, document editing events and full administration |
 | Scope hierarchy | **Partial.** `UserScope`, `SessionScope`, `ContextScope` describe scope levels. Remote `Session` and `Context` implement their respective interfaces. `Scope(id)` carries an explicit wire ID. Focus, observer, relationship endpoints, create, attach and release are available | The Java reactive channel, service-side scopes, scope manager, scheduler, full constraint set, distributed scope reconstruction and automatic event dispatch have no general Python equivalent. Server-owned scopes remain server responsibilities |
 | Reasoner, Concept, Observable | **Client, partial API.** Semantic resolution, parent/child, pairwise checks, authority search and typed DTOs with original metadata | Full Java semantic operators, builders, worldview explorer, concretization, admission and revision-aware reasoning. Local edits to DTOs cannot establish semantic authority |
@@ -49,6 +49,10 @@ Source anchors include the [Java Engine](https://github.com/integratedmodelling/
 and [native table result](https://github.com/integratedmodelling/klab-services/blob/1c9e1e73ff09f80971df00f3480922217f625b8d/klab.core.api/src/main/java/org/integratedmodelling/klab/api/data/table/ObservationTableResult.java).
 
 ## Staged completion plan
+
+Stage 1 passed for the pinned distribution, including mixed-provider reconnect
+and the agreed anonymous denial. A separate signed-in account remains available
+as a future access-control check. [Qualification record](stage-one.md)
 
 | Stage | Work | Evidence required to close |
 |---|---|---|

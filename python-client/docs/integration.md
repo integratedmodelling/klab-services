@@ -116,6 +116,7 @@ directions without starting a service.
 a permitted root `KLAB_TEST_CONTEXT` and a resolvable `KLAB_TEST_OBSERVABLE`,
 run `python -m pytest -q -m live python-client`. This checks capabilities,
 attachment, semantics and a bounded graph read when the context contains a child.
-The integration environment had no configured deployment credentials or context.
-Scientific computation, a real Hub exchange, broker permissions and recovery
-after a live restart are pending native checks. [Acceptance stages](java-parity.md)
+The stage 1 runner also runs this smoke test with its own disposable twin.
+It exercises the real Hub, both clients' scientific submissions, and scoped
+reconnect. Broker permissions and recovery after a live service restart remain
+open. [Native results and reproduction](stage-one.md) · [Acceptance stages](java-parity.md)

@@ -16,6 +16,9 @@ from .errors import (
 )
 
 
+_ADVERTISEMENT_REQUIRED = object()
+
+
 def _normalize_service_url(value):
     """Canonical service origin/base path, retaining path and escape semantics."""
     url = httpx.URL(value)
@@ -47,6 +50,7 @@ class _TransportPolicy:
         self.endpoints = dict(endpoints)
         self.timeout = timeout
         self.poll_interval = poll_interval
+        self.local_service_keys = {}
         self.credential_resolver = None
         self.sensitive_values: tuple[str, ...] = ()
 
@@ -78,6 +82,8 @@ class _TransportPolicy:
         if not route.startswith("/") or ".." in route or route.startswith("//"):
             raise InvalidRequestError("Route must be a service-relative absolute path")
         headers = {"Accept": "text/plain, application/json;q=0.9" if response == "text" else "application/json"}
+        if response == "connect":
+            headers["klab-scope-advertisement"] = "check"
         if response == "avro":
             headers["Accept"] = "application/octet-stream"
         if max_response_bytes is not None:
@@ -122,6 +128,8 @@ class _TransportPolicy:
                             + self.redact(result.text)[:2000])
             failure.status_code = result.status_code
             raise failure
+        if response == "connect" and result.headers.get("klab-scope-advertisement") == "required":
+            return _ADVERTISEMENT_REQUIRED
         if response == "text":
             return result.text
         if response == "avro":
@@ -168,6 +176,8 @@ class Transport(_TransportPolicy):
         credential = self._credential(service, endpoint, deadline)
         if credential:
             headers["Authorization"] = credential
+            if key := self.local_service_keys.get(endpoint.url):
+                headers["server-key"] = key
         try:
             if deadline is not None and time.monotonic() >= deadline:
                 raise TransportError("Request waiting deadline expired")
@@ -210,6 +220,8 @@ class Transport(_TransportPolicy):
         credential = self._credential(service, endpoint)
         if credential:
             headers["Authorization"] = credential
+            if key := self.local_service_keys.get(endpoint.url):
+                headers["server-key"] = key
         if scope:
             headers["klab-scope"] = scope
         if service_id:

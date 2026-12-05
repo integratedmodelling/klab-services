@@ -43,10 +43,12 @@ def _close_resources(response, client, primary):
         raise failure from None
 
 
-def wire_request(url, method, *, payload=None, credential=None, timeout=30, verify=True, transport=None, deadline=None):
+def wire_request(url, method, *, payload=None, credential=None, local_key=None, timeout=30, verify=True, transport=None, deadline=None):
     headers = {"Accept": "application/json"}
     if credential:
         headers["Authorization"] = credential
+    if local_key:
+        headers["server-key"] = local_key
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:

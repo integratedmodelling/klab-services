@@ -62,6 +62,35 @@ one type are eligible. For an ENGINE certificate, configure the trusted Hub URL 
 pass `HubCertificateProvider(certificate_path)` instead. The CLI example supports
 both providers. [Connection example](../examples/connect.py)
 
+### Sign in to the local four-service distribution
+
+Use the same ENGINE certificate and issuing hub as the Java Engine. The hub
+issues the user token. Set `local_services_dir` to also send the matching
+`server-key` to each explicitly selected Java loopback URL.
+
+```python
+from pathlib import Path
+from klab_client import DeploymentProfile, Engine, HubCertificateProvider
+from klab_client.credentials import LOCAL_SERVICE_URLS
+
+home = Path.home() / ".klab"
+profile = DeploymentProfile.from_urls(
+    "local distribution", LOCAL_SERVICE_URLS,
+    hub_url="https://integratedmodelling.org/hub",
+)
+credentials = HubCertificateProvider(home / "klab.cert", local_services_dir=home / "services")
+with Engine(profile, credentials=credentials) as engine:
+    engine.wait_ready(timeout=30)
+    print(engine.identity.principal, engine.selected["runtime"].service_id)
+```
+
+Set `hub_url` to the certificate's `klab.partner.hub` if yours has another
+issuer. For a remote provider, put its advertised HTTPS URL in the profile.
+The connection binds the issued token to selected, trusted service URLs. Only
+the four standard numeric loopback URL, port and path combinations can receive a
+local key. The connection handles renewal and keeps credentials out of saved
+context handles. A rejected or expired certificate raises an authentication error.
+
 ## Observe in a context
 
 The example uses a previously initialized federation. Set `KLAB_TEST_CONTEXT` to an

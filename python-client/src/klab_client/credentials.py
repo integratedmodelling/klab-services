@@ -12,6 +12,11 @@ from .connection_models import ConnectionIdentity, CredentialExpiredError, Servi
 from .errors import AuthenticationError, ProtocolError
 
 
+# KlabService.Type.localServiceUrl() uses numeric loopback and fixed service paths.
+LOCAL_SERVICE_URLS = MappingProxyType({name: f"http://127.0.0.1:{port}/{name}"
+    for name, port in (("reasoner", 8091), ("resources", 8092), ("resolver", 8093), ("runtime", 8094))})
+
+
 class CertificateError(AuthenticationError):
     pass
 
@@ -88,6 +93,8 @@ class CredentialGrant:
     expires_at: datetime | None = None
     sensitive_values: tuple[str, ...] = field(default=(), repr=False)
 
+    local_service_keys: dict = field(default_factory=dict, repr=False)
+
     def __post_init__(self):
         if not isinstance(self.identity, ConnectionIdentity):
             raise ProtocolError("Credential provider must supply a typed identity")
@@ -102,7 +109,13 @@ class CredentialGrant:
             raise ProtocolError("Credential provider must supply typed service references")
         if any(not isinstance(value, str) for value in self.sensitive_values):
             raise ProtocolError("Sensitive credential values must be text")
-        object.__setattr__(self, "sensitive_values", tuple(dict.fromkeys((*values.values(), *self.sensitive_values))))
+        keys = dict(self.local_service_keys)
+        for url, key in keys.items():
+            if (url not in LOCAL_SERVICE_URLS.values() or url not in values or
+                    not isinstance(key, str) or not key or not key.isascii() or not key.isprintable()):
+                raise CertificateError("Invalid local service key or destination")
+        object.__setattr__(self, "local_service_keys", MappingProxyType(keys))
+        object.__setattr__(self, "sensitive_values", tuple(dict.fromkeys((*values.values(), *keys.values(), *self.sensitive_values))))
         if self.expires_at is not None and (not isinstance(self.expires_at, datetime) or self.expires_at.tzinfo is None):
             raise ProtocolError("Credential expiry must be an aware datetime when supplied")
 
@@ -155,7 +168,13 @@ class IssuedTokenProvider(CredentialProvider):
 
 
 class HubCertificateProvider(CredentialProvider):
-    def __init__(self, certificate_path, *, http_transport=None):
+    """Exchange an ENGINE certificate at its pinned hub.
+
+    local_services_dir opts configured Java loopback endpoints into owner access.
+    Hub-advertised HTTPS services use only the issued token.
+    """
+    def __init__(self, certificate_path, *, local_services_dir=None, http_transport=None):
+        self._local_services_dir = local_services_dir
         self._path = certificate_path
         self._http_transport = http_transport
 
@@ -200,9 +219,31 @@ class HubCertificateProvider(CredentialProvider):
             timeout=profile.timeout, verify=profile.verify, transport=self._http_transport, deadline=deadline)
         identity, expiry, token, references = decode_bootstrap(payload, profile, request["name"], secrets)
         credentials = {}
+        local_services = tuple(service for service in profile.services
+            if self._local_services_dir is not None and service.url == LOCAL_SERVICE_URLS.get(service.service_type)
+            and service.url in profile.trusted_urls)
+        local_urls = {service.url for service in local_services}
         for reference in references:
+            if reference.url in local_urls:
+                continue
             if reference.url in profile.trusted_urls:
                 if not reference.url.startswith("https://") and not (level == "TEST" and profile.test_loopback and loopback(reference.url)):
                     raise AuthenticationError("Hub credentials require HTTPS except for approved loopback TEST services")
                 credentials[reference.url] = token
-        return CredentialGrant(identity, references, credentials, expiry, secrets)
+        local_keys = {}
+        if local_services:
+            references = list(references)
+            for service in local_services:
+                try:
+                    path = Path(self._local_services_dir) / service.service_type / "secret.key"
+                    with path.open("rb") as stream:
+                        key = stream.read(4097)
+                    if len(key) > 4096:
+                        raise CertificateError("Local service key exceeds size limit")
+                    local_keys[service.url] = key.decode("ascii").strip()
+                except (OSError, UnicodeError):
+                    raise CertificateError(f"Cannot read the configured {service.service_type} secret.key") from None
+                credentials[service.url] = token
+                if not any(r.service_type == service.service_type and r.url == service.url for r in references):
+                    references.append(service)
+        return CredentialGrant(identity, references, credentials, expiry, secrets, local_keys)

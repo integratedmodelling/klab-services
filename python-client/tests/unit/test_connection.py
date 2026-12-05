@@ -354,3 +354,58 @@ def test_explicit_close_reports_cleanup_failure():
     assert transport.close_calls == 3
     with pytest.raises(ConfigurationError, match="closed"):
         connection.refresh()
+
+def test_certificate_local_owner_keys_stay_at_each_selected_loopback_service(tmp_path):
+    from klab_client.credentials import LOCAL_SERVICE_URLS
+
+    runtime = LOCAL_SERVICE_URLS["runtime"]
+    impostor = "http://127.0.0.1:8080/runtime"
+    path = tmp_path / "services" / "runtime"
+    path.mkdir(parents=True)
+    (path / "secret.key").write_text("private-runtime-key\n", encoding="ascii")
+    p = DeploymentProfile("local owner", (ServiceReference("runtime", runtime),
+        ServiceReference("runtime", impostor)), trusted_urls=(runtime, impostor, URL),
+        hub_url=HUB, required_services=("runtime",), choices={"runtime": runtime})
+    wire = Wire()
+    seen = []
+
+    def handler(request):
+        seen.append((str(request.url), request.headers.get("server-key"), request.headers.get("Authorization")))
+        return wire(request)
+
+    transport = httpx.MockTransport(handler)
+    provider = HubCertificateProvider(certificate(tmp_path), local_services_dir=path.parent, http_transport=transport)
+    with connect(p, credentials=provider, http_transport=transport) as connection:
+        connection.client.create_session()
+        assert "private-runtime-key" not in connection.client.transport.redact("private-runtime-key")
+    assert any(url.startswith(URL) and token == TOKEN for url, _, token in seen)
+    assert all(key == ("private-runtime-key" if url.startswith(runtime + "/") else None)
+               for url, key, _ in seen)
+    assert all(token == TOKEN for url, _, token in seen if url.startswith(runtime + "/"))
+    assert not any(url.startswith(impostor) for url, _, _ in seen)
+
+
+@pytest.mark.parametrize("repeat_challenge", [False, True])
+def test_cold_attach_advertises_once_and_retries_only_explicit_challenge(repeat_challenge):
+    wire = Wire()
+    routes = []
+
+    def handler(request):
+        if request.url.path.endswith("/api/v1/connect"):
+            routes.append("connect")
+            assert request.headers["klab-scope-advertisement"] == "check"
+            if len(routes) == 1 or repeat_challenge:
+                return httpx.Response(200, headers={"klab-scope-advertisement": "required"}, json={})
+            return httpx.Response(200, json={"id": "session.twin"})
+        if request.url.path.endswith("/notifyUserScope"):
+            routes.append("notify")
+        return wire(request)
+
+    with connect(profile(), credentials=IssuedTokenProvider(ConnectionIdentity("user", "hub"), {URL: TOKEN}),
+                 http_transport=httpx.MockTransport(handler), initialize=False) as connection:
+        if repeat_challenge:
+            with pytest.raises(ProtocolError, match="still requires"):
+                connection.client.attach_context("session.twin")
+        else:
+            assert connection.client.attach_context("session.twin").id == "session.twin"
+        assert routes == ["connect", "notify", "connect"]

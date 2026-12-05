@@ -106,6 +106,7 @@ class Connection:
         self._sensitive = tuple(dict.fromkeys((*self._sensitive, *grant.sensitive_values)))
         if self._client is not None:
             self._client.transport.sensitive_values = self._sensitive
+            self._client.transport.local_service_keys = grant.local_service_keys
 
     def renew(self):
         """Explicit provider reacquisition; never retry or replay scientific work."""
@@ -135,9 +136,10 @@ class Connection:
         previous = self.selected.get(reference.service_type)
         try:
             credential = self._grant.for_url(reference.url)
-            capabilities = wire_request(reference.url + "/public/capabilities", "GET", credential=credential,
+            local_key = self._grant.local_service_keys.get(reference.url)
+            capabilities = wire_request(reference.url + "/public/capabilities", "GET", credential=credential, local_key=local_key,
                 timeout=self.profile.timeout, verify=self.profile.verify, transport=self._http_transport, deadline=deadline)
-            status = wire_request(reference.url + "/public/status", "GET", credential=credential,
+            status = wire_request(reference.url + "/public/status", "GET", credential=credential, local_key=local_key,
                 timeout=self.profile.timeout, verify=self.profile.verify, transport=self._http_transport, deadline=deadline)
             identity = capabilities.get("serviceId")
             if not isinstance(identity, str) or not identity.strip():
@@ -233,11 +235,27 @@ class Connection:
                     **peers, agent_name=self.identity.principal, runtime_service_id=runtime.service_id,
                     timeout=self.profile.timeout, poll_interval=self.profile.poll_interval,
                     verify=self.profile.verify, http_transport=self._http_transport)
+                self._client.transport.local_service_keys = self._grant.local_service_keys
                 self._client.transport.credential_resolver = self._credential
                 self._client.transport.sensitive_values = self._sensitive
             if self._initialize:
                 self.initialize_peers(_deadline=deadline)
+            elif self._client is not None:
+                available = tuple(entry for entry in self.selected.values() if entry.eligible)
+                self._bind_runtime_notification(self._notification(available, self.selected["runtime"]))
             return self.catalog
+
+    def _bind_runtime_notification(self, notification):
+        self._client._runtime_notification = notification
+        self._client.service_ids = tuple(item["id"] for item in notification["services"])
+
+    def _notification(self, available, target):
+        if self.profile.local_federation and any(not loopback(entry.reference.url) for entry in available):
+            raise ConfigurationError("Local identity-sharing setup cannot advertise remote peers as local")
+        peers = [entry for entry in available if loopback(target.reference.url) or not loopback(entry.reference.url)]
+        services = [{"id": entry.service_id, "type": entry.reference.service_type.upper(),
+                     "url": entry.reference.url, "status": entry.status} for entry in peers]
+        return {"services": services, "emailAddress": self.identity.email, "localFederation": self.profile.local_federation}
 
     def initialize_peers(self, *, _deadline=None):
         """Explicit latest-state delivery, not a membership/asset-permission grant."""
@@ -248,20 +266,17 @@ class Connection:
             if self._client is None:
                 return
             available = tuple(entry for entry in self.selected.values() if entry.eligible)
-            if self.profile.local_federation and any(not loopback(entry.reference.url) for entry in available):
-                raise ConfigurationError("Local identity-sharing setup cannot advertise remote peers as local")
             fingerprint = (self.identity.email, tuple((entry.reference.service_type, entry.reference.url, entry.service_id,
                                  entry.available, entry.operational) for entry in available))
+            runtime_notification = self._notification(available, self.selected["runtime"])
+            self._bind_runtime_notification(runtime_notification)
             if fingerprint != self._fingerprint:
                 self._fingerprint = fingerprint
                 self._epoch += 1
                 for target in available:
-                    peers = [entry for entry in available if loopback(target.reference.url) or not loopback(entry.reference.url)]
-                    services = [{"id": entry.service_id, "type": entry.reference.service_type.upper(),
-                        "url": entry.reference.url, "status": entry.status} for entry in peers]
-                    self._pending[target.reference.url] = (self._epoch, target.reference.service_type,
-                        {"services": services, "emailAddress": self.identity.email,
-                         "localFederation": self.profile.local_federation})
+                    kind = target.reference.service_type
+                    snapshot = runtime_notification if kind == "runtime" else self._notification(available, target)
+                    self._pending[target.reference.url] = (self._epoch, kind, snapshot)
             for url, delivery in tuple(self._pending.items()):
                 _, kind, payload = delivery
                 if not any(entry.reference.url == url for entry in available):
@@ -280,7 +295,6 @@ class Connection:
                     # Preserve the latest snapshot for a later explicit refresh/wait.
                     if _deadline is not None and time.monotonic() >= _deadline:
                         raise
-            self._client.service_ids = tuple(entry.service_id for entry in available)
             return tuple(self._pending)
 
     @property

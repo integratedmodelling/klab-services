@@ -21,7 +21,7 @@ from .dto import (check_notifications, concept_from_wire, object_payload,
 from .errors import (ConfigurationError, InvalidRequestError, MissingAssetError,
                      ProtocolError, SubmissionOutcomeUnknown, TransportError, UnsupportedOperationError, WaitTimeout)
 from .requests import _prepare_observe
-from .transport import Endpoint
+from .transport import _ADVERTISEMENT_REQUIRED, Endpoint
 
 
 def _require_async(client):
@@ -320,6 +320,7 @@ class AsyncClient:
                  poll_interval=.5, verify=True, http_transport=None, max_concurrency=8):
         endpoints = {"runtime": Endpoint(runtime_url, credential)}
         endpoints.update({k: v for k, v in {"reasoner": reasoner, "resources": resources, "resolver": resolver}.items() if v})
+        self._runtime_notification = None
         self.transport = AsyncTransport(endpoints, timeout=timeout, poll_interval=poll_interval, verify=verify,
                                         http_transport=http_transport, max_concurrency=max_concurrency)
         self.agent_name, self.runtime_service_id = agent_name, runtime_service_id
@@ -337,12 +338,20 @@ class AsyncClient:
         runtime_id = next(item["id"] for item in services if item["type"] == "RUNTIME")
         if self.runtime_service_id is not None and self.runtime_service_id != runtime_id:
             raise ConfigurationError("Configured home runtime ID differs from its actual capabilities")
+        from .connection_models import loopback
+        if local_federation and any(not loopback(peer["url"]) for peer in services):
+            raise ConfigurationError("Local federation requires exclusively local peers")
         for name in self.transport.endpoints:
+            local = loopback(self.transport.endpoint(name).url)
+            payload = {"services": [peer for peer in services if local or not loopback(peer["url"])],
+                       "emailAddress": email_address, "localFederation": local_federation}
+            if name == "runtime":
+                self._runtime_notification = payload
             accepted = await self.transport.request(name, "POST", "/notifyUserScope", ambiguous=True,
-                json={"services": services, "emailAddress": email_address, "localFederation": local_federation})
+                json=payload)
             if accepted is not True:
                 raise ProtocolError(f"User scope advertisement not accepted by {name}")
-        self.service_ids = tuple(item["id"] for item in services)
+        self.service_ids = tuple(item["id"] for item in self._runtime_notification["services"])
         self.runtime_service_id = runtime_id
         return tuple({"type": item["type"], "id": item["id"], "operational": item["status"].get("operational")} for item in services)
 
@@ -356,8 +365,24 @@ class AsyncClient:
     async def attach_context(self, id, *, configuration=None):
         if not isinstance(id, str) or len(id.split(".")) != 2 or not _TOKEN.fullmatch(id):
             raise InvalidRequestError("Attach requires a root session.context ID")
-        return self._context(await self.transport.request("runtime", "POST", "/api/v1/connect",
-            json=self._scope_request({**(configuration or {}), "id": id}), ambiguous=True))
+        def connect_request():
+            request = self._scope_request({**(configuration or {}), "id": id})
+            return self.transport.request("runtime", "POST", "/api/v1/connect",
+                                          json=request, ambiguous=True, response="connect")
+
+        descriptor = await connect_request()
+        if descriptor is _ADVERTISEMENT_REQUIRED:
+            if self._runtime_notification is None:
+                await self.initialize_user_scope()
+            else:
+                accepted = await self.transport.request("runtime", "POST", "/notifyUserScope",
+                    json=self._runtime_notification, ambiguous=True)
+                if accepted is not True:
+                    raise ProtocolError("Runtime did not acknowledge the reconnect advertisement")
+            descriptor = await connect_request()
+            if descriptor is _ADVERTISEMENT_REQUIRED:
+                raise ProtocolError("Runtime still requires advertisement after acknowledgement")
+        return self._context(descriptor)
 
     async def _submit(self, observation, scope, constraints=(), *, service="runtime", decoder=None, result_kind=None):
         from .selections import relationship_options
