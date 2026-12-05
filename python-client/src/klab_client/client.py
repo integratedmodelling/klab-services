@@ -21,6 +21,7 @@ from .errors import (ConfigurationError, InvalidRequestError, JobCancelledError,
 from .transport import _ADVERTISEMENT_REQUIRED, Endpoint, Transport, _normalize_service_url
 from .requests import ContextOptions, ObservationOptions, ObservationRequest, _positive_id, _selection_id
 from ._job_binding import JobBinding
+from .observation_tables import ObservationTableResult, TABLE_RESULT_BYTES
 
 _TOKEN = re.compile(r"^[^.\s#]+(?:\.[^.\s#]+)?(?:\.[1-9][0-9]*)*(?:#[1-9][0-9]*)?$")
 
@@ -128,6 +129,9 @@ class Job(Generic[_JobResult]):
         if type(id) is not int or id <= 0:
             raise ProtocolError("Submission must return a positive integer job ID")
         self.client, self.id, self.scope, self.service = client, id, scope, service
+        if result_kind == "observation-table":
+            context_id = scope.id
+            decoder = lambda payload: ObservationTableResult.from_wire(payload, context_id)
         self._decoder = decoder
         self.result_kind = result_kind if result_kind is not None else ("mapping" if decoder is None else None)
         self.cancellation_requested = False
@@ -196,7 +200,8 @@ class Job(Generic[_JobResult]):
     def _retrieve_result(self, timeout, deadline):
         return self.client.transport.request(self.service, "GET", f"/jobs/retrieve/{self.id}",
             scope=scope_token(self.scope), service_id=self.client.runtime_service_id,
-            timeout=timeout, deadline=deadline)
+            timeout=timeout, deadline=deadline,
+            max_response_bytes=TABLE_RESULT_BYTES if self.result_kind == "observation-table" else None)
 
     def result(self, timeout: float | None = None, *, _cancelled=None) -> _JobResult:
         """Await and retrieve actual result; timeout preserves this resumable handle."""
@@ -340,6 +345,17 @@ class Context(ContextScopeImpl):
         """Plan a typed observation with the same options as observe, without executing it."""
         from .requests import resolve
         return resolve(self, request, options)
+
+    def _table_parameters(self, observation_id):
+        self.client._validate_context_binding(self)
+        return dict(json=_positive_id(observation_id), scope=scope_token(self),
+                    service_id=self.client.runtime_service_id, ambiguous=True)
+
+    def read_table(self, observation_id: int) -> Job[ObservationTableResult]:
+        """Read a committed table observation in this context (8 MiB result budget)."""
+        job_id = self.client.transport.request("runtime", "POST", "/api/v1/observation/table",
+                                               **self._table_parameters(observation_id))
+        return Job(self.client, job_id, self, result_kind="observation-table")
 
     def job(self, id: int) -> Job:
         """Resume a saved job in its original context, including focus path."""

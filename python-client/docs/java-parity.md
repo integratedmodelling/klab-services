@@ -15,8 +15,10 @@ On 5 December 2026 the installed Python wheel and the native Java client also
 submitted the same modeled count to one authorized twin on distribution
 `202612051034`. Both read all four cells and matched the input collection's
 child count. Python performed the Engine certificate exchange and recovered from
-a cold Runtime scope advertisement. The independent DEM and GeoTIFF checks remain
-in stage 2. [Stage 1 qualification and remaining checks](stage-one.md)
+a cold Runtime scope advertisement. The subsequent staging runs qualified native
+table reads and identified the Resources change required for source-backed DEM
+reads and the GeoTIFF metadata still missing on export.
+[Stage 1 comparison](stage-one.md) · [Stage 2 results](stage-two.md)
 
 ## Coverage by Java abstraction
 
@@ -34,10 +36,10 @@ environment determine which operations will work in a deployment.
 | Reasoner, Concept, Observable | **Client, partial API.** Semantic resolution, parent/child, pairwise checks, authority search and typed DTOs with original metadata | Full Java semantic operators, builders, worldview explorer, concretization, admission and revision-aware reasoning. Local edits to DTOs cannot establish semantic authority |
 | Resources service and knowledge assets | **Client, partial API.** Class-specific list/retrieve/resolve, model/resource inspection, codelist retrieval, project manifest projection, previews, limited authoring, import and binary contextualization | Complete workspace/admin/schema/language APIs, edit-lock interoperability, publication lifecycle and tests of model-candidate discovery against the maintained Resources provider |
 | Resolver and Dataflow | **Client, partial API.** Plan a request, submit resource observations, inspect a returned dataflow mapping or chart | Rich Java actuator/dataflow traversal and serialization, strategy and ranking diagnostics. `encode_dataflow` explicitly reports unsupported |
-| Runtime service, Observation, Geometry | **Client, partial API.** Typed requests, constrained observation, Runtime jobs, geometry and observation DTOs, result inspection, native point reads, selected export | Full scale/time/geometry algebra, scheduler, native table read and typed `ObservationTableResult`, service-side mutations and executable observation strategies |
+| Runtime service, Observation, Geometry | **Client, partial API.** Typed requests, constrained observation, Runtime jobs, geometry and observation DTOs, native point reads, selected export and typed native table reads | Full scale/time/geometry algebra, scheduler, named table submission from Python, service-side mutations and executable observation strategies |
 | DigitalTwin and KnowledgeGraph | **Partial.** `context.digital_twin`, `KnowledgeGraph`, observation pages, structured queries, bounded neighbor pages, local projections, cached commit inspection, provenance and execution evidence | Java's `ClientDigitalTwin` and `ClientKnowledgeGraph` ingest transitions, recover history, maintain semantic revisions and provide a broader typed asset/query interface. Python needs a verified transition model, graph recovery and matching lifecycle semantics |
 | Jobs, notifications, agents | **Client, partial API.** Sync/async poll, wait, cancel, handles, bounded live activity subscription, deferred agent registration, AMQP commands and status decoding | Reattachment and queue discovery across restart, native agent lookup by context or observation, broker revocation, incarnation checks and confirmed disposal on current Java |
-| Storage and scientific adapters | **Client, partial API.** Scalar storage values preserve offsets, exact numbers and missingness. Streaming exports, local raster/vector/table adapters and offline snapshots are available | Test authentic native data and units, time discovery, interoperability of masks and dictionaries, current table/slice DTOs and large remote scans |
+| Storage and scientific adapters | **Client, partial API.** Source-checked USGS and multiband point reads with the Resources catalog patch, polygon export, streamed files, raster/vector/table adapters and offline snapshots | GeoTIFF units and masks, time discovery and changing slices, category dictionaries, multiband export and bounded large remote scans |
 | Sharing, replay, drafts, dependencies and federation | **Reference** for durable cursors, conditional publication, explicit collaborator grants, execution explanations, leased blocks, managed behaviors and copied composition. Selected-provider routing is implemented | Adopt and version the provider contracts, agree authority and revision semantics, and run independent native acceptance per feature. Cross-runtime migration and transparent failover remain open |
 | Python computation worker and service simulator | Separate Dobbes packages supporting the reference environment. Neither is required to install or import the SDK | Decide deployment and maintenance ownership before integrating a worker into a Java service distribution |
 
@@ -53,6 +55,12 @@ and [native table result](https://github.com/integratedmodelling/klab-services/b
 Stage 1 passed for the pinned distribution, including mixed-provider reconnect
 and the agreed anonymous denial. A separate signed-in account remains available
 as a future access-control check. [Qualification record](stage-one.md)
+
+Stage 2 verified source-aligned elevation values, two native raster bands, point
+missingness, a polygon and a committed Java table. The unchanged Resources build
+could not retrieve the registered rasters. GeoTIFF unit and NoData metadata,
+changing temporal values and categorical provenance remain open.
+[Scientific qualification and completion criteria](stage-two.md)
 
 | Stage | Work | Evidence required to close |
 |---|---|---|

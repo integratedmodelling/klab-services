@@ -56,9 +56,11 @@ class AsyncJob(Job[Coroutine[Any, Any, Any]]):
         return accepted
 
     async def _retrieve_result(self, timeout, deadline):
+        from .observation_tables import TABLE_RESULT_BYTES
         return await self.client.transport.request(self.service, "GET", f"/jobs/retrieve/{self.id}",
             scope=scope_token(self.scope), service_id=self.client.runtime_service_id,
-            timeout=timeout, deadline=deadline)
+            timeout=timeout, deadline=deadline,
+            max_response_bytes=TABLE_RESULT_BYTES if self.result_kind == "observation-table" else None)
 
     async def result(self, timeout=None, *, _cancelled=None):
         if _cancelled is not None:
@@ -153,6 +155,11 @@ class AsyncContext(Context):
         return await self.client._submit(request.to_wire(resolved), selected,
             [item.to_wire() for item in constraints], service="resolver",
             decoder=lambda payload: object_payload(payload, "dataflow"), result_kind="dataflow")
+
+    async def read_table(self, observation_id):
+        job_id = await self.client.transport.request("runtime", "POST", "/api/v1/observation/table",
+                                                     **self._table_parameters(observation_id))
+        return AsyncJob(self.client, job_id, self, result_kind="observation-table")
 
     def job(self, id):
         return AsyncJob(self.client, id, self, decoder=lambda p: observation_from_wire(p, self), result_kind="observation")

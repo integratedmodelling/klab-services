@@ -100,9 +100,33 @@ if any(fmt.media_type == "application/geo+json" for fmt in formats):
 `open_vector` reads supported GeoJSON feature collections. Use explicit category
 dictionaries when interpreting raster classes. Preserve source identity, units,
 slice, traversal order and missingness through analysis. `to_dataframe()` adapts
-a finite indexed read. Java's native observation-table result has a richer nested
-schema and its own completion milestone. [Saved-handle table example](../examples/read_scientific_table.py)
+a finite indexed read. [Saved-handle table example](../examples/read_scientific_table.py)
 and [raster exploration example](../examples/explore_exported_raster.py)
+
+### Read a native observation table
+
+Pass the ID of a committed table observation and the context in which it was
+created. The Runtime schedules a read job. The result carries the definition,
+source and plan revisions, input aliases, slices, ordered header trees and
+row-major cells. Each cell contains either a scalar or another table.
+
+```python
+job = focus.read_table(table_observation_id)
+result = job.result(timeout=90)
+print(result.definition, result.definition_revision, result.valid_locations)
+for cell in result.root.cells:
+    if cell.scalar is not None:
+        print(cell.field, cell.scalar.status, cell.scalar.value, cell.scalar.unit)
+    else:
+        print(cell.field, cell.table.title, len(cell.table.cells))
+```
+
+In an async application, await both `focus.read_table(id)` and `job.result()`.
+The v1 reader bounds the result body to 8 MiB and retains 64-bit counts.
+`EMPTY`, `NO_DATA` and `UNDEFINED` each have a distinct status and a Python
+value of `None`. `source_id` identifies the primary input. A native Java
+Engine can create the named table and hand its observation ID to Python.
+[Live table and geospatial qualification](stage-two.md)
 
 ## Events, resources and agents
 

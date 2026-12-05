@@ -24,6 +24,6 @@ an exact integer, a decimal, zero and a missing value. It runs without a server.
 
 This is a development SDK for applications with an explicit service configuration.
 Core workflows passed Python, loopback HTTP and simulator tests. A Java serializer
-round trip checked the observation request against distribution `202612051034`. An authenticated run
-against the current Java distribution remains a release milestone. The parity guide
-identifies operations that require an experimental provider.
+round trip checked the observation request against distribution `202612051034`. The
+[Java/Python comparison](docs/stage-one.md) and [scientific data checks](docs/stage-two.md)
+record authenticated runs, including the Resources patch required for catalog-backed DEM reads.

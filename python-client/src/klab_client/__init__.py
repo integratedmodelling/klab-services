@@ -1,4 +1,5 @@
 from klab_client.api.knowledge import Concept, ConceptImpl, Observable, ObservableImpl
+from klab_client.observation_tables import ObservationTableResult
 from klab_client.api.modeler import Modeler, ModelerImpl
 from klab_client.api.runtime import Geometry, GeometryImpl, Observation, ObservationImpl
 from klab_client.api.scopes import (
@@ -174,6 +175,7 @@ __all__ = [
     "ContextOptions", "GridOptions", "ObservationOptions", "ObservationRequest",
     "RectangularGeometry", "ResolutionConstraint",
     "Concept",
+    "ObservationTableResult",
     "ConceptImpl",
     "Observable",
     "ObservableImpl",

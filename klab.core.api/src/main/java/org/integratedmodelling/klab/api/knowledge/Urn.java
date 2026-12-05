@@ -345,13 +345,14 @@ public class Urn implements Serializable {
       boolean first = true;
       for (Entry<String, String> entry : urnParameters.entrySet()) {
         ret += (first ? "#" : "&") + entry.getKey() + "=" + entry.getValue();
+        first = false;
       }
     }
     return ret;
   }
 
   public static String removeParameters(String urn) {
-    int pound = urn.indexOf(':');
-    return pound > 0 ? urn.substring(0, pound) : urn;
+    int pound = urn.indexOf('#');
+    return pound >= 0 ? urn.substring(0, pound) : urn;
   }
 }

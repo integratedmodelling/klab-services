@@ -65,6 +65,13 @@ public class StageOneObservation {
     var focus = root.within(root.getObservation(Long.parseLong(args[1]))).withResolutionConstraints(
         ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, args[2]),
         ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, args[3]));
+    if ("--table".equals(args[4])) {
+      var table = engine.observeTable(args[5], focus).get(120, TimeUnit.SECONDS);
+      if (table.getId() <= 0 || table.getResolvedCoverage() <= 0)
+        throw new IllegalStateException("Native table did not resolve");
+      System.out.println("STAGE_TABLE " + table.getId());
+      return;
+    }
     var bytes = new long[2];
     Observation target;
     var values = new ArrayList<String>();

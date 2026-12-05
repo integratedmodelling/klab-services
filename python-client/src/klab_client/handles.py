@@ -132,7 +132,7 @@ class Handle:
                 raise HandleFormatError("Invalid job service or extra observation identity")
             _service_identity(self.service_id)
             object.__setattr__(self, "service_url", _url(self.service_url))
-            allowed = ({"observation", "mapping"} if self.service == "runtime" else
+            allowed = ({"observation", "mapping", "observation-table"} if self.service == "runtime" else
                 {"provider-data"} if self.service == "resources" else {"dataflow", "mapping"})
             if not isinstance(self.result_kind, str) or self.result_kind not in allowed:
                 raise HandleFormatError("Unknown or incompatible saved job decoder")
