@@ -140,27 +140,43 @@ def exercise(client, case, path, ns, meter):
                   "source_sha256": digest(path), "source_missing": int(source_mask.sum()),
                   "coverage": target.raw.get("resolvedCoverage")}
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "export.tif"
             try:
-                start = len(meter.events)
-                target.export_to_file(out, media_type="image/tiff;application=geotiff", max_bytes=4194304)
-                events = meter.events[start:]
-                with rasterio.open(out) as exported:
-                    observed = exported.read(1, masked=True)
-                    record["export"] = {
-                        "grid_matches": exported.shape == src.shape and exported.crs == src.crs
-                        and np.allclose(exported.transform[:6], src.transform[:6], rtol=0, atol=1e-10),
-                        "units": exported.units[0], "mask_matches": np.array_equal(
-                            np.ma.getmaskarray(observed), source_mask),
-                        "values_match": observed.shape == expected.shape and np.array_equal(
-                            observed.compressed(), expected.compressed()),
-                        "valid_values_match": observed.shape == expected.shape and np.array_equal(
-                            observed.data[~source_mask], expected.data[~source_mask]),
-                        "at_source_missing": [str(v) for v in observed.data[source_mask]]
-                            if observed.shape == expected.shape else None,
-                        "values": int(observed.count()), "nodata": str(exported.nodata),
-                        "requests": len(events), "sent": sum(e[2] for e in events),
-                        "received": sum(e[3] for e in events)}
+                export_times = []
+                for trial in range(4):
+                    out = Path(tmp) / f"export-{trial}.tif"
+                    start = len(meter.events)
+                    began = time.monotonic()
+                    target.export_to_file(out, media_type="image/tiff;application=geotiff", max_bytes=4194304)
+                    elapsed = time.monotonic() - began
+                    events = meter.events[start:]
+                    with rasterio.open(out) as exported:
+                        observed = exported.read(1, masked=True)
+                        comparison = {
+                            "grid_matches": exported.shape == src.shape and exported.crs == src.crs
+                            and np.allclose(exported.transform[:6], src.transform[:6], rtol=0, atol=1e-10),
+                            "file_bytes": out.stat().st_size, "units": exported.units[0], "mask_matches": np.array_equal(
+                                np.ma.getmaskarray(observed), source_mask),
+                            "values_match": observed.shape == expected.shape and np.array_equal(
+                                observed.compressed(), expected.compressed()),
+                            "valid_values_match": observed.shape == expected.shape and np.array_equal(
+                                observed.data[~source_mask], expected.data[~source_mask]),
+                            "at_source_missing": [str(v) for v in observed.data[source_mask]]
+                                if observed.shape == expected.shape else None,
+                            "values": int(observed.count()), "nodata": str(exported.nodata),
+                            "requests": len(events), "sent": sum(e[2] for e in events),
+                            "received": sum(e[3] for e in events)}
+                    # Check the scientific result of every export, including the warm-up.
+                    science = {k: v for k, v in comparison.items()
+                               if k not in {"file_bytes", "requests", "sent", "received"}}
+                    if trial and science != previous:
+                        raise ValueError(f"{case} scientific content changed between exports")
+                    previous = science
+                    record["export"] = comparison
+                    if trial:
+                        export_times.append(elapsed)
+                        record.setdefault("export_trials", []).append(
+                            {k: comparison[k] for k in ("requests", "sent", "received", "file_bytes")})
+                record["export_median_seconds"] = round(median(export_times), 4)
             except Exception as error:
                 record["export_error"] = client.transport.redact(str(error))[:500]
         # D2_XY advances Y fastest; k.LAB Y starts at the southern edge.
@@ -198,9 +214,10 @@ if __name__ == "__main__":
     parser.add_argument("--cases", nargs="+", choices=["usgs", "constant", "control", "band1"],
                         default=["usgs", "constant", "control", "band1"])
     rows = run(parser.parse_args())
-    failed = [r["case"] for r in rows if "error" in r or r["coverage"] != 1
+    failed = [r["case"] for r in rows if "error" in r or "export_error" in r or r["coverage"] != 1
               or r["unit"] != r["source_unit"] or any(t["differences"] for t in r["read_trials"])
               or not all(r.get("export", {}).get(k) for k in ("grid_matches", "mask_matches", "values_match"))
+              or r["export"]["nodata"] == "None"
               or r["export"].get("units") != r["source_unit"]]
     if failed:
         raise SystemExit("Scientific parity gaps in " + ", ".join(failed))

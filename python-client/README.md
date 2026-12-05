@@ -26,4 +26,5 @@ This is a development SDK for applications with an explicit service configuratio
 Core workflows passed Python, loopback HTTP and simulator tests. A Java serializer
 round trip checked the observation request against distribution `202612051034`. The
 [Java/Python comparison](docs/stage-one.md) and [scientific data checks](docs/stage-two.md)
-record authenticated runs, including the Resources patch required for catalog-backed DEM reads.
+record authenticated runs, including the normal distribution and geospatial component
+that preserve elevation values, units and missing cells in standalone GeoTIFFs.
