@@ -29,12 +29,15 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.storage.ReviewSubmission;
+import org.integratedmodelling.klab.services.resources.ResourceCatalog;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.annotation.Secured;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.security.Principal;
 import java.util.List;
@@ -49,6 +52,36 @@ import java.util.UUID;
 public class ResourceCRUDController {
 
   @Autowired private ResourcesServer resourcesServer;
+
+  @GetMapping(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION)
+  public org.integratedmodelling.klab.api.knowledge.Resource prepareResourcePublication(
+      @RequestParam("urn") String urn, @RequestParam("targetServiceName") String targetServiceName,
+      Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization)
+        || !(authorization.getScope() instanceof UserScope scope))
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Sign in to prepare a resource for publication");
+    try {
+      return resourcesServer.klabService().prepareResourcePublication(urn, targetServiceName, scope);
+    } catch (org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException forbidden) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, forbidden.getMessage(), forbidden);
+    } catch (org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException invalid) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage(), invalid);
+    }
+  }
+
+  @PostMapping(value = ServicesAPI.RESOURCES.PUBLISH_RESOURCE_FILES,
+      consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public ResourceSet publishResource(@RequestParam("descriptor") String descriptor,
+      @RequestPart("files") List<MultipartFile> files, Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization)
+        || !(authorization.getScope() instanceof UserScope scope)
+        || !resourcesServer.klabService().publicationAllowed(scope))
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Publication requires create access on a certified remote Resources service");
+    var resource = Utils.Json.parseObject(descriptor, ResourceImpl.class);
+    var uploads = files.stream()
+        .map(file -> new ResourceCatalog.Upload(file.getOriginalFilename(), file::getInputStream)).toList();
+    return resourcesServer.klabService().publishResource(resource, uploads, scope);
+  }
 
   @Operation(
       summary = "Retrieve asset",

@@ -3,6 +3,7 @@ import "@klab-dashboard/styles/theme.css";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
+import ResourceGeometryFields from "../ResourceGeometryFields.vue";
 import { catalogApi, interfaceFields, label, message, metadataFields, nextVersion,
   type AdapterParameter, type CatalogHit, type CatalogResource } from "../resource-catalog";
 
@@ -128,7 +129,7 @@ function changedFields(current: CatalogResource) {
 function initialize(current: CatalogResource) {
   resource.value = current;
   draft.value = {
-    localName: current.fields.localName, adapterType: current.fields.adapterType, type: current.fields.type,
+    localName: current.fields.localName, type: current.fields.type,
     geometry: current.fields.geometry, metadata: { ...current.fields.metadata },
   };
   jsonDraft.value = {
@@ -374,14 +375,14 @@ onBeforeUnmount(() => {
             <div><dt>Version</dt><dd>{{ resource.revision.version || 'Unversioned' }}</dd></div>
             <div><dt>Owner</dt><dd>{{ resource.owner || 'Unassigned' }}</dd></div>
             <div><dt>Status</dt><dd>{{ label(resource.status) }}</dd></div>
+            <div v-if="resource.reviewTier >= 0"><dt>Review tier</dt><dd>{{ resource.reviewTier }}</dd></div>
             <div><dt>Service</dt><dd>{{ resource.serviceId }}</dd></div>
             <div v-if="resource.published"><dt>Authoritative resource</dt><dd>{{ resource.authoritativeResourceUrn || 'Published' }}</dd></div>
           </dl>
           <div class="field-grid">
             <q-input outlined label="Local name" :model-value="text(draft.localName)" :readonly="!canEdit || locked"
               @update:model-value="draft.localName = $event || null" />
-            <q-input outlined label="Adapter" :model-value="text(draft.adapterType)" :readonly="!canEdit || locked"
-              @update:model-value="draft.adapterType = $event || null" />
+            <q-input outlined label="Adapter" :model-value="text(resource.fields.adapterType)" readonly />
             <q-input outlined label="Artifact type" :model-value="text(draft.type)" :readonly="!canEdit || locked"
               @update:model-value="draft.type = text($event).trim().toUpperCase() || null" />
           </div>
@@ -398,17 +399,12 @@ onBeforeUnmount(() => {
             :readonly="!canEditMetadata || locked" class="wide source-field" />
         </section>
         <section v-else-if="section === 'geometry'" class="editor-body" aria-label="Geometry">
-          <dl v-if="resource.dimensions.length && draft.geometry === resource.fields.geometry" class="resource-facts">
-            <div v-for="(dimension, index) in resource.dimensions" :key="index">
-              <dt>{{ label(dimension.type) }}</dt>
-              <dd>{{ dimension.shape?.length ? dimension.shape.join(' × ') : dimension.dimensionality + ' dimensions' }}</dd>
-            </div>
-          </dl>
-          <q-input outlined type="textarea" rows="5" label="Encoded geometry" class="source-field"
-            :model-value="text(draft.geometry)" :readonly="!canEdit || locked" @update:model-value="draft.geometry = text($event).trim() || null" />
+          <ResourceGeometryFields :key="resource.urn + resource.revision.timestamp" :api="context.api"
+            :model-value="text(draft.geometry)" :readonly="!canEdit || locked"
+            @update:model-value="draft.geometry = $event || null" />
         </section>
         <section v-else-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
-          <div v-if="resource.adapterParameters.length && draft.adapterType === resource.fields.adapterType && adapterValues" class="field-grid parameter-fields">
+          <div v-if="resource.adapterParameters.length && adapterValues" class="field-grid parameter-fields">
             <template v-for="parameter in resource.adapterParameters" :key="parameter.name">
               <q-select v-if="parameter.enumValues?.length || parameter.type === 'BOOLEAN'" outlined
                 :label="parameter.name + (parameter.optional ? '' : ' (required)')" :hint="parameter.description"

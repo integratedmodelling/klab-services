@@ -23,6 +23,7 @@ export interface CatalogResource {
   serviceId: string;
   status?: string;
   stage?: string;
+  reviewTier: number;
   permissions: Array<"READ" | "UPDATE" | "UPDATE_METADATA" | "DELETE" | "ADMINISTER">;
   temporaryUpdate: boolean;
   published: boolean;
@@ -31,7 +32,6 @@ export interface CatalogResource {
   rights: string | null;
   files: string[];
   history: Array<ResourceRevision & { label?: string }>;
-  dimensions: Array<{ type: string; dimensionality: number; shape?: number[] }>;
   adapterParameters: AdapterParameter[];
   notifications: Array<{ level: string; message: string }>;
 }

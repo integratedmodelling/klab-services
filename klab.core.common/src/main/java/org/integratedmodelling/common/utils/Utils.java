@@ -1689,6 +1689,12 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
        */
       public <T> T upload(
           String apiRequest, File upload, Class<T> resultClass, Object... parameters) {
+        return uploadParts(apiRequest, Map.of("fileName", Utils.Files.getFileName(upload)),
+            "file", List.of(upload), resultClass, parameters);
+      }
+
+      public <T> T uploadParts(String apiRequest, Map<String, String> textParts, String filePart,
+          List<File> files, Class<T> resultClass, Object... parameters) {
 
         var options = new Options();
         var params = makeKeyMap(options, parameters);
@@ -1699,8 +1705,9 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
         try {
           final MultipartEntityBuilder builder = MultipartEntityBuilder.create();
           builder.setMode(HttpMultipartMode.RFC6532);
-          builder.addPart("file", new FileBody(upload));
-          builder.addPart("fileName", new StringBody(Utils.Files.getFileName(upload)));
+          textParts.forEach((key, value) -> builder.addPart(key, new StringBody(value,
+              org.apache.http.entity.ContentType.create("text/plain", StandardCharsets.UTF_8))));
+          for (var file : files) builder.addPart(filePart, new FileBody(file));
           final HttpEntity entity = builder.build();
           HttpPost post = new HttpPost(URI.create(uri + apiCall + encodeParameters(params)));
           post.setHeader(HttpHeaders.ACCEPT, getAcceptedMediaType(resultClass));

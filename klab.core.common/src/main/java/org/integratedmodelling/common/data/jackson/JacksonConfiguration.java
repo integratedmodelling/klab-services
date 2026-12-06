@@ -771,6 +771,7 @@ public class JacksonConfiguration {
   /** Configure human-authored data formats whose documents do not contain {@value #CLASS_FIELD}. */
   public static void configureObjectMapperForKlabBeanTypes(ObjectMapper mapper) {
     var resolver = new SimpleAbstractTypeResolver();
+    resolver.addMapping(Annotation.class, org.integratedmodelling.klab.api.lang.AnnotationImpl.class);
     resolver.addMapping(
         org.integratedmodelling.klab.api.lang.kim.KimConceptStatement.ApplicableConcept.class,
         org.integratedmodelling.klab.api.lang.kim.impl.ApplicableConceptImpl.class);

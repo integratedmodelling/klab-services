@@ -7,7 +7,7 @@ async function dashboard(page: Page, permissions: string[]) {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
-    urn, owner: "hydrology", serviceId: "resources", stage: "STAGING", status: "AVAILABLE",
+    urn, owner: "hydrology", serviceId: "resources", stage: "STAGING", status: "AVAILABLE", reviewTier: 0,
     revision: { version: "1.0.0", timestamp: 100 }, files: ["river-flow.csv"], history: [],
     fields: { localName: "river flow", adapterType: "table", type: "NUMBER", geometry: "S2",
       metadata: { "dc:label": "River flow", "dc:description": "Daily discharge measurements", "test:value": 0.125 },
@@ -47,6 +47,16 @@ async function dashboard(page: Page, permissions: string[]) {
     const url = new URL(request.url());
     const operation = request.method();
     requests.push(operation + " " + url.pathname);
+    if (url.pathname.endsWith("/geometry")) {
+      const { time } = request.postDataJSON();
+      const start = Date.UTC(2026, 0, 1, 6);
+      const end = Date.UTC(2026, 0, 5, 6);
+      return route.fulfill({ json: {
+        encoding: time ? "T1(3){tscope=2,tunit=day,ttype=grid}S2" : "S2",
+        time: time ?? { start, end, type: "GRID", unit: "DAY", step: 1 },
+        space: { west: -4, south: 39, east: -1, north: 42, grid: true, columns: 30, rows: 20 },
+      } });
+    }
     if (url.pathname.endsWith("/resource-catalog")) {
       return route.fulfill({ json: [
         ...removed ? [] : [{ urn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements" }],
@@ -125,6 +135,30 @@ test("keyboard search fetches one descriptor, saves its changed fields and confi
   await remove.click();
   await dialog.getByRole("button", { name: "Remove resource" }).click();
   await expect(page.getByText("Resource removed from the catalog.")).toBeVisible();
+});
+
+test("previews grid coverage on demand and applies the time type, unit and step", async ({ page }, info) => {
+  const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  await page.route("https://tile.openstreetmap.org/**", route => route.fulfill({
+    contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+  }));
+  const search = await findRiver(page);
+  await search.press("Enter");
+  await expect(page.getByLabel("Adapter", { exact: true })).toHaveAttribute("readonly", "");
+  expect(requests.filter(request => request.includes("/geometry"))).toHaveLength(0);
+  await page.getByRole("tab", { name: "Geometry" }).click();
+  await expect(page.getByRole("region", { name: "Map of the resource’s spatial extent" })).toBeVisible();
+  await expect(page.getByText("30 × 20 cells", { exact: false })).toBeVisible();
+  await expect(page.getByLabel("Time type")).toHaveValue("Grid");
+  await expect(page.getByLabel("Time unit")).toHaveValue("Day");
+  await page.getByLabel("Step", { exact: true }).fill("2");
+  await page.getByRole("button", { name: "Apply time changes" }).click();
+  await expect(page.getByLabel("Encoded geometry")).toHaveValue("T1(3){tscope=2,tunit=day,ttype=grid}S2");
+  expect(requests.filter(request => request.includes("/geometry"))).toHaveLength(2);
+  await page.screenshot({ path: info.outputPath("catalog-geometry.png") });
+  await page.getByRole("button", { name: "Save new version" }).click();
+  await expect(page.getByText("Resource version saved.")).toBeVisible();
+  expect(writes[0]).toMatchObject({ fields: { geometry: "T1(3){tscope=2,tunit=day,ttype=grid}S2" } });
 });
 
 test("saves selected file changes with the resource version", async ({ page }) => {

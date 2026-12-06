@@ -167,7 +167,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         new WorkspaceManager(
             scope, getStartupOptions(), this, this.resourcesKbox, this::resolveRemoteProject);
     this.resourceManager = new ResourceManager(this.resourcesKbox, this);
-    this.workflowManager = new WorkflowManager(this.resourcesKbox);
+    this.workflowManager = new WorkflowManager(this.resourcesKbox, resourceReviewEnabled());
     ((SettingsImpl) settings())
         .setExecutionHandler(
             Setting.RESET_ALL_GIT_PROJECTS,
@@ -282,7 +282,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         targetExists = target != null;
       }
       case RESOURCE -> {
-        target = retrieveResource(initialState.getAssetUrn(), scope);
+        if (!resourceReviewEnabled())
+          throw new KlabResourceAccessException("Resource review requires a remote Resources service with a service certificate");
+        target = resourcesKbox.getResource(initialState.getAssetUrn(), Version.ANY_VERSION);
         targetExists = target != null;
       }
       default -> {
@@ -317,7 +319,10 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       throw new KlabIllegalStateException(
           "Missing ResourceInfo for workflow target permissions owner " + permissionsOwnerUrn);
     }
-    if (ownerInfo.getRights() != null && !ownerInfo.getRights().checkAuthorization(scope)) {
+    boolean canAccess = initialState.getAssetType() == KnowledgeClass.RESOURCE
+        ? catalogPermissions(ownerInfo, scope).contains(CRUDOperation.READ)
+        : ownerInfo.getRights() == null || ownerInfo.getRights().checkAuthorization(scope);
+    if (!canAccess) {
       throw new KlabResourceAccessException(
           "Workflow access denied by " + permissionsOwnerUrn + " permissions");
     }
@@ -1404,6 +1409,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
 
     var ret = new ResourcesCapabilitiesImpl();
     ret.setModelCandidateProtocol(2);
+    ret.setResourceReviewEnabled(resourceReviewEnabled());
+    ret.setResourcePublicationAllowed(scope instanceof UserScope user && publicationAllowed(user));
     ret.setWorldviewProvider(workspaceManager.isWorldviewProvider());
     ret.setAdoptedWorldview(workspaceManager.getAdoptedWorldview());
     ret.setWorkspaceNames(workspaceManager.getWorkspaceURNs());
@@ -1808,6 +1815,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
                 KnowledgeClass.FLOW_STATE,
                 CRUDOperation.UPDATE));
       case Resource resource:
+        if (submissionMode == SubmissionMode.PUBLISH && !resource.getLocalFiles().isEmpty())
+          return List.of(ResourceSet.empty(Notification.error("Transfer publication files with the resource")));
+        if (!isLocal() && submissionMode != SubmissionMode.PUBLISH
+            && (submissionMode == SubmissionMode.CREATE_OR_UPDATE || submissionMode == SubmissionMode.ADD))
+          return List.of(ResourceSet.empty(Notification.error("Create the first resource version on a local Resources service")));
         return List.of(ingestResource(resource, submissionMode, scope));
       case Workspace workspace:
         if (resourcesKbox.getStatus(workspace.getUrn(), null) != null) {
@@ -2615,7 +2627,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     var rights = permissions.contains(CRUDOperation.ADMINISTER) ? status.getRights() : null;
     return new ResourceCatalog.Detail(
         urn, ResourceCatalog.Revision.of(resource), ResourceCatalog.fields(resource),
-        status.getOwner(), serviceId(), status.getType(), status.getStage(), permissions,
+        status.getOwner(), serviceId(), status.getType(), status.getStage(), status.getReviewStatus(), permissions,
         permissions.contains(CRUDOperation.UPDATE) && allowsTemporaryUpdate(isLocal(), status),
         status.isPublished(), status.getAuthoritativeResourceUrn(), status.getPermissionsOwnerUrn(),
         rights == null ? null : rights.toString(),
@@ -2623,8 +2635,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         resource.getHistory().stream().map(previous -> new ResourceCatalog.VersionEntry(
             Objects.toString(previous.getVersion(), null), previous.getTimestamp(),
             previous.getMetadata().get(Metadata.DC_LABEL, String.class))).toList(),
-        adapter == null ? List.of() : adapter.getParameters(), ResourceCatalog.dimensions(resource),
-        resource.getNotifications());
+        adapter == null ? List.of() : adapter.getParameters(), resource.getNotifications());
   }
 
   public synchronized ResourceSet saveCatalogResource(
@@ -2736,10 +2747,10 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     if (!administrator && (!isAllowed(CRUDOperation.READ, scope)
         || !canReadCatalogResource(status, scope, false))) return Set.of();
     var permissions = EnumSet.of(CRUDOperation.READ);
-    if (administrator || isAllowed(CRUDOperation.UPDATE, scope)) permissions.add(CRUDOperation.UPDATE);
+    boolean owner = Objects.equals(status.getOwner(), scope.getUser().getUsername());
+    if (administrator || owner || isAllowed(CRUDOperation.UPDATE, scope)) permissions.add(CRUDOperation.UPDATE);
     if (permissions.contains(CRUDOperation.UPDATE) || isAllowed(CRUDOperation.UPDATE_METADATA, scope))
       permissions.add(CRUDOperation.UPDATE_METADATA);
-    boolean owner = Objects.equals(status.getOwner(), scope.getUser().getUsername());
     if (administrator || owner && isAllowed(CRUDOperation.DELETE, scope)) permissions.add(CRUDOperation.DELETE);
     if (allowsRightsUpdate(status.getUrn(), status, scope.getUser().getUsername(), administrator))
       permissions.add(CRUDOperation.ADMINISTER);
@@ -2867,6 +2878,18 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       ret = ResourceInfo.offline(urn);
     }
     ret.setServiceId(serviceId());
+    if (ret.getKnowledgeClass() == KnowledgeClass.RESOURCE && scope instanceof UserScope user) {
+      var permissions = catalogPermissions(ret, user);
+      if (!permissions.contains(CRUDOperation.READ)) {
+        var denied = ResourceInfo.offline(urn);
+        denied.setKnowledgeClass(KnowledgeClass.RESOURCE);
+        denied.setServiceId(serviceId());
+        denied.setType(ResourceInfo.Type.UNAUTHORIZED);
+        return denied;
+      }
+      ret.setPermissions(permissions);
+      return ret;
+    }
     if (ret.getKnowledgeClass() == KnowledgeClass.WORKSPACE) {
       boolean administrator =
           scope instanceof UserScope user && isAllowed(CRUDOperation.ADMINISTER, user);
@@ -3322,7 +3345,59 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
 
   @Override
   public Future<ResourceSet> importResource(Resource resource, UserScope scope) {
+    if (!isLocal()) return CompletableFuture.completedFuture(
+        ResourceSet.empty(Notification.error("Create the first resource version on a local Resources service")));
     return CompletableFuture.supplyAsync(() -> ingestResource(resource, scope));
+  }
+
+  public boolean resourceReviewEnabled() {
+    return !isLocal() && serviceScope() != null
+        && serviceScope().getIdentity() instanceof org.integratedmodelling.klab.api.identities.PartnerIdentity;
+  }
+
+  public boolean publicationAllowed(UserScope scope) {
+    if (!resourceReviewEnabled() || scope == null || scope.getUser() == null
+        || !scope.getUser().isAuthenticated() || scope.getUser().isAnonymous()) return false;
+    var configured = getServiceConfiguration().getPermissions().get(CRUDOperation.CREATE);
+    return isAllowed(CRUDOperation.CREATE, scope)
+        || configured != null && configured.checkAuthorization(scope);
+  }
+
+  @Override
+  public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
+    if (!isLocal() || !catalogPermissions(resourcesKbox.getStatus(resourceUrn, null), scope)
+        .contains(CRUDOperation.ADMINISTER))
+      throw new KlabResourceAccessException("Prepare publication on the local service as the resource owner or an administrator");
+    var resource = (ResourceImpl) resourcesKbox.getResource(resourceUrn, Version.ANY_VERSION);
+    if (resource == null || resource.getVersion() == null)
+      throw new KlabIllegalArgumentException("Save the resource locally before publishing");
+    var coordinates = Version.splitVersion(resource.getAdapterType());
+    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
+    if (adapter == null) throw new KlabIllegalArgumentException("The saved resource's adapter is unavailable");
+    var proposedUrn = Urn.of(ResourcesService.publicationUrn(resourceUrn, targetServiceName));
+    var notifications = new ArrayList<>(resource.getNotifications());
+    notifications.addAll(resourceManager.publicationValidation(resource, adapter,
+        ResourceAdapter.Validator.LifecyclePhase.PrePublication, proposedUrn, scope));
+    resource.setNotifications(notifications);
+    resource.setHistory(new ArrayList<>());
+    return resource;
+  }
+
+  public synchronized ResourceSet publishResource(
+      ResourceImpl resource, List<ResourceCatalog.Upload> uploads, UserScope scope) {
+    if (!publicationAllowed(scope)) throw new KlabResourceAccessException("Publication requires a certified remote Resources service and create access");
+    try (var staged = new ResourceCatalogFiles()) {
+      resource.setLocalFiles(new ArrayList<>());
+      if (!uploads.isEmpty()) {
+        var directory = getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath();
+        staged.apply(resource, null, uploads, directory);
+      }
+      var result = ingestResource(resource, SubmissionMode.PUBLISH, scope);
+      if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications())) staged.commit();
+      return result;
+    } catch (java.io.IOException failure) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabIOException("Could not transfer publication files", failure);
+    }
   }
 
   /**
@@ -3375,20 +3450,18 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       Resource resource, SubmissionMode submissionMode, UserScope scope) {
 
     var operation = CRUDOperation.CREATE;
-    boolean editorSubmission = submissionMode == SubmissionMode.PUBLISH && isWorkflowEditor(scope);
+    boolean publishing = submissionMode == SubmissionMode.PUBLISH;
+    boolean editorSubmission = publishing && isWorkflowEditor(scope);
 
-    if (submissionMode == SubmissionMode.PUBLISH) {
-      if (isLocal()) {
+    if (publishing) {
+      if (!publicationAllowed(scope)) {
         return ResourceSet.empty(
-            Notification.error("Resources can only be published to a remote resources service"));
-      }
-      if (!isAllowed(CRUDOperation.CREATE, scope)) {
-        return ResourceSet.empty(
-            Notification.error("The submitting user does not have CREATE permission"));
+            Notification.error("Publication requires a certified remote Resources service and create access"));
       }
       if (!editorSubmission
           && (resource.getMetadata().get(INTENDED_EDITOR_METADATA) == null
-              || resource.getMetadata().get(INTENDED_EDITOR_METADATA).toString().isBlank())) {
+              || !resource.getMetadata().get(INTENDED_EDITOR_METADATA).toString().strip()
+                  .matches("[^\\s,*]+"))) {
         return ResourceSet.empty(
             Notification.error("Publication by a non-editor must identify an intended editor"));
       }
@@ -3396,6 +3469,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         return ResourceSet.empty(
             Notification.error("A resource with validation errors cannot be published"));
       }
+      if (resource.getVersion() == null) {
+        return ResourceSet.empty(Notification.error("Save a resource version before publishing"));
+      }
+      // Private local versions belong to the originating service.
+      if (resource instanceof ResourceImpl descriptor) descriptor.setHistory(new ArrayList<>());
     }
 
     String submittedUrn =
@@ -3427,6 +3505,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       return ResourceSet.empty(
           Notification.error("Cannot update unknown resource " + resource.getUrn()));
     }
+    if (existingPrev != null && !Objects.equals(existingPrev.getAdapterType(), resource.getAdapterType()))
+      return ResourceSet.empty(Notification.error("The adapter of an existing resource cannot be changed"));
     if (existingSame != null && submissionMode != SubmissionMode.REPLACE) {
       return ResourceSet.empty(
           Notification.error(
@@ -3437,7 +3517,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     }
 
     // establish rights
-    if (existingPrev == null ? !isAllowed(operation, scope)
+    if (existingPrev == null ? !publishing && !isAllowed(operation, scope)
         : !catalogPermissions(resourceInfo, scope).contains(CRUDOperation.UPDATE)) {
       return ResourceSet.empty(
           Notification.error(
@@ -3505,25 +3585,18 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
           result.getResources().isEmpty()
               ? null
               : result.getResources().getFirst().getResourceUrn();
-      var status =
-          authoritativeUrn == null ? null : resourcesKbox.getStatus(authoritativeUrn, null);
-      if (status == null) {
+      if (authoritativeUrn == null) {
         return ResourceSet.empty(
             Notification.error("Published resource was stored without a catalog record"));
       }
-      status.setStage(ResourceInfo.Stage.REVIEWING);
-      status.setReviewStatus(1);
-      if (!resourcesKbox.putStatus(status)) {
-        return ResourceSet.empty(
-            Notification.error("Could not set the published resource status to under review"));
-      }
-      String workflowId = workspaceManager.getConfiguration().getPublicationReviewWorkflow();
-      if (editorSubmission && workflowId != null && !workflowId.isBlank()) {
+      String workflowId = editorSubmission ? workspaceManager.getConfiguration().getPublicationReviewWorkflow() : null;
+      if (workflowId != null && !workflowId.isBlank()) {
         try {
           var initial = new FlowImpl.StateImpl();
           initial.setSchemaId("editing");
           initial.setAssetUrn(authoritativeUrn);
           initial.setAssetType(KnowledgeClass.RESOURCE);
+          initial.setPermissionsOwnerUrn(authoritativeUrn);
           workflowManager.createFlow(workflowId, initial, scope);
         } catch (RuntimeException workflowFailure) {
           result

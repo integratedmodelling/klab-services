@@ -18,6 +18,12 @@ public class ResourcesCapabilitiesImpl extends AbstractServiceCapabilities imple
     private List<Notification> serviceNotifications = new ArrayList<>();
     private boolean semanticSearchCapable;
     private int modelCandidateProtocol;
+    private boolean resourceReviewEnabled;
+    private boolean resourcePublicationAllowed;
+    @Override public boolean isResourceReviewEnabled() { return resourceReviewEnabled; }
+    public void setResourceReviewEnabled(boolean enabled) { resourceReviewEnabled = enabled; }
+    @Override public boolean isResourcePublicationAllowed() { return resourcePublicationAllowed; }
+    public void setResourcePublicationAllowed(boolean allowed) { resourcePublicationAllowed = allowed; }
     @Override public int getModelCandidateProtocol() { return modelCandidateProtocol; }
     public void setModelCandidateProtocol(int version) { this.modelCandidateProtocol = version; }
 

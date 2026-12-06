@@ -65,14 +65,13 @@ public final class ResourceCatalog {
 
   public record VersionEntry(String version, long timestamp, String label) {}
   public record AttributeEntry(String name, Artifact.Type type, boolean key, boolean optional, int index) {}
-  public record Dimension(Geometry.Dimension.Type type, int dimensionality, List<Long> shape) {}
 
   public record Detail(
       String urn, Revision revision, Map<String, Object> fields, String owner, String serviceId,
-      ResourceInfo.Type status, ResourceInfo.Stage stage, Set<CRUDOperation> permissions,
+      ResourceInfo.Type status, ResourceInfo.Stage stage, int reviewTier, Set<CRUDOperation> permissions,
       boolean temporaryUpdate, boolean published, String authoritativeResourceUrn,
       String permissionsOwnerUrn, String rights, List<String> files, List<VersionEntry> history,
-      List<Adapter.Parameter> adapterParameters, List<Dimension> dimensions, List<Notification> notifications) {}
+      List<Adapter.Parameter> adapterParameters, List<Notification> notifications) {}
 
   public record Edit(
       Revision revision, String version, boolean temporary, ObjectNode fields, List<Integer> retainedFiles) {}
@@ -109,19 +108,12 @@ public final class ResourceCatalog {
         .toList();
   }
 
-  static List<Dimension> dimensions(Resource resource) {
-    if (resource.getGeometry() == null) return List.of();
-    return resource.getGeometry().getDimensions().stream()
-        .map(d -> new Dimension(d.getType(), d.getDimensionality(), d.getShape())).toList();
-  }
-
   static void apply(ResourceImpl resource, ObjectNode fields) {
     try {
       for (var field : fields.properties()) {
         var value = field.getValue();
         switch (field.getKey()) {
           case "localName" -> resource.setLocalName(text(value));
-          case "adapterType" -> resource.setAdapterType(text(value));
           case "type" -> resource.setType(value.isNull() ? null : Artifact.Type.valueOf(text(value)));
           case "geometry" -> resource.setGeometry(value.isNull() ? null : Geometry.create(text(value)));
           case "metadata" -> {

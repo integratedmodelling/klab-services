@@ -4,10 +4,12 @@ import java.security.Principal;
 import java.util.ConcurrentModificationException;
 import java.util.List;
 import org.integratedmodelling.klab.api.ServicesAPI;
+import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.resources.ResourceGeometry;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
@@ -37,6 +39,8 @@ public class ResourceCatalogController {
   private static final int SEARCH_LIMIT = 25;
   private final ResourcesServer server;
 
+  public record GeometryRequest(String encoding, ResourceGeometry.Timeline time) {}
+
   public ResourceCatalogController(ResourcesServer server) {
     this.server = server;
   }
@@ -52,6 +56,19 @@ public class ResourceCatalogController {
     var resource = server.klabService().catalogResource(urn, user(principal));
     if (resource == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource unavailable");
     return resource;
+  }
+
+  @PostMapping("/geometry")
+  public ResourceGeometry.Preview geometry(@RequestBody GeometryRequest request, Principal principal) {
+    user(principal);
+    try {
+      var geometry = Geometry.create(request.encoding() == null || request.encoding().isBlank()
+          ? "X" : request.encoding());
+      if (request.time() != null) geometry = ResourceGeometry.updateTime(geometry, request.time());
+      return ResourceGeometry.preview(geometry);
+    } catch (RuntimeException invalid) {
+      throw new KlabIllegalArgumentException("Invalid geometry: " + invalid.getMessage(), invalid);
+    }
   }
 
   @PutMapping("/resource")

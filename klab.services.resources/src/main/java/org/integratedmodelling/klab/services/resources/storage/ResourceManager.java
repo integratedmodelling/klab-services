@@ -1,10 +1,12 @@
 package org.integratedmodelling.klab.services.resources.storage;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.knowledge.Urn;
@@ -136,8 +138,9 @@ public class ResourceManager {
 
       // Validators may have replaced the resource or selected a different asset.
       if (previous != null && (!previous.getUrn().equals(resource.getUrn())
+          || !java.util.Objects.equals(previous.getAdapterType(), resource.getAdapterType())
           || !java.util.Objects.equals(submittedVersion, resource.getVersion()))) {
-        return ResourceSet.empty(Notification.error("Adapter validation changed the resource identity or version"));
+        return ResourceSet.empty(Notification.error("Adapter validation changed the resource identity, adapter, or version"));
       }
       if (previous != null) {
         var descriptor = (org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource;
@@ -166,6 +169,11 @@ public class ResourceManager {
       if (publicationHost != null && replacingExisting) {
         return ResourceSet.empty(
             Notification.error("Resource " + currentUrn + " is already present"));
+      }
+      if (publicationHost != null) {
+        ret.getNotifications().addAll(publicationValidation(resource, adapter,
+            ResourceAdapter.Validator.LifecyclePhase.PostPublication, Urn.of(currentUrn), scope));
+        if (Utils.Notifications.hasErrors(ret.getNotifications())) return ret;
       }
 
       // Create or sanitize the URN using the UrnManager
@@ -196,6 +204,12 @@ public class ResourceManager {
 
       // add the ResourceInfo with the original rights and the rest.
       var resourceInfo = createInitialMetadata(resource, scope);
+      if (publicationHost != null) {
+        resourceInfo.setStage(ResourceInfo.Stage.REVIEWING);
+        resourceInfo.setReviewStatus(1);
+        var editor = resource.getMetadata().get(ResourcesService.INTENDED_EDITOR_METADATA, String.class);
+        if (editor != null && !editor.isBlank()) resourceInfo.getRights().getAllowedUsers().add(editor.strip());
+      }
       if (!resourcesKbox.storeResource(
           (org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource,
           resourceInfo)) {
@@ -265,6 +279,27 @@ public class ResourceManager {
             resource.getNotifications().stream().map(n -> (NotificationImpl) n).toList()));
     ret.setRetryTimeSeconds(180); // TODO configure
     return ret;
+  }
+
+  public List<Notification> publicationValidation(Resource resource, Adapter adapter,
+      ResourceAdapter.Validator.LifecyclePhase phase, Urn publicationUrn, UserScope scope) {
+    if (!adapter.hasValidator(phase)) return List.of();
+    var result = ComponentRegistry.executeMethod(
+        service.getComponentRegistry().implementation(adapter.getValidator(phase)),
+        resource, resource.getGeometry(), null, null, null, publicationUrn, resource.getParameters(),
+        null, null, null, null, null, null, null, scope);
+    return switch (result) {
+      case Notification notice -> List.of(notice);
+      case Collection<?> notices -> notices.stream().map(notice -> {
+        if (notice instanceof Notification notification) return notification;
+        throw new KlabIllegalArgumentException("Publication validation must return notifications");
+      }).toList();
+      case Boolean success -> success ? List.of() : List.of(Notification.error("Adapter rejected publication"));
+      case Throwable failure -> List.of(Notification.error("Adapter publication validation failed", failure));
+      case Resource validated -> List.copyOf(validated.getNotifications());
+      case null -> List.of();
+      default -> List.of(Notification.error("Unexpected result from adapter publication validation"));
+    };
   }
 
   List<ResourceInfo> queryResources(String query) {

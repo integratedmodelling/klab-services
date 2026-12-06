@@ -383,6 +383,11 @@ public class ResourcesMerger implements ResourcesService {
   }
 
   @Override
+  public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
+    return primary().prepareResourcePublication(resourceUrn, targetServiceName, scope);
+  }
+
+  @Override
   public boolean markPublished(
       String resourceUrn,
       String authoritativeServiceId,

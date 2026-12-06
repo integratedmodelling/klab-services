@@ -48,6 +48,13 @@ public class WorkflowManager {
   private final WorkflowStageLifecycleHandler stageLifecycleHandler;
 
   /** Create a manager without service-specific stage actions. */
+  private boolean resourceReviewEnabled = true;
+
+  public WorkflowManager(WorkflowStore kbox, boolean resourceReviewEnabled) {
+    this(kbox);
+    this.resourceReviewEnabled = resourceReviewEnabled;
+  }
+
   public WorkflowManager(WorkflowStore kbox) {
     this(kbox, WorkflowStageLifecycleHandler.NO_OP);
   }
@@ -416,6 +423,7 @@ public class WorkflowManager {
     if (ReviewStageProtocol.enabled(workflow) && !participant.isAuthenticated()) throw access(workflow.getId());
     if (initial == null || initial.getSchemaId() == null)
       throw new KlabIllegalArgumentException("An initial state schema is required");
+    requireResourceReview(initial.getAssetType());
     var init =
         workflow.getTransitions().values().stream()
             .filter(
@@ -664,6 +672,7 @@ public class WorkflowManager {
     var participant = WorkflowParticipant.from(scope);
     var ret = new ArrayList<Flow>();
     for (var flow : kbox.listFlows()) {
+      if (!resourceReviewEnabled && flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE) continue;
       hydrateCoordinates(flow);
       if ((!includeClosed && flow.getStatus() == Flow.Status.CLOSED)) continue;
       var workflow = requiredWorkflowVersion(flow);
@@ -813,7 +822,7 @@ public class WorkflowManager {
       if (!participant.canRespondTo(source))
         throw new KlabResourceAccessException("The group response deadline has elapsed");
       requireContributor(workflow, requiredStateSchema(workflow, source.getSchemaId()), participant);
-      requireTransitionActor(workflow, transition, source, participant);
+      requireTransitionActor(flow, workflow, transition, source, participant);
       if (workflow.getBehavior() == null) validateTransitionInputs(workflow, transition, source);
       var now = Instant.now();
       var transactionId =
@@ -827,7 +836,7 @@ public class WorkflowManager {
       var target =
           request.getTargetState() == null ? new FlowImpl.StateImpl() : request.getTargetState();
       if (target.getOwner() == null || target.getOwner().isBlank()) {
-        target.setOwner("REQUEST_CHANGES".equals(transition.getMetadata().get(ProposalReviewProtocol.OPERATION))
+        target.setOwner(returnsToEditor(flow, transition)
             ? flow.getOwner() : participant.getIdentity());
       }
       normalizeNewState(target, flowId, transition.getTargetState(), now);
@@ -1041,13 +1050,13 @@ public class WorkflowManager {
     if (!participant.canRespondTo(source))
       throw new KlabResourceAccessException("The group response deadline has elapsed");
     requireContributor(workflow, requiredStateSchema(workflow, source.getSchemaId()), participant);
-    requireTransitionActor(workflow, transition, source, participant);
+    requireTransitionActor(flow, workflow, transition, source, participant);
     if (workflow.getBehavior() == null) validateTransitionInputs(workflow, transition, source);
     var now = Instant.now();
     var target = request.getTargetState() == null ? new FlowImpl.StateImpl() : request.getTargetState();
     request.setTargetState(target);
     if (target.getOwner() == null || target.getOwner().isBlank())
-      target.setOwner("REQUEST_CHANGES".equals(transition.getMetadata().get(ProposalReviewProtocol.OPERATION))
+      target.setOwner(returnsToEditor(flow, transition)
           ? flow.getOwner() : participant.getIdentity());
     normalizeNewState(target, flow.getId(), transition.getTargetState(), now);
     if (flow.getStates().containsKey(target.getId()))
@@ -1198,15 +1207,22 @@ public class WorkflowManager {
       throw new KlabIllegalArgumentException("Workflow attachment byte/count limit exceeded");
   }
 
-  private void requireTransitionActor(Workflow workflow, Workflow.TransitionSchema transition,
+  private void requireTransitionActor(Flow flow, Workflow workflow, Workflow.TransitionSchema transition,
       Flow.State state, WorkflowParticipant participant) {
     var operation = transition.getMetadata().get(ProposalReviewProtocol.OPERATION);
     boolean assignedReviewer = participant.getRoles().contains(WorkflowRole.REVIEWER)
         && state.getAssignees().contains(participant.getIdentity())
         && transition.getRoles().contains(WorkflowRole.REVIEWER)
         && requiredStateSchema(workflow, state.getSchemaId()).getContributorRoles().contains(WorkflowRole.REVIEWER)
-        && operation != null && !"SUBMIT".equals(operation.toString());
+        && (operation != null && !"SUBMIT".equals(operation.toString())
+            || flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE);
     if (!assignedReviewer) requireStageEditor(state, participant);
+  }
+
+  private static boolean returnsToEditor(Flow flow, Workflow.TransitionSchema transition) {
+    return "REQUEST_CHANGES".equals(transition.getMetadata().get(ProposalReviewProtocol.OPERATION))
+        || flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE
+            && "request-changes".equals(transition.getId());
   }
 
   private void requireStageEditor(Flow.State state, WorkflowParticipant participant) {
@@ -1586,8 +1602,14 @@ public class WorkflowManager {
   private Flow requiredFlow(String id) {
     var ret = kbox.getFlow(id);
     if (ret == null) throw new KlabIllegalArgumentException("Unknown flow " + id);
+    requireResourceReview(ret.getAssetType());
     hydrateCoordinates(ret);
     return ret;
+  }
+
+  private void requireResourceReview(KlabAsset.KnowledgeClass assetType) {
+    if (assetType == KlabAsset.KnowledgeClass.RESOURCE && !resourceReviewEnabled)
+      throw new KlabResourceAccessException("Resource review requires a remote Resources service with a service certificate");
   }
 
   private void hydrateCoordinates(Flow flow) {

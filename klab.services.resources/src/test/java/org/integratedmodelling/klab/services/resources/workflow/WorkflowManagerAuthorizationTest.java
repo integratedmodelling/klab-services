@@ -476,6 +476,37 @@ class WorkflowManagerAuthorizationTest {
     return state;
   }
 
+  @Test
+  void resourceReviewRequiresACertifiedHostAndAssignedReviewerCanAdvanceTheTier() {
+    var store = new MemoryStore();
+    var editor = scope("editor", "EDITOR");
+    var reviewer = scope("reviewer", "REVIEWER");
+    var unassigned = scope("other", "REVIEWER");
+    var local = new WorkflowManager(store, false);
+    assertThrows(KlabResourceAccessException.class, () -> local.createFlow("asset-review", initial(), editor));
+    var remote = new WorkflowManager(store, true);
+    var flow = remote.createFlow("asset-review", initial(), editor);
+    assertTrue(local.listFlows(true, editor).isEmpty());
+    assertThrows(KlabResourceAccessException.class, () -> local.getFlow(flow.getId(), editor));
+    var submit = new FlowImpl.TransitionRequestImpl();
+    submit.setTransitionId("submit");
+    submit.setSourceStateId(flow.getCurrentStateIds().iterator().next());
+    submit.setExpectedRevision(flow.getRevision());
+    var peer = new FlowImpl.StateImpl();
+    peer.getAssignees().add("reviewer");
+    submit.setTargetState(peer);
+    remote.transition(flow.getId(), submit, editor);
+    var reviewing = remote.getFlow(flow.getId(), reviewer);
+    var accept = new FlowImpl.TransitionRequestImpl();
+    accept.setTransitionId("accept-peer-review");
+    accept.setSourceStateId(reviewing.getCurrentStateIds().iterator().next());
+    accept.setExpectedRevision(reviewing.getRevision());
+    assertThrows(KlabResourceAccessException.class, () -> remote.transition(flow.getId(), accept, unassigned));
+    remote.transition(flow.getId(), accept, reviewer);
+    assertEquals(ResourceInfo.Stage.REVIEWED, store.lastStage);
+    assertEquals(2, store.lastTier);
+  }
+
   private Object manager(WorkflowStore store) {
     try {
       var type =
@@ -654,8 +685,13 @@ class WorkflowManagerAuthorizationTest {
     public boolean updateResourceInfoForFlow(
         Flow flow, ResourceInfo.Stage stage, int reviewStatus) {
       catalogWrites++;
+      lastStage = stage;
+      lastTier = reviewStatus;
       return true;
     }
+
+    ResourceInfo.Stage lastStage;
+    int lastTier;
 
     @Override
     public boolean removeResourceInfoForFlow(Flow flow) {

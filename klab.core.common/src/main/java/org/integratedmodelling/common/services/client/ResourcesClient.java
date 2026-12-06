@@ -7,6 +7,7 @@ import java.net.URL;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import org.integratedmodelling.klab.api.services.runtime.Notification;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -491,6 +492,12 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
   @Override
   public <T extends KlabAsset> List<ResourceSet> submit(
       T asset, SubmissionMode submissionMode, UserScope scope) {
+    if (submissionMode == SubmissionMode.PUBLISH && asset instanceof Resource resource
+        && !resource.getLocalFiles().isEmpty()) {
+      var result = client.withScope(scope).uploadParts(ServicesAPI.RESOURCES.PUBLISH_RESOURCE_FILES,
+          Map.of("descriptor", Utils.Json.asString(resource)), "files", resource.getLocalFiles(), ResourceSet.class);
+      return List.of(result == null ? ResourceSet.empty(Notification.error("The publication upload failed")) : result);
+    }
     return client
         .withScope(scope)
         .putCollectionOrThrow(
@@ -514,6 +521,12 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
       return asset.getUrn().substring(asset.getUrn().lastIndexOf('/') + 1);
     }
     return asset.getUrn();
+  }
+
+  @Override
+  public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
+    return client.withScope(scope).get(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION,
+        Resource.class, "urn", resourceUrn, "targetServiceName", targetServiceName);
   }
 
   @Override
@@ -673,17 +686,15 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
 
   @Override
   public Future<ResourceSet> importResource(Resource resource, UserScope scope) {
-    return client
-        .withScope(scope)
-        // FIXME this one is used both in synchronous and asynchronous calls
-        .postAsync(
-            ServicesAPI.RESOURCES.SUBMIT,
-            resource,
-            ResourceSet.class,
-            "knowledgeClass",
-            KnowledgeClass.RESOURCE,
-            "submissionMode",
-            SubmissionMode.CREATE_OR_UPDATE);
+    if (!isLocal()) {
+      return java.util.concurrent.CompletableFuture.completedFuture(
+          ResourceSet.empty(Notification.error("Create the first resource version on a local Resources service")));
+    }
+    return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+      var results = submit(resource, SubmissionMode.CREATE_OR_UPDATE, scope);
+      return results.isEmpty() ? ResourceSet.empty(Notification.error("The service did not create a resource"))
+          : results.getFirst();
+    });
   }
 
   @Override

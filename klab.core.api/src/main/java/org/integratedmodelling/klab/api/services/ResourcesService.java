@@ -229,6 +229,11 @@ public interface ResourcesService extends KlabService {
   /** Metadata key used to nominate an editor when a non-editor publishes a resource. */
   String INTENDED_EDITOR_METADATA = "klab.publication.intendedEditor";
 
+  /** Validate and return an exact saved local descriptor for publication by an IDE. */
+  default Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
+    throw new UnsupportedOperationException("This service cannot prepare a resource for publication");
+  }
+
   /** Replace only the host segment of a resource URN for submission to an authoritative service. */
   static String publicationUrn(String resourceUrn, String hostServiceName) {
     int separator = resourceUrn == null ? -1 : resourceUrn.indexOf(':');
@@ -254,6 +259,10 @@ public interface ResourcesService extends KlabService {
    * @author Ferd
    */
   interface Capabilities extends ServiceCapabilities {
+
+    default boolean isResourceReviewEnabled() { return false; }
+
+    default boolean isResourcePublicationAllowed() { return false; }
 
     /** Zero on older servers; version 1 supplies graph-independent candidate source snapshots. */
     default int getModelCandidateProtocol() { return 0; }

@@ -56,6 +56,23 @@ writes, stale revisions, attachment staging and cleanup, and store reopen after 
 deletion. The browser cases exercised keyboard selection, descriptor and attachment saves,
 confirmed removal, and read-only access on mobile.
 
+The geometry pane adds one preview request on opening the tab and one on applying time changes.
+The grid fixture used a 17-byte initial request, a 191-byte JSON response, and a 104-byte apply
+request. The catalog detail request no longer includes a dimension summary. The browser requests
+map tiles for the visible footprint, and the renderer draws at most eight divisions per axis.
+The browser fixture intercepted tile requests, so it did not measure public tile latency.
+For the same 30 × 20 grid, the JDK 21 preview probe parsed the geometry and projected its
+time and bounds in a warm median of 16.533 µs per preview (10.474–22.661 µs). The run used
+four warmup batches and nine measured batches of 1,000 previews. This is local computation time.
+
+Publication writes the remote descriptor and its initial review tier in the existing catalog
+commit. Previously the service reindexed the descriptor again to set the initial tier. Validator
+checks for pre-publication and post-publication run on explicit publication only, with at most one
+invocation of each configured callback. A review transition still updates its catalog summary
+after the flow mutation. The focused checks cover local-only creation, remote admission and editor
+access, certificate-based review eligibility, and an assigned reviewer advancing a resource to
+tier 2. They use a fixture service identity and do not measure transport or authentication latency.
+
 ### Predicate parents and implications, 5 December 2026
 
 The local JDK 21 comparison ran the unchanged indexing request and two

@@ -79,6 +79,61 @@ class ResourceCatalogTest {
     assertFalse(provider.catalogResource(URN, administrator).permissions().contains(CRUDOperation.ADMINISTER));
   }
 
+  @Test void publicationAndReviewRequireACertifiedRemoteHostButOwnersCanEditWithReadAccess() {
+    var owner = user("owner", CRUDOperation.READ);
+    when(owner.getUser().isAuthenticated()).thenReturn(true);
+    assertTrue(provider.catalogResource(URN, owner).permissions().contains(CRUDOperation.UPDATE));
+    assertFalse(provider.catalogResource(URN, owner).permissions().contains(CRUDOperation.DELETE));
+    assertFalse(provider.publicationAllowed(owner));
+
+    var hostingScope = mock(org.integratedmodelling.klab.api.scope.ServiceScope.class);
+    doReturn(hostingScope).when(provider).serviceScope();
+    doReturn(false).when(provider).isLocal();
+    assertFalse(provider.resourceReviewEnabled());
+    when(hostingScope.getIdentity()).thenReturn(mock(org.integratedmodelling.klab.api.identities.PartnerIdentity.class));
+    assertTrue(provider.resourceReviewEnabled());
+    assertFalse(provider.publicationAllowed(owner));
+    when(provider.getServiceConfiguration().getPermissions())
+        .thenReturn(Map.of(CRUDOperation.CREATE, ResourcePrivileges.create("owner")));
+    assertTrue(provider.publicationAllowed(owner));
+    var remoteCreate = provider.submit(descriptor,
+        org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode.CREATE_OR_UPDATE, owner);
+    assertTrue(remoteCreate.getFirst().getNotifications().getFirst().getMessage().contains("local"));
+  }
+
+  @Test void publishedVersionUsesTheRemoteUrnAndStartsUnderReviewWithAnIntendedEditor() throws Exception {
+    var owner = user("owner", CRUDOperation.READ);
+    when(owner.getUser().isAuthenticated()).thenReturn(true);
+    var hostingScope = mock(org.integratedmodelling.klab.api.scope.ServiceScope.class);
+    when(hostingScope.getIdentity()).thenReturn(mock(org.integratedmodelling.klab.api.identities.PartnerIdentity.class));
+    doReturn(hostingScope).when(provider).serviceScope();
+    doReturn(false).when(provider).isLocal();
+    doReturn("public-service").when(provider).serviceName();
+    when(provider.getServiceConfiguration().getPermissions())
+        .thenReturn(Map.of(CRUDOperation.CREATE, ResourcePrivileges.create("owner")));
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    doReturn(registry).when(provider).getComponentRegistry();
+    when(registry.getAdapter("table", Version.ANY_VERSION, owner)).thenReturn(adapter);
+    var manager = ResourcesProvider.class.getDeclaredField("resourceManager");
+    manager.setAccessible(true);
+    manager.set(provider, new ResourceManager(store, provider));
+    when(store.storeResource(any(), any())).thenReturn(true);
+    descriptor.setAdapterType("table");
+    descriptor.getMetadata().put(org.integratedmodelling.klab.api.services.ResourcesService.INTENDED_EDITOR_METADATA, "editor");
+    var results = provider.submit(descriptor,
+        org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode.PUBLISH, owner);
+
+    String authoritativeUrn = org.integratedmodelling.klab.api.services.ResourcesService.publicationUrn(URN, "public-service");
+    assertEquals(authoritativeUrn, results.getFirst().getResources().getFirst().getResourceUrn());
+    var persisted = org.mockito.ArgumentCaptor.forClass(ResourceInfo.class);
+    verify(store).storeResource(eq(descriptor), persisted.capture());
+    assertEquals(ResourceInfo.Stage.REVIEWING, persisted.getValue().getStage());
+    assertEquals(1, persisted.getValue().getReviewStatus());
+    assertEquals(Set.of("editor", "owner"), persisted.getValue().getRights().getAllowedUsers());
+    verify(adapter).hasValidator(ResourceAdapter.Validator.LifecyclePhase.PostPublication);
+  }
+
   @Test void metadataOnlyWriteCannotEditTheDescriptorAndAnOldRevisionCannotDelete() throws Exception {
     var reader = user("reader", CRUDOperation.READ);
     var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
