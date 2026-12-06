@@ -169,8 +169,11 @@ public class ResourceCRUDController {
         principal instanceof EngineAuthorization authorization ? authorization.getScope() : null;
 
     if (scope instanceof UserScope userScope) {
-      // TODO check authorization
-      return resourcesServer.klabService().delete(urn, knowledgeClass, userScope);
+      try {
+        return resourcesServer.klabService().delete(urn, knowledgeClass, userScope);
+      } catch (org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException forbidden) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, forbidden.getMessage(), forbidden);
+      }
     }
 
     return List.of(
@@ -286,6 +289,9 @@ public class ResourceCRUDController {
             knowledgeClass + " is immutable and must be submitted as part of a WORKFLOW");
         case RESOURCE -> {
           var resource = Utils.Json.parseObject(contents, ResourceImpl.class);
+          if (!urn.equals(resource.getUrn())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Resource URN does not match the request");
+          }
           return resourcesServer.klabService().submit(resource, submissionMode, userScope);
         }
         case NAMESPACE -> {

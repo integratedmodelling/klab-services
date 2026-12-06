@@ -1,19 +1,574 @@
 <script setup lang="ts">
+import "@klab-dashboard/styles/theme.css";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
+import ResourceAttributeList from "../ResourceAttributeList.vue";
+import { catalogApi, interfaceFields, label, message, metadataFields, nextVersion,
+  type AdapterParameter, type CatalogHit, type CatalogResource } from "../resource-catalog";
 
-defineProps<{ context: DashboardContext }>();
+const props = defineProps<{ context: DashboardContext }>();
+const api = catalogApi(props.context.api);
+const id = useId();
+const searchBox = ref<HTMLInputElement>();
+const editorHeading = ref<HTMLElement>();
+const query = ref("");
+const matches = shallowRef<CatalogHit[]>([]);
+const resultQuery = ref<string>();
+const searchOpen = ref(false);
+const searching = ref(false);
+const searchError = ref("");
+const active = ref(-1);
+let timer: ReturnType<typeof setTimeout> | undefined;
+let searchRequest: AbortController | undefined;
+let detailRequest: AbortController | undefined;
+let disposed = false;
+
+const resource = shallowRef<CatalogResource>();
+const loadingUrn = ref("");
+const pendingHit = shallowRef<CatalogHit>();
+const discardDialog = ref(false);
+const deleteDialog = ref(false);
+const saving = ref(false);
+const stale = ref(false);
+const error = ref("");
+const feedback = ref("");
+const failedUrn = ref("");
+const section = ref("overview");
+const draft = ref<Record<string, unknown>>({});
+const jsonDraft = ref<Record<string, string>>({});
+const version = ref("");
+const rules = ref("");
+const detachedFiles = ref<number[]>([]);
+const newFiles = shallowRef<File[]>([]);
+const sections = [
+  { id: "overview", label: "Overview" }, { id: "metadata", label: "Metadata & license" },
+  { id: "geometry", label: "Geometry" }, { id: "parameters", label: "Adapter parameters" },
+  { id: "interface", label: "Data interface" }, { id: "access", label: "Access" },
+  { id: "history", label: "Files & history" },
+];
+const ports = interfaceFields.slice(0, 3);
+const otherInterfaceFields = interfaceFields.slice(3);
+const canEdit = computed(() => resource.value?.permissions.includes("UPDATE") === true);
+const canEditMetadata = computed(() => resource.value?.permissions.includes("UPDATE_METADATA") === true);
+const canManageAccess = computed(() => resource.value?.permissions.includes("ADMINISTER") === true);
+const canDelete = computed(() => resource.value?.permissions.includes("DELETE") === true);
+const title = computed(() => text(resource.value?.fields.metadata["dc:label"])
+  || text(resource.value?.fields.localName) || resource.value?.urn);
+const accessDirty = computed(() => !!resource.value && canManageAccess.value
+  && rules.value !== (resource.value.rights ?? ""));
+const descriptorDirty = computed(() => {
+  const fields = resource.value?.fields;
+  return !!fields && (detachedFiles.value.length > 0 || newFiles.value.length > 0
+    || Object.entries(draft.value).some(([key, value]) => !same(value, fields[key]))
+    || Object.entries(jsonDraft.value).some(([key, value]) => value !== json(key === "extraMetadata"
+      ? extraMetadata(fields.metadata) : fields[key] ?? (key === "parameters" ? {} : []))));
+});
+const dirty = computed(() => accessDirty.value || descriptorDirty.value);
+const locked = computed(() => saving.value || !!loadingUrn.value || stale.value);
+
+function text(value: unknown): string {
+  return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+function json(value: unknown) { return JSON.stringify(value, null, 2); }
+function same(first: unknown, second: unknown) { return JSON.stringify(first) === JSON.stringify(second); }
+function extraMetadata(metadata: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !metadataFields.some(field => field.key === key)));
+}
+function metadata() { return draft.value.metadata as Record<string, unknown>; }
+function changeMetadata(key: string, value: unknown) {
+  const updated = { ...metadata() };
+  if (value === "" || value == null) delete updated[key]; else updated[key] = value;
+  draft.value.metadata = updated;
+}
+function parseJson(value: string, description: string, array: boolean): Record<string, unknown> | unknown[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { throw new Error(description + " must contain valid JSON."); }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) !== array) {
+    throw new Error(description + (array ? " must be a JSON array." : " must be a JSON object."));
+  }
+  return parsed as Record<string, unknown> | unknown[];
+}
+function parameterMap() {
+  try { return parseJson(jsonDraft.value.parameters, "Adapter parameters", false) as Record<string, unknown>; }
+  catch { return undefined; }
+}
+const adapterValues = computed(parameterMap);
+function changeParameter(parameter: AdapterParameter, value: string | null) {
+  const values = parameterMap();
+  if (!values) return;
+  if (value == null || value === "") delete values[parameter.name];
+  else if (parameter.type === "NUMBER" && Number.isFinite(Number(value))) values[parameter.name] = Number(value);
+  else if (parameter.type === "BOOLEAN") values[parameter.name] = value === "true";
+  else values[parameter.name] = value;
+  jsonDraft.value.parameters = json(values);
+}
+function changedFields(current: CatalogResource) {
+  const fields: Record<string, unknown> = {};
+  const extra = jsonDraft.value.extraMetadata === json(extraMetadata(current.fields.metadata))
+    ? extraMetadata(current.fields.metadata) : parseJson(jsonDraft.value.extraMetadata, "Additional metadata", false);
+  const common = Object.fromEntries(metadataFields.filter(field => Object.hasOwn(metadata(), field.key))
+    .map(field => [field.key, metadata()[field.key]]));
+  const updatedMetadata = { ...extra, ...common };
+  if (Object.keys(updatedMetadata).length !== Object.keys(current.fields.metadata).length
+      || Object.entries(updatedMetadata).some(([key, value]) => !same(value, current.fields.metadata[key]))) {
+    fields.metadata = updatedMetadata;
+  }
+  for (const [key, value] of Object.entries(draft.value)) {
+    if (key !== "metadata" && !same(value, current.fields[key])) fields[key] = value;
+  }
+  for (const field of [{ key: "parameters", label: "Adapter parameters" }, ...interfaceFields]) {
+    const array = field.key !== "parameters";
+    const original = current.fields[field.key] ?? (array ? [] : {});
+    if (jsonDraft.value[field.key] === json(original)) continue;
+    const value = parseJson(jsonDraft.value[field.key], field.label, array);
+    if (!same(value, original)) fields[field.key] = value;
+  }
+  return fields;
+}
+function initialize(current: CatalogResource) {
+  resource.value = current;
+  draft.value = {
+    localName: current.fields.localName, adapterType: current.fields.adapterType, type: current.fields.type,
+    geometry: current.fields.geometry, metadata: { ...current.fields.metadata },
+  };
+  jsonDraft.value = {
+    extraMetadata: json(extraMetadata(current.fields.metadata)), parameters: json(current.fields.parameters ?? {}),
+    ...Object.fromEntries(interfaceFields.map(field => [field.key, json(current.fields[field.key] ?? [])])),
+  };
+  rules.value = current.rights ?? "";
+  version.value = nextVersion(current.revision.version);
+  detachedFiles.value = [];
+  newFiles.value = [];
+  stale.value = false;
+}
+function chooseFiles(event: Event) {
+  const input = event.target as HTMLInputElement;
+  newFiles.value = [...newFiles.value, ...Array.from(input.files || [])];
+  input.value = "";
+}
+function openSearch() {
+  searchOpen.value = true;
+  if (!searching.value && resultQuery.value !== query.value.trim()) scheduleSearch();
+}
+function closeSearchOutside(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node)) searchOpen.value = false;
+}
+function scheduleSearch(delay = 300) {
+  clearTimeout(timer);
+  searchRequest?.abort();
+  searchOpen.value = true;
+  searching.value = true;
+  searchError.value = "";
+  matches.value = [];
+  active.value = -1;
+  resultQuery.value = undefined;
+  timer = setTimeout(() => { void search(); }, delay);
+}
+async function search() {
+  const controller = new AbortController();
+  searchRequest = controller;
+  const term = query.value.trim();
+  try {
+    const result = await api.search(term, controller.signal);
+    if (controller.signal.aborted) return;
+    matches.value = result;
+    resultQuery.value = term;
+    active.value = result.length ? 0 : -1;
+  } catch (cause) {
+    if (!controller.signal.aborted) searchError.value = message(cause);
+  } finally {
+    if (!controller.signal.aborted) searching.value = false;
+  }
+}
+function keydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === "Escape" && searchOpen.value) {
+    event.preventDefault(); searchOpen.value = false;
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!searchOpen.value) { openSearch(); return; }
+    if (!matches.value.length) return;
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    active.value = Math.max(0, Math.min(matches.value.length - 1, active.value + delta));
+    void nextTick(() => document.getElementById(`${id}-option-${active.value}`)?.scrollIntoView({ block: "nearest" }));
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    if (searchOpen.value && matches.value[active.value]) choose(matches.value[active.value]);
+    else scheduleSearch(0);
+  }
+}
+function choose(hit: CatalogHit) {
+  searchOpen.value = false;
+  if (saving.value || hit.urn === resource.value?.urn && !stale.value) return;
+  if (dirty.value) { pendingHit.value = hit; discardDialog.value = true; }
+  else void load(hit.urn);
+}
+async function load(urn: string) {
+  detailRequest?.abort();
+  const controller = new AbortController();
+  detailRequest = controller;
+  loadingUrn.value = urn; failedUrn.value = ""; error.value = ""; feedback.value = "";
+  try {
+    const current = await api.open(urn, controller.signal);
+    if (controller.signal.aborted) return;
+    initialize(current);
+    section.value = "overview";
+  } catch (cause) {
+    if (!controller.signal.aborted) { error.value = message(cause); failedUrn.value = urn; }
+  } finally {
+    if (!controller.signal.aborted) {
+      loadingUrn.value = "";
+      if (!failedUrn.value) void nextTick(() => editorHeading.value?.focus());
+    }
+  }
+}
+function discardAndOpen() {
+  discardDialog.value = false;
+  if (resource.value) initialize(resource.value);
+  if (pendingHit.value) void load(pendingHit.value.urn);
+}
+async function save(temporary = false) {
+  const current = resource.value;
+  if (!current || locked.value || !descriptorDirty.value || !canEditMetadata.value) return false;
+  error.value = ""; feedback.value = "";
+  let fields: Record<string, unknown>;
+  try { fields = changedFields(current); } catch (cause) { error.value = message(cause); return false; }
+  if (!Object.keys(fields).length && !newFiles.value.length && !detachedFiles.value.length) {
+    const pendingRules = rules.value;
+    initialize(current);
+    rules.value = pendingRules;
+    return true;
+  }
+  saving.value = true;
+  try {
+    const retainedFiles = detachedFiles.value.length
+      ? current.files.map((_, index) => index).filter(index => !detachedFiles.value.includes(index))
+      : undefined;
+    await api.save(current.urn, current.revision, version.value, temporary, fields, retainedFiles, newFiles.value);
+    stale.value = true;
+    resultQuery.value = undefined;
+    feedback.value = canEdit.value && !temporary ? "Resource version saved." : "Resource changes saved.";
+    if (!disposed) {
+      const pendingRules = accessDirty.value ? rules.value : undefined;
+      try {
+        initialize(await api.open(current.urn));
+        if (pendingRules !== undefined) rules.value = pendingRules;
+      } catch (cause) {
+        failedUrn.value = current.urn;
+        error.value = "The changes were saved. Reload the resource to continue. " + message(cause);
+      }
+    }
+    return !stale.value;
+  } catch (cause) { error.value = message(cause); return false; }
+  finally { saving.value = false; }
+}
+async function saveAccess() {
+  const current = resource.value;
+  if (!current || locked.value || !accessDirty.value) return false;
+  error.value = ""; feedback.value = ""; saving.value = true;
+  try {
+    await api.access(current.urn, current.rights, rules.value);
+    try {
+      const refreshed = await api.open(current.urn);
+      resource.value = { ...current, rights: refreshed.rights, permissions: refreshed.permissions };
+      rules.value = refreshed.rights ?? "";
+      feedback.value = "Access rules saved.";
+      return true;
+    } catch (cause) {
+      stale.value = true;
+      failedUrn.value = current.urn;
+      error.value = "Access rules were saved. Reload the resource to continue. " + message(cause);
+      return false;
+    }
+  } catch (cause) { error.value = message(cause); return false; }
+  finally { saving.value = false; }
+}
+async function remove() {
+  const current = resource.value;
+  if (!current || locked.value || !canDelete.value) return;
+  deleteDialog.value = false; saving.value = true; error.value = ""; feedback.value = "";
+  try {
+    await api.delete(current.urn, current.revision);
+    resource.value = undefined;
+    matches.value = [];
+    resultQuery.value = undefined;
+    feedback.value = "Resource removed from the catalog.";
+    void nextTick(() => searchBox.value?.focus());
+  } catch (cause) { error.value = message(cause); }
+  finally { saving.value = false; }
+}
+const unregister = props.context.registerNavigationGuard?.({
+  isDirty: () => dirty.value || saving.value,
+  isBusy: () => saving.value,
+  canSave: () => dirty.value && !locked.value,
+  save: async () => (!descriptorDirty.value || await save()) && (!accessDirty.value || await saveAccess()),
+  discard: () => { if (resource.value) initialize(resource.value); },
+});
+onBeforeUnmount(() => {
+  disposed = true; unregister?.(); clearTimeout(timer); searchRequest?.abort(); detailRequest?.abort();
+});
 </script>
 
 <template>
-  <q-card flat class="workspace-stub">
-    <q-icon name="inventory_2" size="52px" color="secondary" />
-    <h2>Resource catalog</h2>
-    <p>Catalog browsing tools are not registered in this interface.</p>
-    <q-btn flat no-caps color="secondary" icon="refresh" label="Refresh service data" @click="context.refresh" />
-  </q-card>
+  <div class="catalog">
+    <div class="catalog-search" @focusout="closeSearchOutside">
+      <label :for="id">Find a resource</label>
+      <div class="search-field">
+        <q-icon name="search" size="21px" aria-hidden="true" />
+        <input :id="id" ref="searchBox" v-model="query" type="text" role="combobox" autocomplete="off"
+          maxlength="200" placeholder="Search labels, URNs, or metadata" :aria-expanded="searchOpen"
+          :aria-controls="searchOpen ? id + '-results' : undefined" aria-autocomplete="list"
+          :aria-activedescendant="searchOpen && active >= 0 ? id + '-option-' + active : undefined"
+          @focus="openSearch" @input="scheduleSearch()" @keydown="keydown" />
+        <q-btn v-if="query" flat round dense icon="close" aria-label="Clear search"
+          @mousedown.prevent @click="query = ''; scheduleSearch(0); searchBox?.focus()" />
+        <q-btn v-else flat no-caps label="Browse" :aria-expanded="searchOpen" @mousedown.prevent
+          @click="searchBox?.focus(); openSearch()" />
+      </div>
+      <div v-if="searchOpen" class="search-results">
+        <div class="search-status" role="status" aria-live="polite">
+          <template v-if="searching">Searching the catalog…</template>
+          <template v-else-if="searchError">Search failed. {{ searchError }}
+            <q-btn flat no-caps label="Retry search" @mousedown.prevent @click="scheduleSearch(0); searchBox?.focus()" />
+          </template>
+          <template v-else-if="!matches.length">{{ query.trim() ? 'No resources match this search.' : 'No resources are available to you.' }}</template>
+          <template v-else>{{ matches.length === 25 ? 'Top 25 matches. Refine your search to narrow the results.' : matches.length === 1 ? '1 resource' : matches.length + ' resources' }}</template>
+        </div>
+        <ul :id="id + '-results'" role="listbox" aria-label="Catalog results" :aria-busy="searching">
+          <li v-for="(hit, index) in matches" :id="id + '-option-' + index" :key="hit.urn" role="option"
+            :aria-selected="active === index" @mousemove="active = index" @mousedown.prevent @click="choose(hit)">
+            <div><strong>{{ hit.label || hit.urn }}</strong><small v-if="hit.label">{{ hit.urn }}</small></div>
+            <span v-if="hit.stage" class="state-tag">{{ label(hit.stage) }}</span>
+          </li>
+        </ul>
+        <p v-if="matches[active]?.description" class="search-preview">{{ matches[active].description }}</p>
+      </div>
+    </div>
+
+    <q-banner v-if="error" class="catalog-error" role="alert">
+      {{ error }}
+      <template v-if="failedUrn" #action><q-btn flat no-caps label="Reload resource" @click="load(failedUrn)" /></template>
+    </q-banner>
+    <q-banner v-if="feedback" class="catalog-feedback" role="status">{{ feedback }}</q-banner>
+    <div v-if="loadingUrn" class="catalog-empty" role="status">
+      <q-skeleton type="text" width="40%" /><p>Opening {{ loadingUrn }}…</p>
+    </div>
+    <div v-else-if="resource" class="resource-editor">
+      <header class="editor-header">
+        <div class="identity">
+          <h2 ref="editorHeading" tabindex="-1">{{ title }}</h2>
+          <p>{{ resource.urn }}</p>
+        </div>
+        <div class="editor-state">
+          <span v-if="resource.stage" class="state-tag">{{ label(resource.stage) }}</span>
+          <span class="state-tag">{{ canEdit ? 'Editor' : canEditMetadata ? 'Metadata editor' : 'Read only' }}</span>
+        </div>
+      </header>
+      <q-tabs v-model="section" no-caps align="left" outside-arrows mobile-arrows class="editor-tabs" aria-label="Resource sections">
+        <q-tab v-for="tab in sections" :id="id + '-tab-' + tab.id" :key="tab.id" :name="tab.id"
+          :label="tab.label" :aria-controls="section === tab.id ? id + '-panel' : undefined" />
+      </q-tabs>
+      <div :id="id + '-panel'" role="tabpanel" :aria-labelledby="id + '-tab-' + section">
+        <section v-if="section === 'overview'" class="editor-body" aria-label="Overview">
+          <dl class="resource-facts">
+            <div><dt>Version</dt><dd>{{ resource.revision.version || 'Unversioned' }}</dd></div>
+            <div><dt>Owner</dt><dd>{{ resource.owner || 'Unassigned' }}</dd></div>
+            <div><dt>Status</dt><dd>{{ label(resource.status) }}</dd></div>
+            <div><dt>Service</dt><dd>{{ resource.serviceId }}</dd></div>
+            <div v-if="resource.published"><dt>Authoritative resource</dt><dd>{{ resource.authoritativeResourceUrn || 'Published' }}</dd></div>
+          </dl>
+          <div class="field-grid">
+            <q-input outlined label="Local name" :model-value="text(draft.localName)" :readonly="!canEdit || locked"
+              @update:model-value="draft.localName = $event || null" />
+            <q-input outlined label="Adapter" :model-value="text(draft.adapterType)" :readonly="!canEdit || locked"
+              @update:model-value="draft.adapterType = $event || null" />
+            <q-input outlined label="Artifact type" :model-value="text(draft.type)" :readonly="!canEdit || locked"
+              @update:model-value="draft.type = text($event).trim().toUpperCase() || null" />
+          </div>
+          <div v-if="resource.notifications.length" class="resource-notices">
+            <h3>Validation messages</h3>
+            <ul><li v-for="(notice, index) in resource.notifications" :key="index">{{ notice.level }} · {{ notice.message }}</li></ul>
+          </div>
+        </section>
+        <section v-else-if="section === 'metadata'" class="editor-body field-grid" aria-label="Metadata and license">
+          <q-input v-for="field in metadataFields" :key="field.key" outlined :label="field.label"
+            :class="{ wide: field.multiline }" :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
+            :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
+          <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
+            :readonly="!canEditMetadata || locked" class="wide source-field" />
+        </section>
+        <section v-else-if="section === 'geometry'" class="editor-body" aria-label="Geometry">
+          <dl v-if="resource.dimensions.length && draft.geometry === resource.fields.geometry" class="resource-facts">
+            <div v-for="(dimension, index) in resource.dimensions" :key="index">
+              <dt>{{ label(dimension.type) }}</dt>
+              <dd>{{ dimension.shape?.length ? dimension.shape.join(' × ') : dimension.dimensionality + ' dimensions' }}</dd>
+            </div>
+          </dl>
+          <q-input outlined type="textarea" rows="5" label="Encoded geometry" class="source-field"
+            :model-value="text(draft.geometry)" :readonly="!canEdit || locked" @update:model-value="draft.geometry = text($event).trim() || null" />
+        </section>
+        <section v-else-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
+          <div v-if="resource.adapterParameters.length && draft.adapterType === resource.fields.adapterType && adapterValues" class="field-grid parameter-fields">
+            <template v-for="parameter in resource.adapterParameters" :key="parameter.name">
+              <q-select v-if="parameter.enumValues?.length || parameter.type === 'BOOLEAN'" outlined
+                :label="parameter.name + (parameter.optional ? '' : ' (required)')" :hint="parameter.description"
+                :options="parameter.enumValues?.length ? parameter.enumValues : ['true', 'false']"
+                :model-value="text(adapterValues[parameter.name]) || null" :readonly="!canEdit || locked"
+                :clearable="parameter.optional && canEdit && !locked" @update:model-value="changeParameter(parameter, $event)" />
+              <q-input v-else outlined :label="parameter.name + (parameter.optional ? '' : ' (required)')"
+                :hint="parameter.description" :model-value="text(adapterValues[parameter.name])" :readonly="!canEdit || locked"
+                @update:model-value="changeParameter(parameter, $event == null ? null : String($event))" />
+            </template>
+          </div>
+          <q-input v-model="jsonDraft.parameters" outlined type="textarea" rows="7" label="Stored parameters (JSON object)"
+            :readonly="!canEdit || locked" class="source-field" />
+        </section>
+        <section v-else-if="section === 'interface'" class="editor-body field-grid" aria-label="Data interface">
+          <ResourceAttributeList v-for="field in ports" :key="field.key" :label="field.label"
+            :attributes="JSON.parse(jsonDraft[field.key])" :readonly="!canEdit || locked" class="wide"
+            @change="jsonDraft[field.key] = json($event)" />
+          <q-input v-for="field in otherInterfaceFields" :key="field.key" v-model="jsonDraft[field.key]" outlined type="textarea" rows="4"
+            class="source-field" :label="field.label + ' (JSON array)'" :readonly="!canEdit || locked" />
+        </section>
+        <section v-else-if="section === 'access'" class="editor-body access-pane" aria-label="Access">
+          <p v-if="resource.permissionsOwnerUrn && resource.permissionsOwnerUrn !== resource.urn">
+            Inherits access rules from <code>{{ resource.permissionsOwnerUrn }}</code>.
+          </p>
+          <template v-else-if="canManageAccess">
+            <q-input v-model="rules" outlined type="textarea" rows="3" label="Access rules" :readonly="locked"
+              hint="Separate users and groups with commas. Use * for public access and ! to exclude a user or group." />
+            <q-btn outline no-caps color="primary" label="Save access rules" :disable="!accessDirty || locked" @click="saveAccess" />
+          </template>
+          <p v-else>You have {{ canEdit ? 'editor access' : canEditMetadata ? 'permission to edit metadata' : 'read access' }} to this resource.</p>
+          <div v-if="canDelete" class="delete-area">
+            <h3>Remove this resource</h3><p>Remove the descriptor and version history from this service’s catalog.</p>
+            <q-btn outline no-caps color="negative" icon="delete_outline" label="Remove resource" :disable="locked" @click="deleteDialog = true" />
+          </div>
+        </section>
+        <section v-else class="editor-body field-grid" aria-label="Files and history">
+          <div><h3>Associated files</h3><ul v-if="resource.files.length || newFiles.length" class="record-list">
+            <li v-for="(file, index) in resource.files" :key="'stored-' + index" class="file-row">
+              <span>{{ file }} <small v-if="detachedFiles.includes(index)"> · Pending removal</small></span>
+              <q-btn v-if="canEdit" flat no-caps :disable="locked"
+                :aria-label="(detachedFiles.includes(index) ? 'Keep ' : 'Detach ') + file"
+                :label="detachedFiles.includes(index) ? 'Keep' : 'Detach'"
+                @click="detachedFiles = detachedFiles.includes(index) ? detachedFiles.filter(i => i !== index) : [...detachedFiles, index]" />
+            </li>
+            <li v-for="(file, index) in newFiles" :key="'new-' + index" class="file-row">
+              <span>{{ file.name }} <small> · Pending upload</small></span>
+              <q-btn flat no-caps label="Remove" :aria-label="'Remove ' + file.name" :disable="locked"
+                @click="newFiles = newFiles.filter((_, i) => i !== index)" />
+            </li>
+          </ul><p v-else>No associated files.</p>
+          <label v-if="canEdit" class="upload-field">Attach files
+            <input type="file" multiple :disabled="locked" @change="chooseFiles" />
+          </label>
+          </div>
+          <div><h3>Previous versions</h3><ul v-if="resource.history.length" class="record-list">
+            <li v-for="(entry, index) in [...resource.history].reverse()" :key="index">
+              <strong>{{ entry.version || 'Unversioned' }}</strong> <span v-if="entry.label"> · {{ entry.label }}</span>
+              <time v-if="entry.timestamp" :datetime="new Date(entry.timestamp).toISOString()">{{ new Date(entry.timestamp).toLocaleString() }}</time>
+            </li>
+          </ul><p v-else>No previous versions.</p></div>
+        </section>
+      </div>
+      <footer v-if="canEditMetadata" class="editor-footer">
+        <span role="status">{{ saving ? 'Saving resource…' : dirty ? 'Unsaved changes' : 'All changes saved' }}</span>
+        <div class="editor-actions">
+          <q-input v-if="canEdit" v-model="version" outlined dense label="New version" :disable="locked" />
+          <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
+          <q-btn unelevated no-caps color="primary" :label="canEdit ? 'Save new version' : 'Save metadata'"
+            :disable="!descriptorDirty || locked || (canEdit && !version.trim())" @click="save()" />
+        </div>
+      </footer>
+    </div>
+    <div v-else class="catalog-empty">
+      <q-icon name="inventory_2" size="26px" aria-hidden="true" />
+      <h2>Choose a resource</h2>
+      <p>Open a search result to inspect its descriptor, access rules, and version history.</p>
+    </div>
+
+    <q-dialog v-model="discardDialog" :aria-labelledby="id + '-discard-title'">
+      <q-card class="catalog-dialog"><q-card-section><h2 :id="id + '-discard-title'">Discard your changes?</h2>
+        <p>Opening another resource will discard the unsaved changes in this editor.</p></q-card-section>
+        <q-card-actions align="right"><q-btn flat no-caps label="Keep editing" v-close-popup />
+          <q-btn unelevated no-caps color="primary" label="Discard and open" @click="discardAndOpen" /></q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog v-model="deleteDialog" :aria-labelledby="id + '-delete-title'">
+      <q-card class="catalog-dialog"><q-card-section><h2 :id="id + '-delete-title'">Remove this resource?</h2>
+        <p><code>{{ resource?.urn }}</code> and its version history will be removed from this service’s catalog.</p></q-card-section>
+        <q-card-actions align="right"><q-btn flat no-caps label="Cancel" v-close-popup />
+          <q-btn unelevated no-caps color="negative" label="Remove resource" @click="remove" /></q-card-actions>
+      </q-card>
+    </q-dialog>
+  </div>
 </template>
 
 <style scoped>
-.workspace-stub { min-height: 320px; display: grid; place-content: start; justify-items: start; padding: 32px; color: var(--klab-ink); text-align: left; background: var(--klab-surface); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); }
-h2 { margin: 18px 0 8px; font-size: 21px; } p { max-width: 620px; margin: 0 0 18px; color: var(--klab-muted); }
+.catalog { display: grid; align-content: start; gap: 18px; color: var(--klab-ink); min-width: 0; }
+.catalog-search { position: relative; z-index: 3; min-width: 0; }
+.catalog-search > label { display: block; font-weight: 650; margin-bottom: 6px; }
+.search-field { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 3px 8px 3px 14px; background: var(--klab-surface); border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); color: var(--klab-muted); }
+.search-field:focus-within { outline: 2px solid var(--klab-action); outline-offset: 1px; }
+.search-field input { border: 0; outline: 0; flex: 1; width: 0; min-height: 40px; background: transparent; color: var(--klab-ink); font: inherit; }
+.search-field input::placeholder { color: var(--klab-muted); }
+.search-results { position: absolute; inset: calc(100% + 6px) 0 auto; border: 1px solid var(--klab-border); border-radius: var(--klab-radius); background: var(--klab-surface); box-shadow: var(--klab-shadow); }
+.search-results ul { list-style: none; margin: 0; padding: 0; max-height: min(42vh, 300px); overflow: auto; overscroll-behavior: contain; }
+.search-results li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 14px; cursor: pointer; overflow-wrap: anywhere; }
+.search-results li[aria-selected="true"] { background: var(--klab-selection); }
+.search-results small { display: block; color: var(--klab-muted); font: .78rem var(--klab-mono); }
+.search-status, .search-preview { margin: 0; padding: 10px 14px; color: var(--klab-muted); }
+.search-preview { border-top: 1px solid var(--klab-border); max-height: 100px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.catalog-empty, .resource-editor { border: 1px solid var(--klab-border); border-radius: var(--klab-radius); background: var(--klab-surface); min-width: 0; }
+.catalog-empty { padding: clamp(20px, 4vw, 40px); color: var(--klab-muted); overflow-wrap: anywhere; }
+.catalog-empty h2 { margin: 8px 0 4px; color: var(--klab-ink); }
+.catalog h2, .catalog-dialog h2 { font-size: 1.35rem; font-weight: 650; line-height: 1.25; letter-spacing: -.015em; }
+.catalog h3 { font-size: 1rem; font-weight: 650; line-height: 1.4; margin: 0 0 8px; }
+.catalog p, .catalog-dialog p { margin-bottom: 0; }
+.editor-header { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; padding: 22px 24px 16px; }
+.identity { min-width: 0; overflow-wrap: anywhere; }
+.identity h2 { margin: 0 0 5px; }
+.identity p { color: var(--klab-muted); font: .82rem var(--klab-mono); }
+.editor-state { display: flex; flex-wrap: wrap; gap: 6px; }
+.state-tag { flex: none; white-space: nowrap; padding: 3px 8px; color: var(--klab-muted); background: var(--klab-surface-alt); border-radius: var(--klab-radius); font-size: .79rem; }
+.editor-tabs { border-bottom: 1px solid var(--klab-border); color: var(--klab-ink); }
+.editor-tabs :deep(.q-tab--active) { color: var(--klab-action); }
+.editor-body { min-width: 0; padding: 22px 24px; }
+.field-grid, .resource-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+.resource-facts { margin: 0 0 22px; background: var(--klab-surface-alt); border-radius: var(--klab-radius); padding: 14px 16px; overflow-wrap: anywhere; }
+.resource-facts dt { color: var(--klab-muted); font-size: .83rem; }
+.resource-facts dd { margin: 3px 0 0; font-weight: 600; }
+.wide { grid-column: 1 / -1; }
+.source-field :deep(textarea) { font-family: var(--klab-mono); }
+.parameter-fields, .resource-notices { margin-bottom: 18px; }
+.resource-notices { margin-top: 20px; }
+.access-pane > .q-btn { margin-top: 16px; }
+.delete-area { border-top: 1px solid var(--klab-border); margin-top: 24px; padding-top: 18px; }
+.delete-area .q-btn { margin-top: 12px; }
+.record-list { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.record-list li { padding: 8px 0; border-top: 1px solid var(--klab-border); }
+.record-list time { display: block; color: var(--klab-muted); font-size: .82rem; }
+.file-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.file-row small { color: var(--klab-muted); }
+.upload-field { display: grid; gap: 6px; margin-top: 14px; font-weight: 600; }
+.upload-field input { width: 100%; color: var(--klab-muted); font: inherit; font-weight: 400; }
+.upload-field input::file-selector-button { min-height: 36px; margin-right: 10px; padding: 3px 10px; border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); background: var(--klab-surface-alt); color: var(--klab-ink); cursor: pointer; }
+.editor-footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--klab-border); background: var(--klab-surface); color: var(--klab-muted); }
+.editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor-actions .q-field { width: 128px; }
+.catalog-error { background: var(--klab-danger-bg); color: var(--klab-danger); }
+.catalog-feedback { background: var(--klab-success-bg); color: var(--klab-success); }
+.catalog-dialog { background: var(--klab-surface); color: var(--klab-ink); width: min(100%, 440px); overflow-wrap: anywhere; }
+.catalog-dialog h2 { margin: 0 0 8px; }
+:deep(.q-field__native), :deep(.q-field__input) { color: var(--klab-ink); }
+:deep(.q-field__label), :deep(.q-field__bottom) { color: var(--klab-muted); }
+:deep(.q-field--outlined .q-field__control::before) { border-color: var(--klab-field-border); }
+@media (max-width: 640px) {
+  .editor-header, .editor-body, .editor-footer { padding-inline: 14px; }
+  .field-grid { grid-template-columns: minmax(0, 1fr); }
+  .search-results li { align-items: start; }
+  .editor-actions { width: 100%; }
+  .editor-actions > * { min-height: 44px; }
+}
 </style>

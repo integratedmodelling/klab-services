@@ -37,6 +37,25 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Resource catalog editing, 6 December 2026
+
+The catalog uses one request per settled search and one descriptor request when a user opens a
+result. The previous stub made zero catalog requests. The two-result browser fixture returned
+222 bytes of uncompressed JSON search headers. Search can inspect catalog status and inherited
+rights for each candidate. It reads no full descriptors and returns at most 25 authorized headers.
+
+The local storage comparison updated one existing resource 13 times per run and looked up each
+updated label. It used the real RocksDB catalog and an in-memory Lucene index. The former
+`putStatus` and `putResource` sequence committed the index twice per update. The combined write
+commits once. After four warmups, nine measured saves had a 3.484 ms candidate median
+(2.966–6.799 ms). The two reference runs had medians of 8.126 ms (6.237–16.122 ms) and
+5.459 ms (4.397–8.154 ms). These timings cover storage and indexing.
+
+The focused tests exercised administrator saves with one adapter admission check, metadata-only
+writes, stale revisions, attachment staging and cleanup, and store reopen after versioning and
+deletion. The browser cases exercised keyboard selection, descriptor and attachment saves,
+confirmed removal, and read-only access on mobile.
+
 ### Predicate parents and implications, 5 December 2026
 
 The local JDK 21 comparison ran the unchanged indexing request and two

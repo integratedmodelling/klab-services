@@ -9,17 +9,17 @@ const transportGroups = computed(() =>
 </script>
 
 <template>
-  <div class="stub-extension">
+  <div class="resources-overview">
     <q-icon name="inventory_2" size="34px" color="secondary" />
     <div>
       <strong>{{ transportGroups }} resource transport groups advertised.</strong>
-      <p>This service panel can grow into catalog browsing, resource validation, and import/export controls.</p>
+      <p><a href="ui/resource-catalog">Open the resource catalog</a></p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.stub-extension { display: flex; gap: 16px; align-items: start; }
+.resources-overview { display: flex; gap: 16px; align-items: start; }
 strong { font-size: 16px; }
 p { margin: 5px 0 0; color: var(--klab-muted); font-size: 16px; line-height: 1.55; }
 </style>

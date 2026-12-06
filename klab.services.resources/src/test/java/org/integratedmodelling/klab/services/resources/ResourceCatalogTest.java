@@ -1,0 +1,192 @@
+package org.integratedmodelling.klab.services.resources;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ConcurrentModificationException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.integratedmodelling.klab.api.authentication.CRUDOperation;
+import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
+import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
+import org.integratedmodelling.klab.api.identities.UserIdentity;
+import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
+import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
+import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
+import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
+import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
+import org.integratedmodelling.klab.components.ComponentRegistry;
+import org.integratedmodelling.klab.resources.ResourcesKBox;
+import org.integratedmodelling.klab.services.configuration.ServiceConfiguration;
+import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
+import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ResourceCatalogTest {
+  private static final String URN = "service:data:river:flow";
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private final ResourcesKBox store = mock(ResourcesKBox.class);
+  private final ResourcesProvider provider = mock(ResourcesProvider.class, CALLS_REAL_METHODS);
+  private final ResourceInfo status = new ResourceInfo();
+  private final ResourceImpl descriptor = new ResourceImpl();
+
+  @BeforeEach void setUp() throws Exception {
+    var field = ResourcesProvider.class.getDeclaredField("resourcesKbox");
+    field.setAccessible(true);
+    field.set(provider, store);
+    var configuration = mock(ServiceConfiguration.class);
+    when(configuration.getPermissions()).thenReturn(Map.of());
+    doReturn(configuration).when(provider).getServiceConfiguration();
+    doReturn("resources").when(provider).serviceId();
+    status.setUrn(URN);
+    status.setKnowledgeClass(KnowledgeClass.RESOURCE);
+    status.setOwner("owner");
+    status.setRights(ResourcePrivileges.create("reader,curator"));
+    descriptor.setUrn(URN);
+    descriptor.setVersion(Version.create("1.0.0"));
+    descriptor.setTimestamp(10);
+    when(store.getStatus(URN, null)).thenReturn(status);
+    when(store.getResource(URN, Version.ANY_VERSION)).thenReturn(descriptor);
+  }
+
+  @Test void catalogPermissionsCoverReadersCuratorsInheritedAccessAndAdministrators() {
+    var reader = user("reader", CRUDOperation.READ);
+    var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    var administrator = user("administrator", CRUDOperation.ADMINISTER);
+    assertEquals(Set.of(CRUDOperation.READ), provider.catalogResource(URN, reader).permissions());
+    assertEquals(Set.of(CRUDOperation.READ, CRUDOperation.UPDATE_METADATA),
+        provider.catalogResource(URN, curator).permissions());
+    assertNull(provider.catalogResource(URN, user("outsider", CRUDOperation.READ)));
+    assertTrue(provider.catalogResource(URN, administrator).permissions().contains(CRUDOperation.DELETE));
+    assertTrue(provider.catalogResource(URN, administrator).permissions().contains(CRUDOperation.UPDATE));
+    status.setPermissionsOwnerUrn("parent");
+    var parent = new ResourceInfo();
+    parent.setRights(ResourcePrivileges.create("curator"));
+    when(store.getStatus("parent", Version.ANY_VERSION)).thenReturn(parent);
+    assertNull(provider.catalogResource(URN, reader));
+    assertNotNull(provider.catalogResource(URN, curator));
+    assertFalse(provider.catalogResource(URN, administrator).permissions().contains(CRUDOperation.ADMINISTER));
+  }
+
+  @Test void metadataOnlyWriteCannotEditTheDescriptorAndAnOldRevisionCannotDelete() throws Exception {
+    var reader = user("reader", CRUDOperation.READ);
+    var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    var administrator = user("administrator", CRUDOperation.ADMINISTER);
+    var revision = ResourceCatalog.Revision.of(descriptor);
+    var metadata = edit(revision, "{\"metadata\":{\"dc:label\":\"Discharge\",\"confidence\":0.95}}");
+    assertThrows(KlabResourceAccessException.class, () -> provider.saveCatalogResource(URN, metadata, List.of(), reader));
+    assertThrows(KlabResourceAccessException.class, () -> provider.saveCatalogResource(URN,
+        edit(revision, "{\"metadata\":{},\"adapterType\":\"different\"}"), List.of(), curator));
+    verify(store, never()).storeResource(any(), any());
+    when(store.storeResource(descriptor, status)).thenReturn(true);
+    provider.saveCatalogResource(URN, metadata, List.of(), curator);
+    assertEquals(Map.of("dc:label", "Discharge", "confidence", 0.95), Map.copyOf(descriptor.getMetadata()));
+    assertEquals(Version.create("1.0.0"), descriptor.getVersion());
+    assertThrows(ConcurrentModificationException.class, () -> provider.deleteCatalogResource(URN, revision, administrator));
+    assertThrows(KlabResourceAccessException.class,
+        () -> provider.deleteCatalogResource(URN, ResourceCatalog.Revision.of(descriptor), reader));
+    when(store.removeCatalogResource(URN)).thenReturn(true);
+    provider.deleteCatalogResource(URN, ResourceCatalog.Revision.of(descriptor), administrator);
+    verify(store).removeCatalogResource(URN);
+  }
+
+  @Test void descriptorPatchUsesOrdinaryJsonAndKeepsServerOwnedFields() throws Exception {
+    var patch = edit(ResourceCatalog.Revision.of(descriptor), """
+        {"geometry":"S2","parameters":{"interpolate":true},
+         "outputs":[{"name":"flow","type":"NUMBER","index":0,"key":false,"optional":false}],
+         "codelists":["water.status"],"annotations":[{"#name":"test","value":12}]}""");
+    ResourceCatalog.apply(descriptor, patch.fields());
+    assertEquals(URN, descriptor.getUrn());
+    assertEquals("S2", descriptor.getGeometry().encode());
+    assertEquals(true, descriptor.getParameters().get("interpolate"));
+    assertEquals("flow", descriptor.getOutputs().getFirst().getName());
+    assertEquals("test", descriptor.getAnnotations().getFirst().getName());
+    assertThrows(KlabIllegalArgumentException.class,
+        () -> ResourceCatalog.apply(descriptor, (ObjectNode) JSON.readTree("{\"urn\":\"elsewhere\"}")));
+  }
+
+  @Test void administratorSaveRunsTheAdapterAdmissionOnceAndKeepsThePreviousVersion() throws Exception {
+    var administrator = user("administrator", CRUDOperation.ADMINISTER);
+    descriptor.setAdapterType("table");
+    when(store.getResource(URN, Version.ANY_VERSION)).thenAnswer(invocation -> {
+      var copy = new ResourceImpl();
+      copy.setUrn(URN);
+      copy.setVersion(descriptor.getVersion());
+      copy.setAdapterType(descriptor.getAdapterType());
+      copy.setTimestamp(descriptor.getTimestamp());
+      return copy;
+    });
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    doReturn(registry).when(provider).getComponentRegistry();
+    when(registry.getAdapter("table", Version.ANY_VERSION, administrator)).thenReturn(adapter);
+    var manager = ResourcesProvider.class.getDeclaredField("resourceManager");
+    manager.setAccessible(true);
+    manager.set(provider, new ResourceManager(store, provider));
+    when(store.storeResource(any(), any())).thenReturn(true);
+    var edit = new ResourceCatalog.Edit(ResourceCatalog.Revision.of(descriptor), "1.0.1", false,
+        (ObjectNode) JSON.readTree("{\"geometry\":\"S2\"}"), null);
+
+    var result = provider.saveCatalogResource(URN, edit, List.of(), administrator);
+
+    assertEquals(1, result.getResources().size());
+    verify(adapter, times(1)).hasValidator(ResourceAdapter.Validator.LifecyclePhase.LocalImport);
+    var saved = org.mockito.ArgumentCaptor.forClass(ResourceImpl.class);
+    verify(store).storeResource(saved.capture(), eq(status));
+    assertEquals(Version.create("1.0.1"), saved.getValue().getVersion());
+    assertEquals("S2", saved.getValue().getGeometry().encode());
+    assertEquals(Version.create("1.0.0"), saved.getValue().getHistory().getFirst().getVersion());
+    assertNull(saved.getValue().getHistory().getFirst().getGeometry());
+    assertEquals("owner", status.getOwner());
+  }
+
+  @Test void attachmentsStayInTheManagedDirectoryAndRollbackOnFailure(@TempDir Path directory) throws Exception {
+    var previous = new File("previous.csv");
+    descriptor.getLocalFiles().add(previous);
+    var upload = new ResourceCatalog.Upload("discharge.csv", () -> new ByteArrayInputStream(new byte[] {1, 2}));
+
+    Path stagedPath;
+    try (var staged = new ResourceCatalogFiles()) {
+      staged.apply(descriptor, List.of(), List.of(upload), directory);
+      stagedPath = descriptor.getLocalFiles().getFirst().toPath();
+      assertTrue(stagedPath.startsWith(directory));
+      assertArrayEquals(new byte[] {1, 2}, Files.readAllBytes(stagedPath));
+    }
+    assertFalse(Files.exists(stagedPath));
+    try (var staged = new ResourceCatalogFiles()) {
+      assertThrows(KlabIllegalArgumentException.class, () -> staged.apply(descriptor, List.of(),
+          List.of(new ResourceCatalog.Upload("../outside.csv", upload.content())), directory));
+    }
+    assertFalse(Files.exists(directory.getParent().resolve("outside.csv")));
+    try (var staged = new ResourceCatalogFiles()) {
+      staged.apply(descriptor, List.of(), List.of(upload), directory);
+      staged.commit();
+    }
+    assertArrayEquals(new byte[] {1, 2}, Files.readAllBytes(descriptor.getLocalFiles().getFirst().toPath()));
+  }
+
+  private static ResourceCatalog.Edit edit(ResourceCatalog.Revision revision, String fields) throws Exception {
+    return new ResourceCatalog.Edit(revision, null, false, (ObjectNode) JSON.readTree(fields), null);
+  }
+
+  private static ServiceUserScope user(String name, CRUDOperation... permissions) {
+    var scope = mock(ServiceUserScope.class);
+    var identity = mock(UserIdentity.class);
+    when(scope.getUser()).thenReturn(identity);
+    when(identity.getUsername()).thenReturn(name);
+    when(identity.getGroups()).thenReturn(List.of());
+    for (var permission : permissions) when(scope.isAuthorized(permission)).thenReturn(true);
+    return scope;
+  }
+}

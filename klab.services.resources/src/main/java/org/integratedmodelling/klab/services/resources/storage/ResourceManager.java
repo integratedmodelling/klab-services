@@ -42,7 +42,7 @@ public class ResourceManager {
    * @return
    */
   public ResourceSet ingestResource(Resource resource, Adapter adapter, UserScope scope) {
-    return ingestResource(resource, adapter, scope, null);
+    return ingestResource(resource, adapter, scope, null, null);
   }
 
   /**
@@ -51,9 +51,12 @@ public class ResourceManager {
    * the receiving service name and the resulting authoritative URN must be new.
    */
   public ResourceSet ingestResource(
-      Resource resource, Adapter adapter, UserScope scope, String publicationHost) {
+      Resource resource, Adapter adapter, UserScope scope, String publicationHost, Resource previous) {
 
     var ret = new ResourceSet();
+    var submitted = resource;
+    var submittedVersion = resource.getVersion();
+    var submittedHistory = previous == null ? null : new ArrayList<>(resource.getHistory());
 
     // validate mandatory parameters for the adapter
     var notifications =
@@ -132,6 +135,21 @@ public class ResourceManager {
       }
 
       // Validators may have replaced the resource or selected a different asset.
+      if (previous != null && (!previous.getUrn().equals(resource.getUrn())
+          || !java.util.Objects.equals(submittedVersion, resource.getVersion()))) {
+        return ResourceSet.empty(Notification.error("Adapter validation changed the resource identity or version"));
+      }
+      if (previous != null) {
+        var descriptor = (org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource;
+        descriptor.setTimestamp(Math.max(System.currentTimeMillis(), previous.getTimestamp() + 1));
+        // A validator can return a newly built descriptor without version history.
+        descriptor.setHistory(submittedHistory);
+        if (resource != submitted) {
+          var files = new java.util.LinkedHashSet<>(resource.getLocalFiles());
+          files.addAll(submitted.getLocalFiles());
+          descriptor.setLocalFiles(new ArrayList<>(files));
+        }
+      }
       var type = adapter.resourceType(resource, scope);
       if (type != null && type != org.integratedmodelling.klab.api.knowledge.Artifact.Type.VOID) {
         ((org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource).setType(type);
@@ -143,7 +161,7 @@ public class ResourceManager {
               ? resource.getUrn()
               : ResourcesService.publicationUrn(resource.getUrn(), publicationHost);
       boolean replacingExisting =
-          resourcesKbox.getResource(currentUrn, Version.ANY_VERSION) != null;
+          previous != null || resourcesKbox.getResource(currentUrn, Version.ANY_VERSION) != null;
 
       if (publicationHost != null && replacingExisting) {
         return ResourceSet.empty(
@@ -178,21 +196,9 @@ public class ResourceManager {
 
       // add the ResourceInfo with the original rights and the rest.
       var resourceInfo = createInitialMetadata(resource, scope);
-      if (resourceInfo != null) {
-        boolean storedInfo = resourcesKbox.putStatus(resourceInfo);
-        if (!storedInfo) {
-          return ResourceSet.empty(
-              Notification.error(
-                  "Failed to store metadata for resource " + sanitizedUrn,
-                  Notification.Outcome.Failure));
-        }
-      }
-
-      // Store the resource
-      boolean stored = resourcesKbox.putResource(resource);
-
-      if (!stored) {
-        resourcesKbox.deleteMetadata(resourceInfo.getUrn());
+      if (!resourcesKbox.storeResource(
+          (org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource,
+          resourceInfo)) {
         return ResourceSet.empty(
             Notification.error(
                 "Failed to store resource " + sanitizedUrn, Notification.Outcome.Failure));

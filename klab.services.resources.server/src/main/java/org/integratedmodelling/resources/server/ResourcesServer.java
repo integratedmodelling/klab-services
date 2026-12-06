@@ -34,17 +34,17 @@ public class ResourcesServer extends ServiceNetworkedInstance<ResourcesProvider>
         .panel(
             "resources-overview",
             "Resource workspace",
-            "A starter panel contributed by the resources server module.",
+            "Catalog and transport capabilities for this Resources service.",
             "resources-overview",
             100,
             false)
         .page(
             "resource-catalog",
             "Resource catalog",
-            "Browse and inspect resources exposed by this service.",
+            "Find resources hosted by this service and manage the resources you can edit.",
             "resources-workspace",
             100,
-            false)
+            true)
         .page("workspaces", "Workspaces", "Browse projects and edit workspace documents.",
             "resources-workspaces", 105, true)
         .page("workflows", "Workflows", "Browse workflow definitions and process diagrams.",

@@ -1549,6 +1549,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   @Override
   public List<ResourceSet> delete(String urn, KnowledgeClass knowledgeClass, UserScope scope) {
     switch (knowledgeClass) {
+      case RESOURCE:
+        return List.of(deleteCatalogResource(urn, null, scope));
       case ADDITIONAL_MATERIAL:
         var material =
             org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial.coordinates(
@@ -2591,6 +2593,159 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     return queryResources(queryPattern, scope, ResourceIndexer.MAX_RESULT_COUNT, resourceTypes);
   }
 
+  public List<ResourceCatalog.Hit> searchResourceCatalog(String query, int limit, UserScope scope) {
+    boolean administrator = isAllowed(CRUDOperation.ADMINISTER, scope);
+    if (!administrator && !isAllowed(CRUDOperation.READ, scope)) return List.of();
+    return resourcesKbox.searchResourceHeaders(query, limit,
+        info -> info.getKnowledgeClass() == KnowledgeClass.RESOURCE
+            && canReadCatalogResource(info, scope, administrator))
+        .stream().map(ResourceCatalog.Hit::from).toList();
+  }
+
+  public synchronized ResourceCatalog.Detail catalogResource(String urn, UserScope scope) {
+    var status = resourcesKbox.getStatus(urn, null);
+    var permissions = catalogPermissions(status, scope);
+    if (!permissions.contains(CRUDOperation.READ)) return null;
+    var resource = resourcesKbox.getResource(urn, Version.ANY_VERSION);
+    if (resource == null) return null;
+    var adapterType = resource.getAdapterType();
+    var split = adapterType == null ? null : Version.splitVersion(adapterType);
+    var adapter = split == null ? null
+        : getComponentRegistry().getAdapter(split.getFirst(), split.getSecond(), scope);
+    var rights = permissions.contains(CRUDOperation.ADMINISTER) ? status.getRights() : null;
+    return new ResourceCatalog.Detail(
+        urn, ResourceCatalog.Revision.of(resource), ResourceCatalog.fields(resource),
+        status.getOwner(), serviceId(), status.getType(), status.getStage(), permissions,
+        permissions.contains(CRUDOperation.UPDATE) && allowsTemporaryUpdate(isLocal(), status),
+        status.isPublished(), status.getAuthoritativeResourceUrn(), status.getPermissionsOwnerUrn(),
+        rights == null ? null : rights.toString(),
+        resource.getLocalFiles().stream().map(File::getName).toList(),
+        resource.getHistory().stream().map(previous -> new ResourceCatalog.VersionEntry(
+            Objects.toString(previous.getVersion(), null), previous.getTimestamp(),
+            previous.getMetadata().get(Metadata.DC_LABEL, String.class))).toList(),
+        adapter == null ? List.of() : adapter.getParameters(), ResourceCatalog.dimensions(resource),
+        resource.getNotifications());
+  }
+
+  public synchronized ResourceSet saveCatalogResource(
+      String urn, ResourceCatalog.Edit edit, List<ResourceCatalog.Upload> uploads, UserScope scope) {
+    var status = resourcesKbox.getStatus(urn, null);
+    var permissions = catalogPermissions(status, scope);
+    boolean fileChanges = edit.retainedFiles() != null || !uploads.isEmpty();
+    if (edit.fields() == null || edit.fields().isEmpty() && !fileChanges)
+      throw new KlabIllegalArgumentException("Submit at least one changed resource field");
+    boolean descriptorEdit = permissions.contains(CRUDOperation.UPDATE);
+    if (!descriptorEdit && (fileChanges || !permissions.contains(CRUDOperation.UPDATE_METADATA)
+        || edit.fields().size() != 1 || !edit.fields().has("metadata"))) {
+      throw new KlabResourceAccessException("You do not have permission to change these fields");
+    }
+    var resource = requireCatalogRevision(urn, edit.revision());
+    ResourceCatalog.apply(resource, edit.fields());
+    if (!descriptorEdit) {
+      resource.setTimestamp(Math.max(System.currentTimeMillis(), resource.getTimestamp() + 1));
+      status.setMetadata(Metadata.create(resource.getMetadata()));
+      return resourcesKbox.storeResource(resource, status)
+          ? catalogChange(resource, CRUDOperation.UPDATE_METADATA)
+          : ResourceSet.empty(Notification.error("Could not save resource metadata"));
+    }
+    if (resource.getAdapterType() == null || resource.getAdapterType().isBlank()) {
+      throw new KlabIllegalArgumentException("An adapter is required");
+    }
+    if (edit.temporary()) {
+      if (!allowsTemporaryUpdate(isLocal(), status)) {
+        throw new KlabIllegalArgumentException("Update in place is only available for tier-0 or local resources");
+      }
+    } else {
+      if (edit.version() == null || edit.version().isBlank()) {
+        throw new KlabIllegalArgumentException("A new version is required");
+      }
+      try {
+        var version = Version.create(edit.version().strip());
+        if (resource.getVersion() != null && !version.greater(resource.getVersion())) {
+          throw new KlabIllegalArgumentException("The saved version must be newer than " + resource.getVersion());
+        }
+        resource.setVersion(version);
+      } catch (IllegalArgumentException invalid) {
+        throw new KlabIllegalArgumentException("Enter a version such as 1.2.0", invalid);
+      }
+    }
+    try (var staged = new ResourceCatalogFiles()) {
+      if (fileChanges) {
+        var directory = uploads.isEmpty() ? null
+            : getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath();
+        staged.apply(resource, edit.retainedFiles(), uploads, directory);
+      }
+      var result = ingestResource(resource, edit.temporary() ? SubmissionMode.REPLACE : SubmissionMode.UPDATE, scope);
+      if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications())) staged.commit();
+      return result;
+    } catch (java.io.IOException failure) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabIOException(
+          "Could not store the resource attachments", failure);
+    }
+  }
+
+  public synchronized void updateCatalogAccess(String urn, ResourceCatalog.AccessEdit edit, UserScope scope) {
+    var status = resourcesKbox.getStatus(urn, null);
+    if (!catalogPermissions(status, scope).contains(CRUDOperation.ADMINISTER))
+      throw new KlabResourceAccessException("You do not have permission to manage this resource's access");
+    var rights = status.getRights();
+    if (!Objects.equals(edit.previous(), rights == null ? null : rights.toString()))
+      throw new java.util.ConcurrentModificationException("Access rules changed. Reload the resource and try again.");
+    if (edit.rules() == null) throw new KlabIllegalArgumentException("Access rules are required");
+    var updated = ResourcePrivileges.create(edit.rules());
+    if (rights != null && rights.getAllowedServices() != null)
+      updated.setAllowedServices(new HashSet<>(rights.getAllowedServices()));
+    if (!setRights(urn, updated, scope)) throw new KlabIllegalStateException("Could not save access rules");
+  }
+
+  public synchronized ResourceSet deleteCatalogResource(String urn, ResourceCatalog.Revision revision, UserScope scope) {
+    var status = resourcesKbox.getStatus(urn, null);
+    if (!catalogPermissions(status, scope).contains(CRUDOperation.DELETE))
+      throw new KlabResourceAccessException("You do not have permission to delete this resource");
+    var resource = requireCatalogRevision(urn, revision);
+    return resourcesKbox.removeCatalogResource(urn)
+        ? catalogChange(resource, CRUDOperation.DELETE)
+        : ResourceSet.empty(Notification.error("Could not delete the resource"));
+  }
+
+  private ResourceImpl requireCatalogRevision(String urn, ResourceCatalog.Revision revision) {
+    var resource = (ResourceImpl) resourcesKbox.getResource(urn, Version.ANY_VERSION);
+    if (resource == null || revision != null && !revision.equals(ResourceCatalog.Revision.of(resource))) {
+      throw new ConcurrentModificationException("The resource changed. Reload it and try again.");
+    }
+    return resource;
+  }
+
+  private ResourceSet catalogChange(Resource resource, CRUDOperation operation) {
+    return ResourceSet.of(new ResourceSet.Resource(operation, serviceId(), resource.getUrn(),
+        resource.getLocalProjectName(), resource.getVersion(), KnowledgeClass.RESOURCE,
+        resource.getTimestamp(), false));
+  }
+
+  private boolean canReadCatalogResource(ResourceInfo status, UserScope scope, boolean administrator) {
+    if (administrator || allowsRightsUpdate(status.getUrn(), status, scope.getUser().getUsername(), false))
+      return true;
+    var rights = effectiveRights(status);
+    return rights != null && rights.checkAuthorization(scope.getUser().getUsername(), scope.getUser().getGroups());
+  }
+
+  private Set<CRUDOperation> catalogPermissions(ResourceInfo status, UserScope scope) {
+    if (status == null || status.getKnowledgeClass() != KnowledgeClass.RESOURCE || scope == null
+        || scope.getUser() == null || scope.getUser().isAnonymous()) return Set.of();
+    boolean administrator = isAllowed(CRUDOperation.ADMINISTER, scope);
+    if (!administrator && (!isAllowed(CRUDOperation.READ, scope)
+        || !canReadCatalogResource(status, scope, false))) return Set.of();
+    var permissions = EnumSet.of(CRUDOperation.READ);
+    if (administrator || isAllowed(CRUDOperation.UPDATE, scope)) permissions.add(CRUDOperation.UPDATE);
+    if (permissions.contains(CRUDOperation.UPDATE) || isAllowed(CRUDOperation.UPDATE_METADATA, scope))
+      permissions.add(CRUDOperation.UPDATE_METADATA);
+    boolean owner = Objects.equals(status.getOwner(), scope.getUser().getUsername());
+    if (administrator || owner && isAllowed(CRUDOperation.DELETE, scope)) permissions.add(CRUDOperation.DELETE);
+    if (allowsRightsUpdate(status.getUrn(), status, scope.getUser().getUsername(), administrator))
+      permissions.add(CRUDOperation.ADMINISTER);
+    return permissions;
+  }
+
   private KnowledgeClass workflowKnowledgeClass(Class<? extends KlabAsset> assetClass) {
     if (Workflow.class.isAssignableFrom(assetClass)) return KnowledgeClass.WORKFLOW;
     if (Workflow.StateSchema.class.isAssignableFrom(assetClass))
@@ -2838,7 +2993,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
                         scope.getUser().getUsername(), scope.getUser().getGroups()));
   }
 
-  public boolean setResourceInfo(String urn, ResourceInfo info, Scope scope) {
+  public synchronized boolean setResourceInfo(String urn, ResourceInfo info, Scope scope) {
     if (info == null || !Objects.equals(urn, info.getUrn())) return false;
     var existing = resourcesKbox.getStatus(urn, null);
     if (info.getKnowledgeClass() == KnowledgeClass.WORKSPACE
@@ -2846,7 +3001,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       return scope instanceof UserScope user
           && updateWorkspaceSettings(urn, info.getMetadata(), info.getRights(), user);
     }
-    // TODO check access permissions etc
+    // Resource catalog status carries ownership and lifecycle fields. Its scoped editor
+    // updates the descriptor and access rules through their respective contracts.
+    if (info.getKnowledgeClass() == KnowledgeClass.RESOURCE
+        || existing != null && existing.getKnowledgeClass() == KnowledgeClass.RESOURCE) return false;
+    // TODO check access permissions for other kinds of assets
     return resourcesKbox.putStatus(info);
   }
 
@@ -2905,7 +3064,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   }
 
   @Override
-  public boolean setRights(String resourceUrn, ResourcePrivileges resourcePrivileges, Scope scope) {
+  public synchronized boolean setRights(String resourceUrn, ResourcePrivileges resourcePrivileges, Scope scope) {
     if (!(scope instanceof UserScope userScope) || resourcePrivileges == null) return false;
     var status = resourcesKbox.getStatus(resourceUrn, null);
     if (status != null) {
@@ -2928,7 +3087,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   }
 
   @Override
-  public boolean markPublished(
+  public synchronized boolean markPublished(
       String resourceUrn,
       String authoritativeServiceId,
       String authoritativeResourceUrn,
@@ -3212,7 +3371,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     return ingestResource(resource, scope);
   }
 
-  private ResourceSet ingestResource(
+  private synchronized ResourceSet ingestResource(
       Resource resource, SubmissionMode submissionMode, UserScope scope) {
 
     var operation = CRUDOperation.CREATE;
@@ -3249,8 +3408,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       return ResourceSet.empty(
           Notification.error("Resource " + submittedUrn + " is already present"));
     }
+    var resourceInfo = existingPrev == null ? null : resourcesKbox.getStatus(submittedUrn, null);
     if (submissionMode == SubmissionMode.REPLACE) {
-      var resourceInfo = resourcesKbox.getStatus(resource.getUrn(), null);
       if (!allowsTemporaryUpdate(isLocal(), resourceInfo)) {
         return ResourceSet.empty(
             Notification.error(
@@ -3278,7 +3437,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     }
 
     // establish rights
-    if (!isAllowed(operation, scope)) {
+    if (existingPrev == null ? !isAllowed(operation, scope)
+        : !catalogPermissions(resourceInfo, scope).contains(CRUDOperation.UPDATE)) {
       return ResourceSet.empty(
           Notification.error(
               "User "
@@ -3290,8 +3450,6 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
 
     String historyError = prepareVersionHistory(resource, existingPrev, submissionMode);
     if (historyError != null) return ResourceSet.empty(Notification.error(historyError));
-    // check if we're updating and, if so, whether we have the right to modify
-
     // find adapter
     var adapterType = Version.splitVersion(resource.getAdapterType());
     var adapter =
@@ -3339,7 +3497,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
             resource,
             adapter,
             scope,
-            submissionMode == SubmissionMode.PUBLISH ? serviceName() : null);
+            submissionMode == SubmissionMode.PUBLISH ? serviceName() : null,
+            existingPrev);
     if (submissionMode == SubmissionMode.PUBLISH
         && !Utils.Notifications.hasErrors(result.getNotifications())) {
       String authoritativeUrn =

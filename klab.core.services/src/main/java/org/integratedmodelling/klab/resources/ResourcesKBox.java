@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import org.dizitart.no2.Nitrite;
 import org.dizitart.no2.common.mapper.JacksonMapper;
 import org.dizitart.no2.common.module.NitriteModule;
@@ -86,11 +88,15 @@ public class ResourcesKBox implements WorkflowStore {
   }
 
   public ResourcesKBox(Scope scope, ServiceStartupOptions options, BaseService service) {
+    this(options, service.isLocal(), () -> ResourceIndexer.create(Configuration.INSTANCE.getDataPath(
+        "services/" + service.serviceType().name().toLowerCase() + "/index/resources")));
+  }
 
+  ResourcesKBox(ServiceStartupOptions options, boolean local, Supplier<ResourceIndexer> createIndex) {
     this.databaseFile =
         BaseService.getFileInConfigurationSubdirectory(options, "data", "resources.db");
     RocksDBModule storeModule = RocksDBModule.withConfig().filePath(databaseFile.getPath()).build();
-    this.local = service.isLocal();
+    this.local = local;
 
     this.db =
         Nitrite.builder()
@@ -105,10 +111,7 @@ public class ResourcesKBox implements WorkflowStore {
     this.workflows = db.getRepository(new WorkflowDecorator());
     this.flows = db.getRepository(new FlowDecorator());
     this.workflowAttachments = db.getRepository(new WorkflowAttachmentDecorator());
-    this.index =
-        ResourceIndexer.create(
-            Configuration.INSTANCE.getDataPath(
-                "services/" + service.serviceType().name().toLowerCase() + "/index/resources"));
+    this.index = createIndex.get();
     if (!index.hasCurrentSchema()) {
       rebuildResourceIndex();
     }
@@ -231,6 +234,72 @@ public class ResourcesKBox implements WorkflowStore {
       index.commitChanges();
     }
     return true;
+  }
+
+  /** Store the descriptor and catalog record together, and index the final pair once. */
+  public synchronized boolean storeResource(ResourceImpl resource, ResourceInfo status) {
+    var urn = resource.getUrn();
+    var previous = resources.getById(urn);
+    var previousStatus = resourceMetadata.getById(urn);
+    if (resources.update(resource, true).getAffectedCount() != 1) return false;
+    try {
+      if (resourceMetadata.update(status, true).getAffectedCount() == 1) {
+        index.index(resource, status);
+        index.commitChanges();
+        return true;
+      }
+    } catch (RuntimeException failure) {
+      restoreResource(resource, status, previous, previousStatus);
+      throw failure;
+    }
+    restoreResource(resource, status, previous, previousStatus);
+    return false;
+  }
+
+  /** Remove a cataloged descriptor and its searchable status without touching adapter data. */
+  public synchronized boolean removeCatalogResource(String urn) {
+    var resource = resources.getById(urn);
+    var status = resourceMetadata.getById(urn);
+    if (resource == null || status == null || resources.remove(resource).getAffectedCount() != 1) {
+      return false;
+    }
+    try {
+      if (resourceMetadata.remove(status).getAffectedCount() == 1) {
+        index.delete(urn);
+        index.commitChanges();
+        return true;
+      }
+    } catch (RuntimeException failure) {
+      restoreResource(resource, status, resource, status);
+      throw failure;
+    }
+    restoreResource(resource, status, resource, status);
+    return false;
+  }
+
+  private void restoreResource(ResourceImpl resource, ResourceInfo status,
+      ResourceImpl previous, ResourceInfo previousStatus) {
+    if (previous == null) resources.remove(resource);
+    else resources.update(previous, true);
+    if (previousStatus == null) resourceMetadata.remove(status);
+    else resourceMetadata.update(previousStatus, true);
+    if (previous == null) index.delete(resource.getUrn());
+    else index.index(previous, previousStatus);
+    index.commitChanges();
+  }
+
+  /** Search the index and authorize each distinct match before returning catalog headers. */
+  public List<ResourceInfo> searchResourceHeaders(String query, int limit, Predicate<ResourceInfo> visible) {
+    var results = new ArrayList<ResourceInfo>();
+    var seen = new HashSet<String>();
+    index.visitMatches(query, Math.max(32, limit), urn -> {
+      if (seen.add(urn)) {
+        var status = getStatus(urn, null);
+        if (status != null && visible.test(status)) results.add(status);
+      }
+      return results.size() < limit;
+    });
+    return results;
   }
 
   public List<ResourceInfo> queryResources(String query) {

@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Predicate;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field.Store;
@@ -308,6 +310,30 @@ public class ResourceIndexer {
       } catch (IOException e) {
         throw new KlabIOException(e);
       }
+    }
+  }
+
+  /** Visit ranked URNs until the caller has collected enough visible results. */
+  public void visitMatches(String query, int batchSize, Predicate<String> keepGoing) {
+    try {
+      var searcher = searcherManager.acquire();
+      try {
+        var parsed = buildQuery(query);
+        var fields = searcher.storedFields();
+        ScoreDoc after = null;
+        while (true) {
+          var hits = searcher.searchAfter(after, parsed, batchSize).scoreDocs;
+          for (var hit : hits) {
+            if (!keepGoing.test(fields.document(hit.doc, Set.of("id")).get("id"))) return;
+          }
+          if (hits.length < batchSize) return;
+          after = hits[hits.length - 1];
+        }
+      } finally {
+        searcherManager.release(searcher);
+      }
+    } catch (IOException e) {
+      throw new KlabIOException(e);
     }
   }
 }
