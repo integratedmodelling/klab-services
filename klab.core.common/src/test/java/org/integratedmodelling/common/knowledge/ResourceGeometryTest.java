@@ -42,4 +42,16 @@ class ResourceGeometryTest {
     assertNull(ResourceGeometry.footprint(projected));
     assertTrue(ResourceGeometry.hasEncodedFootprint(projected));
   }
+
+  @Test void previewsAMosevGridWhoseLongitudeSpanExceedsAFullTurn() {
+    var geometry = Geometry.create(
+        "τ1{tend=1072915200000,tstart=1041379200000,ttype=logical}"
+            + "S2(122029,44065){bbox=[-179.99999999945132 180.00075446754116 -59.99912519143105 69.99999999370779],proj=EPSG:4326}");
+    var encoding = geometry.encode();
+
+    assertEquals(new ResourceFootprint(
+        -180, -59.99912519143105, 180, 69.99999999370779, true, 122029L, 44065L),
+        ResourceGeometry.footprint(geometry));
+    assertEquals(encoding, geometry.encode());
+  }
 }

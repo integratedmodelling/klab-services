@@ -138,7 +138,14 @@ public final class ResourceGeometry {
   public static ResourceFootprint footprint(Geometry.Dimension dimension, double west, double south,
       double east, double north) {
     if (!Double.isFinite(west) || !Double.isFinite(east) || !Double.isFinite(south) || !Double.isFinite(north)
-        || west > east || south > north || west < -180 || east > 180 || south < -90 || north > 90) return null;
+        || west > east || south > north || south < -90 || north > 90) return null;
+    // A full longitude turn covers the world even when grid edges extend past the antimeridian.
+    if (east - west >= 360) {
+      west = -180;
+      east = 180;
+    } else if (west < -180 || east > 180) {
+      return null;
+    }
     var shape = dimension.getShape();
     Long columns = shape == null || shape.size() < 2 || shape.get(0) <= 0 ? null : shape.get(0);
     Long rows = shape == null || shape.size() < 2 || shape.get(1) <= 0 ? null : shape.get(1);
