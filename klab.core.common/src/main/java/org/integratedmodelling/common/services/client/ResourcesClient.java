@@ -14,6 +14,7 @@ import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 import org.integratedmodelling.common.data.BaseDataImpl;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.ResourcesCapabilitiesImpl;
 import org.integratedmodelling.common.services.client.resources.ProjectRequest;
@@ -521,6 +522,14 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
       return asset.getUrn().substring(asset.getUrn().lastIndexOf('/') + 1);
     }
     return asset.getUrn();
+  }
+
+  @Override
+  public ResourceFootprint previewResourceFootprint(Geometry geometry, UserScope scope) {
+    var preview = client.withScope(scope).post(
+        ServicesAPI.RESOURCES.RESOURCE_CATALOG + ServicesAPI.RESOURCES.RESOURCE_CATALOG_GEOMETRY,
+        Map.of("encoding", geometry.encode()), ResourceGeometry.Preview.class);
+    return preview == null ? null : preview.space();
   }
 
   @Override

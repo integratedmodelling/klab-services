@@ -229,6 +229,15 @@ public interface ResourcesService extends KlabService {
   /** Metadata key used to nominate an editor when a non-editor publishes a resource. */
   String INTENDED_EDITOR_METADATA = "klab.publication.intendedEditor";
 
+  /** A drawable longitude/latitude extent and its optional grid dimensions. */
+  record ResourceFootprint(double west, double south, double east, double north,
+      boolean grid, Long columns, Long rows) {}
+
+  /** Resolve the geographic footprint of a literal resource geometry when supported. */
+  default ResourceFootprint previewResourceFootprint(Geometry geometry, UserScope scope) {
+    return null;
+  }
+
   /** Validate and return an exact saved local descriptor for publication by an IDE. */
   default Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
     throw new UnsupportedOperationException("This service cannot prepare a resource for publication");

@@ -1,33 +1,23 @@
-package org.integratedmodelling.klab.resources;
+package org.integratedmodelling.common.knowledge;
 
 import static org.integratedmodelling.klab.api.geometry.impl.GeometryImpl.*;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import org.integratedmodelling.common.lang.QuantityImpl;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
-import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Envelope;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time.Resolution;
-import org.integratedmodelling.klab.api.lang.Quantity;
-import org.integratedmodelling.klab.runtime.scale.space.EnvelopeImpl;
-import org.integratedmodelling.klab.runtime.scale.space.ProjectionImpl;
-import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
-import org.integratedmodelling.klab.runtime.scale.time.TimeImpl;
+import org.integratedmodelling.klab.api.services.ResourcesService.ResourceFootprint;
 
 /** Details for resource editors. Preview only geometry encoded on the descriptor. */
 public final class ResourceGeometry {
   private ResourceGeometry() {}
 
   public record Timeline(Long start, Long end, Time.Type type, Resolution.Type unit, Double step) {}
-  public record Footprint(double west, double south, double east, double north,
-      boolean grid, Long columns, Long rows) {}
-  public record Preview(String encoding, Timeline time, Footprint space) {}
-
-  public static Preview preview(Geometry geometry) {
-    return new Preview(geometry.encode(), timeline(geometry), footprint(geometry));
-  }
+  public record Preview(String encoding, Timeline time, ResourceFootprint space) {}
 
   public static Timeline timeline(Geometry geometry) {
     var dimension = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.TIME);
@@ -55,9 +45,12 @@ public final class ResourceGeometry {
     Double step = parameters.get(PARAMETER_TIME_SCOPE, Double.class);
     String grid = parameters.get(PARAMETER_TIME_GRIDRESOLUTION, String.class);
     if (unit == null && grid != null) {
-      var resolution = Resolution.of(Quantity.create(grid));
-      unit = resolution.getType();
-      step = resolution.getMultiplier();
+      var quantity = QuantityImpl.parse(grid);
+      if (quantity != null && quantity.getUnit() != null) {
+        var resolution = Resolution.of(quantity);
+        unit = resolution.getType();
+        step = resolution.getMultiplier();
+      }
     }
     return new Timeline(start, end, type, unit, step);
   }
@@ -94,8 +87,14 @@ public final class ResourceGeometry {
     set(parameters, PARAMETER_TIME_END, edit.end());
     set(parameters, PARAMETER_TIME_SCOPE_UNIT, edit.unit() == null ? null : edit.unit().name().toLowerCase(Locale.ROOT));
     set(parameters, PARAMETER_TIME_SCOPE, edit.unit() == null ? null : edit.step() == null ? 1.0 : edit.step());
-    long count = edit.type() == Time.Type.GRID ? TimeImpl.create(dimension).size()
-        : edit.type() == Time.Type.REAL && edit.end() == null ? Geometry.INFINITE_SIZE : 1;
+    long count = 1;
+    if (edit.type() == Time.Type.GRID && edit.unit().isRegular()) {
+      double interval = edit.unit().getMilliseconds() * (edit.step() == null ? 1.0 : edit.step());
+      double steps = ((double) edit.end() - edit.start()) / interval;
+      count = steps >= Long.MAX_VALUE ? Geometry.INFINITE_SIZE : (long) steps + 1;
+    } else if (edit.type() == Time.Type.REAL && edit.end() == null) {
+      count = Geometry.INFINITE_SIZE;
+    }
     return Geometry.create(updated.withTemporalShape(count).encode());
   }
 
@@ -104,44 +103,46 @@ public final class ResourceGeometry {
     else parameters.put(key, value);
   }
 
-  public static Footprint footprint(Geometry geometry) {
+  /** Bounds already expressed in longitude and latitude need no projection service. */
+  public static ResourceFootprint footprint(Geometry geometry) {
     var dimension = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.SPACE);
     if (dimension == null) return null;
-    var parameters = dimension.getParameters();
+    var projection = dimension.getParameters().get(PARAMETER_SPACE_PROJECTION, String.class);
+    if (projection != null && !"EPSG:4326".equalsIgnoreCase(projection)
+        && !"CRS:84".equalsIgnoreCase(projection)) return null;
+    var bounds = encodedBounds(dimension);
+    return bounds == null ? null : footprint(dimension, bounds[0], bounds[2], bounds[1], bounds[3]);
+  }
+
+  /** Catalog projection can resolve encoded bounds or shapes that lack a literal geographic box. */
+  public static boolean hasEncodedFootprint(Geometry geometry) {
+    var dimension = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.SPACE);
+    return dimension != null && (dimension.getParameters().containsKey(PARAMETER_SPACE_BOUNDINGBOX)
+        || dimension.getParameters().containsKey(PARAMETER_SPACE_SHAPE));
+  }
+
+  public static double[] encodedBounds(Geometry.Dimension dimension) {
+    var box = dimension.getParameters().get(PARAMETER_SPACE_BOUNDINGBOX);
+    if (box == null) return null;
     try {
-      Envelope extent;
-      var box = parameters.get(PARAMETER_SPACE_BOUNDINGBOX);
-      var projection = parameters.get(PARAMETER_SPACE_PROJECTION, String.class);
-      if (box != null) {
-        double[] bounds = box instanceof List<?> list
-            ? list.stream().mapToDouble(v -> Double.parseDouble(v.toString())).toArray()
-            : Arrays.stream(box.toString().replace("[", "").replace("]", "").strip().split("[,\\s]+"))
-                .mapToDouble(Double::parseDouble).toArray();
-        if (bounds.length != 4) return null;
-        if (projection == null || "EPSG:4326".equalsIgnoreCase(projection) || "CRS:84".equalsIgnoreCase(projection)) {
-          return footprint(dimension, bounds[0], bounds[2], bounds[1], bounds[3]);
-        }
-        extent = EnvelopeImpl.create(bounds[0], bounds[1], bounds[2], bounds[3], new ProjectionImpl(projection));
-      } else {
-        var shape = parameters.get(PARAMETER_SPACE_SHAPE, String.class);
-        if (shape == null) return null;
-        extent = (projection == null ? ShapeImpl.create(shape) : ShapeImpl.create(shape, new ProjectionImpl(projection))).getEnvelope();
-      }
-      var geographic = extent.transform(new ProjectionImpl("EPSG:4326"), true);
-      return footprint(dimension, geographic.getMinX(), geographic.getMinY(), geographic.getMaxX(), geographic.getMaxY());
-    } catch (RuntimeException unavailable) {
+      double[] bounds = box instanceof List<?> list
+          ? list.stream().mapToDouble(v -> Double.parseDouble(String.valueOf(v))).toArray()
+          : Arrays.stream(box.toString().replace("[", "").replace("]", "").strip().split("[,\\s]+"))
+              .mapToDouble(Double::parseDouble).toArray();
+      return bounds.length == 4 ? bounds : null;
+    } catch (NumberFormatException invalid) {
       return null;
     }
   }
 
-  private static Footprint footprint(Geometry.Dimension dimension, double west, double south,
+  public static ResourceFootprint footprint(Geometry.Dimension dimension, double west, double south,
       double east, double north) {
     if (!Double.isFinite(west) || !Double.isFinite(east) || !Double.isFinite(south) || !Double.isFinite(north)
         || west > east || south > north || west < -180 || east > 180 || south < -90 || north > 90) return null;
     var shape = dimension.getShape();
     Long columns = shape == null || shape.size() < 2 || shape.get(0) <= 0 ? null : shape.get(0);
     Long rows = shape == null || shape.size() < 2 || shape.get(1) <= 0 ? null : shape.get(1);
-    return new Footprint(west, south, east, north, dimension.isRegular()
+    return new ResourceFootprint(west, south, east, north, dimension.isRegular()
         && (columns != null && rows != null || dimension.getParameters().containsKey(PARAMETER_SPACE_GRIDRESOLUTION)
             || dimension.getParameters().containsKey(PARAMETER_SPACE_GRIDURN)), columns, rows);
   }

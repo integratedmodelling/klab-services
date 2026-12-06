@@ -9,7 +9,13 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
-import org.integratedmodelling.klab.resources.ResourceGeometry;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
+import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Envelope;
+import org.integratedmodelling.klab.api.services.ResourcesService.ResourceFootprint;
+import org.integratedmodelling.klab.runtime.scale.space.EnvelopeImpl;
+import org.integratedmodelling.klab.runtime.scale.space.ProjectionImpl;
+import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
@@ -34,7 +40,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @Secured(Role.USER)
-@RequestMapping(ServicesAPI.API_BASE + "/resource-catalog")
+@RequestMapping(ServicesAPI.RESOURCES.RESOURCE_CATALOG)
 public class ResourceCatalogController {
   private static final int SEARCH_LIMIT = 25;
   private final ResourcesServer server;
@@ -58,16 +64,45 @@ public class ResourceCatalogController {
     return resource;
   }
 
-  @PostMapping("/geometry")
+  @PostMapping(ServicesAPI.RESOURCES.RESOURCE_CATALOG_GEOMETRY)
   public ResourceGeometry.Preview geometry(@RequestBody GeometryRequest request, Principal principal) {
     user(principal);
     try {
       var geometry = Geometry.create(request.encoding() == null || request.encoding().isBlank()
           ? "X" : request.encoding());
       if (request.time() != null) geometry = ResourceGeometry.updateTime(geometry, request.time());
-      return ResourceGeometry.preview(geometry);
+      var footprint = ResourceGeometry.footprint(geometry);
+      if (footprint == null) footprint = projectFootprint(geometry);
+      return new ResourceGeometry.Preview(geometry.encode(), ResourceGeometry.timeline(geometry), footprint);
     } catch (RuntimeException invalid) {
       throw new KlabIllegalArgumentException("Invalid geometry: " + invalid.getMessage(), invalid);
+    }
+  }
+
+  static ResourceFootprint projectFootprint(Geometry geometry) {
+    var dimension = geometry.dimension(Geometry.Dimension.Type.SPACE);
+    if (dimension == null) return null;
+    var parameters = dimension.getParameters();
+    var projection = parameters.get(GeometryImpl.PARAMETER_SPACE_PROJECTION, String.class);
+    var bounds = ResourceGeometry.encodedBounds(dimension);
+    try {
+      Envelope extent;
+      if (bounds != null && projection != null) {
+        extent = EnvelopeImpl.create(bounds[0], bounds[1], bounds[2], bounds[3],
+            new ProjectionImpl(projection));
+      } else {
+        var shape = parameters.get(GeometryImpl.PARAMETER_SPACE_SHAPE, String.class);
+        if (shape == null) return null;
+        extent = (projection == null ? ShapeImpl.create(shape)
+            : ShapeImpl.create(shape, new ProjectionImpl(projection))).getEnvelope();
+      }
+      var geographic = EnvelopeImpl.promote(extent).getJTSEnvelope()
+          .transform(new ProjectionImpl("EPSG:4326").getCRS(), true);
+      return ResourceGeometry.footprint(dimension, geographic.getMinX(), geographic.getMinY(),
+          geographic.getMaxX(), geographic.getMaxY());
+    } catch (org.geotools.api.referencing.FactoryException
+        | org.geotools.api.referencing.operation.TransformException | RuntimeException unavailable) {
+      return null;
     }
   }
 

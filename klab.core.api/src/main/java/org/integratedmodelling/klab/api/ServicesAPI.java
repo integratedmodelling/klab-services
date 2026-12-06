@@ -574,6 +574,8 @@ public interface ServicesAPI {
     String SUBMIT_QUERY = API_BASE + "/submit/{knowledgeClass}/{submissionMode}";
     String PUBLISH_RESOURCE_FILES = API_BASE + "/publishResource";
     String PREPARE_RESOURCE_PUBLICATION = API_BASE + "/prepareResourcePublication";
+    String RESOURCE_CATALOG = API_BASE + "/resource-catalog";
+    String RESOURCE_CATALOG_GEOMETRY = "/geometry";
 
     /**
      * GET endpoint to retrieve a list of assets of a given type. A POST endpoint may specify a

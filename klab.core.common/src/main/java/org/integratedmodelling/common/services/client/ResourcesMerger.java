@@ -383,6 +383,11 @@ public class ResourcesMerger implements ResourcesService {
   }
 
   @Override
+  public ResourceFootprint previewResourceFootprint(Geometry geometry, UserScope scope) {
+    return primary().previewResourceFootprint(geometry, scope);
+  }
+
+  @Override
   public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
     return primary().prepareResourcePublication(resourceUrn, targetServiceName, scope);
   }

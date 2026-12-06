@@ -64,6 +64,8 @@ The browser fixture intercepted tile requests, so it did not measure public tile
 For the same 30 × 20 grid, the JDK 21 preview probe parsed the geometry and projected its
 time and bounds in a warm median of 16.533 µs per preview (10.474–22.661 µs). The run used
 four warmup batches and nine measured batches of 1,000 previews. This is local computation time.
+The IDE resolves literal longitude/latitude bounds in the shared client library. An encoded
+projected footprint makes one asynchronous request to the same preview route per refresh.
 
 Publication writes the remote descriptor and its initial review tier in the existing catalog
 commit. Previously the service reindexed the descriptor again to set the initial tier. Validator
