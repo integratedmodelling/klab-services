@@ -1,6 +1,6 @@
 import type { DashboardAuthorityBinding, DashboardAuthorityProvider, DashboardContext } from "@klab-dashboard/types";
 
-interface AuthorityTab {
+export interface AuthorityTab {
   id: string;
   title: string;
   provider?: DashboardAuthorityProvider;

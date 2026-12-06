@@ -235,7 +235,7 @@ onMounted(() => {
     if (layoutFrame !== undefined) return;
     layoutFrame = window.requestAnimationFrame(() => {
       layoutFrame = undefined;
-      editor?.layout();
+      if (host.value?.isConnected) editor?.layout();
     });
   });
   resizeObserver.observe(host.value!);

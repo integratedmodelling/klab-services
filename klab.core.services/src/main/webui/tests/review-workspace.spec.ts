@@ -1,8 +1,22 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { revealReviewTools } from './review-tools';
 
 const participant = '/tests/review-rounds.html?flow=flow-1&cycle=cycle-2&round=community-2';
 const shell = '/tests/review-shell.html?flow=flow-1&cycle=cycle-2&round=community-2';
+
+async function mockShellAccount(page: Page) {
+  await page.route(/\/src\/services\/auth\.ts(?:\?.*)?$/, route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      export const authState = { ready: true, enabled: true, authenticated: true, username: "Reviewer" };
+      export async function initializeAuthentication() {}
+      export async function accessToken() {}
+      export async function invalidateServiceAuthentication() {}
+      export async function login() {}
+      export async function logout() { window.signedOut = true; }
+    `,
+  }));
+}
 
 test('candidate reading and feedback lead; exact source, alternatives and history stay accessible', async ({page}) => {
   await page.goto(participant);
@@ -109,42 +123,75 @@ test('failed submission retains text and only re-enables sharing after an explic
   expect(await page.evaluate(() => (window as any).calls)).toHaveLength(1);
 });
 
-test('shell navigation offers stay, save privately, or explicit discard', async ({page}) => {
+test('switching pages keeps a private review draft and sign-out guards it from another page', async ({page}) => {
+  await mockShellAccount(page);
   await page.goto(shell);
   await page.getByLabel('Your feedback',{exact:true}).fill('Private work in the shell');
   await page.getByRole('link',{name:'Workflows',exact:true}).click();
-  await expect(page.getByRole('dialog')).toContainText('Keep your review work?');
+  await expect(page).toHaveURL(/\/ui\/workflows$/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button',{name:/Reviewer/}).click();
+  await page.getByText('Sign out',{exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('Keep your unsaved work?');
   await page.getByRole('button',{name:'Stay here',exact:true}).click();
+  await page.getByRole('link',{name:'Review',exact:true}).click();
   await expect(page.getByLabel('Your feedback',{exact:true})).toHaveValue('Private work in the shell');
   await page.getByRole('link',{name:'Workflows',exact:true}).click();
+  await page.getByRole('button',{name:/Reviewer/}).click();
+  await page.getByText('Sign out',{exact:true}).click();
   await page.getByRole('button',{name:'Save and leave',exact:true}).click();
-  await expect(page).toHaveURL(/\/ui\/workflows$/);
+  await expect.poll(() => page.evaluate(() => (window as any).signedOut)).toBe(true);
   const calls = await page.evaluate(() => (window as any).calls);
   expect(calls).toHaveLength(1);
   expect(calls[0].command).toMatchObject({operation:'SAVE_CONTRIBUTION',submit:false,text:'Private work in the shell'});
 });
 
-test('browser back preserves the current URL and draft until explicitly discarded', async ({page}) => {
+test('browser back and forward restore the review URL, candidate and draft', async ({page}) => {
   await page.goto(shell);
+  await expect(page.getByLabel('Readable candidate')).toContainText('ontology-review');
   await page.getByLabel('Your feedback',{exact:true}).fill('Keep my browser-back draft');
+  await page.getByRole('link', {name:'Feedback and next steps',exact:true}).click();
   const original = page.url();
-  await page.evaluate(() => history.back());
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page).toHaveURL(original);
-  await page.getByRole('button',{name:'Stay here',exact:true}).click();
-  await expect(page.getByLabel('Your feedback',{exact:true})).toHaveValue('Keep my browser-back draft');
-  await page.evaluate(() => history.back());
-  await page.getByRole('button',{name:'Discard and leave',exact:true}).click();
-  await expect(page).toHaveURL('http://127.0.0.1:4229/');
+  const scroll = await page.evaluate(() => {
+    window.scrollTo({ top: 260, behavior: 'instant' });
+    return window.scrollY;
+  });
+  expect(scroll).toBeGreaterThan(0);
+  const before = await page.evaluate(() => (window as any).reads.length);
+  await page.getByRole('link', {name:'Service dashboard',exact:true}).click();
+  await expect(page).toHaveURL(new URL('/', original).href);
   await expect(page.getByLabel('Your feedback',{exact:true})).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(original);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
+  await expect(page.getByLabel('Your feedback',{exact:true})).toHaveValue('Keep my browser-back draft');
+  await expect(page.getByLabel('Readable candidate')).toContainText('ontology-review');
+  expect(await page.evaluate(() => (window as any).reads.length)).toBe(before);
+  await page.goForward();
+  await expect(page).toHaveURL(new URL('/', original).href);
   expect(await page.evaluate(() => (window as any).calls)).toHaveLength(0);
 });
 
-test('a save conflict in the leave dialog retains the route and private work', async ({page}) => {
+test('a review response completing in the background updates only the review URL', async ({page}) => {
+  await page.goto('/tests/review-shell.html?flow=flow-1&delay-view');
+  await expect.poll(() => page.evaluate(() => (window as any).reads as string[])).toContain('api/v1/flows/flow-1/review-cycles');
+  await page.getByRole('link',{name:'Workflows',exact:true}).click();
+  await page.evaluate(() => (window as any).reviewFixture.releaseView());
+  await expect.poll(() => page.evaluate(() => (window as any).reads as string[]))
+    .toContain('api/v1/flows/flow-1/review-cycles/cycle-2/attachments/proposal-2');
+  await expect(page).toHaveURL(/\/ui\/workflows$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/ui\/review\?.*cycle=cycle-2.*round=community-2/);
+  await expect(page.getByLabel('Readable candidate')).toContainText('ontology-review');
+});
+
+test('a save conflict in the sign-out dialog retains the route and private work', async ({page}) => {
+  await mockShellAccount(page);
   await page.goto(shell+'&conflict');
   await page.getByLabel('Your feedback',{exact:true}).fill('Keep this conflicting draft');
   const original = page.url();
-  await page.getByRole('link',{name:'Workflows',exact:true}).click();
+  await page.getByRole('button',{name:/Reviewer/}).click();
+  await page.getByText('Sign out',{exact:true}).click();
   await page.getByRole('button',{name:'Save and leave',exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('Your work could not be saved');
   await expect(page).toHaveURL(original);

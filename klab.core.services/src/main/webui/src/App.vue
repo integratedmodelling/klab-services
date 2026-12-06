@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import ServiceAdministration from "./components/ServiceAdministration.vue";
 import type { ComponentOption } from "./services/administration";
 import CapabilitiesPanel from "./components/CapabilitiesPanel.vue";
@@ -11,7 +11,7 @@ import ActorApplication from "./components/ActorApplication.vue";
 import { authState, initializeAuthentication } from "./services/auth";
 import { serviceApi } from "./services/api";
 import { theme, toggleTheme } from "./services/theme";
-import type { DashboardConfiguration, DashboardContext, FullPageComponent, UnsavedWorkGuard } from "./types";
+import type { DashboardConfiguration, DashboardContext, FullPageComponent, PageLocation, UnsavedWorkGuard } from "./types";
 
 const config = ref<DashboardConfiguration | null>(null);
 const status = ref<Record<string, unknown> | null>(null);
@@ -31,8 +31,10 @@ const headerRef = ref<{ $el: HTMLElement }>();
 const headerHeight = ref(0);
 let headerObserver: ResizeObserver | undefined;
 let headerMeasureFrame: number | undefined;
-const navigationGuards = shallowReactive(new Set<UnsavedWorkGuard>());
-const dirtyGuards = computed(() => [...navigationGuards].filter(guard => guard.isDirty()));
+let routeScrollFrame: number | undefined;
+const navigationGuards = new Map<UnsavedWorkGuard, string | null>();
+const leaveGuards = shallowRef<UnsavedWorkGuard[]>([]);
+const dirtyGuards = computed(() => leaveGuards.value.filter(guard => guard.isDirty()));
 const leaveDialog = ref(false), savingBeforeLeave = ref(false), leaveError = ref("");
 const cannotDiscard = computed(() => dirtyGuards.value.some(guard => guard.isBusy()));
 const canSaveBeforeLeave = computed(() => dirtyGuards.value.length > 0 && dirtyGuards.value.every(guard => guard.canSave()));
@@ -42,12 +44,25 @@ let routeIndex = Number(window.history.state?.[historyKey] ?? 0);
 let restoringHistory = false, acceptingHistory = false;
 window.history.replaceState({ ...window.history.state, [historyKey]: routeIndex }, "");
 
-function requestNavigation(action: () => void) {
-  if (!dirtyGuards.value.length) { action(); return; }
+function guardsForPage() {
+  if (retainedPage.value) return [];
+  return [...navigationGuards].filter(([guard, page]) => page === pageName.value && guard.isDirty()).map(([guard]) => guard);
+}
+function requestNavigation(action: () => void, guards = [...navigationGuards.keys()].filter(guard => guard.isDirty())) {
   if (leaveDialog.value || savingBeforeLeave.value) return;
+  if (!guards.length) { action(); return; }
+  leaveGuards.value = guards;
   pendingNavigation = action; leaveError.value = ""; leaveDialog.value = true;
 }
-function stayOnPage() { pendingNavigation = undefined; leaveDialog.value = false; leaveError.value = ""; }
+function stayOnPage() {
+  pendingNavigation = undefined; leaveGuards.value = []; leaveDialog.value = false; leaveError.value = "";
+}
+function beforeUnload(event: BeforeUnloadEvent) {
+  if ([...navigationGuards.keys()].some(guard => guard.isDirty())) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+}
 async function leavePage(save: boolean) {
   if (savingBeforeLeave.value || cannotDiscard.value || (save && !canSaveBeforeLeave.value)) return;
   savingBeforeLeave.value = true; leaveError.value = "";
@@ -57,7 +72,9 @@ async function leavePage(save: boolean) {
         if (!await guard.save()) { leaveError.value = "Your work could not be saved. Stay here to review the message and try again."; return; }
       } else guard.discard();
     }
-    const next = pendingNavigation; pendingNavigation = undefined; leaveDialog.value = false; next?.();
+    const next = pendingNavigation;
+    stayOnPage();
+    next?.();
   } catch { leaveError.value = "Your work could not be saved. Stay here to keep your edits."; }
   finally { savingBeforeLeave.value = false; }
 }
@@ -68,15 +85,22 @@ function applicationFromLocation(): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-const context = reactive({
-  api: serviceApi,
-  auth: authState,
-  get config() { return config.value!; },
-  get status() { return status.value; },
-  get capabilities() { return capabilities.value; },
-  refresh,
-  registerNavigationGuard(guard: UnsavedWorkGuard) { navigationGuards.add(guard); return () => navigationGuards.delete(guard); },
-}) as DashboardContext;
+function dashboardContext(page?: string, pageLocation?: PageLocation): DashboardContext {
+  return reactive({
+    api: serviceApi,
+    auth: authState,
+    get config() { return config.value!; },
+    get status() { return status.value; },
+    get capabilities() { return capabilities.value; },
+    refresh,
+    pageLocation,
+    registerNavigationGuard(guard: UnsavedWorkGuard) {
+      navigationGuards.set(guard, page ?? pageName.value);
+      return () => navigationGuards.delete(guard);
+    },
+  });
+}
+const context = dashboardContext();
 
 const advisories = computed(() =>
   Array.isArray(status.value?.advisories) ? status.value.advisories : [],
@@ -84,6 +108,41 @@ const advisories = computed(() =>
 const selectedPage = computed<FullPageComponent | undefined>(() =>
   config.value?.pages.find((page) => page.name === pageName.value),
 );
+const retainedComponents = new Set([
+  "resources-workspace", "resources-workspaces", "resources-review", "authorities", "reasoner-workspace",
+]);
+const retainedPage = computed(() => {
+  const page = selectedPage.value;
+  if (page && retainedComponents.has(page.component)
+      && (!page.requiresAuthentication || (authState.ready && authState.authenticated))) return page;
+});
+const retentionScope = computed(() => JSON.stringify([authState.authenticated, authState.username,
+  config.value?.pages.filter(page => retainedComponents.has(page.component))
+    .map(page => [page.name, page.component, page.requiresAuthentication, config.value?.modules?.[page.component]])
+    .sort(([left], [right]) => String(left).localeCompare(String(right))),
+]));
+interface RetainedPageState { url: URL; scroll: number; context: DashboardContext }
+const retainedPages = new Map<string, RetainedPageState>();
+watch(retentionScope, () => { retainedPages.clear(); }, { flush: "sync" });
+
+function retainedContext(name: string) {
+  const existing = retainedPages.get(name);
+  if (existing) return existing.context;
+  let state: RetainedPageState;
+  const location: PageLocation = {
+    read: () => new URL(state.url.href),
+    replace(url) {
+      if (retainedPages.get(name) !== state) return;
+      state.url = new URL(url.href);
+      if (pageName.value === name && pageNameFromLocation() === name) {
+        window.history.replaceState(window.history.state, "", state.url);
+      }
+    },
+  };
+  state = { url: new URL(window.location.href), scroll: 0, context: dashboardContext(name, location) };
+  retainedPages.set(name, state);
+  return state.context;
+}
 const canAdminister = computed(() => authState.authenticated && Array.isArray(capabilities.value?.permissions)
   && capabilities.value.permissions.includes("ADMINISTER"));
 const isAdministrationRoute = computed(() => ["administration", "settings", "credentials", "import"].some(name => name === pageName.value));
@@ -111,6 +170,7 @@ onMounted(async () => {
     headerObserver.observe(headerRef.value.$el);
   }
   window.addEventListener("popstate", updateRoute);
+  window.addEventListener("beforeunload", beforeUnload);
   try {
     config.value = await serviceApi.get<DashboardConfiguration>("public/ui/config", false, { cache: "no-store" });
     document.title = config.value.title;
@@ -128,46 +188,86 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   headerObserver?.disconnect();
   if (headerMeasureFrame !== undefined) cancelAnimationFrame(headerMeasureFrame);
+  if (routeScrollFrame !== undefined) cancelAnimationFrame(routeScrollFrame);
   window.clearInterval(refreshTimer);
   refreshGeneration++;
   pendingManifestRevision = undefined;
   window.removeEventListener("popstate", updateRoute);
+  window.removeEventListener("beforeunload", beforeUnload);
 });
 
-function pageNameFromLocation(): string | null {
+function pageNameFromLocation(pathname = window.location.pathname): string | null {
   const basePath = new URL(document.baseURI).pathname;
-  const relativePath = window.location.pathname.startsWith(basePath)
-    ? window.location.pathname.slice(basePath.length)
+  const relativePath = pathname.startsWith(basePath)
+    ? pathname.slice(basePath.length)
     : "";
   const match = /^ui\/([^/]+)\/?$/.exec(relativePath);
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-function updateRoute(event?: PopStateEvent): void {
+function savePageScroll() {
+  const current = pageName.value && retainedPages.get(pageName.value);
+  if (current) current.scroll = window.scrollY;
+}
+
+function showRoute(name: string | null, fromHistory = false) {
+  pageName.value = name;
+  applicationUrn.value = applicationFromLocation();
+  const retained = name && retainedPages.get(name);
+  if (retained && window.location.href !== retained.url.href) {
+    window.history.replaceState(window.history.state, "", retained.url);
+  }
+  const index = routeIndex;
+  if (routeScrollFrame !== undefined) cancelAnimationFrame(routeScrollFrame);
+  if (retained || !fromHistory) {
+    const top = retained ? retained.scroll : 0;
+    // Apply this after the browser's history and fragment scrolling.
+    routeScrollFrame = requestAnimationFrame(() => {
+      if (index === routeIndex) window.scrollTo({ top, behavior: "instant" });
+    });
+  }
+}
+
+function updateRoute(event: PopStateEvent): void {
   if (restoringHistory) { restoringHistory = false; return; }
-  const nextIndex = Number(event?.state?.[historyKey] ?? routeIndex);
-  if (event && dirtyGuards.value.length && !acceptingHistory && nextIndex !== routeIndex) {
+  const nextIndex = Number(event.state?.[historyKey] ?? routeIndex);
+  const nextPage = pageNameFromLocation();
+  const guards = guardsForPage();
+  if (!acceptingHistory && nextIndex !== routeIndex && (guards.length || leaveDialog.value || savingBeforeLeave.value)) {
     const delta = routeIndex - nextIndex;
     restoringHistory = true;
     window.history.go(delta);
-    requestNavigation(() => { acceptingHistory = true; window.history.go(-delta); });
+    requestNavigation(() => { acceptingHistory = true; window.history.go(-delta); }, guards);
     return;
   }
   acceptingHistory = false;
+  if (nextPage !== pageName.value) savePageScroll();
   routeIndex = nextIndex;
-  pageName.value = pageNameFromLocation();
-  applicationUrn.value = applicationFromLocation();
+  if (nextPage === pageName.value && applicationFromLocation() === applicationUrn.value) return;
+  showRoute(nextPage, true);
 }
 
 function navigate(relativePath: string, nextPageName: string | null): void {
-  const destination = new URL(relativePath, document.baseURI);
+  const retained = nextPageName && retainedPages.get(nextPageName);
+  const destination = retained ? retained.url : new URL(relativePath, document.baseURI);
   if (destination.href === window.location.href) return;
   requestNavigation(() => {
+    savePageScroll();
     window.history.pushState({ [historyKey]: ++routeIndex }, "", destination);
-    pageName.value = nextPageName;
-    applicationUrn.value = applicationFromLocation();
-    window.scrollTo({ top: 0, behavior: "auto" });
-  });
+    showRoute(nextPageName);
+  }, guardsForPage());
+}
+function followDashboardLink(event: MouseEvent) {
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const anchor = event.target instanceof Element && event.target.closest<HTMLAnchorElement>("a[href]");
+  if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
+  const destination = new URL(anchor.href);
+  const base = new URL(document.baseURI);
+  if (destination.origin !== base.origin || destination.search || destination.hash) return;
+  const name = pageNameFromLocation(destination.pathname);
+  if (destination.pathname !== base.pathname && !name) return;
+  event.preventDefault();
+  navigate(destination.href, name);
 }
 
 async function refresh(): Promise<void> {
@@ -215,7 +315,7 @@ async function refreshReasonerManifest(revision: string) {
   }
 }
 
-watch(() => authState.authenticated, () => {
+watch([() => authState.authenticated, () => authState.username], () => {
   // Drop the previous user's grants immediately and reject any late capabilities response.
   capabilities.value = null;
   refreshGeneration++;
@@ -226,7 +326,8 @@ watch(() => authState.authenticated, () => {
 <template>
   <FullPageExtension v-if="twinEmbed && selectedPage" :page="selectedPage" :context="context" embedded />
   <p v-else-if="twinEmbed" role="status">{{ loading ? "Loading digital twin…" : "Digital twin unavailable." }}</p>
-  <q-layout v-else view="hHh lpR fFf" class="dashboard-shell" :style="{ '--klab-header-height': `${headerHeight}px` }">
+  <q-layout v-else view="hHh lpR fFf" class="dashboard-shell" :style="{ '--klab-header-height': `${headerHeight}px` }"
+    @click="followDashboardLink">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <q-header ref="headerRef" class="dashboard-header">
       <q-toolbar class="header-inner">
@@ -308,10 +409,10 @@ watch(() => authState.authenticated, () => {
     <q-dialog v-model="leaveDialog" persistent aria-labelledby="unsaved-work-title">
       <q-card class="unsaved-work-dialog">
         <q-card-section>
-          <h2 id="unsaved-work-title">Keep your review work?</h2>
+          <h2 id="unsaved-work-title">Keep your unsaved work?</h2>
           <p>Your changes have not been saved. Save them before leaving, or explicitly discard them.</p>
           <p v-if="cannotDiscard" role="status">An operation is still running. Stay here until its outcome is known.</p>
-          <p v-else-if="!canSaveBeforeLeave">Some work needs attention on this page before it can be saved. Stay here to save files, complete required fields, or check an uncertain operation.</p>
+          <p v-else-if="!canSaveBeforeLeave">Some work needs attention before it can be saved. Return to the draft to save files, complete required fields, or check an uncertain operation.</p>
           <p v-if="leaveError" role="alert">{{ leaveError }}</p>
         </q-card-section>
         <q-card-actions align="right" class="unsaved-work-actions">
@@ -323,6 +424,10 @@ watch(() => authState.authenticated, () => {
     </q-dialog>
     <q-page-container>
       <div id="main-content" class="dashboard-page" tabindex="-1">
+        <KeepAlive :key="retentionScope">
+          <FullPageExtension v-if="retainedPage" :key="retainedPage.name" :page="retainedPage"
+            :context="retainedContext(retainedPage.name)" />
+        </KeepAlive>
         <ServiceAdministration v-if="isAdministrationRoute && canAdminister" :key="`${authState.username}:${pageName}`"
           :initial-section="administrationSection" :service-title="config?.title || 'k.LAB service'"
           :components="installedComponents" :import-schemata="capabilities?.importSchemata" @components-changed="refresh" />
@@ -337,17 +442,17 @@ watch(() => authState.authenticated, () => {
         </main>
         <ActorApplication v-else-if="applicationUrn && config" :urn="applicationUrn" :context="context" />
         <FullPageExtension
-          v-else-if="selectedPage"
+          v-else-if="selectedPage && !retainedPage"
           :page="selectedPage"
           :context="context"
         />
-        <main v-else-if="isFullPageRoute" class="full-page-main">
+        <main v-else-if="isFullPageRoute && !retainedPage" class="full-page-main">
           <q-banner rounded class="error-banner" inline-actions>
             The requested service interface <code>{{ pageName }}</code> is not registered.
             <template #action><q-btn flat label="Dashboard" href="./" /></template>
           </q-banner>
         </main>
-        <main v-else class="dashboard-main">
+        <main v-else-if="!retainedPage" class="dashboard-main">
           <section class="intro-row">
             <div>
               <div class="service-type">{{ config?.serviceType || "SERVICE" }}</div>

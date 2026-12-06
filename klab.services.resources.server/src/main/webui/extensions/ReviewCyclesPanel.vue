@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { browserPageLocation } from "@klab-dashboard/services/page-location";
 import { computed, onUnmounted, ref, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import type { ReviewCycle, ReviewView } from "../review-model";
@@ -6,6 +7,7 @@ import { reviewError } from "@klab-dashboard/services/review-errors";
 
 const props = defineProps<{ context: DashboardContext; flowId: string; sourceStateId?: string;
   proposalAttachmentId?: string; ontologyAttachmentId?: string; candidateDirty?: boolean; candidateLoading?: boolean; stageId?: string }>();
+const pageLocation = props.context.pageLocation ?? browserPageLocation;
 const emit = defineEmits<{ candidate: [value: ReviewCycle]; revision: [value: number]; dirty: [value: boolean]; accessLost: []; view: [value: ReviewView]; stage: [value: string]; changed: [keepStage?: boolean] }>();
 const view = ref<ReviewView>(), cycleId = ref(""), roundId = ref(""), contributor = ref("");
 const draftId = ref(""), text = ref(""), original = ref(""), busy = ref(false), error = ref("");
@@ -45,10 +47,10 @@ function failed(cause: unknown) {
   if (/^40[13]\b/.test(detail)) { view.value = undefined; archiveReceipt.value = undefined; receipt.value = undefined; emit("accessLost"); }
 }
 function updateLocation() {
-  const url = new URL(window.location.href);
+  const url = pageLocation.read();
   if (cycleId.value) url.searchParams.set("cycle", cycleId.value); else url.searchParams.delete("cycle");
   if (roundId.value) url.searchParams.set("round", roundId.value); else url.searchParams.delete("round");
-  window.history.replaceState(window.history.state, "", url);
+  pageLocation.replace(url);
 }
 function clearDraft() {
   draftId.value = ""; text.value = ""; proposalDocument.value = ""; ontologySource.value = "";
@@ -61,7 +63,7 @@ function selectRound() {
   if (cycle.value && round.value) emit("candidate", cycle.value); else emit("accessLost");
 }
 function selectCycle() {
-  const requested = new URL(window.location.href).searchParams;
+  const requested = pageLocation.read().searchParams;
   const stageRound = view.value?.stages?.find(s => s.id === props.stageId && s.cycleId === cycleId.value)?.roundId;
   const requestedRound = requested.get("cycle") === cycleId.value ? requested.get("round") || stageRound : stageRound;
   const admitted = cycle.value?.rounds.find(r => r.id === requestedRound);
@@ -98,7 +100,7 @@ function accept(next: ReviewView) {
     emit("accessLost"); return; // Keep the draft's original cycle/round IDs; never redirect its contents to another audience.
   }
   if (!next.cycles.some(c => c.id === cycleId.value)) {
-    const requested = new URL(window.location.href).searchParams.get("cycle") || next.stages?.find(s => s.id === props.stageId)?.cycleId;
+    const requested = pageLocation.read().searchParams.get("cycle") || next.stages?.find(s => s.id === props.stageId)?.cycleId;
     if (requested && !next.cycles.some(c => c.id === requested)) {
       cycleId.value = ""; roundId.value = "";
       selectionNotice.value = "The requested review cycle is unavailable to this account. Choose an authorized cycle to continue.";

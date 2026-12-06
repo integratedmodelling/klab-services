@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref, shallowRef } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
 import WorldviewBrowser from "@klab-dashboard/components/WorldviewBrowser.vue";
 import type { SemanticResponse, WorldviewCatalog } from "@klab-dashboard/knowledge/model";
 import type { AuthorityTerms } from "@klab-dashboard/knowledge/authorityTerms";
 
-defineProps<{ context: DashboardContext }>();
+const props = defineProps<{ context: DashboardContext }>();
+const revision = computed(() => {
+  const capabilities = props.context.capabilities;
+  return capabilities && JSON.stringify([capabilities.worldviewId, capabilities.semanticSessionId, capabilities.knowledgeRevision]) || undefined;
+});
 const catalog = shallowRef<WorldviewCatalog>(), focus = ref("");
 const workspace = ref<HTMLElement>();
 const terms = shallowRef<AuthorityTerms>();
@@ -19,7 +23,8 @@ function explore(response: SemanticResponse) {
 <template>
   <div ref="workspace" class="reasoner-workspace">
     <SemanticComposer :api="context.api" :authorities="catalog?.authorities" :terms="terms" @select="explore" @change="explore" />
-    <WorldviewBrowser :api="context.api" :focus="focus" :fullscreen-target="workspace" @loaded="catalog = $event" @terms="terms = $event" />
+    <WorldviewBrowser :api="context.api" :focus="focus" :revision="revision" :fullscreen-target="workspace"
+      @loaded="catalog = $event" @terms="terms = $event" />
   </div>
 </template>
 

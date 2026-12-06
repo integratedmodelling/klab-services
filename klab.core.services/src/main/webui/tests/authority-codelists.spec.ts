@@ -139,6 +139,36 @@ test("installed authorities, separate bindings and scoped provider modules", asy
   await expect(page.getByRole("status")).toHaveText("No authorities are available on this Reasoner.");
 });
 
+test("codelist edits, provider tools and search retain independent state without fetching again", async ({ page }) => {
+  await page.goto("/tests/authority-codelists.html?inventory&repository");
+  await page.getByRole("tab", { name: "TAXA", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: "ManagedCat" }).getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Alias", { exact: true }).fill("UnsubmittedCat");
+  await page.getByRole("tab", { name: "Search" }).click();
+  await page.getByLabel("Search identities").fill("cat");
+  await page.getByLabel("Filter (optional)").fill("taxonomy.species");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("TAXA cat 20", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: "LAND", exact: true }).click();
+  await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("land.classes");
+  await page.getByRole("tab", { name: "Catalogs" }).click();
+  await page.getByLabel("Catalog filter").fill("Wetlands");
+  await page.getByRole("button", { name: "Find classes in LAND" }).click();
+  await expect(page.getByText("LAND corine_2018_rules_v1 0", { exact: true })).toBeVisible();
+  const before = await page.evaluate(() => (window as unknown as { calls: unknown[] }).calls.length);
+  await page.getByRole("tab", { name: "Catalogs" }).click();
+  await expect(page.getByLabel("Catalog filter")).toHaveValue("Wetlands");
+  await page.getByRole("tab", { name: "TAXA", exact: true }).click();
+  await expect(page.getByLabel("Search identities")).toHaveValue("cat");
+  await expect(page.getByLabel("Filter (optional)")).toHaveValue("taxonomy.species");
+  await expect(page.getByText("TAXA cat 20", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Codelists" }).click();
+  await expect(page.getByLabel("Alias", { exact: true })).toHaveValue("UnsubmittedCat");
+  expect(await page.evaluate(() => (window as unknown as { calls: unknown[] }).calls.length)).toBe(before);
+});
+
 test("reader searches with pagination, empty results and provider failures", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/tests/authority-codelists.html?reader");

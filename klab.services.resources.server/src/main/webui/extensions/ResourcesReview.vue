@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { browserPageLocation } from "@klab-dashboard/services/page-location";
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from "vue";
 import type {DashboardContext} from "@klab-dashboard/types";
 import ProposalReader from "@klab-dashboard/components/ProposalReader.vue";
@@ -7,6 +8,7 @@ import ReviewCyclesPanel from "./ReviewCyclesPanel.vue";
 import type {ReviewCycle, ReviewView} from "../review-model";
 
 const props = defineProps<{ context: DashboardContext }>();
+const pageLocation = props.context.pageLocation ?? browserPageLocation;
 
 interface Attachment {
   id: string;
@@ -104,7 +106,7 @@ const writing = computed(() => pendingOperations.value.some(operation => operati
 let unregisterNavigationGuard: (() => void) | undefined;
 const uncertainCreation = ref(""), creationReconciled = ref(false);
 const creationRecoveryKey = computed(() => props.context.auth?.authenticated && props.context.auth.username
-    ? `klab-ontology-review-pending-creation:${window.location.pathname}:${encodeURIComponent(props.context.auth.username)}` : "");
+    ? `klab-ontology-review-pending-creation:${pageLocation.read().pathname}:${encodeURIComponent(props.context.auth.username)}` : "");
 const knownCreationIds = ref<string[]>([]);
 
 function restorePendingCreation() {
@@ -233,9 +235,9 @@ function routeStage(id: string) {
   if (disposed) return;
   if (["bootstrap", "coalescing", "terminated"].includes(routedStage.value?.schemaId || "")) return;
   stageId.value = id;
-  const url = new URL(window.location.href);
+  const url = pageLocation.read();
   url.searchParams.set("stage", id);
-  window.history.replaceState(window.history.state, "", url);
+  pageLocation.replace(url);
 }
 
 async function changeFlow() {
@@ -243,25 +245,25 @@ async function changeFlow() {
   resetCreation();
   stageId.value = "";
   reviewView.value = undefined;
-  const url = new URL(window.location.href);
+  const url = pageLocation.read();
   for (const name of ["stage", "cycle", "round"]) url.searchParams.delete(name);
   if (!flowId.value) {
     url.searchParams.delete("flow");
     flow.value = undefined;
     flowAttempted.value = false;
   }
-  window.history.replaceState(window.history.state, "", url);
+  pageLocation.replace(url);
   panelKey.value++;
   await loadFlow();
 }
 
 async function changeStage() {
   if (disposed) return;
-  const url = new URL(window.location.href);
+  const url = pageLocation.read();
   url.searchParams.delete("cycle");
   url.searchParams.delete("round");
   url.searchParams.set("stage", stageId.value);
-  window.history.replaceState(window.history.state, "", url);
+  pageLocation.replace(url);
   panelKey.value++;
   await loadFlow();
 }
@@ -270,10 +272,10 @@ async function flowChanged(keepStage = false) {
   if (disposed) return;
   if (!keepStage) stageId.value = reviewView.value?.editableStageId || reviewView.value?.stages?.filter(s => s.open).at(-1)?.id || reviewView.value?.stages?.at(-1)?.id || "";
   if (!keepStage) {
-    const url = new URL(window.location.href);
+    const url = pageLocation.read();
     url.searchParams.delete("cycle");
     url.searchParams.delete("round");
-    window.history.replaceState(window.history.state, "", url);
+    pageLocation.replace(url);
   }
   await loadFlow();
   panelKey.value++;
@@ -302,10 +304,10 @@ async function createFlow() {
     stageId.value = created.currentStateIds[0] || "";
     resetCreation();
     reviewView.value = undefined;
-    const url = new URL(window.location.href);
+    const url = pageLocation.read();
     url.searchParams.delete("cycle");
     url.searchParams.delete("round");
-    window.history.replaceState(window.history.state, "", url);
+    pageLocation.replace(url);
     panelKey.value++;
     if (await loadFlow()) notice.value = "Private bootstrap created. Prepare a proposal or edit your uploaded proposal, then start peer review when it is ready.";
   } catch (cause) {
@@ -453,10 +455,10 @@ async function loadFlow() {
     editDescription.value = stage.value.description || "";
     originalDetails.value = JSON.stringify([editTitle.value, editDescription.value]);
     detailsRevision.value = flow.value.revision;
-    const link = new URL(window.location.href);
+    const link = pageLocation.read();
     link.searchParams.set("flow", flowId.value);
     link.searchParams.set("stage", stageId.value);
-    window.history.replaceState(window.history.state, "", link);
+    pageLocation.replace(link);
     if (stage.value.status === "OPEN") {
       try {
         const discovered = await props.context.api.get<Action[]>(`${stageEndpoint.value}/actions`);
@@ -714,15 +716,15 @@ function discardBeforeLeave() {
 }
 
 function workspaceHref(id: string) {
-  const url = new URL(window.location.href);
+  const url = pageLocation.read();
   url.hash = id;
-  return url.href;
+  return url;
 }
 
 function jumpToWorkspace(id: string) {
   const target = document.getElementById(id);
   if (!target) return;
-  history.replaceState(history.state, "", workspaceHref(id));
+  pageLocation.replace(workspaceHref(id));
   target.focus({preventScroll: true});
   target.scrollIntoView({block: "start", behavior: "auto"});
 }
@@ -750,7 +752,7 @@ onMounted(async () => {
   });
   window.addEventListener("beforeunload", beforeUnload);
   restorePendingCreation();
-  const params = new URL(window.location.href).searchParams;
+  const params = pageLocation.read().searchParams;
   flowId.value = params.get("flow") || "";
   stageId.value = params.get("stage") || "";
   const finish = beginOperation("Loading your reviews and available preparation tools...");
@@ -952,9 +954,9 @@ onMounted(async () => {
       </q-btn>
     </fieldset>
     <nav v-if="flowAttempted && flowId" class="workspace-jumps" aria-label="Review workspace">
-      <a :href="workspaceHref('review-candidate')" @click.prevent="jumpToWorkspace('review-candidate')">Read
+      <a :href="workspaceHref('review-candidate').href" @click.prevent="jumpToWorkspace('review-candidate')">Read
         candidate</a>
-      <a :href="workspaceHref('review-feedback')" @click.prevent="jumpToWorkspace('review-feedback')">Feedback and next
+      <a :href="workspaceHref('review-feedback').href" @click.prevent="jumpToWorkspace('review-feedback')">Feedback and next
         steps</a>
     </nav>
     <div v-if="flowAttempted && flowId" class="review-workspace">

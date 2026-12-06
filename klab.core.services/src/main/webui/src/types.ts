@@ -82,7 +82,13 @@ export interface DashboardContext {
   status: Record<string, unknown> | null;
   capabilities: Record<string, unknown> | null;
   refresh: () => Promise<void>;
+  pageLocation?: PageLocation;
   registerNavigationGuard?: (guard: UnsavedWorkGuard) => () => void;
+}
+
+export interface PageLocation {
+  read(): URL;
+  replace(url: URL): void;
 }
 
 export interface UnsavedWorkGuard {

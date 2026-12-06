@@ -31,10 +31,12 @@ async function dashboard(page: Page, permissions: string[]) {
   }));
   await page.route("**/public/ui/config", route => route.fulfill({ json: {
     serviceType: "RESOURCES", title: "k.LAB Resources service", logoUrl: "klab-logo.svg",
-    authentication: { enabled: true }, panels: [], links: [], modules: {},
+    authentication: { enabled: true }, links: [], modules: {},
+    panels: [{ id: "resources-overview", title: "Resource workspace", component: "resources-overview", requiresAuthentication: false }],
     pages: [{ name: "resource-catalog", title: "Resource catalog", component: "resources-workspace",
       description: "Find resources hosted by this service and manage the resources you can edit.",
-      requiresAuthentication: true }],
+      requiresAuthentication: true },
+    { name: "workspaces", title: "Workspaces", component: "resources-workspaces", requiresAuthentication: true }],
   } }));
   await page.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
   await page.route("**/public/capabilities", route => route.fulfill({ json: { permissions } }));
@@ -174,6 +176,87 @@ test("saves selected file changes with the resource version", async ({ page }) =
   await page.getByRole("button", { name: "Save new version" }).click();
   await expect(page.getByText("new-measurements.csv", { exact: true })).toBeVisible();
   expect(requests.filter(request => request.startsWith("POST"))).toHaveLength(1);
+});
+
+test("resource attachments and workspace edits survive links and browser history", async ({ page }) => {
+  const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  const workspaceRequests: string[] = [];
+  const languageStarts: { version: number; text: string }[] = [];
+  const lock = { editable: true, canLock: true, locked: true, owned: true };
+  const document = { id: "sample.kim", label: "Sample namespace", language: "KIM", extension: "kim",
+    path: "src/sample.kim", type: "MODEL_NAMESPACE", errors: 0, warnings: 0 };
+  const navigation = [{ label: document.label, kind: "document", document }];
+  let version = 0;
+  await page.route("**/api/v1/workspaces**", route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    workspaceRequests.push(request.method() + " " + path);
+    switch (path.split("/").at(-1)) {
+      case "lock": return route.fulfill({ json: lock });
+      case "navigation": return route.fulfill({ json: [{ urn: "sample.project", children: navigation }] });
+      case "project": return route.fulfill({ json: {
+        urn: "sample.project", description: "Example project", version: "1.0", metadata: { citation: "Original" },
+        documents: [document], lock, administrator: false, snapshot: false, canManageRepository: false,
+        settingsRevision: "revision-1", navigation,
+      } });
+      case "source": return route.fulfill({ json: { document, text: "namespace sample;", revision: "source-1", diagnostics: [], lock } });
+      case "lsp": {
+        const snapshot = request.postDataJSON();
+        languageStarts.push(snapshot);
+        version = snapshot.version;
+        return route.fulfill({ json: { id: "mock-language-session" } });
+      }
+      case "mock-language-session": {
+        if (request.method() === "GET") return route.fulfill({ json: { version, diagnostics: [] } });
+        if (request.method() === "PUT") version = request.postDataJSON().version;
+        return route.fulfill({ status: 204 });
+      }
+      case "diagnostics": return route.fulfill({ json: [] });
+      default: return route.fulfill({ json: [{ urn: "sample", projects: ["sample.project"] }] });
+    }
+  });
+
+  const search = await findRiver(page);
+  await search.press("Enter");
+  await page.getByRole("tab", { name: "Metadata & license" }).click();
+  await page.getByLabel("Display label").fill("Unsaved river label");
+  await page.getByRole("tab", { name: "Files & history" }).click();
+  await page.getByLabel("Attach files").setInputFiles({
+    name: "new-measurements.csv", mimeType: "text/csv", buffer: Buffer.from("date,discharge\n"),
+  });
+  await page.getByRole("link", { name: "Workspaces", exact: true }).click();
+  await page.getByText("sample.project", { exact: true }).click();
+  await page.getByText(document.label, { exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Source for Sample namespace" });
+  await editor.press("End");
+  await page.keyboard.insertText(" // session draft");
+  await expect(page.getByRole("button", { name: "Save source" })).toBeEnabled();
+  await expect.poll(() => languageStarts.length).toBe(1);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/ui\/resource-catalog$/);
+  await expect(page.getByText("Pending upload", { exact: false })).toBeVisible();
+  await page.getByRole("tab", { name: "Metadata & license" }).click();
+  await expect(page.getByLabel("Display label")).toHaveValue("Unsaved river label");
+  await expect(search).toHaveValue("river");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => workspaceRequests.filter(request => request.startsWith("DELETE") && request.includes("/source/lsp/"))).toHaveLength(1);
+
+  await page.goForward();
+  await expect(page).toHaveURL(/\/ui\/workspaces$/);
+  await expect(page.locator(".workspace-monaco .view-lines")).toContainText("session draft");
+  await expect(page.getByRole("button", { name: "Save source" })).toBeEnabled();
+  await expect.poll(() => languageStarts.at(-1)?.text).toBe("namespace sample; // session draft");
+  expect(workspaceRequests.filter(request => request === "GET /api/v1/workspaces/project/lock")).toHaveLength(1);
+  expect(workspaceRequests.filter(request => request === "GET /api/v1/workspaces/source")).toHaveLength(1);
+  expect(workspaceRequests.filter(request => request === "POST /api/v1/workspaces/source/diagnostics")).toHaveLength(0);
+  expect(requests).toHaveLength(2);
+  expect(writes).toHaveLength(0);
+
+  await page.goBack();
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("link", { name: "Open the resource catalog", exact: true }).click();
+  await expect(page.getByLabel("Display label")).toHaveValue("Unsaved river label");
+  expect(requests).toHaveLength(2);
 });
 
 test("read-only access on mobile keeps editor fields and removal locked", async ({ page }, info) => {

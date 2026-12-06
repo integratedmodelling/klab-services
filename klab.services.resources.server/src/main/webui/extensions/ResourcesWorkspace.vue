@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import "@klab-dashboard/styles/theme.css";
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId } from "vue";
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
 import ResourceGeometryFields from "../ResourceGeometryFields.vue";
@@ -304,6 +304,11 @@ const unregister = props.context.registerNavigationGuard?.({
   canSave: () => dirty.value && !locked.value,
   save: async () => (!descriptorDirty.value || await save()) && (!accessDirty.value || await saveAccess()),
   discard: () => { if (resource.value) initialize(resource.value); },
+});
+onDeactivated(() => {
+  discardDialog.value = false;
+  deleteDialog.value = false;
+  pendingHit.value = undefined;
 });
 onBeforeUnmount(() => {
   disposed = true; unregister?.(); clearTimeout(timer); searchRequest?.abort(); detailRequest?.abort();

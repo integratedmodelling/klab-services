@@ -8,9 +8,14 @@ import { createApp, h } from "vue";
 import ResourcesReview from "../../../../../klab.services.resources.server/src/main/webui/extensions/ResourcesReview.vue";
 import type { ReviewView } from "../../../../../klab.services.resources.server/src/main/webui/review-model";
 const calls: unknown[] = []; Object.assign(window, { calls });
+const reads: string[] = []; Object.assign(window, { reads });
 let denied = false, droppedSubmission = false;
 let holdCandidates = new URL(location.href).searchParams.has("delay-candidate");
 const pendingCandidates: (() => void)[] = [];
+let releaseView: (() => void) | undefined;
+const delayedView = new URL(location.href).searchParams.has("delay-view")
+  ? new Promise<void>(resolve => { releaseView = resolve; })
+  : undefined;
 const view: ReviewView = { revision: 7, canManage: false, identity: "community-user", contributableRoundIds: ["community-1", "community-2"],
   cycles: [1, 2].map(index => ({ id: `cycle-${index}`, sourceStateId: "stage-1",
     candidate: { proposalId: "ontology-review", revisionId: `r${index}`, proposal: { attachmentId: `proposal-${index}`, checksum: "fixture" } },
@@ -47,14 +52,19 @@ function candidateSource(path: string) {
 }
 const context = { api: {
   text: async (path: string) => {
+    reads.push(path);
     if (holdCandidates) await new Promise<void>(resolve => pendingCandidates.push(resolve));
     return candidateSource(path);
   },
   get: async (path: string) => {
+    reads.push(path);
     if (path.endsWith("/archive")) return { state: "BLOCKED" };
     if (denied && path.endsWith("/review-cycles")) throw new Error("403 Forbidden");
     if (path.includes("/attachments/")) return candidateSource(path);
-    if (path.endsWith("/review-cycles")) return structuredClone(view);
+    if (path.endsWith("/review-cycles")) {
+      if (delayedView) await delayedView;
+      return structuredClone(view);
+    }
     if (path.includes("?")) return [];
     throw new Error("403 Forbidden");
   },
@@ -89,6 +99,7 @@ Object.assign(window, { reviewFixture: {
   },
   pendingCandidates() { return pendingCandidates.length; },
   releaseCandidates() { holdCandidates = false; pendingCandidates.splice(0).forEach(resolve => resolve()); },
+  releaseView() { releaseView?.(); },
 } });
 if (location.pathname.includes('review-shell.html')) {
   const initial = new URL(location.href);

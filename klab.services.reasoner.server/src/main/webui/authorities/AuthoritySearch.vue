@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import { documentationMarkdown } from "@klab-dashboard/knowledge/markdown";
 
-const props = defineProps<{ context: DashboardContext; authority: string; initialQuery: string; providerQuery?: string }>();
+const props = defineProps<{ context: DashboardContext; authority: string;
+  requestedSearch?: { query: string; providerQuery: string } }>();
 interface Match { id: string; label?: string; description?: string; locator?: string; aliases?: string[] }
 interface SearchResult {
   status: "OK" | "UNSUPPORTED" | "UNAVAILABLE" | "FAILED";
@@ -12,7 +13,7 @@ interface SearchResult {
   nextOffset: number;
   notifications?: { message?: string }[];
 }
-const query = ref(props.initialQuery), filter = ref("");
+const query = ref(""), filter = ref("");
 const submitted = ref({ query: "", filter: "" }), offset = ref(0);
 const result = ref<SearchResult>(), error = ref(""), loading = ref(false);
 const limit = 20;
@@ -36,7 +37,7 @@ async function search(start = 0, terms = { query: query.value.trim(), filter: fi
     const response = await props.context.api.request<SearchResult>("api/v1/authority/search", {
       method: "POST", signal: request.signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ authority: props.authority,
-        query: terms.query === props.initialQuery ? props.providerQuery ?? terms.query : terms.query,
+        query: terms.query === props.requestedSearch?.query ? props.requestedSearch.providerQuery : terms.query,
         filter: terms.filter || null, offset: start, limit }),
     });
     if (request.signal.aborted) return;
@@ -48,7 +49,12 @@ async function search(start = 0, terms = { query: query.value.trim(), filter: fi
     if (!request.signal.aborted) loading.value = false;
   }
 }
-onMounted(() => { if (props.initialQuery) void search(); });
+watch(() => props.requestedSearch, request => {
+  if (!request) return;
+  query.value = request.query;
+  filter.value = "";
+  void search();
+}, { immediate: true });
 onBeforeUnmount(() => activeRequest?.abort());
 </script>
 <template>

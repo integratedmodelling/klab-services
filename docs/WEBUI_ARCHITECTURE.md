@@ -81,15 +81,21 @@ Components that own unsaved work may use the optional
 bound to current component state, and call the returned unregister function on unmount. Use
 optional chaining so a component can also run in a host or fixture without this shell feature.
 
-The shell consults dirty guards for its dashboard/full-page navigation, sign-out, and browser
-history entries it owns. It offers Stay here, Discard and leave, or Save and leave; busy work
-blocks leaving, and saving is available only when every dirty guard can save. `save()` must save
-privately and return true only when the component's work is clean. A false result or exception
-retains the route and shows a failure message. `discard()` explicitly abandons local edits.
-This callback does not intercept every browser action: components must retain their own
-`beforeunload` protection for reload, tab closure, and ordinary document navigation. The review
-extension registers both protections and removes both on unmount. Neither protection adds
-persistent browser storage or substitutes for server authorization.
+The shell keeps visited Resource catalog, Workspaces, Ontology review, Authorities, and Worldview
+explorer components in memory until the tab leaves the dashboard or the authenticated identity
+changes. Internal links and Back and Forward resume the same instance and page scroll position.
+Authority tabs retain separate views per binding and clear them when their authority scope changes.
+Workspaces pauses its language session while hidden and verifies the editing lock on return.
+The optional `pageLocation` in the dashboard context lets an asynchronous review operation update
+its own query parameters while another page is visible.
+
+Guards protect work on sign-out, including drafts on inactive pages, and protect ordinary navigation
+away from a page that will unmount. The shell offers Stay here, Discard and leave, or Save and leave.
+Busy work blocks leaving, and saving is available only when every dirty guard can save. `save()`
+must save privately and return true only when the component's work is clean. A false result or
+exception retains the route and shows a failure message. `discard()` explicitly abandons local edits.
+The shell also uses registered guards for the browser's unload confirmation. Retained work lives
+in the loaded document and is lost on reload or tab closure.
 
 The authorization requirement on a panel or page controls its presentation only. Server endpoints
 remain the authority for access control. A component must never treat the manifest or a decoded

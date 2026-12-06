@@ -56,6 +56,73 @@ test("composer opens on focus before typing and reopens on a click after a choic
   await input.press("Escape"); await expect(page.locator(".semantic-overlay")).toHaveCount(0);
 });
 
+test("Worldview explorer retains graph, filter and composer input across shell history", async ({ page }) => {
+  const failures: string[] = [];
+  let revision = 1;
+  page.on("pageerror", error => failures.push(error.message));
+  const requests: string[] = [];
+  page.on("request", request => { if (request.url().includes("/api/v1/")) requests.push(request.url()); });
+  await page.route("**/public/ui/config", route => route.fulfill({ json: {
+    serviceType: "REASONER", title: "k.LAB Reasoner service", logoUrl: "klab-logo.svg",
+    authentication: { enabled: false }, panels: [], links: [], modules: {},
+    pages: [
+      { name: "knowledge-explorer", title: "Worldview explorer", component: "reasoner-workspace", requiresAuthentication: false },
+      { name: "authorities", title: "Authorities", component: "authorities", requiresAuthentication: false },
+    ],
+  } }));
+  await page.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
+  await page.route("**/public/capabilities", route => route.fulfill({
+    json: { worldviewId: "earth", knowledgeRevision: revision, semanticSessionId: "fixture",
+      authorityBindings: [{ localId: "TAXA", provider: { urn: "fixture.taxa", searchable: true } }] },
+  }));
+  await page.route("**/api/v1/authority/codelists", route => route.fulfill({
+    json: { revision: 1, proposals: [], codelists: { "taxonomy.species": { entries: [] } } },
+  }));
+  await page.route("**/ui/knowledge-explorer", route => route.fulfill({
+    path: "tests/theme.html", contentType: "text/html",
+  }));
+  await page.goto("/ui/knowledge-explorer");
+  await expect(page.locator(".worldview-canvas .sprotty-node")).toHaveCount(2);
+  await page.getByLabel("Depth", { exact: true }).selectOption("2");
+  await page.getByLabel("Filter declarations").fill("Forest");
+  const composer = page.getByRole("combobox", { name: "Compose a concept" });
+  await composer.fill("Land");
+  await expect(page.getByRole("listbox").getByRole("option", { name: /Landscape/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Worldview browser" })).toHaveAttribute("aria-busy", "false");
+  const graphNodes = await page.locator(".worldview-canvas .sprotty-node").count();
+  const before = requests.length;
+  await page.getByRole("link", { name: "Authorities", exact: true }).click();
+  await page.getByRole("tab", { name: "Search", exact: true }).click();
+  await page.getByLabel("Search identities").fill("oak");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText("Oak", { exact: true })).toBeVisible();
+  expect(requests.slice(before).map(url => new URL(url).pathname)).toEqual([
+    "/api/v1/authority/codelists", "/api/v1/authority/search",
+  ]);
+  const afterAuthoritySearch = requests.length;
+  await page.goBack();
+  await expect(page.getByLabel("Depth", { exact: true })).toHaveValue("2");
+  await expect(page.getByLabel("Filter declarations")).toHaveValue("Forest");
+  await expect(composer).toHaveValue("Land");
+  await expect(page.locator(".worldview-canvas .sprotty-node")).toHaveCount(graphNodes);
+  await page.goForward();
+  await expect(page.getByLabel("Search identities")).toHaveValue("oak");
+  await expect(page.getByText("Oak", { exact: true })).toBeVisible();
+  expect(requests).toHaveLength(afterAuthoritySearch);
+
+  await page.getByRole("link", { name: "Service dashboard" }).click();
+  revision++;
+  const refreshed = page.waitForResponse("**/public/capabilities");
+  await page.getByRole("button", { name: "Refresh dashboard" }).click();
+  await refreshed;
+  const explorerReads = requests.filter(url => url.endsWith("/worldview/explorer")).length;
+  expect(explorerReads).toBe(1);
+  await page.getByRole("link", { name: "Worldview explorer", exact: true }).click();
+  await expect.poll(() => requests.filter(url => url.endsWith("/worldview/explorer")).length).toBe(2);
+  await expect(page.getByLabel("Filter declarations")).toHaveValue("Forest");
+  expect(failures).toEqual([]);
+});
+
 for (const clipboardMode of ["clipboard", "fallback", "denied"]) test(`composer copies the full observable URN with ${clipboardMode} clipboard access`, async ({ page }) => {
   const urn = "chemistry:Oxygen within chemistry:Air physics:Volume of earth:Region in m3";
   await page.addInitScript(mode => {

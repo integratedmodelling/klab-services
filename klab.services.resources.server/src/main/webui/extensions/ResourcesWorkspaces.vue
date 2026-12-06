@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import "@klab-dashboard/styles/theme.css";
 import "@klab-dashboard/knowledge/knowledge.css";
@@ -229,9 +229,11 @@ const supportsSemanticCheck = computed(() =>
 const semanticPending = ref(false);
 const draftDiagnostics = ref<Diagnostic[]>([]);
 const draftStatus = ref("");
+let parsedDraft: { source: Source; text: string } | undefined;
 const languageStatus = ref<LanguageStatus>();
 const languageDiagnostics = ref<Diagnostic[]>([]);
-const languageEndpoint = computed(() => source.value && project.value?.lock.editable
+const visible = ref(true);
+const languageEndpoint = computed(() => visible.value && source.value && project.value?.lock.editable
   ? { api: props.context.api, url: url("/source/lsp", { document: source.value.document.id }) } : undefined);
 const settings = ref({ metadata: {} as Metadata, permissions: "", definedWorldview: "", snapshot: false });
 const baselineSettings = ref<typeof settings.value>();
@@ -316,12 +318,12 @@ function installLock(target: string, lock: ProjectLock) {
   if (!active || target !== lockEndpoint.value || !project.value) return;
   projects.value = { ...projects.value, [projectName.value]: { ...project.value, lock } };
 }
-watch([lockEndpoint, () => project.value?.lock], ([target, lock], [previous]) => {
+watch([lockEndpoint, () => project.value?.lock, visible], ([target, lock, shown], [previous]) => {
   window.clearTimeout(expiryTimer);
   window.clearTimeout(activityTimer);
   activityTimer = undefined;
   if (previous !== target) nextRenewal = 0;
-  if (target && lock?.remainingMillis != null) {
+  if (shown && target && lock?.remainingMillis != null) {
     expiryTimer = window.setTimeout(() => {
       if (lock.owned) {
         installLock(target, { ...lock, editable: false, remainingMillis: null });
@@ -335,9 +337,10 @@ async function readLock(method: "GET" | "POST" | "PUT" | "DELETE", target = lock
   if (!target) return;
   const reading = ++lockReadings;
   try {
-    const lock = await props.context.api.request<ProjectLock>(target, { method });
+    const lock = await props.context.api.request<ProjectLock>(target, { method, cache: "no-store" });
     if (reading !== lockReadings || target !== lockEndpoint.value) return;
     const before = project.value?.lock;
+    if (before?.owned && !lock.owned) parsedDraft = undefined;
     installLock(target, lock);
     if (method === "POST") feedback.value = lock.owned ? "Project locked for editing." : "Project lock is unavailable.";
     else if (method === "DELETE") feedback.value = lock.owned ? "Project remains locked." : "Project unlocked.";
@@ -352,7 +355,7 @@ async function readLock(method: "GET" | "POST" | "PUT" | "DELETE", target = lock
 function markLockActivity() {
   const lock = project.value?.lock;
   const target = lockEndpoint.value;
-  if (!lock?.editable || !lock.idleTimeoutMillis || changingLock.value || activityTimer !== undefined) return;
+  if (!visible.value || !lock?.editable || !lock.idleTimeoutMillis || changingLock.value || activityTimer !== undefined) return;
   const interval = Math.min(10000, lock.idleTimeoutMillis / 3);
   activityTimer = window.setTimeout(() => {
     activityTimer = undefined;
@@ -361,7 +364,7 @@ function markLockActivity() {
   }, Math.max(0, nextRenewal - Date.now()));
 }
 function refreshLock() {
-  if (!changingLock.value) void readLock("GET");
+  if (visible.value && !changingLock.value) void readLock("GET");
 }
 function changeLock(acquire: boolean) {
   if (loading.value || saving.value || changingLock.value) return;
@@ -500,10 +503,14 @@ function decorateSemanticTree(node: WorkspaceTreeNode, checks: ReadonlyMap<strin
   });
   return errors === node.errors && warnings === node.warnings ? node : { ...node, children, errors, warnings };
 }
-watch([source, text, languageStatus], ([current, draft, status], _previous, cleanup) => {
-  draftDiagnostics.value = [];
-  draftStatus.value = "";
-  if (!current || !project.value?.lock.editable || !dirty.value || status === "connected") return;
+watch([source, text, languageStatus, visible, () => project.value?.lock.editable], ([current, draft, status, shown, editable], _previous, cleanup) => {
+  const alreadyParsed = parsedDraft && parsedDraft.source === current && parsedDraft.text === draft;
+  if (!alreadyParsed) {
+    parsedDraft = undefined;
+    draftDiagnostics.value = [];
+    draftStatus.value = "";
+  }
+  if (!shown || !current || !editable || !dirty.value || alreadyParsed || status === "connected" || status === "starting") return;
   const request = new AbortController();
   draftStatus.value = "Checking syntax…";
   const timer = window.setTimeout(async () => {
@@ -513,6 +520,7 @@ watch([source, text, languageStatus], ([current, draft, status], _previous, clea
         { ...json("POST", { text: draft }), signal: request.signal },
       );
       if (!request.signal.aborted) {
+        parsedDraft = { source: current, text: draft };
         draftDiagnostics.value = result;
         draftStatus.value = "Draft syntax checked";
       }
@@ -805,7 +813,7 @@ async function toggleFullscreen() {
   }
   if (target.requestFullscreen) {
     try { await target.requestFullscreen(); return; }
-    catch { if (!active) return; }
+    catch { if (!active || !visible.value) return; }
   }
   originalOverflow = document.body.style.overflow;
   document.body.style.overflow = "hidden";
@@ -839,6 +847,21 @@ const unregister = props.context.registerNavigationGuard?.({
   canSave: () => dirty.value && !reviewPane.value?.isDirty() && Boolean(project.value?.lock.editable),
   save,
   discard: () => { discard(); reviewPane.value?.discard(); },
+});
+onActivated(() => {
+  if (visible.value) return;
+  const lock = project.value?.lock;
+  if (lock) installLock(lockEndpoint.value, { ...lock, editable: false, remainingMillis: null });
+  visible.value = true;
+  refreshLock();
+});
+onDeactivated(() => {
+  visible.value = false;
+  window.clearTimeout(expiryTimer);
+  window.clearTimeout(activityTimer);
+  activityTimer = undefined;
+  if (document.fullscreenElement === root.value) void document.exitFullscreen().catch(() => {});
+  leaveFallback();
 });
 onMounted(() => {
   treeResizeObserver = new ResizeObserver(([entry]) => { layoutWidth.value = entry.contentRect.width; });

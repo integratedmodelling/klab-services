@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import "../styles/theme.css";
 import "../knowledge/knowledge.css";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from "vue";
 import type { ServiceApi } from "../services/api";
 import { conceptReference, conceptLabel, conceptDocumentation, graphRelations, defaultGraphRelations, loadNeighborhood, semanticColor, WorldviewCache,
   type Concept, type Declaration, type Neighborhood, type WorldviewCatalog } from "../knowledge/model";
@@ -13,7 +13,7 @@ import { documentationMarkdown } from "../knowledge/markdown";
 import type { AuthorityTerms } from "../knowledge/authorityTerms";
 
 const props = withDefaults(defineProps<{
-  api: ServiceApi; focus?: string; catalog?: WorldviewCatalog; disabled?: boolean;
+  api: ServiceApi; focus?: string; catalog?: WorldviewCatalog; disabled?: boolean; revision?: string;
   /** Disable the tree and its toggle for graph-only embedding. */
   showTree?: boolean;
   /** Host container to include the composer in full-screen mode. Defaults to this browser. */
@@ -84,6 +84,7 @@ const depth = ref(1), relations = ref([...defaultGraphRelations]);
 const history = ref<string[]>([]), treeVisible = ref(true);
 const relationChooser = ref<HTMLDetailsElement>();
 function placeRelations() {
+  if (paused) return;
   const chooser = relationChooser.value;
   const menu = chooser?.querySelector<HTMLElement>("div");
   if (!chooser?.open || !menu) return;
@@ -107,23 +108,26 @@ const allDeclarations = computed(() => {
 const filtered = computed(() => allDeclarations.value.filter(d => `${d.label} ${d.urn}`.toLowerCase().includes(treeQuery.value.toLowerCase())));
 let viewer: ReturnType<typeof createViewer> | undefined, observer: ResizeObserver | undefined;
 let controller: AbortController | undefined, catalogController: AbortController | undefined, generation = 0, disposed = false;
+let paused = false, loadingCatalog = false, reloadOnReturn = false, refreshOnReturn = false;
 let cache = new WorldviewCache();
 const treeSelection = computed(() => allDeclarations.value.find(declaration => declaration.urn === focus.value ||
   cache.concepts.get(declaration.urn)?.urn === focus.value)?.urn || focus.value);
 async function initialize(invalidate = false) {
+  if (paused) { reloadOnReturn = true; return; }
   if (invalidate) { cache = new WorldviewCache(); generation++; controller?.abort(); }
   catalogController?.abort(); const request = new AbortController(); catalogController = request;
   const timeout = setTimeout(() => request.abort(), 30000);
-  error.value = ""; busy.value = true;
+  error.value = ""; busy.value = loadingCatalog = true;
   try {
     // Source contracts also contribute graph layers when the tree is hidden.
     const data = props.catalog || await props.api.request<WorldviewCatalog>("api/v1/worldview/explorer", { signal: request.signal });
     if (disposed || request.signal.aborted) return;
     catalog.value = data; if (data) emit("loaded", data);
-    focus.value = props.focus || focus.value || allDeclarations.value.find(d => d.type.includes("SUBJECT"))?.urn || allDeclarations.value[0]?.urn || "";
+    focus.value = focus.value || props.focus || allDeclarations.value.find(d => d.type.includes("SUBJECT"))?.urn || allDeclarations.value[0]?.urn || "";
+    loadingCatalog = false;
     await refresh();
   } catch (cause) { if (!disposed && catalogController === request) report(cause); }
-  finally { clearTimeout(timeout); if (!disposed && catalogController === request) busy.value = false; }
+  finally { clearTimeout(timeout); if (!disposed && catalogController === request) busy.value = loadingCatalog = false; }
 }
 function report(cause: unknown) {
   const failure = cause instanceof Error ? cause : new Error(String(cause));
@@ -132,6 +136,7 @@ function report(cause: unknown) {
 }
 let reflectingRelations = false;
 async function refresh(discoverRelations = true) {
+  if (paused) { refreshOnReturn = true; return; }
   tooltip.value = undefined;
   const ticket = ++generation; controller?.abort();
   const request = new AbortController(); controller = request;
@@ -178,20 +183,49 @@ function center(urn: string, remember = true) {
 function back() { const previous = history.value.pop(); if (previous) center(previous, false); }
 watch(() => props.focus, urn => { if (urn) center(urn); });
 watch(() => [props.catalog, props.api], () => { void initialize(true); });
+watch(() => props.revision, (revision, previous) => {
+  if (previous !== undefined && revision !== previous) void initialize(true);
+});
 watch(() => props.showTree, show => { if (show && !catalog.value) void initialize(); });
 watch(depth, () => { void refresh(); });
 watch(relations, () => { if (!reflectingRelations) void refresh(false); }, { deep: true, flush: "sync" });
-watch([detailsOpen, treeVisible, fullscreen], async () => { await nextTick(); if (!disposed) void viewer?.fit(); });
+watch([detailsOpen, treeVisible, fullscreen], async () => { await nextTick(); if (!disposed && !paused) void viewer?.fit(); });
 onMounted(() => {
   window.addEventListener("resize", placeRelations);
   document.addEventListener("fullscreenchange", fullscreenChanged);
   window.addEventListener("keydown", escapeFullscreen);
   viewer = createViewer(id, urn => { if (snapshot.value?.concepts.some(c => c.urn === urn)) selectedUrn.value = urn; }, hoverConcept,
     urn => { if (snapshot.value?.concepts.some(c => c.urn === urn)) center(urn); });
-  observer = new ResizeObserver(() => { if (!disposed && !busy.value) void viewer?.fit(); });
+  let width = 0, height = 0;
+  observer = new ResizeObserver(([entry]) => {
+    const size = entry.contentRect;
+    if (disposed || paused || !size.width || !size.height || (width === size.width && height === size.height)) return;
+    width = size.width; height = size.height;
+    if (!busy.value) void viewer?.fit();
+  });
   // Sprotty replaces the canvas host during rendering. Observe our stable Vue-owned frame.
   if (root.value) observer.observe(root.value);
   void initialize();
+});
+onDeactivated(() => {
+  paused = true;
+  if (busy.value && !loadingCatalog) {
+    refreshOnReturn = true;
+    generation++;
+    controller?.abort();
+    busy.value = false;
+  }
+  tooltip.value = undefined;
+  clearTimeout(hoverTimer);
+  if (fullscreenElement && document.fullscreenElement === fullscreenElement) void document.exitFullscreen().catch(() => {});
+  leaveFullscreen();
+});
+onActivated(() => {
+  if (!paused) return;
+  paused = false;
+  if (reloadOnReturn) void initialize(true);
+  else if (refreshOnReturn) void refresh();
+  reloadOnReturn = refreshOnReturn = false;
 });
 onBeforeUnmount(() => {
   disposed = true; generation++; controller?.abort(); catalogController?.abort(); observer?.disconnect(); viewer?.dispose();
