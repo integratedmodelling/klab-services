@@ -1,14 +1,21 @@
 package org.integratedmodelling.klab.services.reasoner.internal;
 
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.WorldviewBoundAuthority;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse;
 
 /** Configured bridges owned by one Reasoner's loaded worldview. Provider state stays in the provider. */
 public final class AuthorityBindings {
@@ -171,19 +178,32 @@ public final class AuthorityBindings {
     try {
       var capabilities = binding.provider().getCapabilities();
       var lists = codelists.get(request.authority());
+      var catalogNames = request.includeCodelists() ? lists.searchCatalogNames() : Map.<String, String>of();
+      var listNames = request.includeCodelists() ? lists.namespaces().stream().sorted().toList() : List.<String>of();
+      boolean browse = request.query().isBlank();
+      boolean catalogFilter = request.catalog() != null;
+      if (browse && request.filter() == null && !catalogFilter)
+        return new AuthoritySearchResponse(AuthoritySearchResponse.Status.OK, List.of(), 0, -1,
+            List.of(), catalogNames, listNames, Map.of());
+      if (catalogFilter && !catalogNames.containsKey(request.catalog()))
+        return AuthoritySearchResponse.failure(AuthoritySearchResponse.Status.UNSUPPORTED,
+            "The catalog is unavailable in this authority binding");
       boolean searchable = capabilities != null && capabilities.isSearchable();
-      if (!searchable && (lists == null || lists.namespaces().isEmpty()))
+      if (!searchable && catalogNames.isEmpty() && (lists == null || lists.namespaces().isEmpty()))
         return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.failure(
             org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.Status.UNSUPPORTED,
             "This authority does not support search");
       boolean listFilter = lists != null && request.filter() != null && lists.namespaces().contains(request.filter());
+      if (browse && !catalogFilter && !listFilter)
+        return AuthoritySearchResponse.failure(AuthoritySearchResponse.Status.UNSUPPORTED,
+            "Choose a codelist to browse");
       if (request.filter() != null && !listFilter && (capabilities == null || !capabilities.areSubAuthoritiesSearchFilters()
           || capabilities.getSubAuthorities() == null || capabilities.getSubAuthorities().stream()
               .noneMatch(pair -> request.filter().equals(pair.getFirst()))))
         return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.failure(
             org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.Status.UNSUPPORTED,
             "The authority does not advertise this search filter");
-      var found = (listFilter || !searchable) ? new java.util.ArrayList<Authority.Identity>()
+      var found = (listFilter || catalogFilter || !searchable) ? List.<Authority.Identity>of()
           : binding.provider().search(request.query(), request.filter(), binding.id());
       if (found == null) throw new IllegalStateException("Provider returned no search response");
       var unique = new java.util.LinkedHashMap<String, Authority.Identity>();
@@ -192,7 +212,7 @@ public final class AuthorityBindings {
           throw new IllegalStateException("Provider returned an invalid candidate");
         unique.putIfAbsent(identity.getId(), identity);
       }
-      if (request.filter() == null) {
+      if (request.filter() == null && !catalogFilter) {
         try {
           var exact = binding.provider().resolveIdentity(binding.id(), request.query());
           if (exact != null && exact.getId() != null
@@ -200,21 +220,37 @@ public final class AuthorityBindings {
             unique.putIfAbsent(exact.getId(), exact);
         } catch (RuntimeException ignored) { /* A free-text query need not be a valid authority code. */ }
       }
+      var providerCodes = request.includeCodelists() ? lists.providerSearchCodes()
+          : Map.<String, List<AuthorityCodelists.SearchCode>>of();
+      var resolved = new HashMap<String, Authority.Identity>();
+      if (request.includeCodelists()) resolved.putAll(unique);
+      String query = request.query().toLowerCase(Locale.ROOT);
+      if (request.filter() == null) {
+        for (var catalog : providerCodes.entrySet()) {
+          if (catalogFilter && !catalog.getKey().equals(request.catalog())) continue;
+          for (var entry : catalog.getValue()) {
+            boolean textMatch = browse || contains(entry.alias(), query) || contains(entry.code(), query);
+            if (!catalogFilter && !textMatch) continue;
+            var identity = resolveSearchCode(binding, resolved, entry.code());
+            if (identity != null && (textMatch || contains(identity.getLabel(), query)))
+              unique.putIfAbsent(identity.getId(), identity);
+          }
+        }
+      }
       var aliases = new java.util.LinkedHashMap<String, java.util.List<String>>();
       if (lists != null) {
-        String query = request.query().toLowerCase(java.util.Locale.ROOT);
         for (var entry : lists.publishedLists().entrySet()) {
-          boolean catalogMatch = request.filter() == null && lists.isInCatalog(entry.getKey(), request.query());
+          boolean catalogMatch = !catalogFilter && request.filter() == null && lists.isInCatalog(entry.getKey(), request.query());
           for (var alias : entry.getValue().codes()) {
             String code = (String) entry.getValue().value(alias);
             aliases.computeIfAbsent(code, key -> new java.util.ArrayList<>()).add(entry.getKey() + ":" + alias);
+            if (catalogFilter && !lists.searchCatalog(entry.getKey()).equals(catalogNames.get(request.catalog()))) continue;
             if (listFilter && !entry.getKey().equals(request.filter())) continue;
             if (request.filter() != null && !listFilter) continue;
-            var identity = binding.provider().resolveIdentity(binding.id(), code);
-            if (identity == null || org.integratedmodelling.klab.api.utils.Utils.Notifications.hasErrors(identity.getNotifications())) continue;
-            if (catalogMatch || (entry.getKey() + ":" + alias).toLowerCase(java.util.Locale.ROOT).contains(query)
-                || code.toLowerCase(java.util.Locale.ROOT).contains(query)
-                || (identity.getLabel() != null && identity.getLabel().toLowerCase(java.util.Locale.ROOT).contains(query)))
+            var identity = resolveSearchCode(binding, resolved, code);
+            if (identity == null) continue;
+            if (browse || catalogMatch || contains(entry.getKey() + ":" + alias, query)
+                || contains(code, query) || contains(identity.getLabel(), query))
               unique.putIfAbsent(identity.getId(), identity);
           }
         }
@@ -238,9 +274,26 @@ public final class AuthorityBindings {
         // Provider-local files and configuration details do not belong in discovery results.
         matches.add(copy);
       }
-      return new org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse(
-          org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.Status.OK,
-          matches, candidates.size(), end < candidates.size() && end <= 10000 ? end : -1, java.util.List.of());
+      var memberships = new TreeMap<String, List<String>>();
+      if (request.includeCodelists()) {
+        var pageMemberships = new HashMap<String, Set<String>>();
+        for (var match : matches) pageMemberships.put(match.getId(), new TreeSet<>());
+        for (var catalog : providerCodes.entrySet()) {
+          for (var entry : catalog.getValue()) {
+            var identity = resolved.get(entry.code());
+            var member = pageMemberships.get(identity == null ? entry.code() : identity.getId());
+            if (member != null) member.add(catalogNames.get(catalog.getKey()));
+          }
+        }
+        for (var match : matches) {
+          var member = pageMemberships.get(match.getId());
+          for (var alias : match.getAliases()) member.add(alias.substring(0, alias.indexOf(':')));
+          if (!member.isEmpty()) memberships.put(match.getId(), List.copyOf(member));
+        }
+      }
+      return new AuthoritySearchResponse(AuthoritySearchResponse.Status.OK,
+          matches, candidates.size(), end < candidates.size() && end <= 10000 ? end : -1,
+          List.of(), catalogNames, listNames, memberships);
     } catch (UnsupportedOperationException e) {
       return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.failure(
           org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.Status.UNSUPPORTED,
@@ -250,6 +303,22 @@ public final class AuthorityBindings {
           org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.Status.FAILED,
           "Authority provider search failed");
     }
+  }
+
+  private static boolean contains(String text, String query) {
+    return text != null && text.toLowerCase(Locale.ROOT).contains(query);
+  }
+
+  private static Authority.Identity resolveSearchCode(Binding binding,
+      Map<String, Authority.Identity> resolved, String code) {
+    if (!resolved.containsKey(code)) {
+      var identity = binding.provider().resolveIdentity(binding.id(), code);
+      if (identity == null || identity.getId() == null
+          || org.integratedmodelling.klab.api.utils.Utils.Notifications.hasErrors(identity.getNotifications()))
+        identity = null;
+      resolved.put(code, identity);
+    }
+    return resolved.get(code);
   }
 
   public synchronized AuthorityCodelists codelists(String authority) {

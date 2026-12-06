@@ -16,6 +16,7 @@ public final class AuthorityCodelists {
   private final AuthorityBindings.Binding binding;
   private final Map<String, Codelist> seeds;
   private final Map<String, CodelistPolicy> policies;
+  private Map<String, List<SearchCode>> providerSearchCodes;
   private final Path file;
   private State state;
   private RepositoryCodelists repositoryLists;
@@ -95,6 +96,40 @@ public final class AuthorityCodelists {
   private static String requestAuthority(AuthorityBindings.Binding binding) { return binding.request().name(); }
 
   public Set<String> namespaces() { return repositoryLists == null ? seeds.keySet() : repositoryLists.codelists().keySet(); }
+  record SearchCode(String alias, String code) {}
+
+  /** Provider catalogs belong to the configured bridge and are rebuilt with a new binding. */
+  synchronized Map<String, List<SearchCode>> providerSearchCodes() {
+    if (providerSearchCodes == null) {
+      var codes = new LinkedHashMap<String, List<SearchCode>>();
+      binding.provider().getCodelistDefinitions(binding.id()).forEach((id, definition) -> {
+        var entries = new ArrayList<SearchCode>();
+        var list = definition.codelist();
+        for (var alias : list.codes()) {
+          if (alias instanceof String name && list.value(alias) instanceof String code)
+            entries.add(new SearchCode(name, code));
+        }
+        codes.put(id, List.copyOf(entries));
+      });
+      providerSearchCodes = Map.copyOf(codes);
+    }
+    return providerSearchCodes;
+  }
+
+  synchronized Map<String, String> searchCatalogNames() {
+    var providerIds = providerSearchCodes().keySet();
+    if (repositoryLists != null) return repositoryLists.catalogs(providerIds);
+    var names = new TreeMap<String, String>();
+    providerIds.forEach(id -> names.put(id, id));
+    policies.values().forEach(policy -> names.putIfAbsent(policy.listId(), policy.listId()));
+    return names;
+  }
+
+  String searchCatalog(String namespace) {
+    return repositoryLists == null ? policies.get(namespace).listId()
+        : repositoryLists.codelists().get(namespace).listId();
+  }
+
   String providerCatalog(String name) { return repositoryLists == null ? name : repositoryLists.providerCatalog(name); }
   boolean isInCatalog(String namespace, String name) {
     return repositoryLists != null && repositoryLists.codelists().get(namespace).listId().equals(name);

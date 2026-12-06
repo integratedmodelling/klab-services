@@ -9,7 +9,7 @@ import type { AuthorityTab } from "./authorityCatalog";
 
 const props = defineProps<{ context: DashboardContext; authority: AuthorityTab }>();
 const page = ref("codelists"), pagePanel = useId();
-const requestedSearch = ref<{ query: string; providerQuery: string }>();
+const requestedCatalog = ref<{ id: string; name: string }>();
 const tools = computed(() => (props.context.config.authorityPages ?? [])
   .filter(item => item.providerUrn === props.authority.provider?.urn));
 const pages = computed(() => [
@@ -19,13 +19,11 @@ const pages = computed(() => [
 ]);
 const tool = computed(() => tools.value.find(item => item.name === page.value));
 
-function openSearch(query: string, publishedName?: string) {
-  if (!props.authority.binding || !props.authority.provider?.searchable || typeof query !== "string") return;
-  const providerQuery = query.trim().slice(0, 256);
-  requestedSearch.value = {
-    query: typeof publishedName === "string" ? publishedName.trim().slice(0, 256) : providerQuery,
-    providerQuery,
-  };
+function openSearch(catalog: string, publishedName?: string) {
+  if (!props.authority.binding || !props.authority.provider?.searchable || typeof catalog !== "string") return;
+  const id = catalog.trim();
+  if (!id || id.length > 128) return;
+  requestedCatalog.value = { id, name: (typeof publishedName === "string" && publishedName.trim()) || id };
   page.value = "search";
 }
 watch(pages, available => {
@@ -41,7 +39,7 @@ watch(pages, available => {
     <KeepAlive>
       <AuthorityCodelists v-if="page === 'codelists' && authority.binding" :context="context" :authority="authority.binding.localId" />
       <AuthoritySearch v-else-if="page === 'search' && authority.binding" :context="context" :authority="authority.binding.localId"
-        :requested-search="requestedSearch" />
+        :requested-catalog="requestedCatalog" />
       <AuthorityTool v-else-if="tool" :key="tool.name" :tool="tool" :context="context" :provider="authority.provider"
         :binding="authority.binding" @search="openSearch" />
       <p v-else role="status">{{ page === 'search' ? 'Search' : 'Codelists' }} requires a worldview binding.</p>

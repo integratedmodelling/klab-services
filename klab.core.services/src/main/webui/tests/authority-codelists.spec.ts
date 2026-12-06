@@ -116,7 +116,10 @@ test("installed authorities, separate bindings and scoped provider modules", asy
   await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("land.classes");
   await page.getByRole("tab", { name: "Catalogs" }).click();
   await page.getByRole("button", { name: "Find classes in LAND" }).click();
+  await expect(page.getByLabel("Search identities")).toHaveValue("");
+  await expect(page.getByLabel("Catalog or codelist")).toHaveValue("catalog:corine_2018_rules_v1");
   await expect(page.getByText("LAND corine_2018_rules_v1 0", { exact: true })).toBeVisible();
+  await expect(page.getByRole("listitem").first().locator(".codelist-chip")).toHaveText("CORINE 2018");
   await ecosystem.click();
   await expect(page.getByLabel("Codelist", { exact: true })).toHaveValue("ecosystem.classes");
   for (const binding of ["TAXA", "WRB", "CHEM", "UN.ICC", "UN.M49"]) {
@@ -146,7 +149,7 @@ test("codelist edits, provider tools and search retain independent state without
   await page.getByLabel("Alias", { exact: true }).fill("UnsubmittedCat");
   await page.getByRole("tab", { name: "Search" }).click();
   await page.getByLabel("Search identities").fill("cat");
-  await page.getByLabel("Filter (optional)").fill("taxonomy.species");
+  await page.getByLabel("Catalog or codelist").selectOption("codelist:taxonomy.species");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await page.getByRole("button", { name: "Next" }).click();
   await expect(page.getByText("TAXA cat 20", { exact: true })).toBeVisible();
@@ -162,7 +165,7 @@ test("codelist edits, provider tools and search retain independent state without
   await expect(page.getByLabel("Catalog filter")).toHaveValue("Wetlands");
   await page.getByRole("tab", { name: "TAXA", exact: true }).click();
   await expect(page.getByLabel("Search identities")).toHaveValue("cat");
-  await expect(page.getByLabel("Filter (optional)")).toHaveValue("taxonomy.species");
+  await expect(page.getByLabel("Catalog or codelist")).toHaveValue("codelist:taxonomy.species");
   await expect(page.getByText("TAXA cat 20", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Codelists" }).click();
   await expect(page.getByLabel("Alias", { exact: true })).toHaveValue("UnsubmittedCat");
@@ -175,13 +178,18 @@ test("reader searches with pagination, empty results and provider failures", asy
   await page.getByRole("tab", { name: "Search" }).click();
   const input = page.getByLabel("Search identities");
   const submit = page.getByRole("button", { name: "Search", exact: true });
+  const scope = page.getByLabel("Catalog or codelist");
+  await expect(input).toHaveValue("");
+  await expect(scope.locator("option:checked")).toHaveText("All codes");
+  await expect(scope.locator("option", { hasText: "taxonomy.species" })).toHaveCount(1);
   await input.fill("slow");
   await submit.click();
   await input.fill("cat");
-  await page.getByLabel("Filter (optional)").fill("taxonomy.species");
+  await scope.selectOption("codelist:taxonomy.species");
   await submit.click();
   await expect(page.getByRole("status")).toHaveText("1–20 of 21 matches for “cat”");
   const first = page.getByRole("listitem").first();
+  await expect(first.locator(".codelist-chip")).toHaveText("taxonomy.species");
   await first.getByText("Description", { exact: true }).click();
   await expect(first.getByRole("link", { name: "Provider guide" })).toHaveAttribute("href", "https://example.test/guide");
   await input.fill("unsubmitted draft");
@@ -191,7 +199,7 @@ test("reader searches with pagination, empty results and provider failures", asy
   await page.getByRole("button", { name: "Previous" }).click();
   await expect(page.getByText("TAXA cat 0", { exact: true })).toBeVisible();
   for (const [query, role, message] of [
-    ["missing", "status", "No identities match “missing” in TAXA."],
+    ["missing", "status", "No identities match “missing” in taxonomy.species."],
     ["offline", "alert", "Provider unavailable"],
   ] as const) {
     await input.fill(query);

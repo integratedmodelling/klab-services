@@ -34,15 +34,22 @@ const context = {
   api: { request: async (path: string, init: RequestInit) => {
     const command = JSON.parse(String(init.body)); calls.push(command);
     if (path === "api/v1/authority/search") {
+      const catalogs = command.authority === "LAND" ? { corine_2018_rules_v1: "CORINE 2018" }
+        : command.authority === "TAXA" ? { species: catalog } : {};
+      const codelists = command.authority === "TAXA" ? [namespace] : [];
+      if (!command.query && !command.catalog && !command.filter)
+        return { status: "OK", matches: [], total: 0, nextOffset: -1, catalogs, codelists };
       if (command.query === "slow") await new Promise(resolve => setTimeout(resolve, 350));
       if (command.query === "offline") return { status: "UNAVAILABLE", notifications: [{ message: "Provider unavailable" }] };
       const count = command.query === "missing" ? 0 : 21;
       const matches = Array.from({ length: Math.min(command.limit, count - command.offset) }, (_, i) => ({
-        id: String(i + command.offset), label: command.authority + " " + command.query + " " + (i + command.offset),
+        id: String(i + command.offset), label: command.authority + " " + (command.query || command.catalog) + " " + (i + command.offset),
         locator: command.authority + ":" + (i + command.offset),
         description: "**Definition**\n\n[Provider guide](https://example.test/guide)",
       }));
-      return { status: "OK", matches, total: count, nextOffset: command.offset + matches.length < count ? command.offset + matches.length : -1 };
+      return { status: "OK", matches, total: count, nextOffset: command.offset + matches.length < count ? command.offset + matches.length : -1,
+        catalogs, codelists, memberships: Object.fromEntries(matches.map(match => [match.id,
+          command.authority === "LAND" ? ["CORINE 2018"] : codelists])) };
     }
     if (path !== "api/v1/authority/codelists") throw Error("Unexpected request");
     if (command.operation === "RELOAD_REPOSITORY" && location.search.includes("reload-http"))

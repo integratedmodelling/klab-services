@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.util.*;
 import org.integratedmodelling.klab.api.collections.Pair;
+import org.integratedmodelling.klab.api.knowledge.impl.CodelistImpl;
 import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.integratedmodelling.klab.api.services.resources.objects.AuthorityIdentity;
@@ -59,5 +60,27 @@ class AuthoritySearchTest {
     assertEquals(1, bindings.search(request).matches().size());
     assertEquals(AuthoritySearchResponse.Status.UNAVAILABLE,
         bindings.search(new AuthoritySearchRequest("TAXA.GENUS", "tree", null, 0, 10)).status());
+  }
+
+  @Test void dashboardBrowsesSelectedCatalogAndReportsMembershipAcrossLists() {
+    var listed = identity("123");
+    when(provider.resolveIdentity("private-provider-configuration", "123")).thenReturn(listed);
+    var catalog = new CodelistImpl();
+    catalog.getEntries().add(new CodelistImpl.Entry("TAXA", "Tree", "123", null, true));
+    when(provider.getCodelistDefinitions("private-provider-configuration")).thenReturn(
+        Map.of("trees", new Authority.CodelistDefinition(catalog, false),
+            "plants", new Authority.CodelistDefinition(catalog, false)));
+    var options = bindings.search(new AuthoritySearchRequest("TAXA", "", null, 0, 20, null, true));
+    assertEquals(Map.of("trees", "trees", "plants", "plants"), options.catalogs());
+    assertTrue(options.matches().isEmpty());
+    var scoped = bindings.search(new AuthoritySearchRequest("TAXA", "", null, 0, 20, "trees", true));
+    assertEquals(List.of("123"), scoped.matches().stream().map(AuthorityIdentity::getId).toList());
+    assertEquals(List.of("plants", "trees"), scoped.memberships().get("123"));
+    verify(provider, never()).search(any(), any(), any());
+    var all = bindings.search(new AuthoritySearchRequest("TAXA", "Tree", null, 0, 20, null, true));
+    assertEquals(1, all.total());
+    assertEquals(scoped.memberships(), all.memberships());
+    verify(provider, times(1)).getCodelistDefinitions("private-provider-configuration");
+    verify(provider, times(1)).search("Tree", null, "private-provider-configuration");
   }
 }
