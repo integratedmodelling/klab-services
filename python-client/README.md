@@ -5,7 +5,19 @@ inspect a digital twin or its scientific results. The SDK includes synchronous a
 native asyncio clients. A k.LAB deployment supplies the worldview, models, computation
 and access rights.
 
-From the repository root, install in a virtual environment with Python 3.11 or newer.
+For a first notebook, the handbook walks through downloading the example and its
+data, installing JupyterLab, and running the cells on Windows, macOS or Linux.
+[Run the handbook notebook](https://integratedmodelling.github.io/klab-handbook/notebooks/index.html)
+
+To install the latest integrated client in a Python 3.11+ virtual environment,
+install Git and run the following command.
+
+```sh
+python -m pip install --upgrade "klab-python-client @ git+https://github.com/integratedmodelling/klab-services.git@develop#subdirectory=python-client"
+```
+
+If you already have this repository checked out, install that checkout and run
+the offline example from the repository root.
 
 ```sh
 python -m pip install ./python-client
