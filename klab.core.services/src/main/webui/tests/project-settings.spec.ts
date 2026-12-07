@@ -78,21 +78,25 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
   const lines = Array.from({ length: 240 }, (_, index) => "// line " + (index + 1));
   const lock = { editable: false, canLock: false, locked: false, owned: false };
   type Message = { id: string; author: string; timestamp: string; text: string };
-  type Entry = { thread: { id: string; original: Message; replies: Message[]; anchor?: { revision: string; start: number; end: number };
-    resolution?: { author: string; timestamp: string } }; canResolve: boolean };
+  type Entry = { thread: { id: string; original: Message; replies: Message[]; statementUrn?: string;
+    resolution?: { author: string; timestamp: string } }; canResolve: boolean; orphaned?: boolean;
+    statement?: { revision: string; label: string; start: number; end: number } };
   const message = (id: string, text: string, author = "alice") => ({ id, author, text, timestamp: "2026-12-07T10:00:00Z" });
   const entries: Entry[] = anchored ? Array.from({ length: 30 }, (_, index) => {
     const line = index * 8 + 1;
     const start = lines.slice(0, line - 1).reduce((length, text) => length + text.length + 1, 0);
-    return { canResolve: true, thread: { id: "line-" + line, original: message("m-" + line, "Comment at line " + line),
-      replies: [], anchor: { revision: "saved", start, end: start + 2 } } };
+    return { canResolve: true, thread: { id: "line-" + line, original: message("m-" + line, "Comment on statement " + line),
+      replies: [], statementUrn: "habitat:Statement" + line }, statement: { revision: "saved", label: "Statement " + line, start, end: start + 2 } };
   }) : [];
+  if (anchored) entries.push({ canResolve: true, orphaned: true, thread: {
+    id: "removed", original: message("removed", "Comment on the removed statement"), replies: [], statementUrn: "habitat:Removed",
+  } });
   await page.route("**/api/v1/workspaces**", route => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace("/api/v1/workspaces", "");
     if (path === "/navigation") {
-      const count = entries.filter(entry => !entry.thread.resolution).length;
+      const count = entries.filter(entry => !entry.thread.resolution && !entry.orphaned).length;
       return route.fulfill({ json: [{ urn: "sample.project", children: [{
         kind: "document", label: "Habitat", document, activity: count ? { commentCount: count } : undefined,
       }] }] });
@@ -106,6 +110,7 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
       workflows: mode === "workflow" ? ["review-existing"] : [],
     } });
     if (path === "/comments" && request.method() === "POST") {
+      expect(request.postDataJSON().cursor).toEqual({ revision: "saved", offset: expect.any(Number) });
       const entry = { canResolve: true, thread: { id: "first", original: message("first", request.postDataJSON().text), replies: [] } };
       entries.push(entry);
       return route.fulfill({ json: entry });
@@ -119,7 +124,8 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
       return route.fulfill({ json: entries[0] });
     }
     if (path === "/comments") return route.fulfill({ json: entries.filter(entry =>
-      url.searchParams.get("includeResolved") === "true" || !entry.thread.resolution) });
+      (url.searchParams.get("includeResolved") === "true" || !entry.thread.resolution)
+      && (url.searchParams.get("includeOrphaned") === "true" || !entry.orphaned)) });
     return route.fulfill({ json: [{ urn: "sample", projects: ["sample.project"] }] });
   });
   await page.goto("/tests/project-settings.html");
@@ -133,7 +139,11 @@ test("opens an empty community discussion and keeps resolved replies in history"
   await discussionFixture(page);
   await expect(page.getByRole("button", { name: "Project review", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Split view", exact: true }).click();
-  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  const comment = page.getByRole("button", { name: "Comment", exact: true });
+  await expect(comment).toHaveCSS("border-top-width", "0px");
+  await comment.click();
+  await expect(page.getByRole("heading", { name: "Comments", exact: true })).toHaveCount(0);
+  await expect(page.locator(".monaco-editor .view-lines")).toBeVisible();
   await expect(page.getByText("No open comments.")).toBeVisible();
   await page.getByRole("textbox", { name: "New comment" }).fill("Community question");
   await page.getByRole("button", { name: "Post comment" }).click();
@@ -163,17 +173,40 @@ test("hides Split view without rights and restricts workflow-only access to the 
   await expect(page.getByRole("heading", { name: "review-existing", exact: true })).toBeVisible();
 });
 
-test("follows the Monaco viewport to an anchored comment", async ({ page }) => {
+test("expands the comments for statements in the Monaco viewport", async ({ page }, info) => {
   await discussionFixture(page, "community", true);
   await page.getByRole("button", { name: "Full screen", exact: true }).click();
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await expect(page.getByText("Comment at line 193", { exact: true })).toBeAttached();
+  const first = page.getByRole("button", { name: /^Statement 1 alice/ });
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  const last = page.getByRole("button", { name: /^Statement 233 alice/ });
+  await expect(last).toHaveAttribute("aria-expanded", "false");
   const threads = page.locator(".discussion-threads");
   await page.locator(".monaco-editor").click({ position: { x: 120, y: 120 } });
   await page.keyboard.press("Control+End");
   await expect(page.locator(".view-line").filter({ hasText: "// line 240" })).toBeVisible();
+  await expect(last).toHaveAttribute("aria-expanded", "true");
+  await expect(first).toHaveAttribute("aria-expanded", "false");
   await expect.poll(() => threads.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await expect(page.getByRole("button", { name: /habitat:Removed/ })).toHaveCount(0);
+  await page.getByLabel("Show orphaned").check();
+  await expect(page.getByRole("button", { name: /habitat:Removed.*Orphaned/ })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("statement-comments-desktop.png") });
+});
+
+test("keeps the comments and borderless split menu usable on a phone", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await discussionFixture(page, "community", true);
+  await page.getByRole("button", { name: "Full screen", exact: true }).click();
+  await page.getByRole("button", { name: "Split view", exact: true }).click();
+  const comment = page.getByRole("button", { name: "Comment", exact: true });
+  await expect(comment).toHaveCSS("border-top-width", "0px");
+  await comment.click();
+  await expect(page.getByRole("region", { name: "Comments", exact: true })).toBeVisible();
+  await expect(page.locator(".monaco-editor .view-lines")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.screenshot({ path: info.outputPath("statement-comments-phone.png") });
 });
 
 test("saves and reloads the metadata with the existing project settings contract", async ({ page }) => {

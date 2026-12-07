@@ -61,7 +61,14 @@
   box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
 }
 .workspace-split-actions button {
-  width: 100%; justify-content: space-between; text-align: start; white-space: normal; overflow-wrap: anywhere;
+  width: 100%; border: 0; justify-content: space-between; text-align: start;
+  white-space: normal; overflow-wrap: anywhere; background: transparent;
+}
+.workspace-split-actions button:hover, .workspace-split-actions button[aria-expanded="true"] {
+  background: var(--klab-selection);
+}
+.workspace-split-actions button:focus-visible {
+  outline: 2px solid var(--klab-action); outline-offset: -2px;
 }
 .workspace-workflow-actions { padding-inline-start: 10px; }
 .workspace-editor-layout { flex: 1; min-height: 0; min-width: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); }

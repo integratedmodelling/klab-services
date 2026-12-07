@@ -27,7 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{ review: [Source, string] }>();
 const root = ref<HTMLElement>();
 const editor = ref<{ find(): void; format(): void; jump(offset: number, normalizedOffsets?: boolean): void;
-  reviewSelection(): ReviewAnchor | undefined; revealReview(start: number, end?: number): void }>();
+  reviewSelection(): ReviewAnchor | undefined; revealReview(start: number, end?: number): void;
+  commentCursor(): { revision: string; offset: number } | undefined }>();
 const catalog = ref<Workspace[]>([]);
 const workspace = ref("");
 const projects = ref<Record<string, Project>>({});
@@ -1125,7 +1126,7 @@ onBeforeUnmount(() => {
           <aside v-if="commentsOpen && commentEndpoint" class="workspace-supplement workspace-comment-pane" aria-label="Comment pane">
             <CommentPane ref="commentPane" :key="commentEndpoint" :context="context" :endpoint="commentEndpoint"
                          :can-comment="Boolean(splitAccess?.canComment)" :source="source" :dirty="Boolean(source && dirty)"
-                         :selection="selectReviewAnchor" :visible-lines="visibleLines"
+                         :cursor="() => editor?.commentCursor()" :visible-lines="visibleLines"
                          :jump="(start, end) => editor?.revealReview(start, end)"
                          @glyphs="commentMarks = $event" @changed="fetchNavigation()"/>
           </aside>

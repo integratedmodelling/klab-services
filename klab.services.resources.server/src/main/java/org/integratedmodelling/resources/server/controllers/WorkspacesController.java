@@ -159,9 +159,9 @@ public class WorkspacesController {
     return new NavigableWorkspace(visible, false).children().stream()
         .map(NavigableProject.class::cast)
         .map(project -> {
-          var comments = ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project.getUrn()));
+          var comments = ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project.getUrn()), project.getDelegate());
           return new ProjectNavigation(project.getUrn(), revision(project.getRepositoryState()),
-              navigationChildren(project, workflows, comments),
+              navigationChildren(project, null, workflows, comments),
               activity(comments.project(), workflowIds(workflows, project.getDelegate())));
         })
         .toList();
@@ -179,7 +179,7 @@ public class WorkspacesController {
     var administrator = service().canAdministerProjectSettings(scope);
     var repository = current.getRepositoryState();
     var workflows = includeNavigation ? workflows(scope) : Map.<WorkflowTarget, TreeSet<String>>of();
-    var comments = includeNavigation ? ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project)) : null;
+    var comments = includeNavigation ? ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project), current) : null;
     boolean communityReview = service().projectCommunityReview(project);
     return new ProjectView(project,
         manifest == null ? null : manifest.getDescription(), manifest == null ? null : manifest.getWorldview(),
@@ -191,7 +191,7 @@ public class WorkspacesController {
         canEdit ? current.getSettings().getPermissions() : null,
         settingsRevision(current, communityReview), revision(repository),
         current.allDocuments().stream().map(WorkspacesController::item).toList(), communityReview,
-        comments == null ? null : navigationChildren(new NavigableProject(current, null), workflows, comments),
+        comments == null ? null : navigationChildren(new NavigableProject(current, null), null, workflows, comments),
         comments == null ? null : activity(comments.project(), workflowIds(workflows, current)));
   }
 
@@ -221,14 +221,14 @@ public class WorkspacesController {
         : new Activity(commentCount > 0 ? commentCount : null, workflowIds);
   }
 
-  private static List<NavigationNode> navigationChildren(NavigableAsset asset,
+  private static List<NavigationNode> navigationChildren(NavigableAsset asset, DocumentItem containingDocument,
       Map<WorkflowTarget, TreeSet<String>> workflows, ProjectReviewController.CommentCounts comments) {
     return asset.children().stream().map(child -> {
       var delegate = child.getDelegate();
       if (delegate instanceof KlabDocument<?> document) {
         var item = item(document);
         return new NavigationNode(item.label(), "document", item, null, null,
-            navigationChildren(child, workflows, comments),
+            navigationChildren(child, item, workflows, comments),
             activity(comments.document(item.path(), item.urn()), workflowIds(workflows, document)));
       }
       if (delegate instanceof KlabStatement statement) {
@@ -238,12 +238,14 @@ public class WorkspacesController {
           case KActorsAction ignored -> "action";
           default -> "statement";
         };
+        int count = containingDocument == null || statement.getUrn() == null ? 0
+            : comments.statement(containingDocument.id(), CommentStatements.urn(containingDocument.urn(), statement.getUrn()));
         return new NavigationNode(child.getUrn(), kind, null, statement.getOffsetInDocument(), statement.getLength(),
-            navigationChildren(child, workflows, comments),
-            activity(0, workflowIds(workflows, statement)));
+            navigationChildren(child, containingDocument, workflows, comments),
+            activity(count, workflowIds(workflows, statement)));
       }
       return new NavigationNode(child.getUrn(), "folder", null, null, null,
-          navigationChildren(child, workflows, comments), null);
+          navigationChildren(child, containingDocument, workflows, comments), null);
     }).toList();
   }
 
@@ -508,7 +510,7 @@ public class WorkspacesController {
     throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found");
   }
 
-  private static String id(KlabDocument<?> document) {
+  static String id(KlabDocument<?> document) {
     var path = AuthoringSource.id(document);
     return ProjectStorage.ResourceType.classify(document).name() + ":" + (path == null ? document.getUrn() : path);
   }

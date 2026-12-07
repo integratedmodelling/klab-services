@@ -15,6 +15,8 @@ import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.exceptions.KlabIOException;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial;
+import org.integratedmodelling.klab.api.knowledge.organization.Project;
+import org.integratedmodelling.klab.api.lang.kim.KlabDocument;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.CommentThread;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
@@ -68,24 +70,42 @@ public class ProjectReviewController {
         propose, write, bundles, materials, unreadable);
   }
 
-  record CommentCounts(int project, Map<String, Integer> paths, Map<String, Integer> urns) {
+  record CommentCounts(int project, Map<String, Integer> paths, Map<String, Integer> urns,
+                       Map<String, Map<String, Integer>> statements) {
     int document(String path, String urn) {
       return paths.getOrDefault(path, 0) + urns.getOrDefault(urn, 0);
+    }
+
+    int statement(String documentId, String statementUrn) {
+      return statements.getOrDefault(documentId, Map.of()).getOrDefault(statementUrn, 0);
     }
   }
 
   /** Count comments in the review material of a project already authorized for reading. */
-  static CommentCounts commentCounts(List<CommentThread> threads) {
+  static CommentCounts commentCounts(List<CommentThread> threads, Project project) {
     int projectCount = 0;
     var paths = new HashMap<String, Integer>();
     var urns = new HashMap<String, Integer>();
+    var documents = new HashMap<String, KlabDocument<?>>();
+    if (threads.stream().anyMatch(thread -> thread.resolution() == null && thread.statementUrn() != null))
+      for (var document : project.allDocuments()) documents.put(WorkspacesController.id(document), document);
+    var indexes = new HashMap<String, CommentStatements>();
+    var counts = new HashMap<String, Map<String, Integer>>();
     for (var thread : threads) {
       if (thread.resolution() != null) continue;
+      if (thread.statementUrn() != null) {
+        var document = documents.get(thread.document());
+        if (document == null) continue;
+        var index = indexes.computeIfAbsent(thread.document(), ignored -> new CommentStatements(document));
+        if (index.find(thread.statementUrn()) == null) continue;
+        counts.computeIfAbsent(thread.document(), ignored -> new HashMap<>())
+            .merge(thread.statementUrn(), 1, Integer::sum);
+      }
       if (thread.documentUrn() == null) projectCount++;
       else if (thread.path() != null) paths.merge(thread.path(), 1, Integer::sum);
       else urns.merge(thread.documentUrn(), 1, Integer::sum);
     }
-    return new CommentCounts(projectCount, paths, urns);
+    return new CommentCounts(projectCount, paths, urns, counts);
   }
 
   static List<CommentThread> legacyComments(WorkspaceManager manager, String project) {

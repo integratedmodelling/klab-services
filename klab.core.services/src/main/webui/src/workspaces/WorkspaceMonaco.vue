@@ -298,19 +298,25 @@ watch(() => props.extensions, setExtensions);
 watch(() => props.languageEndpoint?.url, connectLanguageServer);
 watch(theme, value => monaco.editor.setTheme(klabThemeName(value)));
 
+function rawSourceOffset(offset: number) {
+  for (const match of props.source.text.matchAll(/\r\n/g)) {
+    if (match.index >= offset) break;
+    offset++;
+  }
+  return offset;
+}
+
 defineExpose({
+  commentCursor() {
+    const position = editor?.getPosition();
+    if (!position || !model || model.getValue() !== props.source.text.replace(/\r\n|\r/g, "\n")) return;
+    return { revision: props.source.revision, offset: rawSourceOffset(model.getOffsetAt(position)) };
+  },
   reviewSelection() {
     const selection = editor?.getSelection();
     if (!selection || !model) return;
-    function rawOffset(offset: number) {
-      for (const match of props.source.text.matchAll(/\r\n/g)) {
-        if (match.index >= offset) break;
-        offset++;
-      }
-      return offset;
-    }
-    return { start: rawOffset(model.getOffsetAt(selection.getStartPosition())),
-      end: rawOffset(model.getOffsetAt(selection.getEndPosition())) };
+    return { start: rawSourceOffset(model.getOffsetAt(selection.getStartPosition())),
+      end: rawSourceOffset(model.getOffsetAt(selection.getEndPosition())) };
   },
   revealReview(start: number, end = start) {
     if (!model || !editor) return;

@@ -32,8 +32,10 @@ public class ProjectDiscussionController {
 
   public record Access(boolean canComment, boolean canViewComments, boolean canStartWorkflow,
                        List<String> workflows) {}
-  public record Entry(CommentThread thread, boolean canResolve) {}
-  public record Post(String text, CommentThread.Anchor anchor) {}
+  public record Entry(CommentThread thread, boolean canResolve, boolean orphaned, StatementLocation statement) {}
+  public record StatementLocation(String revision, String label, int start, int end) {}
+  public record Cursor(String revision, int offset) {}
+  public record Post(String text, Cursor cursor, CommentThread.Anchor anchor) {}
   public record Reply(String text) {}
 
   private record Target(ResourcesProvider service, UserScope scope, String project, KlabDocument<?> source,
@@ -50,6 +52,17 @@ public class ProjectDiscussionController {
     }
 
     String actor() { return scope.getUser().getUsername(); }
+
+    Entry entry(CommentThread thread, CommentStatements statements, String revision) {
+      var location = thread.statementUrn() == null || statements == null ? null : statements.find(thread.statementUrn());
+      return new Entry(thread, canResolve(thread), thread.statementUrn() != null && location == null,
+          location == null ? null : new StatementLocation(revision, location.label(), location.start(), location.end()));
+    }
+
+    Entry entry(CommentThread thread) {
+      if (source == null || thread.statementUrn() == null) return entry(thread, null, null);
+      return entry(thread, new CommentStatements(source), WorkspacesController.revision(source));
+    }
 
     List<CommentThread> threads() {
       return ProjectDiscussionController.threads(service, project).stream().filter(this::contains).toList();
@@ -76,14 +89,17 @@ public class ProjectDiscussionController {
   @GetMapping
   public List<Entry> list(@RequestParam String workspace, @RequestParam String project,
       @RequestParam(required = false) String document, @RequestParam(defaultValue = "false") boolean includeResolved,
-      Principal principal) {
+      @RequestParam(defaultValue = "false") boolean includeOrphaned, Principal principal) {
     var target = target(workspace, project, document, principal);
     var threads = target.threads();
     if (!target.rights().canComment() && !target.rights().canModerate()
         && threads.stream().noneMatch(target::canResolve)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    var statements = target.source() != null && threads.stream().anyMatch(thread -> thread.statementUrn() != null)
+        ? new CommentStatements(target.source()) : null;
+    var revision = statements == null ? null : WorkspacesController.revision(target.source());
     return threads.stream().filter(thread -> includeResolved || thread.resolution() == null)
         .sorted(Comparator.comparing((CommentThread thread) -> thread.original().timestamp()).thenComparing(CommentThread::id))
-        .map(thread -> new Entry(thread, target.canResolve(thread))).toList();
+        .map(thread -> target.entry(thread, statements, revision)).filter(entry -> includeOrphaned || !entry.orphaned()).toList();
   }
 
   @PostMapping
@@ -92,19 +108,23 @@ public class ProjectDiscussionController {
     var target = target(workspace, project, document, principal);
     if (!target.rights().canComment()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     var item = target.document();
+    var cursor = post.cursor();
     var anchor = post.anchor();
-    if (anchor != null) {
-      if (target.source() == null || !WorkspacesController.revision(target.source()).equals(anchor.revision()))
-        throw new ResponseStatusException(HttpStatus.CONFLICT, "Reload the source before attaching a comment.");
+    if (cursor == null && anchor != null) cursor = new Cursor(anchor.revision(), anchor.start());
+    String statementUrn = null;
+    if (cursor != null) {
+      if (target.source() == null || !WorkspacesController.revision(target.source()).equals(cursor.revision()))
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "Reload the source before posting at the cursor.");
       var length = Objects.requireNonNullElse(target.source().getSourceCode(), "").length();
-      if (anchor.start() < 0 || anchor.end() < anchor.start() || anchor.end() > length)
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The comment selection is outside the source.");
+      if (cursor.offset() < 0 || cursor.offset() > length)
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The cursor is outside the source.");
+      statementUrn = new CommentStatements(target.source()).atCursor(cursor.offset());
     }
     var message = message(target, post.text());
     var thread = new CommentThread(message.id(), project, document, item == null ? null : item.urn(),
-        item == null ? null : item.path(), anchor, message, List.of(), null, 0);
+        item == null ? null : item.path(), null, message, List.of(), null, 0, statementUrn);
     save(target, thread, -1);
-    return new Entry(thread, true);
+    return target.entry(thread);
   }
 
   @PostMapping("/{id}/replies")
@@ -116,7 +136,7 @@ public class ProjectDiscussionController {
     if (thread.resolution() != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "The thread has been resolved.");
     var updated = thread.reply(message(target, reply.text()));
     save(target, updated, thread.version());
-    return new Entry(updated, target.canResolve(updated));
+    return target.entry(updated);
   }
 
   @PostMapping("/{id}/resolve")
@@ -130,7 +150,7 @@ public class ProjectDiscussionController {
       save(target, updated, thread.version());
       thread = updated;
     }
-    return new Entry(thread, true);
+    return target.entry(thread);
   }
 
   private static CommentThread find(Target target, String id) {
