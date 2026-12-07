@@ -133,8 +133,10 @@ const error = ref("");
 const feedback = ref("");
 const pending = ref<(() => void)>();
 const cursor = ref("Ln 1, Col 1");
-function followTreeCursor(label: string, key?: string) {
+const commentTargetLine = ref<string>();
+function followTreeCursor(label: string, key?: string, statementLine?: string) {
   cursor.value = label;
+  commentTargetLine.value = statementLine;
   if (!key) return;
   selectedNode.value = key;
   const path = key.split("/");
@@ -169,6 +171,20 @@ const commentsOpen = ref(false);
 const workflowSelection = ref<{ id?: string }>();
 const splitMenuOpen = ref(false);
 const workflowMenuOpen = ref(false);
+const stackedEditor = ref(false);
+const editorWidth = ref(50);
+const editorHeight = ref<number>();
+const minEditorShare = 25;
+const maxEditorShare = 75;
+const reviewSplit = computed(() => Boolean(source.value && (reviewOpen.value || commentsOpen.value || workflowSelection.value)));
+const editorSplit = computed(() => Boolean(source.value && (split.value || reviewSplit.value)));
+const editorShare = computed(() => stackedEditor.value
+  ? editorHeight.value ?? (reviewSplit.value ? 33 : 60)
+  : editorWidth.value);
+let editorLayoutMedia: MediaQueryList | undefined;
+function updateEditorOrientation() {
+  stackedEditor.value = Boolean(editorLayoutMedia?.matches);
+}
 const visibleLines = ref<[number, number]>();
 const splitButton = ref<HTMLButtonElement>();
 interface SplitAccess { canComment: boolean; canViewComments: boolean; canStartWorkflow: boolean; workflows: string[] }
@@ -483,6 +499,7 @@ function clearSource() {
   source.value = undefined;
   text.value = "";
   cursor.value = "Ln 1, Col 1";
+  commentTargetLine.value = undefined;
 }
 function setSource(value: Source) {
   cancelSemanticCheck();
@@ -822,7 +839,7 @@ async function runRepository() {
     }
   });
 }
-function startTreeResize(event: PointerEvent) {
+function captureResizePointer(event: PointerEvent) {
   if (event.button !== 0) return;
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   event.preventDefault();
@@ -840,6 +857,32 @@ function keyboardTreeResize(event: KeyboardEvent) {
     case "ArrowRight": setTreeWidth(actualTreeWidth.value + 16); break;
     case "Home": setTreeWidth(minimumTreeWidth); break;
     case "End": setTreeWidth(maximumTreeWidth.value); break;
+    default: return;
+  }
+  event.preventDefault();
+}
+function setEditorShare(share: number) {
+  const size = Math.round(Math.max(minEditorShare, Math.min(maxEditorShare, share)));
+  if (stackedEditor.value) editorHeight.value = size;
+  else editorWidth.value = size;
+}
+function moveEditorResize(event: PointerEvent) {
+  const divider = event.currentTarget as HTMLElement;
+  if (!divider.hasPointerCapture(event.pointerId)) return;
+  const bounds = divider.parentElement?.getBoundingClientRect();
+  if (!bounds) return;
+  setEditorShare(stackedEditor.value
+    ? (event.clientY - bounds.top) * 100 / bounds.height
+    : (event.clientX - bounds.left) * 100 / bounds.width);
+}
+function keyboardEditorResize(event: KeyboardEvent) {
+  const previous = stackedEditor.value ? "ArrowUp" : "ArrowLeft";
+  const next = stackedEditor.value ? "ArrowDown" : "ArrowRight";
+  switch (event.key) {
+    case previous: setEditorShare(editorShare.value - 5); break;
+    case next: setEditorShare(editorShare.value + 5); break;
+    case "Home": setEditorShare(minEditorShare); break;
+    case "End": setEditorShare(maxEditorShare); break;
     default: return;
   }
   event.preventDefault();
@@ -922,6 +965,9 @@ onDeactivated(() => {
   leaveFallback();
 });
 onMounted(() => {
+  editorLayoutMedia = window.matchMedia("(max-width: 680px)");
+  updateEditorOrientation();
+  editorLayoutMedia.addEventListener("change", updateEditorOrientation);
   treeResizeObserver = new ResizeObserver(([entry]) => { layoutWidth.value = entry.contentRect.width; });
   if (layout.value) treeResizeObserver.observe(layout.value);
   window.addEventListener("focus", refreshLock);
@@ -931,6 +977,7 @@ onMounted(() => {
   void initialize();
 });
 onBeforeUnmount(() => {
+  editorLayoutMedia?.removeEventListener("change", updateEditorOrientation);
   treeResizeObserver?.disconnect();
   window.removeEventListener("focus", refreshLock);
   window.clearTimeout(expiryTimer);
@@ -1004,7 +1051,7 @@ onBeforeUnmount(() => {
       <div v-if="navigatorVisible" class="workspace-tree-resizer" role="separator" tabindex="0"
            aria-label="Resize project tree" aria-orientation="vertical" aria-controls="workspace-project-tree"
            :aria-valuemin="minimumTreeWidth" :aria-valuemax="maximumTreeWidth" :aria-valuenow="actualTreeWidth"
-           @pointerdown="startTreeResize" @pointermove="moveTreeResize" @keydown="keyboardTreeResize"/>
+           @pointerdown="captureResizePointer" @pointermove="moveTreeResize" @keydown="keyboardTreeResize"/>
       <div class="workspace-main" :aria-busy="loading || saving">
         <header class="workspace-toolbar">
           <button type="button" class="workspace-icon-button" :aria-pressed="navigatorVisible" aria-label="Toggle project tree" title="Toggle project tree"
@@ -1110,10 +1157,10 @@ onBeforeUnmount(() => {
           <template #fallback><p class="workspace-note" role="status">Loading comparison…</p></template>
         </Suspense>
         <div v-if="source || (project && (reviewOpen || commentsOpen || workflowSelection))" v-show="!shownComparison" class="workspace-editor-layout"
-             :class="{ 'workspace-split': source && (split || reviewOpen || commentsOpen || workflowSelection),
-                       'workspace-review-split': source && (reviewOpen || commentsOpen || workflowSelection) }">
+             :class="{ 'workspace-split': editorSplit, 'workspace-review-split': reviewSplit }"
+             :style="editorSplit ? { '--workspace-editor-share': editorShare + '%' } : undefined">
           <Suspense v-if="source">
-            <Monaco ref="editor" :key="`${projectName}/${source.document.id}`" :source="source" :value="text"
+            <Monaco id="workspace-source-editor" ref="editor" :key="`${projectName}/${source.document.id}`" :source="source" :value="text"
                     :navigation="sourceNavigation"
                     :read-only="!project?.lock.editable || saving || loading" :line-numbers="lineNumbers" :minimap="minimap"
                     :semantic-diagnostics="semantic?.diagnostics ?? []" :draft-diagnostics="draftDiagnostics"
@@ -1123,10 +1170,17 @@ onBeforeUnmount(() => {
                     @language-status="languageStatus = $event" @language-diagnostics="languageDiagnostics = $event"/>
             <template #fallback><p class="workspace-note" role="status">Loading editor…</p></template>
           </Suspense>
+          <div v-if="editorSplit" class="workspace-editor-resizer" role="separator" tabindex="0"
+               aria-label="Resize editor split" aria-controls="workspace-source-editor"
+               :aria-orientation="stackedEditor ? 'horizontal' : 'vertical'"
+               :aria-valuemin="minEditorShare" :aria-valuemax="maxEditorShare" :aria-valuenow="editorShare"
+               :aria-valuetext="`Editor ${editorShare} percent`"
+               @pointerdown="captureResizePointer" @pointermove="moveEditorResize" @keydown="keyboardEditorResize"/>
           <aside v-if="commentsOpen && commentEndpoint" class="workspace-supplement workspace-comment-pane" aria-label="Comment pane">
             <CommentPane ref="commentPane" :key="commentEndpoint" :context="context" :endpoint="commentEndpoint"
                          :can-comment="Boolean(splitAccess?.canComment)" :source="source" :dirty="Boolean(source && dirty)"
                          :cursor="() => editor?.commentCursor()" :visible-lines="visibleLines"
+                         :statement-line="commentTargetLine"
                          :jump="(start, end) => editor?.revealReview(start, end)"
                          @glyphs="commentMarks = $event" @changed="fetchNavigation()"/>
           </aside>

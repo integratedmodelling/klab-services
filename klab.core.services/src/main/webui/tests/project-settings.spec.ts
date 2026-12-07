@@ -73,7 +73,7 @@ test("shows review activity on the right of each associated workspace tree item"
 
 
 async function discussionFixture(page: Page, mode: "community" | "none" | "workflow" = "community", anchored = false) {
-  const document = { id: "ONTOLOGY:habitat", label: "Habitat", path: "src/habitat.kwv", urn: "habitat",
+  const document = { id: "ONTOLOGY:habitat", label: "Habitat", path: "src/habitat.kwv", urn: "demo.habitat",
     type: "ONTOLOGY", language: "kwv", extension: "kwv", errors: 0, warnings: 0 };
   const lines = Array.from({ length: 240 }, (_, index) => "// line " + (index + 1));
   const lock = { editable: false, canLock: false, locked: false, owned: false };
@@ -99,6 +99,11 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
       const count = entries.filter(entry => !entry.thread.resolution && !entry.orphaned).length;
       return route.fulfill({ json: [{ urn: "sample.project", children: [{
         kind: "document", label: "Habitat", document, activity: count ? { commentCount: count } : undefined,
+        children: [3, 7].map(line => ({
+          kind: "concept", label: "Statement " + line,
+          offset: lines.slice(0, line - 1).join("\n").length + 1,
+          length: lines.slice(line - 1, line + 1).join("\n").length,
+        })),
       }] }] });
     }
     if (path === "/project") return route.fulfill({ json: {
@@ -173,6 +178,43 @@ test("hides Split view without rights and restricts workflow-only access to the 
   await expect(page.getByRole("heading", { name: "review-existing", exact: true })).toBeVisible();
 });
 
+test("previews the comment target and resizes the editor split with the keyboard and pointer", async ({ page }) => {
+  await discussionFixture(page);
+  await page.getByRole("button", { name: "Full screen", exact: true }).click();
+  await page.getByRole("button", { name: "Split view", exact: true }).click();
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  const target = page.locator("#workspace-comment-target");
+  const editor = page.locator(".monaco-editor");
+  await expect(target).toHaveText("demo.habitat");
+  await editor.click({ position: { x: 90, y: 30 } });
+  await page.keyboard.press("Control+Home");
+  await expect(target).toHaveText("demo.habitat");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(target).toHaveText("// line 3");
+  await page.keyboard.press("ArrowDown");
+  await expect(target).toHaveText("// line 3");
+  await page.keyboard.press("ArrowDown");
+  await expect(target).toHaveText("// line 7");
+  await page.keyboard.press("Control+End");
+  await expect(target).toHaveText("demo.habitat");
+
+  const divider = page.getByRole("separator", { name: "Resize editor split" });
+  await expect(divider).toHaveAttribute("aria-orientation", "vertical");
+  const originalWidth = (await editor.boundingBox())!.width;
+  await divider.press("ArrowRight");
+  await expect(divider).toHaveAttribute("aria-valuenow", "55");
+  await expect.poll(async () => (await editor.boundingBox())!.width).toBeGreaterThan(originalWidth);
+  const position = (await divider.boundingBox())!;
+  const x = position.x + position.width / 2;
+  const y = position.y + position.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 70, y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await divider.getAttribute("aria-valuenow"))).toBeGreaterThan(55);
+});
+
 test("expands the comments for statements in the Monaco viewport", async ({ page }, info) => {
   await discussionFixture(page, "community", true);
   await page.getByRole("button", { name: "Full screen", exact: true }).click();
@@ -205,6 +247,13 @@ test("keeps the comments and borderless split menu usable on a phone", async ({ 
   await comment.click();
   await expect(page.getByRole("region", { name: "Comments", exact: true })).toBeVisible();
   await expect(page.locator(".monaco-editor .view-lines")).toBeVisible();
+  const divider = page.getByRole("separator", { name: "Resize editor split" });
+  await expect(divider).toHaveAttribute("aria-orientation", "horizontal");
+  const editor = page.locator(".monaco-editor");
+  const originalHeight = (await editor.boundingBox())!.height;
+  await divider.press("ArrowDown");
+  await expect(divider).toHaveAttribute("aria-valuenow", "38");
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBeGreaterThan(originalHeight);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({ path: info.outputPath("statement-comments-phone.png") });
 });

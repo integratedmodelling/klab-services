@@ -23,7 +23,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   change: [string];
-  cursor: [label: string, key?: string];
+  cursor: [label: string, key?: string, statementLine?: string];
   save: [];
   review: [string];
   viewport: [range: [number, number] | undefined];
@@ -51,6 +51,22 @@ const conceptSpans = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(
 const semanticCategories = new Set(["DOMAIN", "CONFIGURATION", "EVENT", "EXTENT", "PROCESS", "QUALITY", "RELATIONSHIP", "TRAIT", "ROLE", "SUBJECT"]);
 let highlightTimer: number | undefined;
 
+function nextDeclaration(position: monaco.Position, current: monaco.editor.ITextModel) {
+  if (!declarationDecorations.length) return;
+  const first = current.getDecorationRange(declarationDecorations[0]);
+  // The text before the first declaration belongs to the document preamble.
+  if (!first || position.isBefore(first.getStartPosition())) return;
+  let low = 0, high = declarationDecorations.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const range = current.getDecorationRange(declarationDecorations[middle]);
+    if (!range) return;
+    if (position.isBefore(range.getStartPosition())) high = middle;
+    else low = middle + 1;
+  }
+  return low < declarationDecorations.length ? current.getDecorationRange(declarationDecorations[low]) ?? undefined : undefined;
+}
+
 function followCursor() {
   if (cursorFrame !== undefined) return;
   cursorFrame = window.requestAnimationFrame(() => {
@@ -60,14 +76,20 @@ function followCursor() {
     const point = monaco.Range.fromPositions(position);
     let key = props.navigation?.key;
     let deepest = 0;
+    let statement: monaco.Range | undefined;
     for (const decoration of model.getDecorationsInRange(point)) {
       const declaration = declarations.get(decoration.id);
       if (!declaration || declaration.depth <= deepest || !decoration.range.containsPosition(position)
           || decoration.range.getEndPosition().equals(position)) continue;
       key = declaration.key;
       deepest = declaration.depth;
+      statement = decoration.range;
     }
-    emit("cursor", `Ln ${position.lineNumber}, Col ${position.column}`, key);
+    statement ??= nextDeclaration(position, model);
+    const statementLine = statement && model.getLineContent(statement.startLineNumber)
+      .slice(statement.startColumn - 1, statement.startLineNumber === statement.endLineNumber ? statement.endColumn - 1 : undefined)
+      .trim();
+    emit("cursor", `Ln ${position.lineNumber}, Col ${position.column}`, key, statementLine || undefined);
   });
 }
 
@@ -77,8 +99,7 @@ function installDeclarationRanges() {
   const document = props.navigation;
   const source = props.source;
   const saved = source.text.replace(/\r\n|\r/g, "\n");
-  const ranges: monaco.editor.IModelDeltaDecoration[] = [];
-  const locations: { key: string; depth: number }[] = [];
+  const locations: { key: string; depth: number; offset: number; decoration: monaco.editor.IModelDeltaDecoration }[] = [];
   if (document && document.document?.sourceVersion === source.document.sourceVersion && current.getValue() === saved) {
     const lineFeeds = Array.from(source.text.matchAll(/\r\n/g), match => match.index + 1);
     function normalizedOffset(raw: number) {
@@ -95,11 +116,13 @@ function installDeclarationRanges() {
         const { offset, length } = node;
         if (offset !== undefined && length !== undefined && offset >= 0
             && length > 0 && offset + length <= source.text.length) {
-          locations.push({ key: node.key, depth });
-          ranges.push({
-            range: monaco.Range.fromPositions(current.getPositionAt(normalizedOffset(offset)),
-              current.getPositionAt(normalizedOffset(offset + length))),
-            options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+          locations.push({
+            key: node.key, depth, offset,
+            decoration: {
+              range: monaco.Range.fromPositions(current.getPositionAt(normalizedOffset(offset)),
+                current.getPositionAt(normalizedOffset(offset + length))),
+              options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+            },
           });
         }
         collect(node.children, depth + 1);
@@ -108,7 +131,8 @@ function installDeclarationRanges() {
     collect(document.children, 1);
   }
   // Monaco moves these invisible ranges with edits to the document.
-  declarationDecorations = current.deltaDecorations(declarationDecorations, ranges);
+  locations.sort((left, right) => left.offset - right.offset || left.depth - right.depth);
+  declarationDecorations = current.deltaDecorations(declarationDecorations, locations.map(location => location.decoration));
   declarations.clear();
   declarationDecorations.forEach((id, index) => declarations.set(id, locations[index]));
   followCursor();

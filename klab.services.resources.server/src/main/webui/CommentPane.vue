@@ -22,6 +22,7 @@ const props = defineProps<{
   source?: Source;
   dirty: boolean;
   visibleLines?: [number, number];
+  statementLine?: string;
   cursor: () => { revision: string; offset: number } | undefined;
   jump: (start: number, end: number) => void;
 }>();
@@ -175,7 +176,11 @@ defineExpose({ reveal, discard, isDirty: () => Boolean(draft.value.trim() || rep
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="loading" role="status">Loading comments…</p>
     <form v-if="canComment" class="discussion-form" @submit.prevent="post">
-      <label>New comment <textarea v-model="draft" rows="2" maxlength="16000" :disabled="busy"/></label>
+      <label for="workspace-comment-draft">New comment</label>
+      <p v-if="source?.document.urn || statementLine" id="workspace-comment-target" class="discussion-target"
+         :title="statementLine || source?.document.urn">{{ statementLine || source?.document.urn }}</p>
+      <textarea id="workspace-comment-draft" v-model="draft" rows="2" maxlength="16000" :disabled="busy"
+                :aria-describedby="source?.document.urn || statementLine ? 'workspace-comment-target' : undefined"/>
       <div class="discussion-controls">
         <span v-if="dirty" class="discussion-meta">Save the document before posting.</span>
         <button type="submit" :disabled="dirty || busy || loading || !draft.trim()">Post comment</button>
@@ -249,6 +254,10 @@ defineExpose({ reveal, discard, isDirty: () => Boolean(draft.value.trim() || rep
 .discussion-form textarea { width: 100%; resize: vertical; font: inherit; margin-block-end: 6px; }
 .discussion time, .discussion-meta { color: var(--klab-muted); font-size: 12px; }
 .discussion p { white-space: pre-wrap; margin: 6px 0; }
+.discussion .discussion-target {
+  color: var(--klab-muted); font: 12px/1.5 var(--klab-mono);
+  margin: 2px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .discussion ol { border-inline-start: 1px solid var(--klab-border); list-style: none; padding-inline-start: 12px; }
 .discussion li time { margin-inline-start: 8px; }
 @media (pointer: coarse) {
