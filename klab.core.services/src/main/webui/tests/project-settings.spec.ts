@@ -114,6 +114,14 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
       canComment: mode === "community", canViewComments: mode === "community", canStartWorkflow: mode === "workflow",
       workflows: mode === "workflow" ? ["review-existing"] : [],
     } });
+    if (path === "/workflows") {
+      expect(url.searchParams.get("document")).toBe("ONTOLOGY:habitat");
+      if (request.method() === "GET") return route.fulfill({ json: [
+        { urn: "workflow:ontology-review-pilot", name: "Ontology review", stages: [{ id: "bootstrap" }] },
+      ] });
+      expect(request.postDataJSON()).toMatchObject({ workflow: "workflow:ontology-review-pilot", stage: "bootstrap", title: "Habitat review" });
+      return route.fulfill({ json: { id: "created-flow", currentStateIds: ["bootstrap-stage"], states: { "bootstrap-stage": {} } } });
+    }
     if (path === "/comments" && request.method() === "POST") {
       expect(request.postDataJSON().cursor).toEqual({ revision: "saved", offset: expect.any(Number) });
       const entry = { canResolve: true, thread: { id: "first", original: message("first", request.postDataJSON().text), replies: [] } };
@@ -165,17 +173,20 @@ test("opens an empty community discussion and keeps resolved replies in history"
   await expect(page.getByText(/Resolved by alice/)).toBeVisible();
 });
 
-test("hides Split view without rights and restricts workflow-only access to the workflow menu", async ({ page }) => {
+test("authorizes workflow creation from the selected workspace document", async ({ page }) => {
   await discussionFixture(page, "none");
   await expect(page.getByRole("button", { name: "Split view", exact: true })).toHaveCount(0);
   await page.unroute("**/api/v1/workspaces**");
   await discussionFixture(page, "workflow");
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   await expect(page.getByRole("button", { name: "Comment", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Workflows", exact: true }).click();
-  await expect(page.getByRole("button", { name: "New…", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "review-existing", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "review-existing", exact: true })).toBeVisible();
+  await page.route("**/ui/workflows?**", route => route.fulfill({ body: "Workflow destination" }));
+  await page.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue("workflow:ontology-review-pilot");
+  await dialog.getByLabel("Stage title").fill("Habitat review");
+  await dialog.getByRole("button", { name: "Start workflow", exact: true }).click();
+  await expect(page).toHaveURL(/ui\/workflows\?flow=created-flow&stage=bootstrap-stage/);
 });
 
 test("previews the comment target and resizes the editor split with the keyboard and pointer", async ({ page }) => {

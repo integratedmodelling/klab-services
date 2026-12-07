@@ -23,6 +23,9 @@ import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
+import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
+import org.integratedmodelling.klab.api.services.resources.workflow.impl.FlowImpl;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsAction;
 import org.integratedmodelling.klab.api.knowledge.organization.Project;
@@ -498,6 +501,46 @@ public class WorkspacesController {
         && authorization.getScope() instanceof UserScope scope
         && scope.getUser() != null && !scope.getUser().isAnonymous()) return scope;
     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+  }
+
+  @GetMapping("/workflows")
+  public org.springframework.http.ResponseEntity<List<WorkflowManager.StartOption>> availableWorkflows(
+      @RequestParam String workspace, @RequestParam String project,
+      @RequestParam(required = false) String document, Principal principal) {
+    var scope = user(principal);
+    var asset = workflowAsset(workspace, project, document, scope);
+    return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(service().workflowStartOptions(KlabAsset.classify(asset), scope));
+  }
+
+  public record StartWorkflow(String workflow, String stage, String title, String description) {
+    Flow.State initialState(KnowledgeClass type, String urn) {
+      if (title == null || title.isBlank() || title.length() > 512
+          || description != null && description.length() > 65536)
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A stage title of up to 512 characters is required");
+      var initial = new FlowImpl.StateImpl();
+      initial.setAssetType(type);
+      initial.setAssetUrn(urn);
+      initial.setSchemaId(stage);
+      initial.setTitle(title.strip());
+      initial.setDescription(description);
+      return initial;
+    }
+  }
+
+  @PostMapping("/workflows")
+  public Flow startWorkflow(@RequestParam String workspace, @RequestParam String project,
+      @RequestParam(required = false) String document, @RequestBody StartWorkflow request, Principal principal) {
+    var scope = user(principal);
+    var asset = workflowAsset(workspace, project, document, scope);
+    return service().createFlow(request.workflow(), request.initialState(KlabAsset.classify(asset), asset.getUrn()), scope);
+  }
+
+  private KlabAsset workflowAsset(String workspace, String name, String documentId, UserScope scope) {
+    var host = project(workspace, name, scope);
+    if (!service().canEditProject(name, scope) && !service().canAdministerProjectSettings(scope))
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Project editor access is required");
+    return documentId == null ? host : document(host, documentId);
   }
 
   private Project project(String workspace, String name, UserScope scope) {

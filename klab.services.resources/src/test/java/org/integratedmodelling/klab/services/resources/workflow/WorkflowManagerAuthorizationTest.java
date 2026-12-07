@@ -515,6 +515,9 @@ class WorkflowManagerAuthorizationTest {
     assertThrows(KlabResourceAccessException.class, () -> local.createFlow("asset-review", initial(), editor));
     var remote = new WorkflowManager(store, true);
     var flow = remote.createFlow("asset-review", initial(), editor);
+    assertEquals(flow.getId(), remote.catalog(editor).getFirst().id());
+    assertTrue(remote.catalog(editor).getFirst().editing());
+    assertTrue(remote.catalog(reviewer).isEmpty());
     assertTrue(local.listFlows(true, editor).isEmpty());
     assertThrows(KlabResourceAccessException.class, () -> local.getFlow(flow.getId(), editor));
     var submit = new FlowImpl.TransitionRequestImpl();
@@ -526,12 +529,20 @@ class WorkflowManagerAuthorizationTest {
     submit.setTargetState(peer);
     remote.transition(flow.getId(), submit, editor);
     var reviewing = remote.getFlow(flow.getId(), reviewer);
+    assertEquals(flow.getId(), remote.catalog(reviewer).getFirst().id());
+    assertFalse(remote.catalog(reviewer).getFirst().editing());
+    var reviewStage = reviewing.getCurrentStateIds().iterator().next();
+    var reviewerControls = remote.workbench(flow.getId(), reviewer).controls().get(reviewStage);
+    assertFalse(reviewerControls.canEdit());
+    assertTrue(reviewerControls.transitions().stream().anyMatch(t -> t.id().equals("accept-peer-review")));
+    assertTrue(remote.workbench(flow.getId(), unassigned).controls().get(reviewStage).transitions().isEmpty());
     var accept = new FlowImpl.TransitionRequestImpl();
     accept.setTransitionId("accept-peer-review");
     accept.setSourceStateId(reviewing.getCurrentStateIds().iterator().next());
     accept.setExpectedRevision(reviewing.getRevision());
     assertThrows(KlabResourceAccessException.class, () -> remote.transition(flow.getId(), accept, unassigned));
     remote.transition(flow.getId(), accept, reviewer);
+    assertTrue(remote.catalog(reviewer).isEmpty());
     assertEquals(ResourceInfo.Stage.REVIEWED, store.lastStage);
     assertEquals(2, store.lastTier);
   }

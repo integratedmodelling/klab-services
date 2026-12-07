@@ -24,6 +24,17 @@ async function fillPreparation(page: import("@playwright/test").Page) {
   }
 }
 
+test("workflow catalog opens ontology preparation inside the selected stage", async ({ page }) => {
+  await page.goto("/tests/review.html?workbench");
+  await page.getByRole("button", { name: /Test ontology review/ }).click();
+  await expect(page.getByRole("navigation", { name: "Workflow stages" }).locator("[aria-current=step]")).toHaveText(/Bootstrap/);
+  await expect(page.getByLabel("Ontology URN", { exact: true })).toHaveCount(0);
+  await fillPreparation(page);
+  await page.getByRole("button", { name: "Prepare review draft", exact: true }).click();
+  await expect(page.getByLabel("Candidate proposal source")).toHaveValue(/test-proposal/);
+  expect(await page.evaluate(() => (window as any).reads)).not.toContain("api/v1/workflows/ontology-review-pilot/creation");
+});
+
 test("invalid requested tiers never submit or mutate and correction prepares exactly once", async ({ page }, testInfo) => {
   await page.goto("/tests/review.html?flow=flow-1&stage=stage-1&pause=prepare");
   await fillPreparation(page);

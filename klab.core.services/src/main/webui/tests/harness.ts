@@ -3,6 +3,7 @@ import FlowChartViewer from "../src/components/FlowChartViewer.vue";
 import ResourcesWorkflows from "../../../../../klab.services.resources.server/src/main/webui/extensions/ResourcesWorkflows.vue";
 import { Quasar } from "quasar";
 import "quasar/dist/quasar.css";
+import "@quasar/extras/material-icons/material-icons.css";
 const params = new URLSearchParams(location.search);
 const app = createApp(defineComponent({ setup() {
   const url = ref("/chart"), shown = ref(true);

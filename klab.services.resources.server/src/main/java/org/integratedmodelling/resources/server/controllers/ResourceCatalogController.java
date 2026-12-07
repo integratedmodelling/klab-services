@@ -64,6 +64,26 @@ public class ResourceCatalogController {
     return resource;
   }
 
+  @GetMapping("/resource/workflows")
+  public org.springframework.http.ResponseEntity<List<org.integratedmodelling.klab.services.resources.workflow.WorkflowManager.StartOption>>
+      resourceWorkflows(@RequestParam String urn, Principal principal) {
+    var scope = user(principal);
+    var service = server.klabService();
+    if (!service.canStartResourceWorkflow(urn, scope)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(service.workflowStartOptions(org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE, scope));
+  }
+
+  @PostMapping("/resource/workflows")
+  public org.integratedmodelling.klab.api.services.resources.workflow.Flow startResourceWorkflow(
+      @RequestParam String urn, @RequestBody WorkspacesController.StartWorkflow request, Principal principal) {
+    var scope = user(principal);
+    var service = server.klabService();
+    if (!service.canStartResourceWorkflow(urn, scope)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    return service.createFlow(request.workflow(),
+        request.initialState(org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE, urn), scope);
+  }
+
   @PostMapping(ServicesAPI.RESOURCES.RESOURCE_CATALOG_GEOMETRY)
   public ResourceGeometry.Preview geometry(@RequestBody GeometryRequest request, Principal principal) {
     user(principal);

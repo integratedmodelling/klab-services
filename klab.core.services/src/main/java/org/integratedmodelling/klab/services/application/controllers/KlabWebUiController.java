@@ -60,6 +60,14 @@ public class KlabWebUiController {
       value = {"/ui/{componentName:[a-z0-9][a-z0-9-]*}", "/ui/{componentName:[a-z0-9][a-z0-9-]*}/"},
       produces = MediaType.TEXT_HTML_VALUE)
   public ResponseEntity<String> fullPageComponent(HttpServletRequest request) {
+    var path = request.getRequestURI();
+    if (path != null && path.matches(".*/ui/review/?")
+        && instance.webUiConfiguration().pages().stream()
+            .anyMatch(page -> "resources-workflows".equals(page.component()))) {
+      var query = request.getQueryString();
+      var target = request.getContextPath() + "/ui/workflows" + (query == null ? "" : "?" + query);
+      return ResponseEntity.status(302).header("Location", target).build();
+    }
     return dashboardResponse(request);
   }
 

@@ -76,7 +76,7 @@ public final class ReviewCycleArchive {
         throw new IllegalArgumentException("A trusted absolute Resources base without credentials/query/fragment is required");
       resourcesBase = base.toASCIIString().replaceAll("/+$", "");
     }
-    public String link() { return resourcesBase + "/ui/review?flow=" + workflowId + "&cycle=" + cycleId; }
+    public String link() { return resourcesBase + "/ui/workflows?flow=" + workflowId + "&cycle=" + cycleId; }
   }
 
   private static String uuid(String value) {

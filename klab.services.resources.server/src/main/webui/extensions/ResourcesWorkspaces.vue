@@ -9,6 +9,8 @@ import type { Metadata } from "@klab-dashboard/components/metadata-card";
 import ProjectMetadataCard from "../ProjectMetadataCard.vue";
 import ProjectReviewPane from "../ProjectReviewPane.vue";
 import CommentPane from "../CommentPane.vue";
+import StartWorkflowDialog from "../StartWorkflowDialog.vue";
+import { defaultStage, openFlow, type Flow } from "../workflow-model";
 import type { AppliedComparison, ReviewAnchor, ReviewInput } from "@klab-dashboard/workspaces/project-review";
 import { maxCandidateBytes, type CandidateComparison } from "@klab-dashboard/workspaces/proposal-candidate";
 import {
@@ -168,7 +170,7 @@ const reviewMarks = ref<ReviewGlyph[]>([]);
 const commentPane = ref<InstanceType<typeof CommentPane>>();
 const commentMarks = ref<ReviewGlyph[]>([]);
 const commentsOpen = ref(false);
-const workflowSelection = ref<{ id?: string }>();
+const workflowStart = ref<{ endpoint: string; asset: string }>();
 const splitMenuOpen = ref(false);
 const workflowMenuOpen = ref(false);
 const stackedEditor = ref(false);
@@ -176,7 +178,7 @@ const editorWidth = ref(50);
 const editorHeight = ref<number>();
 const minEditorShare = 25;
 const maxEditorShare = 75;
-const reviewSplit = computed(() => Boolean(source.value && (reviewOpen.value || commentsOpen.value || workflowSelection.value)));
+const reviewSplit = computed(() => Boolean(source.value && (reviewOpen.value || commentsOpen.value)));
 const editorSplit = computed(() => Boolean(source.value && (split.value || reviewSplit.value)));
 const editorShare = computed(() => stackedEditor.value
   ? editorHeight.value ?? (reviewSplit.value ? 33 : 60)
@@ -206,7 +208,6 @@ async function refreshSplitAccess() {
 watch(commentEndpoint, () => {
   splitAccess.value = undefined;
   commentsOpen.value = false;
-  workflowSelection.value = undefined;
   reviewOpen.value = false;
   closeSplitMenu();
   void refreshSplitAccess();
@@ -218,6 +219,21 @@ function closeSplitMenu(restoreFocus = false) {
 }
 function onSplitFocusOut(event: FocusEvent) {
   if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) closeSplitMenu();
+}
+function chooseWorkflow() {
+  const document = source.value?.document;
+  const asset = document?.urn || project.value?.urn;
+  if (!asset || !splitAccess.value?.canStartWorkflow) return;
+  closeSplitMenu(true);
+  workflowStart.value = { asset, endpoint: url("/workflows", document ? { document: document.id } : {}) };
+}
+function openWorkflow(id: string, stage?: string) {
+  closeSplitMenu(true);
+  openFlow(props.context, id, stage);
+}
+function workflowCreated(flow: Flow) {
+  workflowStart.value = undefined;
+  openWorkflow(flow.id, defaultStage(flow));
 }
 function reviewBusy() { return reviewPane.value?.isBusy() || commentPane.value?.isBusy(); }
 function reviewDirty() { return reviewPane.value?.isDirty() || commentPane.value?.isDirty(); }
@@ -267,15 +283,14 @@ function reviewGlyphClick(id: string) {
   else if (reviewOpen.value && reviewMarks.value.some(glyph => glyph.id === id)) void reviewPane.value?.showGlyph(id);
   else if (source.value) emit("review", source.value, id);
 }
-function switchSidePane(review: boolean, details: boolean, comments = false, workflow?: { id?: string }) {
+function switchSidePane(review: boolean, details: boolean, comments = false) {
   closeSplitMenu(true);
   if (reviewBusy()) return;
   const change = () => {
     reviewOpen.value = review;
     split.value = details;
     commentsOpen.value = comments;
-    workflowSelection.value = workflow;
-    if ((review || comments || workflow) && window.matchMedia("(max-width: 680px)").matches) navigatorVisible.value = false;
+    if ((review || comments) && window.matchMedia("(max-width: 680px)").matches) navigatorVisible.value = false;
     if (!review) reviewMarks.value = [];
     if (!comments) commentMarks.value = [];
   };
@@ -1106,15 +1121,16 @@ onBeforeUnmount(() => {
               </button>
               <div v-if="splitMenuOpen" id="workspace-split-actions" class="workspace-split-actions" aria-label="Split view actions">
                 <button v-if="splitAccess?.canViewComments" type="button" @click="switchSidePane(false, false, true)">Comment</button>
-                <button v-if="hasWorkflowAction" type="button" :aria-expanded="workflowMenuOpen"
+                <button v-if="splitAccess?.canStartWorkflow" type="button" @click="chooseWorkflow">Start workflow</button>
+                <button v-if="splitAccess?.workflows.length" type="button" :aria-expanded="workflowMenuOpen"
                         @click="workflowMenuOpen = !workflowMenuOpen">Workflows <q-icon name="chevron_right"/></button>
                 <div v-if="workflowMenuOpen" class="workspace-workflow-actions" aria-label="Workflows">
                   <button v-for="id in splitAccess?.workflows" :key="id" type="button"
-                          @click="switchSidePane(false, false, false, { id })">{{ id }}</button>
-                  <button v-if="splitAccess?.canStartWorkflow" type="button"
-                          @click="switchSidePane(false, false, false, {})">New…</button>
+                          @click="openWorkflow(id)">{{ id }}</button>
+                  <button v-if="source && splitAccess?.canStartWorkflow" type="button"
+                          @click="switchSidePane(true, false)">Review material</button>
                 </div>
-                <button v-if="split || reviewOpen || commentsOpen || workflowSelection" type="button"
+                <button v-if="split || reviewOpen || commentsOpen" type="button"
                         @click="switchSidePane(false, false)">Close split</button>
               </div>
             </div>
@@ -1156,7 +1172,7 @@ onBeforeUnmount(() => {
                       @close="closeComparison" @lock="changeLock(true)" @apply="applyCandidate"/>
           <template #fallback><p class="workspace-note" role="status">Loading comparison…</p></template>
         </Suspense>
-        <div v-if="source || (project && (reviewOpen || commentsOpen || workflowSelection))" v-show="!shownComparison" class="workspace-editor-layout"
+        <div v-if="source || (project && (reviewOpen || commentsOpen))" v-show="!shownComparison" class="workspace-editor-layout"
              :class="{ 'workspace-split': editorSplit, 'workspace-review-split': reviewSplit }"
              :style="editorSplit ? { '--workspace-editor-share': editorShare + '%' } : undefined">
           <Suspense v-if="source">
@@ -1183,12 +1199,6 @@ onBeforeUnmount(() => {
                          :statement-line="commentTargetLine"
                          :jump="(start, end) => editor?.revealReview(start, end)"
                          @glyphs="commentMarks = $event" @changed="fetchNavigation()"/>
-          </aside>
-          <aside v-else-if="workflowSelection" class="workspace-supplement" aria-label="Workflow pane">
-            <h3>{{ workflowSelection.id || 'New workflow' }}</h3>
-            <p>{{ workflowSelection.id ? 'Workflow details are not yet available here.' : 'Workflow creation is not yet available here.' }}</p>
-            <button v-if="workflowSelection.id && splitAccess?.canStartWorkflow" type="button"
-                    @click="switchSidePane(true, false)">Review material</button>
           </aside>
           <aside v-else-if="reviewOpen" class="workspace-supplement" aria-label="Review pane">
             <ProjectReviewPane ref="reviewPane" :context="context" :workspace="workspace" :project="projectName"
@@ -1274,6 +1284,8 @@ onBeforeUnmount(() => {
         </footer>
       </div>
     </div>
+    <StartWorkflowDialog v-if="workflowStart" :context="context" :endpoint="workflowStart.endpoint"
+      :asset="workflowStart.asset" @close="workflowStart = undefined" @created="workflowCreated" />
   </section>
 </template>
 

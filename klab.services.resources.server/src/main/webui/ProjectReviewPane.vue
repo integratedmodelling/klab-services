@@ -128,7 +128,7 @@ function decisionProposals(entry: ReviewDecision): { key: string; label: string;
     return { key: id, label: id, bundle: matches.length === 1 ? matches[0] : undefined };
   });
 }
-const workflowPage = computed(() => props.context.config.pages.find(page => page.component === "resources-review"));
+const workflowPage = computed(() => props.context.config.pages.find(page => page.component === "resources-workflows"));
 const linkChoices = computed(() => proposalLibrary.value.filter(bundle =>
   bundle.manifest.id.toLowerCase().includes(linkQuery.value.trim().toLowerCase())));
 const materials = computed(() => (catalogue.value?.material ?? []).filter(item => tab.value === "Evidence"

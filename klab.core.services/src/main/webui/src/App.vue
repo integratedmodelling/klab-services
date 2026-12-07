@@ -94,6 +94,11 @@ function dashboardContext(page?: string, pageLocation?: PageLocation): Dashboard
     get capabilities() { return capabilities.value; },
     refresh,
     pageLocation,
+    openPage(name: string, query = {}) {
+      if (!config.value?.pages.some(page => page.name === name)) return;
+      const path = "ui/" + encodeURIComponent(name);
+      navigate(query && Object.keys(query).length ? path + "?" + new URLSearchParams(query) : path, name);
+    },
     registerNavigationGuard(guard: UnsavedWorkGuard) {
       navigationGuards.set(guard, page ?? pageName.value);
       return () => navigationGuards.delete(guard);
@@ -253,7 +258,8 @@ function updateRoute(event: PopStateEvent): void {
 
 function navigate(relativePath: string, nextPageName: string | null): void {
   const retained = nextPageName && retainedPages.get(nextPageName);
-  const destination = retained ? retained.url : new URL(relativePath, document.baseURI);
+  const explicit = new URL(relativePath, document.baseURI);
+  const destination = retained && !explicit.search && !explicit.hash ? retained.url : explicit;
   if (destination.href === window.location.href) return;
   requestNavigation(() => {
     savePageScroll();

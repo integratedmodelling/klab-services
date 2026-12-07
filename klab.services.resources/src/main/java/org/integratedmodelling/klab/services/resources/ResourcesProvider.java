@@ -409,6 +409,29 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     return workflowManager.listFlows(includeClosed, scope);
   }
 
+  public List<WorkflowManager.CatalogEntry> workflowCatalog(UserScope scope) {
+    return workflowManager.catalog(scope);
+  }
+
+  public WorkflowManager.Workbench workflowWorkbench(String id, UserScope scope) {
+    return workflowManager.workbench(id, scope);
+  }
+
+  public org.integratedmodelling.klab.api.services.resources.workflow.ProposalReview.Candidate workflowSubmissionCandidate(
+      String flow, String stage, String proposal, String ontology, long revision, UserScope scope) {
+    return workflowManager.submissionCandidate(flow, stage, proposal, ontology, revision, scope);
+  }
+
+  public List<WorkflowManager.StartOption> workflowStartOptions(KlabAsset.KnowledgeClass type, UserScope scope) {
+    return workflowManager.startOptions(type, scope);
+  }
+
+  public boolean canStartResourceWorkflow(String urn, UserScope scope) {
+    if (!resourceReviewEnabled()) return false;
+    var permissions = catalogPermissions(resourcesKbox.getStatus(urn, null), scope);
+    return permissions.contains(CRUDOperation.UPDATE) || permissions.contains(CRUDOperation.ADMINISTER);
+  }
+
   public boolean projectCommunityReview(String project) {
     var info = resourcesKbox.getStatus(project, null);
     return info != null && info.isCommunityReview();
@@ -426,11 +449,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     var type = document == null ? null : KlabAsset.classify(document);
     var workflow = workflowManager.discussionAccess(project, document == null ? null : document.getUrn(), type, scope);
     boolean administrator = canAdministerProjectSettings(scope);
-    boolean editor = canEditProject(project, scope) || workflow.editor();
+    boolean canEdit = canEditProject(project, scope);
+    boolean editor = canEdit || workflow.editor();
     boolean open = projectInfo != null && projectInfo.underCommunityReview()
         || documentInfo != null && documentInfo.getKnowledgeClass() == type && documentInfo.underCommunityReview();
     return new DiscussionAccess(open || administrator || workflow.contributor(), editor || administrator,
-        editor || administrator, workflow.workflows());
+        canEdit || administrator, workflow.workflows());
   }
 
   public List<org.integratedmodelling.klab.api.services.resources.CommentThread> commentThreads(String project) {

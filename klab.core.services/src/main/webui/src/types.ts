@@ -84,6 +84,7 @@ export interface DashboardContext {
   capabilities: Record<string, unknown> | null;
   refresh: () => Promise<void>;
   pageLocation?: PageLocation;
+  openPage?: (page: string, query?: Record<string, string>) => void;
   registerNavigationGuard?: (guard: UnsavedWorkGuard) => () => void;
 }
 

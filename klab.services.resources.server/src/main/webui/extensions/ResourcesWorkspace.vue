@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import StartWorkflowDialog from "../StartWorkflowDialog.vue";
+import { defaultStage, openFlow, type Flow } from "../workflow-model";
 import "@klab-dashboard/styles/theme.css";
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
@@ -50,6 +52,14 @@ const sections = [
 const ports = interfaceFields.slice(0, 3);
 const otherInterfaceFields = interfaceFields.slice(3);
 const canEdit = computed(() => resource.value?.permissions.includes("UPDATE") === true);
+const workflowAsset = ref("");
+const workflowEndpoint = computed(() => "api/v1/resource-catalog/resource/workflows?" + new URLSearchParams({ urn: workflowAsset.value }));
+const canStartWorkflow = computed(() => props.context.capabilities?.resourceReviewEnabled === true
+  && (canEdit.value || canManageAccess.value));
+function workflowCreated(flow: Flow) {
+  workflowAsset.value = "";
+  openFlow(props.context, flow.id, defaultStage(flow));
+}
 const canEditMetadata = computed(() => resource.value?.permissions.includes("UPDATE_METADATA") === true);
 const canManageAccess = computed(() => resource.value?.permissions.includes("ADMINISTER") === true);
 const canDelete = computed(() => resource.value?.permissions.includes("DELETE") === true);
@@ -368,6 +378,8 @@ onBeforeUnmount(() => {
         <div class="editor-state">
           <span v-if="resource.stage" class="state-tag">{{ label(resource.stage) }}</span>
           <span class="state-tag">{{ canEdit ? 'Editor' : canEditMetadata ? 'Metadata editor' : 'Read only' }}</span>
+          <q-btn v-if="canStartWorkflow" outline no-caps label="Start workflow" :disable="locked"
+            @click="workflowAsset = resource.urn" />
         </div>
       </header>
       <q-tabs v-model="section" no-caps align="left" outside-arrows mobile-arrows class="editor-tabs" aria-label="Resource sections">
@@ -503,6 +515,9 @@ onBeforeUnmount(() => {
           <q-btn unelevated no-caps color="negative" label="Remove resource" @click="remove" /></q-card-actions>
       </q-card>
     </q-dialog>
+    <StartWorkflowDialog v-if="workflowAsset" :context="context" :asset="workflowAsset"
+      :endpoint="workflowEndpoint"
+      @close="workflowAsset = ''" @created="workflowCreated" />
   </div>
 </template>
 

@@ -62,18 +62,76 @@ test("handles URL changes, errors, unmounting and multiple instances", async ({ 
   expect(errors).toEqual([]);
 });
 
-test("Resources workflow page lists definitions and changes the diagram", async ({ page }) => {
-  await page.route("**/api/v1/workflows", route => route.fulfill({ json: [
-    { id: "review", name: "Resource review", description: "Review a resource" },
-    { id: "other", name: "Other workflow" },
-  ] }));
-  await page.route("**/api/v1/workflows/*/flowchart", route => {
-    const diagram = structuredClone(chart);
-    if (route.request().url().includes("/other/")) diagram.root.labels[0].text = "Other workflow";
-    return route.fulfill({ json: diagram });
+test("workflow catalog opens the selected stage and confirms a revision-bound transition", async ({ page }) => {
+  const requests: string[] = [];
+  let advanced = false, deleted = false;
+  await page.route("**/api/v1/flows/**", route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.split("/api/v1/flows/")[1]!;
+    requests.push(path);
+    if (path === "catalog") return route.fulfill({ json: [
+      { id: "peer", editing: false, assetUrn: "another.project", title: "Peer review" },
+      ...(deleted ? [] : [{ id: "mine", editing: true, assetUrn: "sample.project", title: "Habitat proposal", stage: "editing" }]),
+    ] });
+    if (path === "mine/workbench") return route.fulfill({ json: {
+      canDelete: true, reviewCycles: false,
+      workflow: {
+        id: "asset-review", name: "Asset review", states: {
+          editing: { id: "editing", attachments: [{ type: "evidence", mediaType: "text/plain", arity: 1 }] },
+          peer: { id: "peer", attachments: [] },
+        }, transitions: {
+          initialize: { sourceStates: ["INIT"], targetState: "editing" },
+          submit: { sourceStates: ["editing"], targetState: "peer" },
+        },
+      },
+      flow: {
+        id: "mine", workflowVersion: "1.1", assetUrn: "sample.project", status: "ACTIVE",
+        revision: advanced ? 5 : 4, currentStateIds: advanced ? ["peer-stage"] : ["edit-stage"], history: [],
+        states: {
+          "edit-stage": { id: "edit-stage", schemaId: "editing", status: advanced ? "CLOSED" : "OPEN", title: "Habitat proposal", attachments: [] },
+          ...(advanced ? { "peer-stage": { id: "peer-stage", schemaId: "peer", status: "OPEN", attachments: [] } } : {}),
+        },
+      },
+      controls: advanced ? {} : { "edit-stage": { canEdit: true, canDelete: false, transitions: [
+        { id: "submit", target: "peer", label: "Submit to reviewers" },
+      ] } },
+    } });
+    if (path === "mine/transitions") {
+      expect(request.postDataJSON()).toMatchObject({
+        transitionId: "submit", sourceStateId: "edit-stage", expectedRevision: 4, targetState: { assignees: ["bailey"] },
+      });
+      advanced = true;
+      return route.fulfill({ json: {} });
+    }
+    if (path === "mine" && request.method() === "DELETE") {
+      deleted = true;
+      return route.fulfill({ json: true });
+    }
+    return route.fulfill({ json: [] });
   });
   await page.goto("/tests/flowchart.html?workflows");
-  await expect(page.locator(".flowchart-canvas")).toContainText("Resource review");
-  await page.locator(".workflow-controls select").selectOption("other");
-  await expect(page.locator(".flowchart-canvas")).toContainText("Other workflow");
+  await expect(page.getByRole("region", { name: "Editing", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Reviewing", exact: true })).toBeVisible();
+  expect(requests).toEqual(["catalog"]);
+  await page.getByRole("button", { name: /Habitat proposal/ }).click();
+  await expect(page.getByRole("navigation", { name: "Workflow stages" }).locator("[aria-current=step]")).toHaveText(/Editing/);
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Attachment type")).toHaveValue("evidence");
+  await page.screenshot({ path: "test-results/workflows-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: "test-results/workflows-mobile.png" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByLabel("Next stage").selectOption("submit");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByLabel("Next-stage assignees").fill("bailey");
+  await page.getByRole("button", { name: "Confirm transition", exact: true }).click();
+  await expect(page).toHaveURL(/flow=mine&stage=peer-stage/);
+  expect(requests).toEqual(["catalog", "mine/workbench", "mine/states/edit-stage/actions", "mine/transitions", "catalog", "mine/workbench"]);
+  await page.getByRole("button", { name: "Delete flow", exact: true }).click();
+  const deletion = page.getByRole("dialog", { name: "Delete this flow and its history?" });
+  await expect(deletion).toBeVisible();
+  expect(deleted).toBe(false);
+  await deletion.getByRole("button", { name: "Delete flow", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Habitat proposal/ })).toHaveCount(0);
+  expect(deleted).toBe(true);
 });

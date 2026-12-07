@@ -6,26 +6,11 @@ import ProposalReader from "@klab-dashboard/components/ProposalReader.vue";
 import {reviewError} from "@klab-dashboard/services/review-errors";
 import ReviewCyclesPanel from "./ReviewCyclesPanel.vue";
 import type {ReviewCycle, ReviewView} from "../review-model";
+import type {Flow, Attachment} from "../workflow-model";
 
-const props = defineProps<{ context: DashboardContext }>();
+const props = defineProps<{ context: DashboardContext; initialFlow?: Flow }>();
+const emit = defineEmits<{ changed: [Flow]; details: [Flow]; stage: [string] }>();
 const pageLocation = props.context.pageLocation ?? browserPageLocation;
-
-interface Attachment {
-  id: string;
-  type: string;
-  fileName: string;
-  mediaType: string;
-  createdBy?: string
-}
-
-interface Stage {
-  id: string;
-  title?: string;
-  description?: string;
-  schemaId: string;
-  status: string;
-  attachments: Attachment[]
-}
 
 interface Upload {
   type: string;
@@ -33,16 +18,6 @@ interface Upload {
   mediaType: string;
   content: string;
   expectedRevision?: number
-}
-
-interface Flow {
-  owner?: string;
-  workflowVersion?: string;
-  id: string;
-  assetUrn: string;
-  revision: number;
-  states: Record<string, Stage>;
-  currentStateIds: string[]
 }
 
 interface Action {
@@ -235,6 +210,7 @@ function routeStage(id: string) {
   if (disposed) return;
   if (["bootstrap", "coalescing", "terminated"].includes(routedStage.value?.schemaId || "")) return;
   stageId.value = id;
+  emit("stage", id);
   const url = pageLocation.read();
   url.searchParams.set("stage", id);
   pageLocation.replace(url);
@@ -277,7 +253,7 @@ async function flowChanged(keepStage = false) {
     url.searchParams.delete("round");
     pageLocation.replace(url);
   }
-  await loadFlow();
+  if (await loadFlow() && flow.value) emit("changed", flow.value);
   panelKey.value++;
 }
 
@@ -437,7 +413,7 @@ async function loadContext() {
   return false;
 }
 
-async function loadFlow() {
+async function loadFlow(initial?: Flow) {
   if (disposed || keepDraft() || !flowId.value) return false;
   flowAttempted.value = false;
   reviewedCycle.value = undefined;
@@ -446,11 +422,12 @@ async function loadFlow() {
   actionError.value = "";
   actions.value = [];
   try {
-    const next = await props.context.api.get<Flow>(endpoint.value);
+    const next = initial ?? await props.context.api.get<Flow>(endpoint.value);
     if (disposed) return false;
     flow.value = next;
     if (!stageId.value) stageId.value = flow.value.currentStateIds[0] || Object.keys(flow.value.states)[0] || "";
     if (!stage.value) throw new Error("The requested stage is unavailable to this account. Choose an authorized stage.");
+    emit("stage", stageId.value);
     editTitle.value = stage.value.title || "";
     editDescription.value = stage.value.description || "";
     originalDetails.value = JSON.stringify([editTitle.value, editDescription.value]);
@@ -575,6 +552,7 @@ async function saveDetails() {
       })
     });
     flow.value = updated;
+    emit("details", updated);
     editTitle.value = stage.value?.title || "";
     editDescription.value = stage.value?.description || "";
     originalDetails.value = JSON.stringify([editTitle.value, editDescription.value]);
@@ -747,6 +725,13 @@ function downloadDraft() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+defineExpose({
+  isDirty: () => navigationDirty.value,
+  isBusy: () => busy.value || !!reviewPanel.value?.isBusy(),
+  discard: discardBeforeLeave,
+  refresh: loadFlow,
+});
+
 onMounted(async () => {
   unregisterNavigationGuard = props.context.registerNavigationGuard?.({
     isDirty: () => navigationDirty.value || writing.value || !!reviewPanel.value?.isBusy(),
@@ -758,6 +743,11 @@ onMounted(async () => {
   const params = pageLocation.read().searchParams;
   flowId.value = params.get("flow") || "";
   stageId.value = params.get("stage") || "";
+  if (props.initialFlow) {
+    flowId.value = props.initialFlow.id;
+    await loadFlow(props.initialFlow);
+    return;
+  }
   const finish = beginOperation("Loading your reviews and available preparation tools...");
   try {
     try {
@@ -781,7 +771,7 @@ onMounted(async () => {
 
 <template>
   <section class="ontology-review" aria-label="Ontology review stage">
-    <header class="review-heading"><h1>{{ stageTitle }}</h1>
+    <header v-if="!initialFlow" class="review-heading"><h1>{{ stageTitle }}</h1>
       <p v-if="stage">{{ flow?.assetUrn }} · {{ stage.title || stage.schemaId }} · {{ stage.status }} · revision
         {{ flow?.revision }}</p>
     </header>
@@ -840,7 +830,9 @@ onMounted(async () => {
     <p v-if="canEdit && unavailableContext" role="alert">The target ontology or its project could not be resolved for
       automatic preparation. Check that this ontology URN belongs to an accessible project, then refresh. You can still
       upload a prepared proposal.</p>
-    <details :open="!flowId" class="review-disclosure">
+    <q-btn v-if="initialFlow && (uncertainPreparation || actionError || unavailableContext)" no-caps outline
+      label="Refresh stage" :disable="busy || editorDirty || feedbackDirty" @click="loadFlow()" />
+    <details v-if="!initialFlow" :open="!flowId" class="review-disclosure">
       <summary>{{ flowId ? 'Other reviews and stages' : 'Choose a review' }}</summary>
       <div class="controls">
         <label>Flow <select aria-label="Flow" v-model="flowId"
@@ -856,14 +848,14 @@ onMounted(async () => {
             {{ flow?.states[item.id]?.title || item.schemaId }} · {{ item.open ? "Open" : "Historical" }}
           </option>
         </select></label>
-        <q-btn no-caps outline :disabled="busy || editorDirty || feedbackDirty || !flowId" @click="loadFlow">Refresh
+      <q-btn no-caps outline :disabled="busy || editorDirty || feedbackDirty || !flowId" @click="loadFlow()">Refresh
         </q-btn>
       </div>
       <q-btn no-caps outline v-if="creation?.canCreate && !showCreation"
              :disabled="busy || editorDirty || feedbackDirty" @click="startAnother">Start another ontology review
       </q-btn>
     </details>
-    <p v-if="flow?.workflowVersion">This flow uses workflow version {{ flow.workflowVersion }}.</p>
+    <p v-if="!initialFlow && flow?.workflowVersion">This flow uses workflow version {{ flow.workflowVersion }}.</p>
     <p v-if="stage?.description && !canEdit">{{ stage.description }}</p>
     <ol v-if="canEdit && stage?.schemaId === 'bootstrap'" class="preparation-path"
         aria-label="Bootstrap preparation steps">

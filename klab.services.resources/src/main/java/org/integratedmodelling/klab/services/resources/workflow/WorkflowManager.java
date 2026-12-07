@@ -674,6 +674,128 @@ public class WorkflowManager {
     return visibleFlows(includeClosed, participant, (flow, workflow) -> project(flow, workflow, participant));
   }
 
+  public record CatalogEntry(String id, String name, String assetUrn, KlabAsset.KnowledgeClass assetType, String title,
+                             String stage, boolean editing, Instant updatedAt) {}
+
+  public List<CatalogEntry> catalog(UserScope scope) {
+    var actor = WorkflowParticipant.from(scope);
+    if (!actor.isAuthenticated()) return List.of();
+    return visibleFlows(false, actor, (flow, workflow) -> {
+      boolean review = ReviewStageProtocol.enabled(workflow);
+      var current = flow.getCurrentStateIds().stream().map(flow.getStates()::get)
+          .filter(Objects::nonNull).filter(stage -> stage.getStatus() == Flow.StateStatus.OPEN)
+          .filter(stage -> review ? ReviewStageProtocol.canSeeStage(flow, workflow, stage, actor)
+              : workflow.canAccess(workflow.getStates().get(stage.getSchemaId()), actor)).toList();
+      boolean editing = review ? ReviewCycleProtocol.editor(flow, workflow, actor)
+          : Objects.equals(flow.getOwner(), actor.getIdentity())
+              || current.stream().anyMatch(stage -> canActOnStage(flow, workflow, stage, actor));
+      boolean reviewing = review ? !current.isEmpty() : actor.getRoles().contains(WorkflowRole.REVIEWER)
+          && current.stream().anyMatch(stage -> workflow.getStates().get(stage.getSchemaId())
+              .getContributorRoles().contains(WorkflowRole.REVIEWER) && actor.canRespondTo(stage));
+      if (!editing && !reviewing) return null;
+      var stage = current.isEmpty() ? null : current.getFirst();
+      return new CatalogEntry(flow.getId(), workflow.getName(), flow.getAssetUrn(), flow.getAssetType(),
+          stage == null ? null : stage.getTitle(), stage == null ? null : stage.getSchemaId(),
+          editing, flow.getUpdatedAt());
+    }).stream().filter(Objects::nonNull).toList();
+  }
+
+  public record StartStage(String id, String description) {}
+  public record StartOption(String urn, String name, String description, List<StartStage> stages) {}
+
+  public List<StartOption> startOptions(KlabAsset.KnowledgeClass type, UserScope scope) {
+    var actor = WorkflowParticipant.from(scope);
+    if (!actor.isAuthenticated() || type == KlabAsset.KnowledgeClass.RESOURCE && !resourceReviewEnabled)
+      return List.of();
+    return latestWorkflows().stream().filter(workflow -> workflow.admitsAsset(type))
+        .filter(actor::isWorkflowPermitted).map(workflow -> {
+          var stages = workflow.getTransitions().values().stream()
+              .filter(t -> t.getSourceStates().contains(Workflow.INIT) && actor.hasAnyRole(t.getRoles())
+                  && !actor.getDisallowedTransitions().contains(t.getId()))
+              .map(Workflow.TransitionSchema::getTargetState).distinct().map(workflow.getStates()::get)
+              .filter(stage -> workflow.canAccess(stage, actor))
+              .filter(stage -> stage.getAssetTypes().isEmpty() || stage.getAssetTypes().contains(type))
+              .map(stage -> new StartStage(stage.getId(), stage.getDescription())).toList();
+          return new StartOption(workflow.getUrn(), workflow.getName(), workflow.getDescription(), stages);
+        }).filter(option -> !option.stages().isEmpty()).toList();
+  }
+
+  public record TransitionOption(String id, String target, String label, String blocked, String proposalOperation) {}
+  public record StageControls(boolean canEdit, boolean canDelete, List<TransitionOption> transitions) {}
+  public record Workbench(Flow flow, Workflow workflow, boolean reviewCycles, boolean canDelete, String preferredStageId,
+                          java.util.Map<String, StageControls> controls) {}
+
+  public Workbench workbench(String id, UserScope scope) {
+    var actor = WorkflowParticipant.from(scope);
+    var flow = requiredFlow(id);
+    var workflow = requiredWorkflowVersion(flow);
+    if (!canSee(flow, workflow, actor)) throw access(id);
+    var visible = project(flow, workflow, actor);
+    var controls = new java.util.LinkedHashMap<String, StageControls>();
+    boolean review = ReviewStageProtocol.enabled(workflow);
+    if (!review && flow.getStatus() == Flow.Status.ACTIVE) {
+      for (var stage : visible.getStates().values()) {
+        var schema = workflow.getStates().get(stage.getSchemaId());
+        var storedStage = flow.getStates().get(stage.getId());
+        boolean current = flow.getCurrentStateIds().contains(stage.getId());
+        boolean editable = canActOnStage(flow, workflow, storedStage, actor);
+        boolean deletable = !current && !ProposalReviewProtocol.enabled(workflow)
+            && workflow.canAccess(schema, actor) && actor.hasAnyRole(schema.getManagerRoles())
+            && stageEditor(storedStage, actor)
+            && flow.getHistory().stream().noneMatch(t -> stage.getId().equals(t.getSourceStateId())
+                || stage.getId().equals(t.getTargetStateId()));
+        var options = new ArrayList<TransitionOption>();
+        if (current && stage.getStatus() == Flow.StateStatus.OPEN && actor.canRespondTo(stage)
+            && workflow.canAccess(schema, actor)) {
+          for (var transition : workflow.getTransitions().values()) {
+            if (!transition.getSourceStates().contains(stage.getSchemaId())
+                || !actor.hasAnyRole(transition.getRoles())
+                || actor.getDisallowedTransitions().contains(transition.getId())
+                || !canTransitionAs(flow, workflow, transition, storedStage, actor)) continue;
+            String blocked = null;
+            try {
+              if (workflow.getBehavior() == null) validateTransitionInputs(workflow, transition, storedStage);
+            } catch (KlabIllegalStateException unavailable) {
+              blocked = unavailable.getMessage();
+            }
+            options.add(new TransitionOption(transition.getId(), transition.getTargetState(),
+                transition.getDescription(), blocked,
+                Objects.toString(transition.getMetadata().get(ProposalReviewProtocol.OPERATION), null)));
+          }
+        }
+        controls.put(stage.getId(), new StageControls(editable, deletable, options));
+      }
+    }
+    var preferred = review ? ReviewStageProtocol.editableStageId(flow)
+        : controls.entrySet().stream().filter(entry -> entry.getValue().canEdit())
+            .map(java.util.Map.Entry::getKey).findFirst().orElse(null);
+    return new Workbench(visible, workflow, review, actor.getRoles().contains(WorkflowRole.ADMIN),
+        preferred != null && visible.getStates().containsKey(preferred) ? preferred : null, controls);
+  }
+
+  private boolean canActOnStage(Flow flow, Workflow workflow, Flow.State state, WorkflowParticipant actor) {
+    return state.getStatus() == Flow.StateStatus.OPEN && flow.getCurrentStateIds().contains(state.getId())
+        && actor.canRespondTo(state) && workflow.canAccess(workflow.getStates().get(state.getSchemaId()), actor)
+        && stageEditor(state, actor);
+  }
+
+  public ProposalReview.Candidate submissionCandidate(String flowId, String stageId,
+      String proposalId, String ontologyId, long revision, UserScope scope) {
+    var flow = requiredFlow(flowId);
+    var workflow = requiredWorkflowVersion(flow);
+    if (flow.getRevision() != revision) throw new KlabIllegalStateException("Flow revision conflict");
+    var stage = requireActionStage(flow, workflow, stageId, scope);
+    var proposal = candidateAttachment(stage, proposalId, "application/vnd.klab.proposal+yaml");
+    var ontology = ontologyId == null ? null : candidateAttachment(stage, ontologyId, "application/vnd.klab.ontology");
+    return ProposalReviewProtocol.readCandidate(proposal, ontology, kbox::getWorkflowAttachment);
+  }
+
+  private ProposalReview.Artifact candidateAttachment(Flow.State stage, String id, String mediaType) {
+    return stage.getAttachments().stream().filter(a -> a.getId().equals(id) && mediaType.equals(a.getMediaType()))
+        .map(a -> new ProposalReview.Artifact(a.getId(), a.getChecksum()))
+        .findFirst().orElseThrow(() -> access(id));
+  }
+
   public record FlowReference(String id, String assetUrn, KlabAsset.KnowledgeClass assetType) {}
 
   public record DiscussionAccess(boolean contributor, boolean editor, List<String> workflows) {}
@@ -1248,14 +1370,20 @@ public class WorkflowManager {
 
   private void requireTransitionActor(Flow flow, Workflow workflow, Workflow.TransitionSchema transition,
       Flow.State state, WorkflowParticipant participant) {
+    if (!canTransitionAs(flow, workflow, transition, state, participant)) throw access(state.getId());
+  }
+
+  private boolean canTransitionAs(Flow flow, Workflow workflow, Workflow.TransitionSchema transition,
+      Flow.State state, WorkflowParticipant participant) {
     var operation = transition.getMetadata().get(ProposalReviewProtocol.OPERATION);
     boolean assignedReviewer = participant.getRoles().contains(WorkflowRole.REVIEWER)
         && state.getAssignees().contains(participant.getIdentity())
         && transition.getRoles().contains(WorkflowRole.REVIEWER)
         && requiredStateSchema(workflow, state.getSchemaId()).getContributorRoles().contains(WorkflowRole.REVIEWER)
         && (operation != null && !"SUBMIT".equals(operation.toString())
-            || flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE);
-    if (!assignedReviewer) requireStageEditor(state, participant);
+            || flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE
+            || "asset-review".equals(workflow.getId()));
+    return assignedReviewer || stageEditor(state, participant);
   }
 
   private static boolean returnsToEditor(Flow flow, Workflow.TransitionSchema transition) {
@@ -1265,12 +1393,16 @@ public class WorkflowManager {
   }
 
   private void requireStageEditor(Flow.State state, WorkflowParticipant participant) {
+    if (!stageEditor(state, participant)) throw access(state.getId());
+  }
+
+  private boolean stageEditor(Flow.State state, WorkflowParticipant participant) {
     boolean admin = participant.getRoles().contains(WorkflowRole.ADMIN);
     boolean owner = Objects.equals(state.getOwner(), participant.getIdentity());
     boolean assignedEditor =
         participant.getRoles().contains(WorkflowRole.EDITOR)
             && state.getAssignees().contains(participant.getIdentity());
-    if (!admin && !owner && !assignedEditor) throw access(state.getId());
+    return admin || owner || assignedEditor;
   }
 
   private void normalizeNewState(Flow.State state, String flowId, String schemaId, Instant now) {

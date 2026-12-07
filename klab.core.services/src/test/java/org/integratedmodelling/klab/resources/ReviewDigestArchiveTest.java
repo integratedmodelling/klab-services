@@ -26,7 +26,7 @@ class ReviewDigestArchiveTest {
       var first = ReviewCycleArchive.archiveDigest(root, digest());
       String manifest = Files.readString(root.resolve(first.relativePath()).resolve("manifest.json"));
       String markdown = Files.readString(root.resolve(first.relativePath()).resolve("digest.md"));
-      assertEquals("https://resources.example/context/ui/review?flow=" + flow + "&cycle=" + cycle, digest().link());
+      assertEquals("https://resources.example/context/ui/workflows?flow=" + flow + "&cycle=" + cycle, digest().link());
       for (String privateField : List.of("private-project", "secret:ontology", "closedRevision", "closedAt", "contributor", "proposal", "round"))
         assertFalse(manifest.contains(privateField), privateField);
       assertTrue(markdown.contains("does not grant access"));

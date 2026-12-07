@@ -15,6 +15,7 @@ import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
 import org.integratedmodelling.klab.api.services.resources.workflow.Workflow;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.annotation.Secured;
@@ -128,6 +129,27 @@ public class WorkflowController {
   public List<Flow> listFlows(
       @RequestParam(defaultValue = "false") boolean includeClosed, Principal principal) {
     return resourcesServer.klabService().getFlows(includeClosed, userScope(principal));
+  }
+
+  @GetMapping(ServicesAPI.RESOURCES.FLOWS + "/catalog")
+  public ResponseEntity<List<WorkflowManager.CatalogEntry>> catalog(Principal principal) {
+    return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(resourcesServer.klabService().workflowCatalog(userScope(principal)));
+  }
+
+  @GetMapping(ServicesAPI.RESOURCES.FLOW + "/workbench")
+  public ResponseEntity<WorkflowManager.Workbench> workbench(@PathVariable String flowId, Principal principal) {
+    return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(resourcesServer.klabService().workflowWorkbench(flowId, userScope(principal)));
+  }
+
+  @GetMapping(ServicesAPI.RESOURCES.FLOW_STATE + "/candidate")
+  public ResponseEntity<org.integratedmodelling.klab.api.services.resources.workflow.ProposalReview.Candidate>
+      submissionCandidate(@PathVariable String flowId, @PathVariable String stateId, @RequestParam String proposal,
+          @RequestParam(required = false) String ontology, @RequestParam long revision, Principal principal) {
+    return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(resourcesServer.klabService()
+            .workflowSubmissionCandidate(flowId, stateId, proposal, ontology, revision, userScope(principal)));
   }
 
   @Operation(summary = "Get a flow", description = "Return a flow by identifier")

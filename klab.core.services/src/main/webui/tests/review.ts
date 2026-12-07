@@ -3,8 +3,10 @@ import "quasar/dist/quasar.css";
 import { createApp, h } from "vue";
 import "../src/styles.css";
 import ResourcesReview from "../../../../../klab.services.resources.server/src/main/webui/extensions/ResourcesReview.vue";
+import ResourcesWorkflows from "../../../../../klab.services.resources.server/src/main/webui/extensions/ResourcesWorkflows.vue";
 const calls: unknown[] = [];
-Object.assign(window, { calls });
+const reads: string[] = [];
+Object.assign(window, { calls, reads });
 // Deterministic slow responses exercise the real component's pending state without time-based races.
 const pendingSteps: Record<string, () => void> = {}, pausedSteps = new Set<string>();
 Object.assign(window, { pendingReviewSteps: pendingSteps, releaseReviewStep: (step: string) => pendingSteps[step]?.() });
@@ -37,8 +39,23 @@ const context = { auth: { authenticated:true, username:new URL(location.href).se
     return btoa(content[id]);
   },
   get: async (path: string) => {
+    reads.push(path);
     if (path === "api/v1/flows/flow-1") await pause("flow");
     syncDetails();
+    if (path.endsWith("/catalog")) return [{ id: flow.id, editing: true, assetUrn: flow.assetUrn,
+      title: "Test ontology review", updatedAt: 1796648000.25 }];
+    if (path.endsWith("/workbench")) return {
+      flow: { ...structuredClone(flow), status: "ACTIVE", workflowVersion: "1.1", history: [] },
+      workflow: {
+        id: "ontology-review-pilot", name: "Ontology review",
+        states: { bootstrap: { id: "bootstrap" }, "peer-review": { id: "peer-review" } },
+        transitions: {
+          initial: { sourceStates: ["INIT"], targetState: "bootstrap" },
+          submit: { sourceStates: ["bootstrap"], targetState: "peer-review" },
+        },
+      },
+      reviewCycles: true, canDelete: false, controls: {},
+    };
     if (path.endsWith("/creation")) return {canCreate: !location.search.includes("reader")};
     if (path.endsWith("/review-cycles")) { await pause("review"); return structuredClone(review()); }
     if (path.includes("/attachments/")) return btoa(content[path.split("/").at(-1)!]);
@@ -122,7 +139,8 @@ const context = { auth: { authenticated:true, username:new URL(location.href).se
     return flow;
   },
 } };
-const app = createApp({ render: () => h(ResourcesReview, { context: context as never }) });
+const Workflows = new URLSearchParams(location.search).has("workbench") ? ResourcesWorkflows : ResourcesReview;
+const app = createApp({ render: () => h(Workflows, { context: context as never }) });
 app.use(Quasar).mount("#app");
 Object.assign(window, { leaveReview: () => {
   app.unmount();

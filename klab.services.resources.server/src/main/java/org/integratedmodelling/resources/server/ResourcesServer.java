@@ -47,10 +47,8 @@ public class ResourcesServer extends ServiceNetworkedInstance<ResourcesProvider>
             true)
         .page("workspaces", "Workspaces", "Browse projects and edit workspace documents.",
             "resources-workspaces", 105, true)
-        .page("workflows", "Workflows", "Browse workflow definitions and process diagrams.",
+        .page("workflows", "Workflows", "Open workflows you edit or review.",
             "resources-workflows", 110, true)
-        .page("review", "Ontology review", "Prepare and edit ontology review drafts.",
-            "resources-review", 120, true)
         .administrationPage("database", "Database", "Configure durable Resources storage and backups.",
             "resources-database", 130);
   }

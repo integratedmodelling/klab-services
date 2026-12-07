@@ -88,6 +88,32 @@ class WorkspacesControllerTest {
   }
 
   @Test
+  void startsAWorkflowOnlyForTheAuthorizedWorkspaceDocument() throws Exception {
+    var visible = workspace();
+    var ontology = visible.getProjects().iterator().next().getOntologies().getFirst();
+    var endpoint = "/api/v1/workspaces/workflows";
+    var request = """
+        {"workflow":"workflow:ontology-review-pilot","stage":"bootstrap","title":"Habitat review"}
+        """;
+    when(service.retrieveWorkspace("work", scope)).thenReturn(visible);
+    mvc.perform(post(endpoint).param("workspace", "work").param("project", "project")
+        .param("document", WorkspacesController.id(ontology)).principal(principal)
+        .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+    verify(service, never()).createFlow(anyString(), any(), same(scope));
+
+    when(service.canEditProject("project", scope)).thenReturn(true);
+    mvc.perform(post(endpoint).param("workspace", "work").param("project", "project")
+        .param("document", "missing").principal(principal)
+        .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isNotFound());
+    mvc.perform(post(endpoint).param("workspace", "work").param("project", "project")
+        .param("document", WorkspacesController.id(ontology)).principal(principal)
+        .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isOk());
+    verify(service).createFlow(eq("workflow:ontology-review-pilot"),
+        argThat(state -> ontology.getUrn().equals(state.getAssetUrn()) && state.getAssetType() == KnowledgeClass.ONTOLOGY
+            && "bootstrap".equals(state.getSchemaId()) && "Habitat review".equals(state.getTitle())), same(scope));
+  }
+
+  @Test
   void navigationRetainsNestedAssetsAndIncludesTheirReviewActivity() throws Exception {
     var visible = workspace();
     var project = (ProjectImpl) visible.getProjects().iterator().next();
