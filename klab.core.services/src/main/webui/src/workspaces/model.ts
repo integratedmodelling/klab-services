@@ -54,6 +54,11 @@ interface Repository {
   untrackedFolders?: string[];
 }
 
+interface Activity {
+  commentCount?: number;
+  workflowIds?: string[];
+}
+
 export interface Project {
   urn: string;
   description?: string;
@@ -67,9 +72,11 @@ export interface Project {
   metadata: Record<string, unknown>;
   permissions?: string;
   settingsRevision: string;
+  communityReview?: boolean;
   repository?: Repository;
   documents: DocumentItem[];
   navigation?: NavigationNode[];
+  activity?: Activity;
 }
 
 export interface NavigationNode {
@@ -79,10 +86,12 @@ export interface NavigationNode {
   offset?: number;
   length?: number;
   children?: NavigationNode[];
+  activity?: Activity;
 }
 
 export interface ProjectNavigation {
   urn: string;
+  activity?: Activity;
   repository?: Repository;
   children: NavigationNode[];
 }
@@ -96,6 +105,7 @@ export interface WorkspaceTreeNode {
   offset?: number;
   length?: number;
   status?: string;
+  activity?: Activity;
   errors: number;
   warnings: number;
   children: WorkspaceTreeNode[];
@@ -131,7 +141,7 @@ export function projectTree(name: string, navigation?: ProjectNavigation, catalo
   const key = encodeURIComponent(name);
   const children = navigation ? branches(navigation.children, key) : [];
   return {
-    key, label: name, project: name, kind: "project", children,
+    key, label: name, project: name, kind: "project", children, activity: navigation?.activity,
     status: gitDecoration(navigation ? repository?.status : catalogStatus),
     errors: children.reduce((count, child) => count + child.errors, 0),
     warnings: children.reduce((count, child) => count + child.warnings, 0),

@@ -315,6 +315,10 @@ public interface Flow extends KlabAsset {
 
   void setPublicRead(boolean publicRead);
 
+  boolean isCommunityReview();
+
+  void setCommunityReview(boolean value);
+
   Status getStatus();
 
   void setStatus(Status status);

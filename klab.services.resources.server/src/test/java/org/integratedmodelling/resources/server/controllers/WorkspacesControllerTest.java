@@ -7,12 +7,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.data.RepositoryState;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
+import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
+import org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial;
 import org.integratedmodelling.klab.api.knowledge.organization.impl.ProjectImpl;
 import org.integratedmodelling.klab.api.knowledge.organization.Workspace;
 import org.integratedmodelling.klab.api.knowledge.organization.impl.WorkspaceImpl;
@@ -32,6 +36,7 @@ import org.integratedmodelling.klab.api.services.runtime.impl.NotificationImpl;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager.FlowReference;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,7 +88,7 @@ class WorkspacesControllerTest {
   }
 
   @Test
-  void navigationRetainsNestedConceptsModelsAndBehaviorActions() throws Exception {
+  void navigationRetainsNestedAssetsAndIncludesTheirReviewActivity() throws Exception {
     var visible = workspace();
     var project = (ProjectImpl) visible.getProjects().iterator().next();
     var ontology = (KimOntologyImpl) project.getOntologies().getFirst();
@@ -99,7 +104,7 @@ class WorkspacesControllerTest {
     var namespace = new KimNamespaceImpl();
     namespace.setUrn("landscape");
     var model = new KimModelImpl();
-    model.setUrn("cover");
+    model.setUrn("landscape.cover");
     namespace.setStatements(List.of(model));
     project.getNamespaces().add(namespace);
     var behavior = new KActorsBehaviorImpl();
@@ -110,10 +115,44 @@ class WorkspacesControllerTest {
     behavior.setStatements(List.of(action));
     project.getBehaviors().add(behavior);
     when(service.retrieveWorkspace("work", scope)).thenReturn(visible);
+    when(service.getFlowReferences(scope)).thenReturn(List.of(
+        new FlowReference("project-flow", "project", KnowledgeClass.PROJECT),
+        new FlowReference("model-flow", "landscape.cover", KnowledgeClass.MODEL),
+        new FlowReference("review-z", "demo", KnowledgeClass.ONTOLOGY),
+        new FlowReference("review-a", "demo", KnowledgeClass.ONTOLOGY),
+        new FlowReference("unrelated", "demo", KnowledgeClass.NAMESPACE)));
+    var manager = mock(WorkspaceManager.class);
+    when(service.getWorkspaceManager()).thenReturn(manager);
+    var root = ProjectMaterial.coordinates("project/review/comments/");
+    var target = ProjectMaterial.coordinates("project/review/comments/ontology-demo/");
+    var bundle = ProjectMaterial.coordinates("project/review/comments/ontology-demo/submission/");
+    var manifest = new ProjectMaterial("project", bundle.getPath() + "/manifest.json", """
+        {"id":"submission","contributor":"alice","kind":"comment",
+         "target":{"urn":"demo","kind":"ontology","project":"project"},
+         "files":{"comments.json":{}},"base":{"path":"src/demo.kwv"}}
+        """.getBytes(StandardCharsets.UTF_8));
+    var payload = new ProjectMaterial("project", bundle.getPath() + "/comments.json", """
+        [{"commentId":"one","target":"demo","comment":"First"},
+         {"commentId":"two","target":"demo","comment":"Second"}]
+        """.getBytes(StandardCharsets.UTF_8));
+    root.setEntries(List.of(target));
+    target.setEntries(List.of(bundle));
+    bundle.setEntries(List.of(manifest, payload));
+    var material = Map.of(root.getUrn(), root, target.getUrn(), target, bundle.getUrn(), bundle,
+        manifest.getUrn(), manifest, payload.getUrn(), payload);
+    when(manager.readMaterial(any())).thenAnswer(call -> material.get(call.<ProjectMaterial>getArgument(0).getUrn()));
 
     var endpoint = "/api/v1/workspaces/navigation";
     mvc.perform(get(endpoint).param("workspace", "work").principal(principal))
         .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].activity.workflowIds[0]").value("project-flow"))
+        .andExpect(jsonPath("$[0].activity.commentCount").doesNotExist())
+        .andExpect(jsonPath("$[0].children[0].activity.commentCount").value(2))
+        .andExpect(jsonPath("$[0].children[0].activity.workflowIds.length()").value(2))
+        .andExpect(jsonPath("$[0].children[0].activity.workflowIds[0]").value("review-a"))
+        .andExpect(jsonPath("$[0].children[0].activity.workflowIds[1]").value("review-z"))
+        .andExpect(jsonPath("$[0].children[0].children[0].activity").doesNotExist())
+        .andExpect(jsonPath("$[0].children[1].children[0].activity.workflowIds[0]").value("model-flow"))
         .andExpect(jsonPath("$[0].children[0].document.id").value("ONTOLOGY:demo"))
         .andExpect(jsonPath("$[0].children[0].document.sourceVersion").value("1200"))
         .andExpect(jsonPath("$[0].children[0].children[0].children[0].label").value("Wetland"))
@@ -124,6 +163,9 @@ class WorkspacesControllerTest {
         .andExpect(jsonPath("$[0].children[2].label").value("Behaviors"))
         .andExpect(jsonPath("$[0].children[2].children[0].children[0].kind").value("action"));
     verify(service, times(1)).retrieveWorkspace("work", scope);
+    verify(service, times(1)).getFlowReferences(scope);
+    verify(service, times(1)).getWorkspaceManager();
+    verify(service, times(1)).commentThreads("project");
     verifyNoMoreInteractions(service);
     mvc.perform(get(endpoint).param("workspace", "unavailable").principal(principal))
         .andExpect(status().isNotFound());

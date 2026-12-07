@@ -676,6 +676,12 @@ public class FlowImpl implements Flow {
     this.publicRead = publicRead;
   }
 
+  private boolean communityReview;
+
+  public boolean isCommunityReview() { return communityReview; }
+
+  public void setCommunityReview(boolean value) { communityReview = value; }
+
   public Flow.Status getStatus() {
     return status;
   }

@@ -36,6 +36,10 @@ public interface WorkflowStore {
 
   List<Flow> listFlows();
 
+  default List<Flow> listFlowsForAssets(java.util.Set<String> urns) {
+    return listFlows().stream().filter(flow -> flow.getAssetUrn() != null && urns.contains(flow.getAssetUrn())).toList();
+  }
+
   boolean putWorkflowAttachment(String id, String flowId, String stateId, byte[] content);
 
   byte[] getWorkflowAttachment(String id);

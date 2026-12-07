@@ -4,16 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.security.Principal;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
+import org.integratedmodelling.klab.api.exceptions.KlabIOException;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectMaterial;
 import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.api.services.resources.CommentThread;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.storage.ReviewSubmission;
+import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.annotation.Secured;
@@ -48,32 +55,92 @@ public class ProjectReviewController {
     var materials = new ArrayList<Material>();
     var unreadable = new ArrayList<String>();
     for (String section : List.of("comments", "proposals", "bootstrap", "evidence")) {
-      collect(project, "review/" + section + "/", 0, materials, bundles, unreadable,
+      collect(manager, project, "review/" + section + "/", 0, materials, bundles, unreadable,
           section.equals("comments") || section.equals("proposals"));
     }
-    var root = read(project, "review/");
+    var root = read(manager, project, "review/");
     if (root != null) root.getEntries().stream()
         .filter(entry -> !entry.isDirectory() && entry.getPath().equals("review/decisions.jsonl"))
         .forEach(entry -> materials.add(new Material(entry.getPath(), entry.getSize())));
     bundles.sort(Comparator.comparing((Bundle item) -> item.manifest().path("created_at").asText())
         .thenComparing(Bundle::path).reversed());
-    return new Catalogue(stage.comments(), propose, write, bundles, materials, unreadable);
+    return new Catalogue(service.discussionAccess(project, null, scope).canComment() && stage.comments(),
+        propose, write, bundles, materials, unreadable);
   }
 
-  private void collect(String project, String path, int depth, List<Material> materials,
+  record CommentCounts(int project, Map<String, Integer> paths, Map<String, Integer> urns) {
+    int document(String path, String urn) {
+      return paths.getOrDefault(path, 0) + urns.getOrDefault(urn, 0);
+    }
+  }
+
+  /** Count comments in the review material of a project already authorized for reading. */
+  static CommentCounts commentCounts(List<CommentThread> threads) {
+    int projectCount = 0;
+    var paths = new HashMap<String, Integer>();
+    var urns = new HashMap<String, Integer>();
+    for (var thread : threads) {
+      if (thread.resolution() != null) continue;
+      if (thread.documentUrn() == null) projectCount++;
+      else if (thread.path() != null) paths.merge(thread.path(), 1, Integer::sum);
+      else urns.merge(thread.documentUrn(), 1, Integer::sum);
+    }
+    return new CommentCounts(projectCount, paths, urns);
+  }
+
+  static List<CommentThread> legacyComments(WorkspaceManager manager, String project) {
+    var bundles = new ArrayList<Bundle>();
+    try {
+      collect(manager, project, "review/comments/", 0, new ArrayList<>(), bundles, new ArrayList<>(), true);
+    } catch (IllegalArgumentException | KlabIOException unavailable) {
+      // Projects without readable service-owned material can still appear in the tree.
+    }
+    var result = new ArrayList<CommentThread>();
+    for (var bundle : bundles) {
+      try {
+        var file = read(manager, project, bundle.path().substring(0, bundle.path().lastIndexOf('/') + 1) + "comments.json");
+        if (file == null) continue;
+        var comments = JSON.readTree(file.getContent());
+        if (comments == null || !comments.isArray() || comments.isEmpty()) continue;
+        var manifest = bundle.manifest();
+        var target = manifest.path("target");
+        boolean projectComment = "project".equals(target.path("kind").asText());
+        var base = manifest.path("base");
+        var anchorNode = manifest.path("anchor");
+        var anchor = anchorNode.path("start").isInt() && anchorNode.path("end").isInt()
+            && base.path("revision").isTextual() ? new CommentThread.Anchor(base.path("revision").asText(),
+                anchorNode.path("start").asInt(), anchorNode.path("end").asInt()) : null;
+        var author = manifest.path("contributor").asText();
+        var date = manifest.path("created_at").asText();
+        for (int i = 0; i < comments.size(); i++) {
+          var item = comments.get(i);
+          var id = UUID.nameUUIDFromBytes((project + "/" + bundle.path() + "/" + i).getBytes(StandardCharsets.UTF_8)).toString();
+          var message = new CommentThread.Message(id, author, date, item.path("comment").asText());
+          var resolved = "resolved".equals(item.path("status").asText()) ? new CommentThread.Resolution(author, date) : null;
+          result.add(new CommentThread(id, project, null, projectComment ? null : target.path("urn").asText(),
+              base.path("path").asText(null), anchor, message, List.of(), resolved, 0));
+        }
+      } catch (IOException | RuntimeException failure) {
+        // An unreadable comment payload does not prevent navigation.
+      }
+    }
+    return result;
+  }
+
+  private static void collect(WorkspaceManager manager, String project, String path, int depth, List<Material> materials,
       List<Bundle> bundles, List<String> unreadable, boolean manifests) {
     if (depth > 8 || manifests && depth > 2) return;
-    var directory = read(project, path);
+    var directory = read(manager, project, path);
     if (directory == null) return;
     for (var entry : directory.getEntries()) {
       if (entry.isDirectory()) {
-        collect(project, entry.getPath() + "/", depth + 1, materials, bundles, unreadable, manifests);
+        collect(manager, project, entry.getPath() + "/", depth + 1, materials, bundles, unreadable, manifests);
       } else if (!manifests) {
         materials.add(new Material(entry.getPath(), entry.getSize()));
       } else if (depth == 2 && entry.getPath().endsWith("/manifest.json")) {
         try {
           if (entry.getSize() > 128 * 1024) throw new IOException("Manifest is too large");
-          var file = read(project, entry.getPath());
+          var file = read(manager, project, entry.getPath());
           if (file == null) continue;
           byte[] bytes = file.getContent();
           var manifest = JSON.readTree(bytes);
@@ -91,8 +158,8 @@ public class ProjectReviewController {
     }
   }
 
-  private ProjectMaterial read(String project, String path) {
-    return server.klabService().getWorkspaceManager().readMaterial(ProjectMaterial.coordinates(project + "/" + path));
+  private static ProjectMaterial read(WorkspaceManager manager, String project, String path) {
+    return manager.readMaterial(ProjectMaterial.coordinates(project + "/" + path));
   }
 
   @PostMapping("/evidence")

@@ -398,6 +398,42 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     return workflowManager.listFlows(includeClosed, scope);
   }
 
+  public boolean projectCommunityReview(String project) {
+    var info = resourcesKbox.getStatus(project, null);
+    return info != null && info.isCommunityReview();
+  }
+
+  public record DiscussionAccess(boolean canComment, boolean canModerate, boolean canStartWorkflow,
+                                 List<String> workflows) {}
+
+  public DiscussionAccess discussionAccess(String project, KlabDocument<?> document, UserScope scope) {
+    var actor = WorkflowParticipant.from(scope);
+    if (!actor.isAuthenticated() || !canProjectOperation(project, CRUDOperation.READ, scope))
+      return new DiscussionAccess(false, false, false, List.of());
+    var projectInfo = resourcesKbox.getStatus(project, null);
+    var documentInfo = document == null ? null : resourcesKbox.getStatus(document.getUrn(), null);
+    var type = document == null ? null : KlabAsset.classify(document);
+    var workflow = workflowManager.discussionAccess(project, document == null ? null : document.getUrn(), type, scope);
+    boolean administrator = canAdministerProjectSettings(scope);
+    boolean editor = canEditProject(project, scope) || workflow.editor();
+    boolean open = projectInfo != null && projectInfo.underCommunityReview()
+        || documentInfo != null && documentInfo.getKnowledgeClass() == type && documentInfo.underCommunityReview();
+    return new DiscussionAccess(open || administrator || workflow.contributor(), editor || administrator,
+        editor || administrator, workflow.workflows());
+  }
+
+  public List<org.integratedmodelling.klab.api.services.resources.CommentThread> commentThreads(String project) {
+    return resourcesKbox.commentThreads(project);
+  }
+
+  public boolean putCommentThread(org.integratedmodelling.klab.api.services.resources.CommentThread thread, long expectedVersion) {
+    return resourcesKbox.putCommentThread(thread, expectedVersion);
+  }
+
+  public List<WorkflowManager.FlowReference> getFlowReferences(UserScope scope) {
+    return workflowManager.listFlowReferences(scope);
+  }
+
   @Override
   public Flow.State createFlowState(String flowId, Flow.State state, UserScope scope) {
     return workflowManager.createState(flowId, state, scope);

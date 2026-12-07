@@ -26,6 +26,7 @@ const emit = defineEmits<{
   cursor: [label: string, key?: string];
   save: [];
   review: [string];
+  viewport: [range: [number, number] | undefined];
   languageStatus: [LanguageStatus | undefined];
   languageDiagnostics: [Diagnostic[]];
 }>();
@@ -41,6 +42,7 @@ let extensionHandles: monaco.IDisposable[] = [];
 let installingSource = false;
 let resizeObserver: ResizeObserver | undefined;
 let layoutFrame: number | undefined;
+let viewportFrame: number | undefined;
 let languageSession: WorkspaceLanguageSession | undefined;
 let completionProvider: monaco.IDisposable | undefined;
 let languageDiagnostics: Diagnostic[] = [];
@@ -216,6 +218,19 @@ function setExtensions() {
   extensionHandles = editor ? (props.extensions ?? []).map(extension => extension(editor!)) : [];
 }
 
+function visibleLines(): [number, number] | undefined {
+  const ranges = editor?.getVisibleRanges();
+  if (ranges?.length) return [ranges[0].startLineNumber, ranges[ranges.length - 1].endLineNumber];
+}
+
+function reportViewport() {
+  if (viewportFrame !== undefined) return;
+  viewportFrame = window.requestAnimationFrame(() => {
+    viewportFrame = undefined;
+    emit("viewport", visibleLines());
+  });
+}
+
 onMounted(() => {
   (globalThis as typeof globalThis & { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment ??= {
     getWorker: () => new EditorWorker(),
@@ -250,6 +265,9 @@ onMounted(() => {
     followCursor();
   });
   editor.onDidChangeCursorPosition(followCursor);
+  editor.onDidScrollChange(event => { if (event.scrollTopChanged) reportViewport(); });
+  editor.onDidLayoutChange(reportViewport);
+  reportViewport();
   editor.onMouseDown(({ target }) => {
     if (target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
     const item = props.reviewGlyphs?.find(item => item.line === target.position?.lineNumber);
@@ -320,6 +338,7 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   if (layoutFrame !== undefined) window.cancelAnimationFrame(layoutFrame);
   if (cursorFrame !== undefined) window.cancelAnimationFrame(cursorFrame);
+  if (viewportFrame !== undefined) window.cancelAnimationFrame(viewportFrame);
   extensionHandles.forEach(handle => handle.dispose());
   completionProvider?.dispose();
   languageSession?.dispose();

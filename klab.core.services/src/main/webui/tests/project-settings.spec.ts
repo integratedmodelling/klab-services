@@ -40,6 +40,142 @@ async function openProject(page: Page, editable = true, theme = "light") {
   return { requests, updateRequests };
 }
 
+test("shows review activity on the right of each associated workspace tree item", async ({ page }) => {
+  await page.route("**/api/v1/workspaces", route => route.fulfill({
+    json: [{ urn: "sample", projects: ["sample.project"] }],
+  }));
+  await page.route("**/api/v1/workspaces/navigation?*", route => route.fulfill({
+    json: [{ urn: "sample.project", activity: { workflowIds: ["project-flow"] }, children: [{
+      label: "Habitat", kind: "document",
+      document: { id: "ONTOLOGY:habitat", path: "src/habitat.kwv", errors: 0, warnings: 0 },
+      activity: { commentCount: 2, workflowIds: ["authoring-flow", "review-flow"] },
+      children: [{ kind: "concept", label: "Wetland" }],
+    }] }],
+  }));
+  await page.goto("/tests/project-settings.html");
+  const projectWorkflow = page.getByTitle("1 workflow: project-flow", { exact: true });
+  await expect(projectWorkflow).toBeVisible();
+  await page.getByRole("button", { name: "Expand sample.project", exact: true }).click();
+  const comments = page.getByTitle("2 comments", { exact: true });
+  const documentWorkflows = page.getByTitle("2 workflows: authoring-flow, review-flow", { exact: true });
+  await expect(comments).toBeVisible();
+  await expect(documentWorkflows).toBeVisible();
+  const rightEdge = async (item: typeof comments) => {
+    const bounds = (await item.boundingBox())!;
+    return bounds.x + bounds.width;
+  };
+  expect(await rightEdge(documentWorkflows)).toBeCloseTo(await rightEdge(projectWorkflow), 0);
+  expect(await rightEdge(comments)).toBeLessThan(await rightEdge(documentWorkflows));
+  await page.getByRole("button", { name: "Expand Habitat", exact: true }).click();
+  await expect(page.getByText("Wetland", { exact: true })).toBeVisible();
+  await expect(page.locator(".workspace-node-activity")).toHaveCount(3);
+});
+
+
+async function discussionFixture(page: Page, mode: "community" | "none" | "workflow" = "community", anchored = false) {
+  const document = { id: "ONTOLOGY:habitat", label: "Habitat", path: "src/habitat.kwv", urn: "habitat",
+    type: "ONTOLOGY", language: "kwv", extension: "kwv", errors: 0, warnings: 0 };
+  const lines = Array.from({ length: 240 }, (_, index) => "// line " + (index + 1));
+  const lock = { editable: false, canLock: false, locked: false, owned: false };
+  type Message = { id: string; author: string; timestamp: string; text: string };
+  type Entry = { thread: { id: string; original: Message; replies: Message[]; anchor?: { revision: string; start: number; end: number };
+    resolution?: { author: string; timestamp: string } }; canResolve: boolean };
+  const message = (id: string, text: string, author = "alice") => ({ id, author, text, timestamp: "2026-12-07T10:00:00Z" });
+  const entries: Entry[] = anchored ? Array.from({ length: 30 }, (_, index) => {
+    const line = index * 8 + 1;
+    const start = lines.slice(0, line - 1).reduce((length, text) => length + text.length + 1, 0);
+    return { canResolve: true, thread: { id: "line-" + line, original: message("m-" + line, "Comment at line " + line),
+      replies: [], anchor: { revision: "saved", start, end: start + 2 } } };
+  }) : [];
+  await page.route("**/api/v1/workspaces**", route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace("/api/v1/workspaces", "");
+    if (path === "/navigation") {
+      const count = entries.filter(entry => !entry.thread.resolution).length;
+      return route.fulfill({ json: [{ urn: "sample.project", children: [{
+        kind: "document", label: "Habitat", document, activity: count ? { commentCount: count } : undefined,
+      }] }] });
+    }
+    if (path === "/project") return route.fulfill({ json: {
+      urn: "sample.project", metadata: {}, documents: [document], lock, communityReview: mode === "community",
+    } });
+    if (path === "/source") return route.fulfill({ json: { document, revision: "saved", text: lines.join("\n"), diagnostics: [], lock } });
+    if (path === "/comments/access") return route.fulfill({ json: {
+      canComment: mode === "community", canViewComments: mode === "community", canStartWorkflow: mode === "workflow",
+      workflows: mode === "workflow" ? ["review-existing"] : [],
+    } });
+    if (path === "/comments" && request.method() === "POST") {
+      const entry = { canResolve: true, thread: { id: "first", original: message("first", request.postDataJSON().text), replies: [] } };
+      entries.push(entry);
+      return route.fulfill({ json: entry });
+    }
+    if (path === "/comments/first/replies") {
+      entries[0].thread.replies.push(message("reply", request.postDataJSON().text, "bob"));
+      return route.fulfill({ json: entries[0] });
+    }
+    if (path === "/comments/first/resolve") {
+      entries[0].thread.resolution = { author: "alice", timestamp: "2026-12-07T10:15:00Z" };
+      return route.fulfill({ json: entries[0] });
+    }
+    if (path === "/comments") return route.fulfill({ json: entries.filter(entry =>
+      url.searchParams.get("includeResolved") === "true" || !entry.thread.resolution) });
+    return route.fulfill({ json: [{ urn: "sample", projects: ["sample.project"] }] });
+  });
+  await page.goto("/tests/project-settings.html");
+  await page.getByRole("button", { name: "Expand sample.project", exact: true }).click();
+  const access = page.waitForResponse(response => response.url().includes("/comments/access?") && response.url().includes("document="));
+  await page.getByText("Habitat", { exact: true }).click();
+  await access;
+}
+
+test("opens an empty community discussion and keeps resolved replies in history", async ({ page }) => {
+  await discussionFixture(page);
+  await expect(page.getByRole("button", { name: "Project review", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Split view", exact: true }).click();
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(page.getByText("No open comments.")).toBeVisible();
+  await page.getByRole("textbox", { name: "New comment" }).fill("Community question");
+  await page.getByRole("button", { name: "Post comment" }).click();
+  await expect(page.getByTitle("1 comment", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  await page.getByRole("textbox", { name: "Reply", exact: true }).fill("A traceable reply");
+  await page.getByRole("button", { name: "Post reply" }).click();
+  await expect(page.getByText("A traceable reply")).toBeVisible();
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(page.getByText("No open comments.")).toBeVisible();
+  await expect(page.getByTitle("1 comment", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Show resolved").check();
+  await expect(page.getByText("A traceable reply")).toBeVisible();
+  await expect(page.getByText(/Resolved by alice/)).toBeVisible();
+});
+
+test("hides Split view without rights and restricts workflow-only access to the workflow menu", async ({ page }) => {
+  await discussionFixture(page, "none");
+  await expect(page.getByRole("button", { name: "Split view", exact: true })).toHaveCount(0);
+  await page.unroute("**/api/v1/workspaces**");
+  await discussionFixture(page, "workflow");
+  await page.getByRole("button", { name: "Split view", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Comment", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Workflows", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New…", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "review-existing", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "review-existing", exact: true })).toBeVisible();
+});
+
+test("follows the Monaco viewport to an anchored comment", async ({ page }) => {
+  await discussionFixture(page, "community", true);
+  await page.getByRole("button", { name: "Full screen", exact: true }).click();
+  await page.getByRole("button", { name: "Split view", exact: true }).click();
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(page.getByText("Comment at line 193", { exact: true })).toBeAttached();
+  const threads = page.locator(".discussion-threads");
+  await page.locator(".monaco-editor").click({ position: { x: 120, y: 120 } });
+  await page.keyboard.press("Control+End");
+  await expect(page.locator(".view-line").filter({ hasText: "// line 240" })).toBeVisible();
+  await expect.poll(() => threads.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+});
+
 test("saves and reloads the metadata with the existing project settings contract", async ({ page }) => {
   const { requests, updateRequests } = await openProject(page);
   await expect(page.getByRole("button", { name: "Save settings" })).toBeDisabled();

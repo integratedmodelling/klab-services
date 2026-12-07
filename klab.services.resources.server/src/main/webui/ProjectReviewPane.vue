@@ -21,15 +21,17 @@ const props = defineProps<{
   source?: Source;
   outline?: WorkspaceTreeNode;
   sourceDirty: boolean;
+  workflowsOnly?: boolean;
   statement?: string;
   selection: () => ReviewAnchor | undefined;
   jump: (start: number, end?: number) => void;
   locateStatement: (statement: string) => boolean;
 }>();
-const emit = defineEmits<{ glyphs: [ReviewGlyph[]]; compare: [CandidateComparison]; appliedCompare: [AppliedComparison] }>();
+const emit = defineEmits<{ glyphs: [ReviewGlyph[]]; compare: [CandidateComparison]; appliedCompare: [AppliedComparison]; commentPosted: [] }>();
 type Section = "Comments" | "Proposals" | "History" | "Evidence" | "Bootstrap";
-const tabs: Section[] = ["Comments", "Proposals", "History", "Evidence", "Bootstrap"];
-const tab = ref<Section>("Comments");
+const tabs: Section[] = props.workflowsOnly ? ["Proposals", "History", "Evidence", "Bootstrap"]
+  : ["Comments", "Proposals", "History", "Evidence", "Bootstrap"];
+const tab = ref<Section>(tabs[0]);
 const catalogue = ref<ReviewCatalogue>();
 const loading = ref(false);
 const busy = ref(false);
@@ -97,7 +99,7 @@ const relevant = computed(() => (catalogue.value?.bundles ?? []).filter(({ manif
   manifest.target.kind === "project" || props.source && (
     manifest.base.path === props.source.document.path || manifest.target.urn === documentUrn.value
     || manifest.target.urn.startsWith(documentUrn.value + ":"))));
-const commentBundles = computed(() => relevant.value.filter(bundle => bundle.manifest.kind === "comment"));
+const commentBundles = computed(() => props.workflowsOnly ? [] : relevant.value.filter(bundle => bundle.manifest.kind === "comment"));
 const proposals = computed(() => relevant.value.filter(bundle => bundle.manifest.kind === "proposal"));
 const visibleProposals = computed(() => {
   const linked = linkedProposal.value;
@@ -349,6 +351,7 @@ async function postComment() {
     commentBase.value = undefined;
     commentAttempt = undefined;
     notice.value = "Comment staged.";
+    emit("commentPosted");
     await refresh();
   });
 }

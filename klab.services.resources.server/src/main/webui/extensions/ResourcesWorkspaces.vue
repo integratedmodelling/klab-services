@@ -8,6 +8,7 @@ import WorkspaceTree from "@klab-dashboard/workspaces/WorkspaceTree.vue";
 import type { Metadata } from "@klab-dashboard/components/metadata-card";
 import ProjectMetadataCard from "../ProjectMetadataCard.vue";
 import ProjectReviewPane from "../ProjectReviewPane.vue";
+import CommentPane from "../CommentPane.vue";
 import type { AppliedComparison, ReviewAnchor, ReviewInput } from "@klab-dashboard/workspaces/project-review";
 import { maxCandidateBytes, type CandidateComparison } from "@klab-dashboard/workspaces/proposal-candidate";
 import {
@@ -161,6 +162,49 @@ const split = ref(false);
 const reviewOpen = ref(false);
 const reviewPane = ref<InstanceType<typeof ProjectReviewPane>>();
 const reviewMarks = ref<ReviewGlyph[]>([]);
+const commentPane = ref<InstanceType<typeof CommentPane>>();
+const commentMarks = ref<ReviewGlyph[]>([]);
+const commentsOpen = ref(false);
+const workflowSelection = ref<{ id?: string }>();
+const splitMenuOpen = ref(false);
+const workflowMenuOpen = ref(false);
+const visibleLines = ref<[number, number]>();
+const splitButton = ref<HTMLButtonElement>();
+interface SplitAccess { canComment: boolean; canViewComments: boolean; canStartWorkflow: boolean; workflows: string[] }
+const splitAccess = ref<SplitAccess>();
+const commentEndpoint = computed(() => project.value && url("/comments",
+  source.value ? { document: source.value.document.id } : {}));
+const hasWorkflowAction = computed(() => Boolean(splitAccess.value?.canStartWorkflow || splitAccess.value?.workflows?.length));
+let accessRequest = 0;
+async function refreshSplitAccess() {
+  const request = ++accessRequest;
+  if (!commentEndpoint.value) return;
+  try {
+    const access = await props.context.api.get<SplitAccess>(commentEndpoint.value.replace("/comments?", "/comments/access?"));
+    if (active && request === accessRequest) splitAccess.value = access;
+  } catch {
+    if (request === accessRequest) splitAccess.value = undefined;
+  }
+}
+watch(commentEndpoint, () => {
+  splitAccess.value = undefined;
+  commentsOpen.value = false;
+  workflowSelection.value = undefined;
+  reviewOpen.value = false;
+  closeSplitMenu();
+  void refreshSplitAccess();
+});
+
+function closeSplitMenu(restoreFocus = false) {
+  splitMenuOpen.value = workflowMenuOpen.value = false;
+  if (restoreFocus) splitButton.value?.focus();
+}
+function onSplitFocusOut(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) closeSplitMenu();
+}
+function reviewBusy() { return reviewPane.value?.isBusy() || commentPane.value?.isBusy(); }
+function reviewDirty() { return reviewPane.value?.isDirty() || commentPane.value?.isDirty(); }
+function discardReview() { reviewPane.value?.discard(); commentPane.value?.discard(); }
 const activeStatement = computed(() => {
   const document = sourceNavigation.value, current = source.value, key = selectedNode.value;
   if (!document || !current || !key.startsWith(document.key + "/")) return;
@@ -174,7 +218,8 @@ const activeStatement = computed(() => {
   return label ? (current.document.urn || current.document.label.split(" [", 1)[0]) + ":" + label : undefined;
 });
 const editorReviewMarks = computed(() => source.value ? [
-  ...(reviewOpen.value ? reviewMarks.value : []), ...(props.reviewGlyphs?.(source.value) ?? []),
+  ...(commentsOpen.value ? commentMarks.value : reviewOpen.value ? reviewMarks.value : []),
+  ...(props.reviewGlyphs?.(source.value) ?? []),
 ] : []);
 function selectReviewAnchor(): ReviewAnchor | undefined {
   const range = editor.value?.reviewSelection();
@@ -201,18 +246,23 @@ function locateReviewStatement(statement: string) {
   return true;
 }
 function reviewGlyphClick(id: string) {
-  if (reviewOpen.value && reviewMarks.value.some(glyph => glyph.id === id)) void reviewPane.value?.showGlyph(id);
+  if (commentsOpen.value && commentMarks.value.some(glyph => glyph.id === id)) commentPane.value?.reveal(id);
+  else if (reviewOpen.value && reviewMarks.value.some(glyph => glyph.id === id)) void reviewPane.value?.showGlyph(id);
   else if (source.value) emit("review", source.value, id);
 }
-function switchSidePane(review: boolean, details: boolean) {
-  if (reviewPane.value?.isBusy()) return;
+function switchSidePane(review: boolean, details: boolean, comments = false, workflow?: { id?: string }) {
+  closeSplitMenu(true);
+  if (reviewBusy()) return;
   const change = () => {
     reviewOpen.value = review;
     split.value = details;
-    if (review && window.matchMedia("(max-width: 680px)").matches) navigatorVisible.value = false;
+    commentsOpen.value = comments;
+    workflowSelection.value = workflow;
+    if ((review || comments || workflow) && window.matchMedia("(max-width: 680px)").matches) navigatorVisible.value = false;
     if (!review) reviewMarks.value = [];
+    if (!comments) commentMarks.value = [];
   };
-  if (!review && reviewPane.value?.isDirty()) pending.value = change;
+  if ((reviewOpen.value !== review || commentsOpen.value !== comments) && reviewDirty()) pending.value = change;
   else change();
 }
 const fullscreen = ref(false);
@@ -235,7 +285,7 @@ const languageDiagnostics = ref<Diagnostic[]>([]);
 const visible = ref(true);
 const languageEndpoint = computed(() => visible.value && source.value && project.value?.lock.editable
   ? { api: props.context.api, url: url("/source/lsp", { document: source.value.document.id }) } : undefined);
-const settings = ref({ metadata: {} as Metadata, permissions: "", definedWorldview: "", snapshot: false });
+const settings = ref({ metadata: {} as Metadata, permissions: "", definedWorldview: "", snapshot: false, communityReview: false });
 const baselineSettings = ref<typeof settings.value>();
 const metadataChanged = computed(() => {
   const baseline = baselineSettings.value?.metadata;
@@ -258,7 +308,7 @@ const dirty = computed(() => {
   if (!project.value || !baseline) return false;
   const draft = settings.value;
   return draft.permissions !== baseline.permissions || draft.definedWorldview !== baseline.definedWorldview
-    || draft.snapshot !== baseline.snapshot || metadataChanged.value;
+    || draft.snapshot !== baseline.snapshot || draft.communityReview !== baseline.communityReview || metadataChanged.value;
 });
 watch(dirty, changed => { if (changed) cancelSemanticCheck(); });
 const semanticStatus = computed(() => {
@@ -389,7 +439,7 @@ function changeLock(acquire: boolean) {
 function resetSettings(value: Project) {
   settings.value = {
     metadata: value.metadata ?? {}, permissions: value.permissions ?? "",
-    definedWorldview: value.definedWorldview ?? "", snapshot: value.snapshot,
+    definedWorldview: value.definedWorldview ?? "", snapshot: value.snapshot, communityReview: Boolean(value.communityReview),
   };
   baselineSettings.value = { ...settings.value };
 }
@@ -416,7 +466,7 @@ async function fetchProject(includeNavigation = false) {
   if (!active) return;
   projects.value = { ...projects.value, [value.urn]: value };
   if (value.navigation) {
-    const navigation = { urn: value.urn, repository: value.repository, children: value.navigation };
+    const navigation = { urn: value.urn, repository: value.repository, children: value.navigation, activity: value.activity };
     navigationProjects.value.set(value.urn, projectTree(value.urn, navigation));
   }
   resetSettings(value);
@@ -546,14 +596,14 @@ async function load(action: () => Promise<void>) {
   finally { loading.value = false; }
 }
 function navigate(action: () => void) {
-  if (saving.value || loading.value || reviewPane.value?.isBusy()) return;
-  if (dirty.value || reviewPane.value?.isDirty()) pending.value = action;
+  if (saving.value || loading.value || reviewBusy()) return;
+  if (dirty.value || reviewDirty()) pending.value = action;
   else action();
 }
 function proceed() {
   const action = pending.value;
   pending.value = undefined;
-  reviewPane.value?.discard();
+  discardReview();
   action?.();
 }
 function chooseWorkspace(next: string) {
@@ -715,12 +765,17 @@ async function save() {
           definedWorldview: current.administrator && settings.value.definedWorldview !== (current.definedWorldview ?? "")
             ? settings.value.definedWorldview : null,
           snapshot: settings.value.snapshot === current.snapshot ? null : settings.value.snapshot,
+          ...(current.administrator && settings.value.communityReview !== Boolean(current.communityReview)
+            ? { communityReview: settings.value.communityReview } : {}),
         },
       }));
       if (!active || !report(result)) return false;
       baselineSettings.value = { ...settings.value };
       feedback.value = "Project settings saved.";
-      try { await fetchProject(); } catch (reason) { error.value = `Settings saved. Project refresh failed: ${message(reason)}`; }
+      try {
+        await fetchProject();
+        if (settings.value.communityReview !== Boolean(current.communityReview)) void refreshSplitAccess();
+      } catch (reason) { error.value = `Settings saved. Project refresh failed: ${message(reason)}`; }
     }
     return true;
   } catch (reason) {
@@ -830,7 +885,7 @@ function keydown(event: KeyboardEvent) {
   if (event.key === "Escape" && !event.defaultPrevented) leaveFallback();
 }
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (dirty.value || saving.value || reviewPane.value?.isDirty() || reviewPane.value?.isBusy()) {
+  if (dirty.value || saving.value || reviewDirty() || reviewBusy()) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -842,11 +897,11 @@ async function initialize() {
   });
 }
 const unregister = props.context.registerNavigationGuard?.({
-  isDirty: () => dirty.value || saving.value || Boolean(reviewPane.value?.isDirty()),
-  isBusy: () => saving.value || Boolean(reviewPane.value?.isBusy()),
-  canSave: () => dirty.value && !reviewPane.value?.isDirty() && Boolean(project.value?.lock.editable),
+  isDirty: () => dirty.value || saving.value || Boolean(reviewDirty()),
+  isBusy: () => saving.value || Boolean(reviewBusy()),
+  canSave: () => dirty.value && !reviewDirty() && Boolean(project.value?.lock.editable),
   save,
-  discard: () => { discard(); reviewPane.value?.discard(); },
+  discard: () => { discard(); discardReview(); },
 });
 onActivated(() => {
   if (visible.value) return;
@@ -854,6 +909,8 @@ onActivated(() => {
   if (lock) installLock(lockEndpoint.value, { ...lock, editable: false, remainingMillis: null });
   visible.value = true;
   refreshLock();
+  if (workspace.value) void fetchNavigation();
+  void refreshSplitAccess();
 });
 onDeactivated(() => {
   visible.value = false;
@@ -992,14 +1049,27 @@ onBeforeUnmount(() => {
                     @click="lineNumbers = !lineNumbers"><q-icon name="format_list_numbered" size="17px"/></button>
             <button v-if="source" type="button" :aria-pressed="minimap" aria-label="Minimap" title="Minimap"
                     @click="minimap = !minimap"><q-icon name="map" size="17px"/></button>
-            <button v-if="source" type="button" :aria-pressed="split" :aria-label="split ? 'Close split' : 'Split view'"
-                    :title="split ? 'Close split' : 'Split view'" @click="switchSidePane(false, !split)">
-              <q-icon name="vertical_split" size="18px"/>
-            </button>
-            <button type="button" :aria-pressed="reviewOpen" aria-label="Project review" title="Project review"
-                    :disabled="loading || saving" @click="switchSidePane(!reviewOpen, false)">
-              <q-icon name="forum" size="18px"/>
-            </button>
+            <div v-if="splitAccess?.canViewComments || hasWorkflowAction" class="workspace-split-menu"
+                 @keydown.esc.stop="closeSplitMenu(true)" @focusout="onSplitFocusOut">
+              <button ref="splitButton" type="button" aria-label="Split view" title="Split view"
+                      aria-controls="workspace-split-actions" :aria-expanded="splitMenuOpen"
+                      :disabled="loading || saving || reviewBusy()" @click="splitMenuOpen ? closeSplitMenu() : splitMenuOpen = true">
+                <q-icon name="vertical_split" size="18px"/>
+              </button>
+              <div v-if="splitMenuOpen" id="workspace-split-actions" class="workspace-split-actions" aria-label="Split view actions">
+                <button v-if="splitAccess?.canViewComments" type="button" @click="switchSidePane(false, false, true)">Comment</button>
+                <button v-if="hasWorkflowAction" type="button" :aria-expanded="workflowMenuOpen"
+                        @click="workflowMenuOpen = !workflowMenuOpen">Workflows <q-icon name="chevron_right"/></button>
+                <div v-if="workflowMenuOpen" class="workspace-workflow-actions" aria-label="Workflows">
+                  <button v-for="id in splitAccess?.workflows" :key="id" type="button"
+                          @click="switchSidePane(false, false, false, { id })">{{ id }}</button>
+                  <button v-if="splitAccess?.canStartWorkflow" type="button"
+                          @click="switchSidePane(false, false, false, {})">New…</button>
+                </div>
+                <button v-if="split || reviewOpen || commentsOpen || workflowSelection" type="button"
+                        @click="switchSidePane(false, false)">Close split</button>
+              </div>
+            </div>
           </div>
         </header>
         <section v-if="repositoryOpen && project?.repository" class="workspace-revision" aria-label="Revision control">
@@ -1038,8 +1108,9 @@ onBeforeUnmount(() => {
                       @close="closeComparison" @lock="changeLock(true)" @apply="applyCandidate"/>
           <template #fallback><p class="workspace-note" role="status">Loading comparison…</p></template>
         </Suspense>
-        <div v-if="source || (project && reviewOpen)" v-show="!shownComparison" class="workspace-editor-layout"
-             :class="{ 'workspace-split': source && (split || reviewOpen), 'workspace-review-split': source && reviewOpen }">
+        <div v-if="source || (project && (reviewOpen || commentsOpen || workflowSelection))" v-show="!shownComparison" class="workspace-editor-layout"
+             :class="{ 'workspace-split': source && (split || reviewOpen || commentsOpen || workflowSelection),
+                       'workspace-review-split': source && (reviewOpen || commentsOpen || workflowSelection) }">
           <Suspense v-if="source">
             <Monaco ref="editor" :key="`${projectName}/${source.document.id}`" :source="source" :value="text"
                     :navigation="sourceNavigation"
@@ -1047,17 +1118,31 @@ onBeforeUnmount(() => {
                     :semantic-diagnostics="semantic?.diagnostics ?? []" :draft-diagnostics="draftDiagnostics"
                     :language-endpoint="languageEndpoint"
                     :review-glyphs="editorReviewMarks" :extensions="editorExtensions"
-                    @change="text = $event" @cursor="followTreeCursor" @save="save" @review="reviewGlyphClick"
+                    @change="text = $event" @cursor="followTreeCursor" @viewport="visibleLines = $event" @save="save" @review="reviewGlyphClick"
                     @language-status="languageStatus = $event" @language-diagnostics="languageDiagnostics = $event"/>
             <template #fallback><p class="workspace-note" role="status">Loading editor…</p></template>
           </Suspense>
-          <aside v-if="reviewOpen" class="workspace-supplement" aria-label="Review pane">
+          <aside v-if="commentsOpen && commentEndpoint" class="workspace-supplement workspace-comment-pane" aria-label="Comment pane">
+            <CommentPane ref="commentPane" :key="commentEndpoint" :context="context" :endpoint="commentEndpoint"
+                         :can-comment="Boolean(splitAccess?.canComment)" :source="source" :dirty="Boolean(source && dirty)"
+                         :selection="selectReviewAnchor" :visible-lines="visibleLines"
+                         :jump="(start, end) => editor?.revealReview(start, end)"
+                         @glyphs="commentMarks = $event" @changed="fetchNavigation()"/>
+          </aside>
+          <aside v-else-if="workflowSelection" class="workspace-supplement" aria-label="Workflow pane">
+            <h3>{{ workflowSelection.id || 'New workflow' }}</h3>
+            <p>{{ workflowSelection.id ? 'Workflow details are not yet available here.' : 'Workflow creation is not yet available here.' }}</p>
+            <button v-if="workflowSelection.id && splitAccess?.canStartWorkflow" type="button"
+                    @click="switchSidePane(true, false)">Review material</button>
+          </aside>
+          <aside v-else-if="reviewOpen" class="workspace-supplement" aria-label="Review pane">
             <ProjectReviewPane ref="reviewPane" :context="context" :workspace="workspace" :project="projectName"
                                :source="source" :source-dirty="Boolean(source && dirty)" :statement="activeStatement"
                                :outline="sourceNavigation"
                                :selection="selectReviewAnchor" :jump="(start, end) => editor?.revealReview(start, end)"
-                               :locate-statement="locateReviewStatement"
-                               @glyphs="reviewMarks = $event" @compare="compareCandidate" @applied-compare="compareApplied"/>
+                               :locate-statement="locateReviewStatement" workflows-only
+                               @glyphs="reviewMarks = $event" @compare="compareCandidate" @applied-compare="compareApplied"
+                               @comment-posted="fetchNavigation()"/>
           </aside>
           <aside v-else-if="split && source" class="workspace-supplement" aria-label="Document details">
             <slot name="companion" :source="source" :text="text">
@@ -1094,6 +1179,10 @@ onBeforeUnmount(() => {
           </label>
           <label v-if="project.administrator && project.lock.editable" class="workspace-field">Defined worldview
             <input v-model="settings.definedWorldview" :disabled="saving || loading"/>
+          </label>
+          <label v-if="project.administrator" class="workspace-check">
+            <input v-model="settings.communityReview" type="checkbox" :disabled="!project.lock.editable || saving || loading"/>
+            Under community review
           </label>
           <label class="workspace-check">
             <input v-model="settings.snapshot" type="checkbox" :disabled="!project.lock.editable || saving || loading"/>

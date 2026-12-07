@@ -40,7 +40,11 @@ public class ResourceInfo implements Serializable {
     private Set<String> currentStateUrns = new LinkedHashSet<>();
     private Stage stage = Stage.REVIEWING;
     private int reviewStatus;
+    private boolean communityReview;
     private long updatedAt;
+
+    public boolean isCommunityReview() { return communityReview; }
+    public void setCommunityReview(boolean value) { communityReview = value; }
 
     public String getFlowUrn() {
       return flowUrn;
@@ -171,6 +175,16 @@ public class ResourceInfo implements Serializable {
   private List<NotificationImpl> notifications = new ArrayList<>();
   private Stage stage = Stage.STAGING;
   private int reviewStatus;
+  private boolean communityReview;
+
+  /** The administrator's project setting, independent of workflow declarations. */
+  public boolean isCommunityReview() { return communityReview; }
+  public void setCommunityReview(boolean value) { communityReview = value; }
+
+  public boolean underCommunityReview() {
+    return communityReview || flows.values().stream().anyMatch(FlowReference::isCommunityReview);
+  }
+
   private ResourcePrivileges rights = ResourcePrivileges.empty();
 
   /**

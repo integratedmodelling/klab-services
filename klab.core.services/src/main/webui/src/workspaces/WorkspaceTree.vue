@@ -3,6 +3,12 @@ import type { WorkspaceTreeNode } from "./model";
 
 defineProps<{ nodes: WorkspaceTreeNode[]; expanded: Set<string>; selected: string; disabled: boolean }>();
 const emit = defineEmits<{ select: [WorkspaceTreeNode]; toggle: [string] }>();
+function commentTooltip(count: number) {
+  return `${count} ${count === 1 ? "comment" : "comments"}`;
+}
+function workflowTooltip(ids: string[]) {
+  return `${ids.length} ${ids.length === 1 ? "workflow" : "workflows"}: ${ids.join(", ")}`;
+}
 const icons = {
   project: "folder", folder: "folder", document: "description",
   concept: "category", model: "schema", action: "bolt", statement: "code",
@@ -24,7 +30,7 @@ const icons = {
                 @click="node.kind === 'folder' ? emit('toggle', node.key) : emit('select', node)">
           <q-icon :name="icons[node.kind]" size="16px"/>
           <span class="workspace-node-label">{{ node.label }}</span>
-          <span v-if="node.errors || node.warnings || node.status" class="workspace-node-decorations">
+          <span v-if="node.errors || node.warnings || node.status || node.activity" class="workspace-node-decorations">
             <span v-if="node.errors" class="workspace-node-error" role="img"
                   :aria-label="`${node.errors} ${node.errors === 1 ? 'error' : 'errors'}`">
               <q-icon name="error_outline" size="14px"/>
@@ -35,6 +41,14 @@ const icons = {
             </span>
             <span v-if="node.status" class="workspace-node-status" :data-status="node.status"
                   :title="`Git ${node.status}`">{{ node.status }}</span>
+            <span v-if="node.activity?.commentCount" class="workspace-node-activity" role="img"
+                  :aria-label="commentTooltip(node.activity.commentCount)" :title="commentTooltip(node.activity.commentCount)">
+              <q-icon name="chat_bubble_outline" size="14px"/>
+            </span>
+            <span v-if="node.activity?.workflowIds?.length" class="workspace-node-activity" role="img"
+                  :aria-label="workflowTooltip(node.activity.workflowIds)" :title="workflowTooltip(node.activity.workflowIds)">
+              <q-icon name="account_tree" size="14px"/>
+            </span>
           </span>
         </button>
       </div>
@@ -67,6 +81,7 @@ li > .workspace-tree-branches {
 .workspace-node > .q-icon { flex: none; }
 .workspace-node-label { min-width: 0; overflow-wrap: anywhere; }
 .workspace-node-decorations { display: flex; flex: none; gap: 4px; align-items: center; margin-inline-start: auto; }
+.workspace-node-activity { display: flex; align-items: center; }
 .workspace-node-error { color: var(--klab-danger); }
 .workspace-node-warning { color: var(--klab-warning); }
 .workspace-node-status { font-size: 11px; color: var(--klab-muted); }

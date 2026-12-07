@@ -498,7 +498,9 @@ async function execute(action: Action) {
   if (busy.value || uncertainPreparation.value || keepDraft() || !flow.value) return;
   // A click handler does not invoke native form validity, so guard the request as well as the button.
   if (actionInputError(action)) return;
-  const finish = beginOperation("Preparing review draft from the ontology. This can take a little while; stay on this page...", "prepare");
+  const communityReview = action.id === "community-review";
+  const finish = beginOperation(communityReview ? "Updating community review…" :
+    "Preparing review draft from the ontology. This can take a little while; stay on this page...", communityReview ? "status" : "prepare");
   try {
     const parameters = Object.fromEntries(action.missing.map(input => [input.name, values.value[input.name]]));
     await props.context.api.request(`${stageEndpoint.value}/actions/${encodeURIComponent(action.id)}`, {
@@ -506,10 +508,11 @@ async function execute(action: Action) {
       body: JSON.stringify({expectedRevision: flow.value.revision, parameters}),
     });
     if (disposed) return;
-    if (await loadFlow()) notice.value = "Proposal prepared and saved in this stage. Review the candidate draft below, save any edits, then choose Start cycle from selected proposal to begin peer review.";
+    if (await loadFlow()) notice.value = communityReview ? "Community review status updated." :
+      "Proposal prepared and saved in this stage. Review the candidate draft below, save any edits, then choose Start cycle from selected proposal to begin peer review.";
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
-    uncertainPreparation.value = !/^4\d\d\b/.test(message) || message.startsWith("408");
+    if (!communityReview) uncertainPreparation.value = !/^4\d\d\b/.test(message) || message.startsWith("408");
     failed(cause);
   } finally {
     finish();

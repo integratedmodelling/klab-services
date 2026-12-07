@@ -10,6 +10,7 @@ import java.util.HexFormat;
 import java.util.List;
 import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBehavior;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.services.resources.workflow.impl.FlowImpl;
@@ -670,13 +671,51 @@ public class WorkflowManager {
 
   public List<Flow> listFlows(boolean includeClosed, UserScope scope) {
     var participant = WorkflowParticipant.from(scope);
-    var ret = new ArrayList<Flow>();
+    return visibleFlows(includeClosed, participant, (flow, workflow) -> project(flow, workflow, participant));
+  }
+
+  public record FlowReference(String id, String assetUrn, KlabAsset.KnowledgeClass assetType) {}
+
+  public record DiscussionAccess(boolean contributor, boolean editor, List<String> workflows) {}
+
+  public DiscussionAccess discussionAccess(String project, String document, KlabAsset.KnowledgeClass type, UserScope scope) {
+    var actor = WorkflowParticipant.from(scope);
+    var ids = new java.util.TreeSet<String>();
+    boolean contributor = false;
+    boolean editor = false;
+    var targets = document == null || project.equals(document) ? Set.of(project) : Set.of(project, document);
+    for (var flow : kbox.listFlowsForAssets(targets)) {
+      boolean projectFlow = flow.getAssetType() == KlabAsset.KnowledgeClass.PROJECT && project.equals(flow.getAssetUrn());
+      boolean documentFlow = type != null && flow.getAssetType() == type && Objects.equals(document, flow.getAssetUrn());
+      if (!projectFlow && !documentFlow) continue;
+      var workflow = requiredWorkflowVersion(flow);
+      if (!canSee(flow, workflow, actor)) continue;
+      ids.add(flow.getId());
+      if (!actor.isWorkflowPermitted(workflow) || flow.getStatus() == Flow.Status.CLOSED) continue;
+      boolean eligible = flow.getCurrentStateIds().stream().map(flow.getStates()::get).filter(Objects::nonNull)
+          .anyMatch(stage -> stage.getStatus() == Flow.StateStatus.OPEN && actor.canRespondTo(stage)
+              && (ReviewStageProtocol.enabled(workflow) ? ReviewStageProtocol.canSeeStage(flow, workflow, stage, actor)
+                  : workflow.canAccess(workflow.getStates().get(stage.getSchemaId()), actor)));
+      if (eligible && actor.getRoles().contains(WorkflowRole.EDITOR)) editor = true;
+      if (eligible && actor.hasAnyRole(Set.of(WorkflowRole.EDITOR, WorkflowRole.REVIEWER))) contributor = true;
+    }
+    return new DiscussionAccess(contributor, editor, List.copyOf(ids));
+  }
+
+  public List<FlowReference> listFlowReferences(UserScope scope) {
+    return visibleFlows(true, WorkflowParticipant.from(scope),
+        (flow, workflow) -> new FlowReference(flow.getId(), flow.getAssetUrn(), flow.getAssetType()));
+  }
+
+  private <T> List<T> visibleFlows(boolean includeClosed, WorkflowParticipant participant,
+      java.util.function.BiFunction<Flow, Workflow, T> projection) {
+    var ret = new ArrayList<T>();
     for (var flow : kbox.listFlows()) {
       if (!resourceReviewEnabled && flow.getAssetType() == KlabAsset.KnowledgeClass.RESOURCE) continue;
       hydrateCoordinates(flow);
-      if ((!includeClosed && flow.getStatus() == Flow.Status.CLOSED)) continue;
+      if (!includeClosed && flow.getStatus() == Flow.Status.CLOSED) continue;
       var workflow = requiredWorkflowVersion(flow);
-      if (canSee(flow, workflow, participant)) ret.add(project(flow, workflow, participant));
+      if (canSee(flow, workflow, participant)) ret.add(projection.apply(flow, workflow));
     }
     return ret;
   }
@@ -1445,10 +1484,17 @@ public class WorkflowManager {
     var flow = requiredActiveFlow(flowId);
     var workflow = requiredWorkflowVersion(flow);
     var state = requireActionStage(flow, workflow, stateId, scope);
-    if (workflow.getBehavior() == null) return List.of();
-    try (var session = behaviorBridge.open(workflow, flow, state, scope)) {
-      return session.available(state);
+    var actions = new ArrayList<WorkflowBehavior.AvailableAction>();
+    if (workflow.getBehavior() != null) {
+      try (var session = behaviorBridge.open(workflow, flow, state, scope)) {
+        actions.addAll(session.available(state));
+      }
     }
+    if (canDeclareCommunityReview(flow, workflow, WorkflowParticipant.from(scope))) {
+      actions.add(new WorkflowBehavior.AvailableAction("community-review", flow.isCommunityReview()
+          ? "Close community review" : "Open community review", "community-review", List.of(), flow.getRevision()));
+    }
+    return actions;
   }
 
   public synchronized Flow executeAction(String flowId, String stateId, String actionId,
@@ -1460,6 +1506,13 @@ public class WorkflowManager {
       var state = requireActionStage(flow, workflow, stateId, scope);
       if (request == null || request.expectedRevision() != flow.getRevision())
         throw new KlabIllegalStateException("Flow revision conflict");
+      if ("community-review".equals(actionId)) {
+        if (!canDeclareCommunityReview(flow, workflow, participant)) throw access(actionId);
+        flow.setCommunityReview(!flow.isCommunityReview());
+        state.setUpdatedAt(Instant.now());
+        persistMutation(flow, workflow);
+        return project(flow, workflow, participant);
+      }
       var binding = workflow.getStates().get(state.getSchemaId()).getActions().stream()
           .filter(action -> Objects.equals(action.id(), actionId)).findFirst()
           .orElseThrow(() -> new KlabIllegalArgumentException("Unknown stage action " + actionId));
@@ -1470,6 +1523,16 @@ public class WorkflowManager {
       persistMutation(flow, workflow, behaviorAttachments);
       return project(flow, workflow, WorkflowParticipant.from(scope));
     }
+  }
+
+  private static boolean canDeclareCommunityReview(Flow flow, Workflow workflow, WorkflowParticipant actor) {
+    if (!actor.isAuthenticated() || !actor.hasAnyRole(Set.of(WorkflowRole.EDITOR)) || flow.getAssetType() == null
+        || ReviewStageProtocol.enabled(workflow) && ReviewStageProtocol.phase(flow)
+            == org.integratedmodelling.klab.api.services.resources.workflow.ReviewCycles.Phase.BOOTSTRAP) return false;
+    return switch (flow.getAssetType()) {
+      case PROJECT, ONTOLOGY, NAMESPACE, BEHAVIOR, APPLICATION, SCRIPT, TESTCASE, OBSERVATION_STRATEGY_DOCUMENT -> true;
+      default -> false;
+    };
   }
 
   private Flow.State requireActionStage(Flow flow, Workflow workflow, String stateId, UserScope scope) {

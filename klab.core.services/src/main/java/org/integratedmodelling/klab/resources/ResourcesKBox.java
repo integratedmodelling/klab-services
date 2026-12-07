@@ -34,6 +34,7 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.resources.CommentThread;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -58,6 +59,7 @@ public class ResourcesKBox implements WorkflowStore {
   private ObjectRepository<WorkflowRecord> workflows;
   private ObjectRepository<FlowImpl> flows;
   private ObjectRepository<WorkflowAttachmentPayload> workflowAttachments;
+  private final ObjectRepository<CommentThread> commentThreads;
   private boolean local;
 
   /** Take over the mapper so we can use interfaces */
@@ -111,6 +113,14 @@ public class ResourcesKBox implements WorkflowStore {
     this.workflows = db.getRepository(new WorkflowDecorator());
     this.flows = db.getRepository(new FlowDecorator());
     this.workflowAttachments = db.getRepository(new WorkflowAttachmentDecorator());
+    this.commentThreads = db.getRepository(new EntityDecorator<CommentThread>() {
+      public Class<CommentThread> getEntityType() { return CommentThread.class; }
+      public EntityId getIdField() { return new EntityId("id"); }
+      public String getEntityName() { return "commentThreads"; }
+      public List<EntityIndex> getIndexFields() {
+        return List.of(new EntityIndex(IndexType.NON_UNIQUE, "project"));
+      }
+    });
     this.index = createIndex.get();
     if (!index.hasCurrentSchema()) {
       rebuildResourceIndex();
@@ -415,6 +425,12 @@ public class ResourcesKBox implements WorkflowStore {
     return flows.find().toList().stream().map(f -> (Flow) f).toList();
   }
 
+  @Override
+  public List<Flow> listFlowsForAssets(java.util.Set<String> urns) {
+    return flows.find(where("assetUrn").in(urns.toArray(String[]::new))).toList().stream()
+        .map(flow -> (Flow) flow).toList();
+  }
+
   /**
    * Synchronize the compact, one-to-many flow catalog stored with an asset's status record.
    *
@@ -461,6 +477,7 @@ public class ResourcesKBox implements WorkflowStore {
             .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)));
     reference.setStage(stage == null ? ResourceInfo.Stage.REVIEWING : stage);
     reference.setReviewStatus(reviewStatus);
+    reference.setCommunityReview(flow.isCommunityReview() && flow.getStatus() != Flow.Status.CLOSED);
     reference.setUpdatedAt(
         (flow.getUpdatedAt() == null ? java.time.Instant.now() : flow.getUpdatedAt())
             .toEpochMilli());
@@ -503,6 +520,17 @@ public class ResourcesKBox implements WorkflowStore {
       info.setReviewStatus(latest.getReviewStatus());
     }
     return putStatus(info);
+  }
+
+  public List<CommentThread> commentThreads(String project) {
+    return commentThreads.find(where("project").eq(project)).toList();
+  }
+
+  public synchronized boolean putCommentThread(CommentThread thread, long expectedVersion) {
+    var current = commentThreads.getById(thread.id());
+    if (current != null && current.version() != expectedVersion
+        || current == null && expectedVersion > 0) return false;
+    return commentThreads.update(thread, true).getAffectedCount() == 1;
   }
 
   /** Store opaque bytes separately so flow retrieval remains cheap. */
@@ -628,6 +656,7 @@ public class ResourcesKBox implements WorkflowStore {
       return List.of(
           new EntityIndex(IndexType.UNIQUE, "id"),
           new EntityIndex(IndexType.NON_UNIQUE, "workflowId"),
+          new EntityIndex(IndexType.NON_UNIQUE, "assetUrn"),
           new EntityIndex(IndexType.NON_UNIQUE, "status"));
     }
 

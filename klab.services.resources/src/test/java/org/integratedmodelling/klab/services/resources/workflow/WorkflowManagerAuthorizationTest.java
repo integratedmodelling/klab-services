@@ -477,6 +477,35 @@ class WorkflowManagerAuthorizationTest {
   }
 
   @Test
+  void editorCanDeclareCommunityReviewFromTheActiveWorkflowStage() {
+    var store = new MemoryStore();
+    var manager = new WorkflowManager(store);
+    var schema = store.getWorkflow("asset-review");
+    schema.setAssetTypes(java.util.Set.of(KlabAsset.KnowledgeClass.PROJECT));
+    schema.getStates().get("editing").setAssetTypes(java.util.Set.of(KlabAsset.KnowledgeClass.PROJECT));
+    var draft = initial();
+    draft.setAssetUrn("project");
+    draft.setPermissionsOwnerUrn("project");
+    draft.setAssetType(KlabAsset.KnowledgeClass.PROJECT);
+    var editor = scope("editor", "EDITOR");
+    var flow = manager.createFlow("asset-review", draft, editor);
+    String stage = flow.getCurrentStateIds().iterator().next();
+    var action = manager.getActions(flow.getId(), stage, editor).stream()
+        .filter(candidate -> candidate.id().equals("community-review")).findFirst().orElseThrow();
+    assertEquals("Open community review", action.label());
+    var request = new org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBehavior.ActionRequest(
+        flow.getRevision(), Map.of());
+    assertThrows(KlabResourceAccessException.class,
+        () -> manager.executeAction(flow.getId(), stage, action.id(), request, scope("reader", "REVIEWER")));
+    var opened = manager.executeAction(flow.getId(), stage, action.id(), request, editor);
+    assertTrue(opened.isCommunityReview());
+    assertTrue(store.getFlow(flow.getId()).isCommunityReview());
+    var close = new org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBehavior.ActionRequest(
+        opened.getRevision(), Map.of());
+    assertFalse(manager.executeAction(flow.getId(), stage, action.id(), close, editor).isCommunityReview());
+  }
+
+  @Test
   void resourceReviewRequiresACertifiedHostAndAssignedReviewerCanAdvanceTheTier() {
     var store = new MemoryStore();
     var editor = scope("editor", "EDITOR");

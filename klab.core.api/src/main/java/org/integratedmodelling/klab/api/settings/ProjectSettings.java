@@ -10,6 +10,11 @@ public class ProjectSettings implements Serializable {
   private String permissions;
   private String definedWorldview;
   private Boolean snapshot;
+  private Boolean communityReview;
+
+  /** Administrator-controlled resource record setting. Null leaves the setting unchanged. */
+  public Boolean getCommunityReview() { return communityReview; }
+  public void setCommunityReview(Boolean value) { communityReview = value; }
 
   /** Synchronize with Git origin before loading. Null leaves the manifest setting unchanged. */
   public Boolean getSnapshot() { return snapshot; }

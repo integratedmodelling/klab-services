@@ -4409,6 +4409,9 @@ public class WorkspaceManager {
       var manifestUrls = storage.listResources(ProjectStorage.ResourceType.MANIFEST);
       var currentManifest = manifestUrls.isEmpty() ? descriptor.manifest : readManifest(storage);
       String currentWorldview = currentManifest == null ? null : currentManifest.getDefinedWorldview();
+      if (settings.getCommunityReview() != null && !service.canAdministerProjectSettings(userScope)) {
+        return ResourceSet.empty(Notification.error("Only administrators can change community review"));
+      }
       if (settings.getDefinedWorldview() != null && !service.canAdministerProjectSettings(userScope)) {
         return ResourceSet.empty(Notification.error("Only administrators can change the defined worldview"));
       }
@@ -4420,29 +4423,7 @@ public class WorkspaceManager {
               || storedSettings.getMetadata().containsKey(observerKey) != settings.getMetadata().containsKey(observerKey))) {
         return ResourceSet.empty(Notification.error("Default observer settings require a project defining a worldview"));
       }
-      var info = resourcesKbox.getStatus(projectName, null);
-      var previousRights = info.getRights();
-      ProjectSettingsIO.write(storage, settings, () -> {
-        if (settings.getPermissions() == null) return;
-        var rights = org.integratedmodelling.klab.api.authentication.ResourcePrivileges.create(settings.getPermissions());
-        // The editor handles user/group rights; preserve the separate service grants.
-        if (previousRights != null && previousRights.getAllowedServices() != null) {
-          rights.setAllowedServices(new HashSet<>(previousRights.getAllowedServices()));
-        }
-        info.setRights(rights);
-        try {
-          if (!resourcesKbox.putStatus(info)) throw new IllegalStateException("Permission catalog rejected the update");
-        } catch (RuntimeException failure) {
-          var restore = resourcesKbox.getStatus(projectName, null);
-          if (restore != null) {
-            restore.setRights(previousRights);
-            if (!resourcesKbox.putStatus(restore)) {
-              throw new IllegalStateException("Permission update failed and catalog rights could not be restored", failure);
-            }
-          }
-          throw failure;
-        }
-      });
+      ProjectSettingsIO.write(storage, settings, () -> updateProjectCatalogSettings(projectName, settings));
       descriptor.manifest = readManifest(storage);
       if (settings.getDefinedWorldview() != null) {
         refreshWorldviewMembership();
@@ -4462,6 +4443,36 @@ public class WorkspaceManager {
       return result;
     } catch (Exception e) {
       return ResourceSet.empty(Notification.error("Cannot save project settings: " + e.getMessage()));
+    }
+  }
+
+  private void updateProjectCatalogSettings(String project, ProjectSettings settings) {
+    if (settings.getPermissions() == null && settings.getCommunityReview() == null) return;
+    synchronized (resourcesKbox) { // Flow catalog updates use the same monitor.
+      var info = resourcesKbox.getStatus(project, null);
+      var previousRights = info.getRights();
+      boolean previousCommunityReview = info.isCommunityReview();
+      if (settings.getPermissions() != null) {
+        var rights = org.integratedmodelling.klab.api.authentication.ResourcePrivileges.create(settings.getPermissions());
+        if (previousRights != null && previousRights.getAllowedServices() != null) {
+          rights.setAllowedServices(new HashSet<>(previousRights.getAllowedServices()));
+        }
+        info.setRights(rights);
+      }
+      if (settings.getCommunityReview() != null) info.setCommunityReview(settings.getCommunityReview());
+      try {
+        if (!resourcesKbox.putStatus(info)) throw new IllegalStateException("Project catalog rejected the update");
+      } catch (RuntimeException failure) {
+        var restore = resourcesKbox.getStatus(project, null);
+        if (restore != null) {
+          restore.setRights(previousRights);
+          restore.setCommunityReview(previousCommunityReview);
+          if (!resourcesKbox.putStatus(restore)) {
+            throw new IllegalStateException("Catalog update failed and project settings could not be restored", failure);
+          }
+        }
+        throw failure;
+      }
     }
   }
 
@@ -4520,8 +4531,17 @@ public class WorkspaceManager {
     String project = request.target().project();
     boolean comment = "comment".equals(request.kind());
     service.requireProjectOperation(project, CRUDOperation.READ, user);
-    if (!comment)
+    if (comment) {
+      var target = request.target();
+      var host = getProject(project);
+      var document = "project".equals(target.kind()) || host == null ? null : host.allDocuments().stream()
+          .filter(candidate -> candidate.getUrn().equals(target.urn())).findFirst().orElse(null);
+      if ((document == null && !("project".equals(target.kind()) && project.equals(target.urn())))
+          || !service.discussionAccess(project, document, user).canComment())
+        throw new org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException("Commenting is unavailable for this target");
+    } else {
       service.requireMaterialWrite(project, org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode.ADD, user);
+    }
     activeLease(project);
     var storage = materialStorage(project, user, !comment);
     try {

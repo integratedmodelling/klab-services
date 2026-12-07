@@ -4,11 +4,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.io.IOException;
 import java.security.Principal;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -18,6 +20,9 @@ import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.data.RepositoryState;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
+import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
+import org.integratedmodelling.klab.api.knowledge.KlabAsset;
+import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsAction;
 import org.integratedmodelling.klab.api.knowledge.organization.Project;
@@ -88,13 +93,21 @@ public class WorkspacesController {
                             String version, boolean snapshot, ProjectEditingLock lock, boolean canManageRepository,
                             boolean administrator, Map<String, Object> metadata, String permissions,
                             String settingsRevision, Revision repository, List<DocumentItem> documents,
-                            @JsonInclude(JsonInclude.Include.NON_NULL) List<NavigationNode> navigation) {}
+                            boolean communityReview,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) List<NavigationNode> navigation,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) Activity activity) {}
 
-  public record ProjectNavigation(String urn, Revision repository, List<NavigationNode> children) {}
+  public record ProjectNavigation(String urn, Revision repository, List<NavigationNode> children,
+                                  @JsonInclude(JsonInclude.Include.NON_NULL) Activity activity) {}
+
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public record Activity(Integer commentCount, List<String> workflowIds) {}
+
+  private record WorkflowTarget(KnowledgeClass type, String urn) {}
 
   @JsonInclude(JsonInclude.Include.NON_EMPTY)
   public record NavigationNode(String label, String kind, DocumentItem document, Integer offset, Integer length,
-                               List<NavigationNode> children) {}
+                               List<NavigationNode> children, Activity activity) {}
 
   public record Diagnostic(String level, String message, Integer offset, Integer length) {
     static Diagnostic of(Notification notification) {
@@ -138,12 +151,19 @@ public class WorkspacesController {
 
   @GetMapping("/navigation")
   public List<ProjectNavigation> navigation(@RequestParam String workspace, Principal principal) {
-    var visible = service().retrieveWorkspace(workspace, user(principal));
+    var scope = user(principal);
+    var visible = service().retrieveWorkspace(workspace, scope);
     if (visible == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Workspace not found");
+    if (visible.getProjects().isEmpty()) return List.of();
+    var workflows = workflows(scope);
     return new NavigableWorkspace(visible, false).children().stream()
         .map(NavigableProject.class::cast)
-        .map(project -> new ProjectNavigation(project.getUrn(), revision(project.getRepositoryState()),
-            navigationChildren(project)))
+        .map(project -> {
+          var comments = ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project.getUrn()));
+          return new ProjectNavigation(project.getUrn(), revision(project.getRepositoryState()),
+              navigationChildren(project, workflows, comments),
+              activity(comments.project(), workflowIds(workflows, project.getDelegate())));
+        })
         .toList();
   }
 
@@ -158,6 +178,9 @@ public class WorkspacesController {
     var lock = lockAccess(project, scope, canEdit);
     var administrator = service().canAdministerProjectSettings(scope);
     var repository = current.getRepositoryState();
+    var workflows = includeNavigation ? workflows(scope) : Map.<WorkflowTarget, TreeSet<String>>of();
+    var comments = includeNavigation ? ProjectReviewController.commentCounts(ProjectDiscussionController.threads(service(), project)) : null;
+    boolean communityReview = service().projectCommunityReview(project);
     return new ProjectView(project,
         manifest == null ? null : manifest.getDescription(), manifest == null ? null : manifest.getWorldview(),
         manifest == null ? null : manifest.getDefinedWorldview(),
@@ -166,17 +189,47 @@ public class WorkspacesController {
         administrator && isAdministrator(principal) && canEdit && repository != null && repository.getCurrentBranch() != null,
         administrator, current.getSettings().getMetadata(),
         canEdit ? current.getSettings().getPermissions() : null,
-        settingsRevision(current), revision(repository),
-        current.allDocuments().stream().map(WorkspacesController::item).toList(),
-        includeNavigation ? navigationChildren(new NavigableProject(current, null)) : null);
+        settingsRevision(current, communityReview), revision(repository),
+        current.allDocuments().stream().map(WorkspacesController::item).toList(), communityReview,
+        comments == null ? null : navigationChildren(new NavigableProject(current, null), workflows, comments),
+        comments == null ? null : activity(comments.project(), workflowIds(workflows, current)));
   }
 
-  private static List<NavigationNode> navigationChildren(NavigableAsset asset) {
+  private Map<WorkflowTarget, TreeSet<String>> workflows(UserScope scope) {
+    var ret = new HashMap<WorkflowTarget, TreeSet<String>>();
+    for (var flow : service().getFlowReferences(scope)) {
+      if (flow.assetType() == null || flow.assetUrn() == null || flow.id() == null) continue;
+      ret.computeIfAbsent(new WorkflowTarget(flow.assetType(), flow.assetUrn()), ignored -> new TreeSet<>()).add(flow.id());
+    }
+    return ret;
+  }
+
+  private static List<String> workflowIds(Map<WorkflowTarget, TreeSet<String>> workflows, KlabAsset asset) {
+    if (workflows.isEmpty()) return List.of();
+    KnowledgeClass type;
+    try {
+      type = KlabAsset.classify(asset);
+    } catch (KlabUnimplementedException unsupported) {
+      return List.of();
+    }
+    var ids = workflows.get(new WorkflowTarget(type, asset.getUrn()));
+    return ids == null ? List.of() : List.copyOf(ids);
+  }
+
+  private static Activity activity(int commentCount, List<String> workflowIds) {
+    return commentCount == 0 && workflowIds.isEmpty() ? null
+        : new Activity(commentCount > 0 ? commentCount : null, workflowIds);
+  }
+
+  private static List<NavigationNode> navigationChildren(NavigableAsset asset,
+      Map<WorkflowTarget, TreeSet<String>> workflows, ProjectReviewController.CommentCounts comments) {
     return asset.children().stream().map(child -> {
       var delegate = child.getDelegate();
       if (delegate instanceof KlabDocument<?> document) {
-        return new NavigationNode(AuthoringSource.label(document), "document", item(document), null, null,
-            navigationChildren(child));
+        var item = item(document);
+        return new NavigationNode(item.label(), "document", item, null, null,
+            navigationChildren(child, workflows, comments),
+            activity(comments.document(item.path(), item.urn()), workflowIds(workflows, document)));
       }
       if (delegate instanceof KlabStatement statement) {
         String kind = switch (statement) {
@@ -186,9 +239,11 @@ public class WorkspacesController {
           default -> "statement";
         };
         return new NavigationNode(child.getUrn(), kind, null, statement.getOffsetInDocument(), statement.getLength(),
-            navigationChildren(child));
+            navigationChildren(child, workflows, comments),
+            activity(0, workflowIds(workflows, statement)));
       }
-      return new NavigationNode(child.getUrn(), "folder", null, null, null, navigationChildren(child));
+      return new NavigationNode(child.getUrn(), "folder", null, null, null,
+          navigationChildren(child, workflows, comments), null);
     }).toList();
   }
 
@@ -398,7 +453,7 @@ public class WorkspacesController {
     service().requireProjectOperation(project, CRUDOperation.UPDATE, scope);
     var manager = service().getWorkspaceManager();
     return manager.withOwnedProjectLock(project, scope, () -> {
-      if (!settingsRevision(project(workspace, project, scope)).equals(edit.revision()))
+      if (!settingsRevision(project(workspace, project, scope), service().projectCommunityReview(project)).equals(edit.revision()))
         throw new ResponseStatusException(HttpStatus.CONFLICT, "Project settings have changed.");
       return diagnostics(manager.replaceProjectSettings(workspace, project, edit.settings(), scope).getNotifications());
     });
@@ -458,12 +513,12 @@ public class WorkspacesController {
     return ProjectStorage.ResourceType.classify(document).name() + ":" + (path == null ? document.getUrn() : path);
   }
 
-  private static KlabDocument<?> document(Project project, String id) {
+  static KlabDocument<?> document(Project project, String id) {
     return project.allDocuments().stream().filter(source -> id(source).equals(id)).findFirst()
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document not found"));
   }
 
-  private static DocumentItem item(KlabDocument<?> document) {
+  static DocumentItem item(KlabDocument<?> document) {
     var type = ProjectStorage.ResourceType.classify(document);
     var path = Optional.ofNullable(AuthoringSource.id(document))
         .orElseGet(() -> ProjectStorage.getRelativeFilePath(document.getUrn(), type, "/"));
@@ -511,11 +566,12 @@ public class WorkspacesController {
     }
   }
 
-  private static String settingsRevision(Project project) {
-    return SemanticValidationRequest.sourceHash(Utils.Json.asString(project.getSettings()));
+  private static String settingsRevision(Project project, boolean communityReview) {
+    return SemanticValidationRequest.sourceHash(Utils.Json.asString(project.getSettings())
+        + (communityReview ? "\ncommunityReview" : ""));
   }
 
-  private static String revision(KlabDocument<?> document) {
+  static String revision(KlabDocument<?> document) {
     return SemanticValidationRequest.sourceHash(
         AuthoringSource.selector(document) + "\u0000" + document.getSourceCode());
   }

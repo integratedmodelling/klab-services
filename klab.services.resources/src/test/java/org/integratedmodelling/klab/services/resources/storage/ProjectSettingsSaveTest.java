@@ -58,6 +58,22 @@ class ProjectSettingsSaveTest {
     return requester;
   }
 
+  @Test void onlyAdministratorCanOpenAndCloseProjectCommunityReview() {
+    var settings = settings(null);
+    settings.setCommunityReview(true);
+    assertTrue(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", settings, user).getNotifications()));
+    assertFalse(info.isCommunityReview());
+    when(service.canAdministerProjectSettings(user)).thenReturn(true);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", settings, user).getNotifications()));
+    assertTrue(info.isCommunityReview());
+    settings.setCommunityReview(false);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", settings, user).getNotifications()));
+    assertFalse(info.isCommunityReview());
+  }
+
   @Test void reconnectRenewsLockAndAllowsSettingsSaveAndUnlock() throws Exception {
     set(manager, "scope", mock(org.integratedmodelling.klab.api.scope.Scope.class));
     locks.clear();
