@@ -1,33 +1,19 @@
 package org.integratedmodelling.klab.resources;
 
-import static org.dizitart.no2.filters.FluentFilter.*;
-
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import org.dizitart.no2.Nitrite;
-import org.dizitart.no2.common.mapper.JacksonMapper;
-import org.dizitart.no2.common.module.NitriteModule;
 import org.dizitart.no2.index.IndexType;
 import org.dizitart.no2.index.IndexOptions;
 import org.dizitart.no2.repository.EntityDecorator;
 import org.dizitart.no2.repository.EntityId;
 import org.dizitart.no2.repository.EntityIndex;
 import org.dizitart.no2.repository.ObjectRepository;
-import org.dizitart.no2.rocksdb.RocksDBModule;
-import org.dizitart.no2.spatial.SpatialModule;
-import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
 import org.integratedmodelling.klab.api.services.resources.workflow.impl.FlowImpl;
-import org.integratedmodelling.klab.api.configuration.Configuration;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
@@ -43,101 +29,88 @@ import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowUrns
 import org.integratedmodelling.klab.indexing.ResourceIndexer;
 import org.integratedmodelling.klab.services.base.BaseService;
 
-/**
- * Nitrite-based noSQL embedded storage for observables, resources, models and permissions. The URN
- * is always the primary key. Disk-based with automatic backup. Can navigate semantics and
- * spatial/temporal queries.
- */
-public class ResourcesKBox implements WorkflowStore {
+/** Resource descriptors, status, permissions, workflow state and discussions. */
+public class ResourcesKBox implements WorkflowStore, AutoCloseable {
 
   private final ResourceIndexer index;
-
-  private final Nitrite db;
-  private final File databaseFile;
-  private ObjectRepository<ResourceInfo> resourceMetadata;
-  private ObjectRepository<ResourceImpl> resources;
-  private ObjectRepository<WorkflowRecord> workflows;
-  private ObjectRepository<FlowImpl> flows;
-  private ObjectRepository<WorkflowAttachmentPayload> workflowAttachments;
-  private final ObjectRepository<CommentThread> commentThreads;
-  private boolean local;
-
-  /** Take over the mapper so we can use interfaces */
-  private static class KlabJacksonMapper extends JacksonMapper {
-
-    ObjectMapper om;
-
-    @Override
-    public ObjectMapper getObjectMapper() {
-      if (om == null) {
-        this.om = new ObjectMapper();
-        JacksonConfiguration.configureObjectMapperForKlabTypes(this.om);
-        this.om.setVisibility(
-            this.om
-                .getSerializationConfig()
-                .getDefaultVisibilityChecker()
-                .withFieldVisibility(JsonAutoDetect.Visibility.ANY)
-                .withGetterVisibility(JsonAutoDetect.Visibility.NONE)
-                .withIsGetterVisibility(JsonAutoDetect.Visibility.NONE));
-        this.om.configure(JsonParser.Feature.ALLOW_UNQUOTED_FIELD_NAMES, true);
-        this.om.configure(JsonParser.Feature.ALLOW_SINGLE_QUOTES, true);
-        this.om.configure(JsonParser.Feature.ALLOW_COMMENTS, true);
-        this.om.configure(JsonParser.Feature.IGNORE_UNDEFINED, true);
-        this.om.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-      }
-      return this.om;
-    }
-  }
+  private final ResourceDatabase db;
+  private final ResourceDatabase.Repository<ResourceInfo> resourceMetadata;
+  private final ResourceDatabase.Repository<ResourceImpl> resources;
+  private final ResourceDatabase.Repository<WorkflowRecord> workflows;
+  private final ResourceDatabase.Repository<FlowImpl> flows;
+  private final ResourceDatabase.Repository<WorkflowAttachmentPayload> workflowAttachments;
+  private final ResourceDatabase.Repository<CommentThread> commentThreads;
+  private final boolean local;
 
   public ResourcesKBox(Scope scope, ServiceStartupOptions options, BaseService service) {
-    this(options, service.isLocal(), () -> ResourceIndexer.create(Configuration.INSTANCE.getDataPath(
-        "services/" + service.serviceType().name().toLowerCase() + "/index/resources")));
+    this(options, service.isLocal(), () -> ResourceIndexer.create(
+        BaseService.getConfigurationSubdirectory(options, "index/resources")));
   }
 
   ResourcesKBox(ServiceStartupOptions options, boolean local, Supplier<ResourceIndexer> createIndex) {
-    this.databaseFile =
-        BaseService.getFileInConfigurationSubdirectory(options, "data", "resources.db");
-    RocksDBModule storeModule = RocksDBModule.withConfig().filePath(databaseFile.getPath()).build();
+    this(new NitriteResourceDatabase(BaseService.getFileInConfigurationSubdirectory(
+        options, "data", "resources.db").toPath()), local, createIndex);
+  }
+
+  /** A null index supplier opens the repositories for offline export/import only. */
+  public ResourcesKBox(ResourceDatabase db, boolean local, Supplier<ResourceIndexer> createIndex) {
+    this.db = db;
     this.local = local;
-
-    this.db =
-        Nitrite.builder()
-            .loadModule(storeModule)
-            .loadModule(new SpatialModule())
-            .loadModule(NitriteModule.module(new KlabJacksonMapper()))
-            .openOrCreate();
-
-    this.resourceMetadata = db.getRepository(new ResourceMetadataDecorator());
-    this.resources = db.getRepository(new ResourceDecorator());
-    ensureLegacyIdentityIndex(this.resources);
-    this.workflows = db.getRepository(new WorkflowDecorator());
-    this.flows = db.getRepository(new FlowDecorator());
-    this.workflowAttachments = db.getRepository(new WorkflowAttachmentDecorator());
-    this.commentThreads = db.getRepository(new EntityDecorator<CommentThread>() {
-      public Class<CommentThread> getEntityType() { return CommentThread.class; }
-      public EntityId getIdField() { return new EntityId("id"); }
-      public String getEntityName() { return "commentThreads"; }
-      public List<EntityIndex> getIndexFields() {
-        return List.of(new EntityIndex(IndexType.NON_UNIQUE, "project"));
+    ResourceIndexer openedIndex = null;
+    try {
+      this.resourceMetadata = db.repository(new ResourceMetadataDecorator());
+      this.resources = db.repository(new ResourceDecorator());
+      this.workflows = db.repository(new WorkflowDecorator());
+      this.flows = db.repository(new FlowDecorator());
+      this.workflowAttachments = db.repository(new WorkflowAttachmentDecorator());
+      this.commentThreads = db.repository(new EntityDecorator<CommentThread>() {
+        public Class<CommentThread> getEntityType() { return CommentThread.class; }
+        public EntityId getIdField() { return new EntityId("id"); }
+        public String getEntityName() { return "commentThreads"; }
+        public List<EntityIndex> getIndexFields() {
+          return List.of(new EntityIndex(IndexType.NON_UNIQUE, "project"));
+        }
+      });
+      openedIndex = createIndex == null ? null : createIndex.get();
+      this.index = openedIndex;
+      if (index != null && !index.hasCurrentSchema()) {
+        rebuildResourceIndex();
       }
-    });
-    this.index = createIndex.get();
-    if (!index.hasCurrentSchema()) {
-      rebuildResourceIndex();
+    } catch (RuntimeException failure) {
+      try {
+        if (openedIndex != null) openedIndex.ensureClosed();
+      } finally {
+        db.close();
+      }
+      throw failure;
     }
   }
 
-  public void shutdown() {
-    index.ensureClosed();
-    if (this.db != null && !this.db.isClosed()) {
-      this.db.close();
+  public synchronized void shutdown() {
+    try {
+      if (index != null) index.ensureClosed();
+    } finally {
+      db.close();
     }
+  }
+
+  @Override public void close() { shutdown(); }
+
+  public synchronized void snapshot(ResourceDatabase.SnapshotWriter writer) throws java.io.IOException {
+    db.snapshot(writer);
+  }
+
+  public void load(String repository, byte[] payload) throws java.io.IOException {
+    if (index != null) throw new IllegalStateException("Import requires an offline database");
+    db.load(repository, payload);
   }
 
   private void rebuildResourceIndex() {
     index.clear();
-    for (var resource : resources.find()) {
-      index.index(resource, resourceMetadata.getById(resource.getUrn()));
+    try {
+      resources.visit(resource -> index.index(resource, resourceMetadata.getById(resource.getUrn())));
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
     }
     index.commitChanges();
   }
@@ -171,7 +144,7 @@ public class ResourcesKBox implements WorkflowStore {
   public Resource getResourceByOriginalUrn(String originalUrn) {
     var current = resources.getById(Version.splitVersion(originalUrn).getFirst());
     if (current != null) return current;
-    for (var resource : resources.find(where("metadata.delegate." + Metadata.IM_ORIGINAL_URN).eq(originalUrn))) {
+    for (var resource : resources.equal("metadata.delegate." + Metadata.IM_ORIGINAL_URN, originalUrn)) {
       return resource;
     }
     return null;
@@ -192,14 +165,14 @@ public class ResourcesKBox implements WorkflowStore {
 
   public List<Resource> getResourcesByUrnMatch(String regex) {
     var ret = new ArrayList<Resource>();
-    for (var result : resources.find(where("urn").regex(regex))) {
+    for (var result : resources.regex("urn", regex)) {
       ret.add(result);
     }
     return ret;
   }
 
   public List<String> listResourcesUrns() {
-    return resources.find().toList().stream().map(ResourceImpl::getUrn).toList();
+    return resources.find().stream().map(ResourceImpl::getUrn).toList();
   }
 
   /**
@@ -209,10 +182,10 @@ public class ResourcesKBox implements WorkflowStore {
    * @param resource
    * @return
    */
-  public boolean putResource(Resource resource) {
+  public synchronized boolean putResource(Resource resource) {
     if (resource instanceof ResourceImpl resource1) {
-      var result = resources.update(resource1, true);
-      if (result.getAffectedCount() == 1) {
+      var result = resources.put(resource1);
+      if (result) {
         index.index(resource1, resourceMetadata.getById(resource1.getUrn()));
         index.commitChanges();
         return true;
@@ -221,7 +194,7 @@ public class ResourcesKBox implements WorkflowStore {
     return false;
   }
 
-  public boolean deleteResource(String urn) {
+  public synchronized boolean deleteResource(String urn) {
     var resource = resources.getById(urn);
     if (resource == null) {
       return false;
@@ -232,7 +205,7 @@ public class ResourcesKBox implements WorkflowStore {
     return true;
   }
 
-  public boolean deleteMetadata(String urn) {
+  public synchronized boolean deleteMetadata(String urn) {
     var resource = resourceMetadata.getById(urn);
     if (resource == null) {
       return false;
@@ -251,9 +224,9 @@ public class ResourcesKBox implements WorkflowStore {
     var urn = resource.getUrn();
     var previous = resources.getById(urn);
     var previousStatus = resourceMetadata.getById(urn);
-    if (resources.update(resource, true).getAffectedCount() != 1) return false;
+    if (!resources.put(resource)) return false;
     try {
-      if (resourceMetadata.update(status, true).getAffectedCount() == 1) {
+      if (resourceMetadata.put(status)) {
         index.index(resource, status);
         index.commitChanges();
         return true;
@@ -270,11 +243,11 @@ public class ResourcesKBox implements WorkflowStore {
   public synchronized boolean removeCatalogResource(String urn) {
     var resource = resources.getById(urn);
     var status = resourceMetadata.getById(urn);
-    if (resource == null || status == null || resources.remove(resource).getAffectedCount() != 1) {
+    if (resource == null || status == null || !resources.remove(resource)) {
       return false;
     }
     try {
-      if (resourceMetadata.remove(status).getAffectedCount() == 1) {
+      if (resourceMetadata.remove(status)) {
         index.delete(urn);
         index.commitChanges();
         return true;
@@ -290,9 +263,9 @@ public class ResourcesKBox implements WorkflowStore {
   private void restoreResource(ResourceImpl resource, ResourceInfo status,
       ResourceImpl previous, ResourceInfo previousStatus) {
     if (previous == null) resources.remove(resource);
-    else resources.update(previous, true);
+    else resources.put(previous);
     if (previousStatus == null) resourceMetadata.remove(status);
-    else resourceMetadata.update(previousStatus, true);
+    else resourceMetadata.put(previousStatus);
     if (previous == null) index.delete(resource.getUrn());
     else index.index(previous, previousStatus);
     index.commitChanges();
@@ -357,26 +330,26 @@ public class ResourcesKBox implements WorkflowStore {
     return ret;
   }
 
-  public boolean putStatus(ResourceInfo status) {
-    var result = resourceMetadata.update(status, true);
+  public synchronized boolean putStatus(ResourceInfo status) {
+    var result = resourceMetadata.put(status);
     var resource = resources.getById(status.getUrn());
-    if (result.getAffectedCount() == 1 && resource != null) {
+    if (result && resource != null) {
       index.index(resource, status);
       index.commitChanges();
     }
-    return result.getAffectedCount() == 1;
+    return result;
   }
 
   /** Persist or replace a validated workflow definition. */
-  public boolean putWorkflow(Workflow workflow) {
+  public synchronized boolean putWorkflow(Workflow workflow) {
     var record = new WorkflowRecord();
     record.storageId = workflow.getId() + "@" + workflow.getVersion();
     record.workflow = workflow;
-    return workflows.update(record, true).getAffectedCount() == 1;
+    return workflows.put(record);
   }
 
   public Workflow getWorkflow(String id) {
-    return workflows.find().toList().stream()
+    return workflows.find().stream()
         .map(WorkflowRecord::getWorkflow)
         .filter(workflow -> id.equals(workflow.getId()))
         .max((left, right) -> org.integratedmodelling.klab.api.services.resources.workflow.WorkflowVersions.compare(left.getVersion(), right.getVersion()))
@@ -389,32 +362,29 @@ public class ResourcesKBox implements WorkflowStore {
   }
 
   public List<Workflow> listWorkflows() {
-    return workflows.find().toList().stream().map(WorkflowRecord::getWorkflow).toList();
+    return workflows.find().stream().map(WorkflowRecord::getWorkflow).toList();
   }
 
-  /** Persist the complete flow aggregate atomically in Nitrite. */
-  public boolean putFlow(Flow flow) {
+  /** Persist the complete flow aggregate atomically. */
+  public synchronized boolean putFlow(Flow flow) {
     if (flow instanceof FlowImpl flow1) {
-      return flows.update(flow1, true).getAffectedCount() == 1;
+      return flows.put(flow1);
     }
     throw new KlabIllegalStateException("unexpected flow type");
   }
 
   @Override
-  public boolean compareAndSetFlow(Flow flow, long expectedRevision) {
+  public synchronized boolean compareAndSetFlow(Flow flow, long expectedRevision) {
     if (!(flow instanceof FlowImpl value) || expectedRevision < 0 || expectedRevision == Long.MAX_VALUE
         || flow.getRevision() != expectedRevision + 1)
       throw new KlabIllegalStateException("Invalid conditional workflow revision");
-    // Nitrite holds the collection write lock across filter evaluation and update. RocksDB
-    // exclusively locks its database path, so another process cannot open a concurrent owner.
-    return flows.update(where("id").eq(flow.getId()).and(where("revision").eq(expectedRevision)),
-        value, org.dizitart.no2.collection.UpdateOptions.updateOptions(false, true)).getAffectedCount() == 1;
+    return flows.replace(flow.getId(), "revision", expectedRevision, value);
   }
 
   @Override
-  public boolean deleteFlow(String id) {
+  public synchronized boolean deleteFlow(String id) {
     var flow = flows.getById(id);
-    return flow != null && flows.remove(flow).getAffectedCount() == 1;
+    return flow != null && flows.remove(flow);
   }
 
   public Flow getFlow(String id) {
@@ -422,12 +392,12 @@ public class ResourcesKBox implements WorkflowStore {
   }
 
   public List<Flow> listFlows() {
-    return flows.find().toList().stream().map(f -> (Flow) f).toList();
+    return flows.find().stream().map(f -> (Flow) f).toList();
   }
 
   @Override
   public List<Flow> listFlowsForAssets(java.util.Set<String> urns) {
-    return flows.find(where("assetUrn").in(urns.toArray(String[]::new))).toList().stream()
+    return flows.in("assetUrn", urns).stream()
         .map(flow -> (Flow) flow).toList();
   }
 
@@ -508,7 +478,7 @@ public class ResourcesKBox implements WorkflowStore {
                   KlabAsset.KnowledgeClass.WORKSPACE,
                   KlabAsset.KnowledgeClass.RESOURCE)
               .contains(info.getKnowledgeClass());
-      if (!firstClass) return resourceMetadata.remove(info).getAffectedCount() == 1;
+      if (!firstClass) return resourceMetadata.remove(info);
       info.setStage(ResourceInfo.Stage.STAGING);
       info.setReviewStatus(0);
     } else {
@@ -523,24 +493,24 @@ public class ResourcesKBox implements WorkflowStore {
   }
 
   public List<CommentThread> commentThreads(String project) {
-    return commentThreads.find(where("project").eq(project)).toList();
+    return commentThreads.equal("project", project);
   }
 
   public synchronized boolean putCommentThread(CommentThread thread, long expectedVersion) {
     var current = commentThreads.getById(thread.id());
     if (current != null && current.version() != expectedVersion
         || current == null && expectedVersion > 0) return false;
-    return commentThreads.update(thread, true).getAffectedCount() == 1;
+    return commentThreads.put(thread);
   }
 
   /** Store opaque bytes separately so flow retrieval remains cheap. */
-  public boolean putWorkflowAttachment(String id, String flowId, String stateId, byte[] content) {
+  public synchronized boolean putWorkflowAttachment(String id, String flowId, String stateId, byte[] content) {
     var payload = new WorkflowAttachmentPayload();
     payload.id = id;
     payload.flowId = flowId;
     payload.stateId = stateId;
     payload.content = content == null ? new byte[0] : Arrays.copyOf(content, content.length);
-    return workflowAttachments.update(payload, true).getAffectedCount() == 1;
+    return workflowAttachments.put(payload);
   }
 
   public byte[] getWorkflowAttachment(String id) {
@@ -550,10 +520,10 @@ public class ResourcesKBox implements WorkflowStore {
         : Arrays.copyOf(payload.content, payload.content.length);
   }
 
-  public boolean deleteWorkflowAttachment(String id) {
+  public synchronized boolean deleteWorkflowAttachment(String id) {
     var payload = workflowAttachments.getById(id);
     if (payload == null) return false;
-    return workflowAttachments.remove(payload).getAffectedCount() == 1;
+    return workflowAttachments.remove(payload);
   }
 
   private static class ResourceMetadataDecorator implements EntityDecorator<ResourceInfo> {
@@ -579,7 +549,7 @@ public class ResourcesKBox implements WorkflowStore {
     }
   }
 
-  private static class ResourceDecorator implements EntityDecorator<ResourceImpl> {
+  static class ResourceDecorator implements EntityDecorator<ResourceImpl> {
 
     @Override
     public Class<ResourceImpl> getEntityType() {

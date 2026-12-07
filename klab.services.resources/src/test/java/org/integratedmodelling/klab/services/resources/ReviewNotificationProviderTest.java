@@ -12,6 +12,7 @@ import org.integratedmodelling.klab.resources.ResourcesKBox;
 import org.integratedmodelling.klab.services.configuration.ResourcesConfiguration;
 import org.integratedmodelling.klab.services.resources.storage.*;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalog;
+import org.integratedmodelling.klab.services.resources.persistence.ResourcesDatabaseManager;
 import org.integratedmodelling.klab.services.resources.workflow.ReviewNotificationWorker;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.Test;
@@ -37,18 +38,22 @@ class ReviewNotificationProviderTest {
   }
   @Test void providerShutdownStopsWorkerBeforeClosingResourceStores() throws Exception {
     var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS); var store = mock(ResourcesKBox.class);
-    var catalog = mock(ModelCatalog.class); var observed = new CountDownLatch(1);
+    var catalog = mock(ModelCatalog.class); var database = mock(ResourcesDatabaseManager.class);
+    var observed = new CountDownLatch(1);
     when(store.listFlows()).thenAnswer(invocation -> { observed.countDown(); return List.of(); });
     var worker = new ReviewNotificationWorker(store, directory); field(service, "reviewNotificationWorker", worker);
     field(service, "resourcesKbox", store); field(service, "kbox", catalog);
+    field(service, "resourcesDatabase", database);
     doAnswer(invocation -> { assertEquals("STOPPED", worker.health(1).state()); return null; }).when(catalog).close();
     worker.start(); assertTrue(observed.await(5, TimeUnit.SECONDS)); assertTrue(service.shutdown(1));
-    var order = inOrder(catalog, store); order.verify(catalog).close(); order.verify(store).shutdown();
+    var order = inOrder(catalog, database); order.verify(catalog).close(); order.verify(database).close();
   }
   @Test void providerInitializationStartsOneReplayWorkerUnderItsOwnDataDirectory() throws Exception {
     var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS); var store = mock(ResourcesKBox.class);
     var observed = new CountDownLatch(1); when(store.listFlows()).thenAnswer(invocation -> { observed.countDown(); return List.of(); });
     field(service, "resourcesKbox", store);
+    field(service, "resourcesDatabase", mock(ResourcesDatabaseManager.class));
+    field(service, "kbox", mock(ModelCatalog.class));
     var options = org.integratedmodelling.common.services.ServiceStartupOptions.create(
         org.integratedmodelling.klab.api.services.KlabService.Type.RESOURCES, new String[]{"-dataDir", directory.toString()});
     var startup = org.integratedmodelling.klab.services.base.BaseService.class.getDeclaredField("startupOptions");
@@ -59,7 +64,7 @@ class ReviewNotificationProviderTest {
     try {
       assertTrue(service.initializeService()); assertSame(worker, field.get(service));
       assertTrue(observed.await(5, TimeUnit.SECONDS));
-    } finally { worker.close(); }
+    } finally { assertTrue(service.shutdown(1)); }
     assertFalse(worker.health(1).deliveryEnabled());
     assertTrue(java.nio.file.Files.isRegularFile(directory.resolve("services/resources/private/review-notifications/review-notifications.lock")));
   }

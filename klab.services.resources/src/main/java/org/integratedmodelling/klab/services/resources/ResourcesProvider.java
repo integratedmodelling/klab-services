@@ -86,6 +86,7 @@ import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.resources.lang.ConceptCodelistBuilder;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalog;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalogs;
+import org.integratedmodelling.klab.services.resources.persistence.ResourcesDatabaseManager;
 import org.integratedmodelling.klab.services.resources.persistence.ModelReference;
 import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
@@ -116,6 +117,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   private final String hardwareSignature = Utils.Names.getHardwareId();
   private final WorkspaceManager workspaceManager;
   private final ResourcesKBox resourcesKbox;
+  private final ResourcesDatabaseManager resourcesDatabase;
   private final ResourceManager resourceManager;
   private final WorkflowManager workflowManager;
   private AtomicBoolean semanticSearchAvailable = new AtomicBoolean(false);
@@ -162,10 +164,19 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   public ResourcesProvider(ServiceScope scope, ServiceStartupOptions options) {
 
     super(scope, Type.RESOURCES, options);
-    this.resourcesKbox = new ResourcesKBox(scope, options, this);
+    try {
+      var directory = getConfigurationDirectory(options).toPath();
+      this.resourcesDatabase = new ResourcesDatabaseManager(directory,
+          isLocal(), () -> org.integratedmodelling.klab.indexing.ResourceIndexer.create(
+              directory.resolve("index/resources").toFile()));
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException("Cannot initialize Resources persistence", e);
+    }
+    this.resourcesKbox = resourcesDatabase.kbox();
     this.workspaceManager =
         new WorkspaceManager(
             scope, getStartupOptions(), this, this.resourcesKbox, this::resolveRemoteProject);
+    this.resourcesDatabase.setWorkspaceMonitor(workspaceManager);
     this.resourceManager = new ResourceManager(this.resourcesKbox, this);
     this.workflowManager = new WorkflowManager(this.resourcesKbox, resourceReviewEnabled());
     ((SettingsImpl) settings())
@@ -490,6 +501,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   @Override
   public synchronized boolean initializeService() {
     Logging.INSTANCE.setSystemIdentifier("Resources service: ");
+    resourcesDatabase.start();
     if (reviewNotificationWorker == null) {
       reviewNotificationWorker = new org.integratedmodelling.klab.services.resources.workflow.ReviewNotificationWorker(
           resourcesKbox, getConfigurationDirectory(getStartupOptions()).toPath().resolve("private/review-notifications"));
@@ -513,6 +525,15 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
       return new org.integratedmodelling.klab.services.resources.workflow.ReviewNotificationWorker.Health(
           "STOPPED", false, null, null, "NOT_INITIALIZED", 0, Map.of(), List.of());
     return reviewNotificationWorker.health(limit);
+  }
+
+  public ResourcesDatabaseManager databaseAdministration(UserScope scope) {
+    if (scope == null || scope.getUser() == null || !scope.getUser().isAuthenticated()
+        || scope.getUser().isAnonymous() || !isAllowed(CRUDOperation.ADMINISTER, scope)) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException(
+          "Service administration required");
+    }
+    return resourcesDatabase;
   }
 
   @Override
@@ -1429,7 +1450,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     }
 
     this.kbox.close();
-    this.resourcesKbox.shutdown();
+    try {
+      this.resourcesDatabase.close();
+    } catch (java.io.IOException failure) {
+      Logging.INSTANCE.warn("Resources database could not be closed cleanly");
+      return false;
+    }
 
     // try {
     // projectLoader.awaitTermination(secondsToWait, TimeUnit.SECONDS);

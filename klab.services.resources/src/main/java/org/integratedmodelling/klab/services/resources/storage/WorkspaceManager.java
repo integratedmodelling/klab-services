@@ -4825,9 +4825,20 @@ public class WorkspaceManager {
     return _worldview;
   }
 
-  private void saveConfiguration() {
-    File config = BaseService.getFileInConfigurationDirectory(startupOptions, "resources.yaml");
-    org.integratedmodelling.common.utils.Utils.YAML.save(this.configuration, config);
+  private synchronized void saveConfiguration() {
+    var config = BaseService.getFileInConfigurationDirectory(startupOptions, "resources.yaml").toPath();
+    try {
+      var temporary = java.nio.file.Files.createTempFile(config.getParent(), ".resources-", ".yaml");
+      try {
+        org.integratedmodelling.common.utils.Utils.YAML.save(this.configuration, temporary.toFile());
+        java.nio.file.Files.move(temporary, config, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      } finally {
+        java.nio.file.Files.deleteIfExists(temporary);
+      }
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException("Cannot save Resources project configuration", e);
+    }
   }
 
   /**
