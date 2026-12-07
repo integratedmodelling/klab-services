@@ -1,6 +1,6 @@
 # Resources persistence and recovery
 
-The Resources dashboard has a **Database** page for service administrators. The active database
+The Resources dashboard has a **Database** tab under **Administration**. The active database
 owns resource descriptors, permissions, workflow and review state, and discussions. The same
 selection applies to local and remote Resources services. Certificate type determines service
 identity and access. The database setting determines persistence.
@@ -29,7 +29,7 @@ The Resolver's separate local KBox opens under its own service data directory.
 
 ## Switch the database
 
-1. Open **Database** and choose **MongoDB** or **Embedded Nitrite**. For MongoDB, supply the
+1. Open **Administration → Database** and choose **MongoDB** or **Embedded Nitrite**. For MongoDB, supply the
    connection URI and database name. Use a database the service account can create collections and
    indexes in and read and write. The connection URI is write-only in the dashboard.
 2. Save the settings and restart Resources. The service copies current records into a fresh

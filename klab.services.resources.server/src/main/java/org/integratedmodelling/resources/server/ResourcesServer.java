@@ -51,8 +51,8 @@ public class ResourcesServer extends ServiceNetworkedInstance<ResourcesProvider>
             "resources-workflows", 110, true)
         .page("review", "Ontology review", "Prepare and edit ontology review drafts.",
             "resources-review", 120, true)
-        .page("database", "Database", "Configure durable Resources storage and backups.",
-            "resources-database", 130, true);
+        .administrationPage("database", "Database", "Configure durable Resources storage and backups.",
+            "resources-database", 130);
   }
 
   @Override

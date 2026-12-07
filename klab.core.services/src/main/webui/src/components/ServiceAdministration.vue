@@ -1,32 +1,46 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import CredentialsPanel from "./CredentialsPanel.vue";
 import ServiceImport from "./ServiceImport.vue";
 import ServiceLogs from "./ServiceLogs.vue";
 import ServiceSettingsForm from "./ServiceSettingsForm.vue";
 import type { ComponentOption } from "../services/administration";
+import { resolveExtension } from "../services/extensions";
+import type { DashboardContext, FullPageComponent } from "../types";
 
-type Section = "general" | "email" | "credentials" | "logs" | "import";
 const props = defineProps<{
-  initialSection: "general" | "credentials" | "import";
+  initialSection: string;
   serviceTitle: string;
   components: ComponentOption[];
   importSchemata: unknown;
+  pages: FullPageComponent[];
+  context: DashboardContext;
 }>();
 const emit = defineEmits<{ "components-changed": [] }>();
-const section = ref<Section>(props.initialSection);
+const section = ref(props.initialSection);
 const configurationSection = ref<"general" | "email">("general");
 const showConfiguration = ref(props.initialSection === "general");
 const openedCredentials = ref(props.initialSection === "credentials");
 const openedLogs = ref(false);
 const openedImport = ref(props.initialSection === "import");
-const sections = [
+const openedPages = ref(new Set([props.initialSection]));
+const builtInSections = [
   { name: "general", label: "General" },
   { name: "email", label: "Email" },
   { name: "credentials", label: "Credentials" },
   { name: "logs", label: "Logs" },
   { name: "import", label: "Import" },
 ];
+const sections = computed(() => [
+  ...builtInSections,
+  ...props.pages.map(page => ({ name: page.name, label: page.title })),
+]);
+const pagePanels = computed(() => props.pages.map(page => ({
+  ...page,
+  implementation: openedPages.value.has(page.name)
+    ? resolveExtension(page.component, props.context.config)
+    : undefined,
+})));
 
 function select(next: typeof section.value) {
   if (next === "general" || next === "email") {
@@ -36,6 +50,7 @@ function select(next: typeof section.value) {
   if (next === "credentials") openedCredentials.value = true;
   if (next === "logs") openedLogs.value = true;
   if (next === "import") openedImport.value = true;
+  if (props.pages.some(page => page.name === next)) openedPages.value.add(next);
   section.value = next;
 }
 </script>
@@ -70,6 +85,14 @@ function select(next: typeof section.value) {
     <div v-show="section === 'import'" id="admin-panel-import" aria-labelledby="admin-tab-import"
       class="admin-panel" role="tabpanel" tabindex="0">
       <ServiceImport v-if="openedImport" :schemata="importSchemata" @imported="emit('components-changed')" />
+    </div>
+    <div v-for="page in pagePanels" v-show="section === page.name" :key="page.name"
+      :id="`admin-panel-${page.name}`" :aria-labelledby="`admin-tab-${page.name}`"
+      class="admin-panel" role="tabpanel" tabindex="0">
+      <component :is="page.implementation" v-if="page.implementation" :context="context" />
+      <q-banner v-else-if="section === page.name" class="error-banner">
+        {{ page.title }} is unavailable in this dashboard build.
+      </q-banner>
     </div>
   </main>
 </template>

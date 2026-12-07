@@ -30,6 +30,7 @@ export interface FullPageComponent {
   component: string;
   order: number;
   requiresAuthentication: boolean;
+  administration?: boolean;
 }
 
 export interface AuthorityPage {

@@ -108,12 +108,14 @@ const advisories = computed(() =>
 const selectedPage = computed<FullPageComponent | undefined>(() =>
   config.value?.pages.find((page) => page.name === pageName.value),
 );
+const topLevelPages = computed(() => config.value?.pages.filter(page => !page.administration) ?? []);
+const administrationPages = computed(() => config.value?.pages.filter(page => page.administration) ?? []);
 const retainedComponents = new Set([
   "resources-workspace", "resources-workspaces", "resources-review", "authorities", "reasoner-workspace",
 ]);
 const retainedPage = computed(() => {
   const page = selectedPage.value;
-  if (page && retainedComponents.has(page.component)
+  if (page && !page.administration && retainedComponents.has(page.component)
       && (!page.requiresAuthentication || (authState.ready && authState.authenticated))) return page;
 });
 const retentionScope = computed(() => JSON.stringify([authState.authenticated, authState.username,
@@ -145,8 +147,10 @@ function retainedContext(name: string) {
 }
 const canAdminister = computed(() => authState.authenticated && Array.isArray(capabilities.value?.permissions)
   && capabilities.value.permissions.includes("ADMINISTER"));
-const isAdministrationRoute = computed(() => ["administration", "settings", "credentials", "import"].some(name => name === pageName.value));
+const isAdministrationRoute = computed(() => selectedPage.value?.administration === true
+  || ["administration", "settings", "credentials", "import"].some(name => name === pageName.value));
 const administrationSection = computed(() => {
+  if (selectedPage.value?.administration) return selectedPage.value.name;
   if (pageName.value === "credentials") return "credentials";
   if (pageName.value === "import") return "import";
   return "general";
@@ -324,7 +328,7 @@ watch([() => authState.authenticated, () => authState.username], () => {
 </script>
 
 <template>
-  <FullPageExtension v-if="twinEmbed && selectedPage" :page="selectedPage" :context="context" embedded />
+  <FullPageExtension v-if="twinEmbed && selectedPage && !isAdministrationRoute" :page="selectedPage" :context="context" embedded />
   <p v-else-if="twinEmbed" role="status">{{ loading ? "Loading digital twin…" : "Digital twin unavailable." }}</p>
   <q-layout v-else view="hHh lpR fFf" class="dashboard-shell" :style="{ '--klab-header-height': `${headerHeight}px` }"
     @click="followDashboardLink">
@@ -339,9 +343,9 @@ watch([() => authState.authenticated, () => authState.username], () => {
           <q-toolbar-title>{{ config?.title || "k.LAB service" }}</q-toolbar-title>
         </div>
         <q-space />
-        <nav v-if="config && (config.pages.length || config.links.length || canAdminister)" class="header-links" aria-label="Service links">
+        <nav v-if="config && (topLevelPages.length || config.links.length || canAdminister)" class="header-links" aria-label="Service links">
           <a
-            v-for="page in config.pages"
+            v-for="page in topLevelPages"
             :key="page.name"
             :href="`ui/${encodeURIComponent(page.name)}`"
             :class="{ 'header-link--active': page.name === pageName }"
@@ -360,7 +364,7 @@ watch([() => authState.authenticated, () => authState.username], () => {
             @click.prevent="navigate('ui/administration', 'administration')">Administration</a>
         </nav>
         <q-btn-dropdown
-          v-if="config && (config.pages.length || config.links.length || canAdminister)"
+          v-if="config && (topLevelPages.length || config.links.length || canAdminister)"
           class="header-menu"
           flat
           round
@@ -369,7 +373,7 @@ watch([() => authState.authenticated, () => authState.username], () => {
         >
           <q-list class="account-menu">
             <q-item
-              v-for="page in config.pages"
+              v-for="page in topLevelPages"
               :key="page.name"
               clickable
               v-close-popup
@@ -379,7 +383,7 @@ watch([() => authState.authenticated, () => authState.username], () => {
               <q-item-section avatar><q-icon name="web_asset" /></q-item-section>
               <q-item-section>{{ page.title }}</q-item-section>
             </q-item>
-            <q-separator v-if="config.pages.length && config.links.length" />
+            <q-separator v-if="topLevelPages.length && config.links.length" />
             <q-item
               v-for="link in config.links"
               :key="link.href"
@@ -430,7 +434,8 @@ watch([() => authState.authenticated, () => authState.username], () => {
         </KeepAlive>
         <ServiceAdministration v-if="isAdministrationRoute && canAdminister" :key="`${authState.username}:${pageName}`"
           :initial-section="administrationSection" :service-title="config?.title || 'k.LAB service'"
-          :components="installedComponents" :import-schemata="capabilities?.importSchemata" @components-changed="refresh" />
+          :components="installedComponents" :import-schemata="capabilities?.importSchemata"
+          :pages="administrationPages" :context="context" @components-changed="refresh" />
         <main v-else-if="isAdministrationRoute" class="full-page-main">
           <header class="full-page-heading"><h1>Administration</h1></header>
           <p v-if="loading || (refreshing && authState.authenticated && !capabilities)" class="empty-state" role="status">

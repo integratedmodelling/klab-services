@@ -52,14 +52,20 @@ public record WebUiConfiguration(
       int order,
       boolean requiresAuthentication) {}
 
-  /** A Vue component that owns the content area at {@code /ui/<name>}. */
+  /** A Vue component at {@code /ui/<name>}, optionally presented in Administration. */
   public record FullPageComponent(
       String name,
       String title,
       String description,
       String component,
       int order,
-      boolean requiresAuthentication) {}
+      boolean requiresAuthentication,
+      boolean administration) {
+    public FullPageComponent(String name, String title, String description, String component, int order,
+        boolean requiresAuthentication) {
+      this(name, title, description, component, order, requiresAuthentication, false);
+    }
+  }
 
   /** A service-specific navigation link displayed in the dashboard header. */
   public record DashboardLink(String label, String href, boolean external) {}
@@ -161,6 +167,10 @@ public record WebUiConfiguration(
       return page(
           new FullPageComponent(
               name, title, description, component, order, requiresAuthentication));
+    }
+
+    public Builder administrationPage(String name, String title, String description, String component, int order) {
+      return page(new FullPageComponent(name, title, description, component, order, true, true));
     }
 
     public Builder authorityPage(String providerUrn, String name, String title, String component, int order) {

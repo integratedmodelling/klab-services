@@ -6,6 +6,8 @@ test("configures storage and confirms a restore at desktop and mobile widths", a
     size: 8382, modifiedAt: 1796641660358,
   };
   const writes: string[] = [];
+  let databaseRequests = 0;
+  let permissions = ["ADMINISTER"];
   const status = {
     activeBackend: "nitrite", configuredBackend: "nitrite", mongoDatabase: null as string | null,
     backupDirectory: "C:\\Resources\\backups", intervalMinutes: 0, backupsToKeep: 7,
@@ -28,12 +30,16 @@ test("configures storage and confirms a restore at desktop and mobile widths", a
     serviceType: "RESOURCES", title: "k.LAB Resources service", logoUrl: "klab-logo.svg",
     authentication: { enabled: true }, links: [], modules: {}, panels: [],
     pages: [{ name: "database", title: "Database", component: "resources-database",
-      description: "Configure durable Resources storage and backups.", requiresAuthentication: true }],
+      description: "Configure durable Resources storage and backups.", requiresAuthentication: true, administration: true }],
   } }));
   await page.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
-  await page.route("**/public/capabilities", route => route.fulfill({ json: {} }));
-  await page.route("**/ui/database", route => route.fulfill({ path: "tests/theme.html", contentType: "text/html" }));
+  await page.route("**/public/capabilities", route => route.fulfill({ json: { permissions } }));
+  await page.route(/\/ui\/(administration|database)$/, route => route.fulfill({
+    path: "tests/theme.html", contentType: "text/html",
+  }));
+  await page.route("**/api/v1/admin/settings**", route => route.fulfill({ json: [] }));
   await page.route("**/api/v1/admin/database**", route => {
+    databaseRequests++;
     const request = route.request();
     expect(request.headers().authorization).toBe("Bearer fixture_admin");
     const method = request.method();
@@ -57,7 +63,11 @@ test("configures storage and confirms a restore at desktop and mobile widths", a
     return route.fulfill({ json: status });
   });
 
-  await page.goto("/ui/database");
+  await page.goto("/ui/administration");
+  await expect(page.getByRole("heading", { name: "Administration" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Database", exact: true })).toHaveCount(0);
+  expect(databaseRequests).toBe(0);
+  await page.getByRole("tab", { name: "Database", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Storage" })).toBeVisible();
   await page.getByLabel("Database backend").click();
   await page.getByRole("option", { name: "MongoDB" }).click();
@@ -78,6 +88,7 @@ test("configures storage and confirms a restore at desktop and mobile widths", a
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
   await page.screenshot({ path: test.info().outputPath("desktop-restore.png"), animations: "disabled" });
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -95,4 +106,15 @@ test("configures storage and confirms a restore at desktop and mobile widths", a
   await page.getByRole("button", { name: "Cancel restore" }).click();
   await expect(page.getByText("Queued restore cancelled.")).toBeVisible();
   expect(writes).toEqual(["configure", "backup", "restore", "cancel"]);
+
+  await page.goto("/ui/database");
+  await expect(page.getByRole("tab", { name: "Database", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "Storage" })).toBeVisible();
+
+  permissions = ["READ"];
+  const authorizedRequests = databaseRequests;
+  await page.goto("/ui/database");
+  await expect(page.getByText("Administrator permission is required to manage this service.")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Database", exact: true })).toHaveCount(0);
+  expect(databaseRequests).toBe(authorizedRequests);
 });
