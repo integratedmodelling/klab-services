@@ -162,6 +162,11 @@ public interface Stack {
    */
   boolean synchronize(Tag tag, Distribution.Synchronization sync);
 
+  /** Install and select a published build, then apply the configured retention policy. */
+  default boolean update(Tag tag, Distribution.Synchronization sync) {
+    throw new UnsupportedOperationException("Updating the selected distribution is unavailable");
+  }
+
   /**
    * Remove a locally available binary tag from disk. Source ({@link Version#HEAD}) tags cannot be
    * deleted.

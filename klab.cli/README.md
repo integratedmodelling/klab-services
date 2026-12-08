@@ -53,12 +53,15 @@ Run `klab stack list` to see build tags in the form `VERSION/RELEASE/BUILD`. The
 | Command | Action |
 | --- | --- |
 | `klab stack use TAG` | Select a locally available build for future service starts, including starts triggered by scripts and tests. |
+| `klab stack update` | Install and select the latest published build on the selected release channel. |
 | `klab stack verify TAG` | Check the local build's files against its manifest. |
 | `klab stack verify --remote TAG` | Stream the published build's files and verify their sizes and hashes without installing them. |
 | `klab stack sync TAG` | Install or repair the published distribution containing the tag. `synchronize` is an alias for `sync`. |
 | `klab stack delete TAG` | Remove the specified binary build from the local cache. If it is still published, it can be downloaded again. |
 
-Synchronization applies the configured retention policy for older installed builds. Stop local stack services before changing the selection, synchronizing, or deleting. Source builds are managed in the source checkout. Published builds are removed through the publisher's release tools.
+Synchronization applies the configured retention policy for older installed builds. Stop local stack services before updating, changing the selection, synchronizing, or deleting. Source builds are managed in the source checkout. Published builds are removed through the publisher's release tools.
+
+An update saves the new selection before removing old builds. It retains the number of previous binary builds configured in the engine's distribution settings. The command reports when the selected build has no newer published update.
 
 ## Status and diagnostics
 

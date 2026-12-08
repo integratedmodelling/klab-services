@@ -2,8 +2,10 @@ package org.integratedmodelling.common.distribution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sun.net.httpserver.HttpServer;
@@ -19,6 +21,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import org.apache.commons.exec.CommandLine;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
@@ -33,6 +36,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class StackImplTest {
 
@@ -285,6 +290,49 @@ class StackImplTest {
         stack.resolve(Stack.Tag.of(Version.create(VERSION), RELEASE, middle, false, false));
     assertEquals(middle, remoteOnly.build());
     assertFalse(remoteOnly.availableLocally());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void updateSelectsTheNewestBuildAndKeepsTheConfiguredPreviousBuilds(int keep) throws Exception {
+    var local = temporaryDirectory.resolve("local");
+    var oldest = "202608031200";
+    var middle = "202608041200";
+    createDistribution(local, true, oldest, middle);
+    createDistribution(remoteDirectory, true, oldest, middle, BUILD);
+    var previous = Stack.Tag.of(Version.create(VERSION), RELEASE, oldest, false, false);
+    var selected = Stack.Tag.of(Version.create(VERSION), RELEASE, BUILD, false, false);
+    var encoded = DistributionTagCodec.encode(selected);
+    var settings = settings(local, keep, DistributionTagCodec.encode(previous));
+    when(settings.set(Setting.CURRENT_DISTRIBUTION_TAG, encoded))
+        .thenReturn(CompletableFuture.completedFuture(encoded));
+    var stack = new StackImpl("klab", settings);
+
+    assertTrue(stack.update(selected, DistributionImpl.synchronizer(message -> {})));
+    verify(settings).set(Setting.CURRENT_DISTRIBUTION_TAG, encoded);
+    assertTrue(stack.verify(selected));
+    assertFalse(Files.exists(buildRoot(local, oldest)));
+    assertEquals(keep == 1, Files.isDirectory(buildRoot(local, middle)));
+    assertEquals(keep + 1, stack.tags().stream().filter(Stack.Tag::availableLocally).count());
+  }
+
+  @Test
+  void updateKeepsThePreviousBuildIfItCannotSaveTheNewSelection() throws Exception {
+    var local = temporaryDirectory.resolve("local");
+    var previous = "202608031200";
+    createDistribution(local, true, previous);
+    createDistribution(remoteDirectory, true, BUILD);
+    var before = Stack.Tag.of(Version.create(VERSION), RELEASE, previous, false, false);
+    var selected = Stack.Tag.of(Version.create(VERSION), RELEASE, BUILD, false, false);
+    var settings = settings(local, 0, DistributionTagCodec.encode(before));
+    when(settings.set(Setting.CURRENT_DISTRIBUTION_TAG, DistributionTagCodec.encode(selected)))
+        .thenReturn(CompletableFuture.failedFuture(new IOException("Could not write settings")));
+    var stack = new StackImpl("klab", settings);
+
+    assertThrows(IllegalStateException.class,
+        () -> stack.update(selected, DistributionImpl.synchronizer(message -> {})));
+    assertTrue(Files.isDirectory(buildRoot(local, previous)));
+    assertTrue(stack.verify(selected));
   }
 
   @Test

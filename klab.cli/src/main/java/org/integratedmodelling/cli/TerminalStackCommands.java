@@ -1,5 +1,6 @@
 package org.integratedmodelling.cli;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
@@ -18,6 +19,8 @@ import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.engine.distribution.Stack;
 
 final class TerminalStackCommands {
+  private static final Comparator<Stack.Tag> BUILD_ORDER = Comparator.comparing(Stack.Tag::version)
+      .thenComparing(Stack.Tag::build, Comparator.nullsFirst(Comparator.naturalOrder()));
   private final Supplier<Settings> settings;
   private final BiConsumer<Settings, Runnable> changeStack;
   private final BooleanSupplier developer;
@@ -41,6 +44,8 @@ final class TerminalStackCommands {
         .handler(this::list).parent()
         .subCommand("use", "Select an installed build", "Use VERSION/RELEASE/BUILD for subsequent local service starts")
         .handler(this::use).parent()
+        .subCommand("update", "Update the selected distribution", "Install and select the newest published build on the current release")
+        .handler(this::update).parent()
         .subCommand("verify", "Verify a build", "Check VERSION/RELEASE/BUILD against its file manifest")
         .option("remote", null, "Read the published files without installing them", "Verify published files")
         .handler(this::verify).parent()
@@ -64,10 +69,7 @@ final class TerminalStackCommands {
 
     var currentSettings = settings.get();
     var stack = Stack.of("klab", currentSettings);
-    var selected = stack.resolve(EngineImpl.selectDistributionTag(stack, currentSettings,
-        currentSettings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class),
-        () -> !Objects.equals(stack.resolve(Stack.Tag.LATEST_STABLE), stack.resolve(Stack.Tag.LATEST_DEVELOP))
-            && stack.tags().stream().anyMatch(Stack.Tag::availableLocally) && developer.getAsBoolean()));
+    var selected = selectedTag(stack, currentSettings);
     var entries = stack.tags().stream()
         .filter(tag -> !local || tag.availableLocally())
         .filter(tag -> !remote || published(tag))
@@ -75,6 +77,52 @@ final class TerminalStackCommands {
             + (tag.availableLocally() && tag.equals(selected) ? " (selected)" : ""))
         .toList();
     return entries.isEmpty() ? List.of("No matching distribution tags") : entries;
+  }
+
+  private Stack.Tag selectedTag(Stack stack, Settings currentSettings) {
+    return stack.resolve(EngineImpl.selectDistributionTag(stack, currentSettings,
+        currentSettings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class),
+        () -> !Objects.equals(stack.resolve(Stack.Tag.LATEST_STABLE), stack.resolve(Stack.Tag.LATEST_DEVELOP))
+            && stack.tags().stream().anyMatch(Stack.Tag::availableLocally) && developer.getAsBoolean()));
+  }
+
+  private Object update(CommandLine line) {
+    TerminalSession.arguments(line, 0, "stack update");
+    changeStack.accept(settings.get(), () -> {
+      var currentSettings = settings.get();
+      var stack = Stack.of("klab", currentSettings);
+      var current = selectedTag(stack, currentSettings);
+      if (current != null && Version.HEAD.equals(current.version())) {
+        progress.accept("Update the selected source build from its source checkout.");
+        return;
+      }
+
+      var latest = latestPublished(stack, current);
+      if (latest == null) {
+        throw new IllegalStateException(current == null ? "No published k.LAB build is available"
+            : "No published k.LAB build is available for release " + current.release());
+      }
+      if (current != null && current.availableLocally() && !isNewer(latest, current)) {
+        progress.accept("No newer published build for " + name(current));
+        return;
+      }
+      if (!stack.update(latest, DistributionImpl.synchronizer(progress))) {
+        throw new IllegalStateException("Could not update the stack to " + name(latest));
+      }
+      progress.accept("Updated and selected " + name(latest));
+    });
+    return null;
+  }
+
+  static Stack.Tag latestPublished(Stack stack, Stack.Tag current) {
+    return stack.tags().stream()
+        .filter(TerminalStackCommands::published)
+        .filter(tag -> current == null || Objects.equals(tag.release(), current.release()))
+        .max(BUILD_ORDER).orElse(null);
+  }
+
+  static boolean isNewer(Stack.Tag candidate, Stack.Tag current) {
+    return candidate != null && BUILD_ORDER.compare(candidate, current) > 0;
   }
 
   private Object use(CommandLine line) {

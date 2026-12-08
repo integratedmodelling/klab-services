@@ -19,6 +19,7 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class StackImpl implements Stack {
@@ -170,16 +171,54 @@ public class StackImpl implements Stack {
     }
 
     var distribution = synchronizationSources.getOrDefault(tag, tags.get(tag));
-    if (distribution != null
-        && distribution.synchronize(
-            settings.get(Setting.DISTRIBUTION_DIRECTORY, File.class), tag, sync)) {
-      refreshTags();
+    if (distribution != null && synchronizeDistribution(distribution, tag, sync)) {
       if (sync.isSynchronizing()) {
         removeExpiredLocalDistributions();
       }
       return true;
     }
     return false;
+  }
+
+  @Override
+  public synchronized boolean update(Tag requested, Distribution.Synchronization sync) {
+    var tag = disambiguateTag(requested);
+    var source = tag == null ? null : synchronizationSources.get(tag);
+    if (source == null || !sync.isSynchronizing()) {
+      return false;
+    }
+
+    if (!tag.availableLocally() || !verify(tag)) {
+      if (!synchronizeDistribution(source, tag, sync)) {
+        return false;
+      }
+      tag = disambiguateTag(tag);
+      if (tag == null || !tag.availableLocally() || !verify(tag)) {
+        return false;
+      }
+    }
+    try {
+      settings.set(Setting.CURRENT_DISTRIBUTION_TAG, DistributionTagCodec.encode(tag)).get();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while saving the updated build selection", interrupted);
+    } catch (ExecutionException failed) {
+      throw new IllegalStateException("Could not save the updated build selection", failed.getCause());
+    }
+
+    if (!removeExpiredLocalDistributions(tag, tag)) {
+      throw new IllegalStateException("Updated the selected build but could not remove all expired builds");
+    }
+    return true;
+  }
+
+  private boolean synchronizeDistribution(
+      DistributionImpl source, Tag tag, Distribution.Synchronization sync) {
+    if (!source.synchronize(settings.get(Setting.DISTRIBUTION_DIRECTORY, File.class), tag, sync)) {
+      return false;
+    }
+    refreshTags();
+    return true;
   }
 
   /** Retain the newest binary distribution and the configured number of previous builds. */
@@ -192,7 +231,10 @@ public class StackImpl implements Stack {
     if (newest == null) {
       return;
     }
+    removeExpiredLocalDistributions(newest, persistedCurrentTag());
+  }
 
+  private boolean removeExpiredLocalDistributions(Tag newest, Tag current) {
     var configured = settings.get(Setting.NUMBER_OF_DISTRIBUTION_TO_KEEP, Integer.class);
     var previousToKeep = Math.max(0, configured == null ? 1 : configured);
     var previous =
@@ -201,10 +243,10 @@ public class StackImpl implements Stack {
             .filter(Tag::availableLocally)
             .filter(candidate -> candidate.compareTo(newest) < 0)
             .toList();
-    var current = persistedCurrentTag();
     var currentIsPrevious = current != null && previous.stream().anyMatch(current::equals);
     var remainingSlots = Math.max(0, previousToKeep - (currentIsPrevious ? 1 : 0));
 
+    boolean success = true;
     for (var candidate : previous) {
       if (candidate.equals(current)) {
         continue;
@@ -212,9 +254,11 @@ public class StackImpl implements Stack {
       if (remainingSlots > 0) {
         remainingSlots--;
       } else if (!delete(candidate)) {
+        success = false;
         Logging.INSTANCE.warn("Could not remove expired software distribution " + candidate);
       }
     }
+    return success;
   }
 
   private Tag persistedCurrentTag() {

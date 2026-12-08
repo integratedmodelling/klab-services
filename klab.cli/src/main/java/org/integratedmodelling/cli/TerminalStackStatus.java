@@ -2,8 +2,6 @@ package org.integratedmodelling.cli;
 
 import static org.jline.utils.AttributedStyle.*;
 
-import java.util.Comparator;
-import java.util.Objects;
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.jline.utils.AttributedString;
@@ -25,15 +23,9 @@ record TerminalStackStatus(AttributedString line, boolean notice) {
       return new TerminalStackStatus(new AttributedString(label), false);
     }
 
-    var buildOrder = Comparator.comparing(Stack.Tag::version)
-        .thenComparing(Stack.Tag::build, Comparator.nullsFirst(Comparator.naturalOrder()));
-    var newer = stack.tags().stream()
-        .filter(tag -> !Version.HEAD.equals(tag.version()))
-        .filter(tag -> !tag.orphan() && Objects.equals(tag.release(), current.release()))
-        .filter(tag -> buildOrder.compare(tag, current) > 0)
-        .max(buildOrder);
-    if (newer.isPresent()) {
-      var update = TerminalServiceDirectory.safe(TerminalStackCommands.name(newer.get()));
+    var newer = TerminalStackCommands.latestPublished(stack, current);
+    if (TerminalStackCommands.isNewer(newer, current)) {
+      var update = TerminalServiceDirectory.safe(TerminalStackCommands.name(newer));
       return new TerminalStackStatus(
           new AttributedString(label + "  Update available: " + update, DEFAULT.foreground(YELLOW)),
           true);
