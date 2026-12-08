@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.api.cli;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.function.Function;
 
 public class Command {
@@ -45,6 +46,18 @@ public class Command {
 
   public List<Option> getOptions() {
     return options;
+  }
+
+  /** Options accepted by this command, including options inherited from its ancestors. */
+  public List<Option> getEffectiveOptions() {
+    var effective = new LinkedHashMap<String, Option>();
+    if (parent != null) {
+      for (var option : parent.getEffectiveOptions()) {
+        if (option.isInherited()) effective.put(option.getName(), option);
+      }
+    }
+    for (var option : options) effective.put(option.getName(), option);
+    return List.copyOf(effective.values());
   }
 
   public List<Command> getSubcommands() {
@@ -119,6 +132,14 @@ public class Command {
       var option =
           new Option(name, shortName, description, shortDescription, valueClass, defaultValue);
       options.add(option);
+      return this;
+    }
+
+    /** Add a value option that is also accepted by each descendant command. */
+    public Builder inheritedOption(
+        String name, String shortName, String description, String shortDescription,
+        Class<?> valueClass) {
+      options.add(new Option(name, shortName, description, shortDescription, valueClass, null, true));
       return this;
     }
 

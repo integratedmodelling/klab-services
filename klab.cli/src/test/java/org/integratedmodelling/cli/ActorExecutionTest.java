@@ -19,6 +19,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Message;
+import org.jline.utils.AttributedString;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -33,8 +34,9 @@ class ActorExecutionTest {
   private final ActorExecution.LocalServices localServices =
       new ActorExecution.LocalServices(user, resources, runtime);
   private final StringWriter stdout = new StringWriter();
+  private final java.util.List<AttributedString> progress = new java.util.ArrayList<>();
   private final ActorExecution execution =
-      new ActorExecution(new PrintWriter(stdout, true), new PrintWriter(new StringWriter(), true));
+      new ActorExecution(new PrintWriter(stdout, true), new PrintWriter(new StringWriter(), true), progress::add);
 
   @Test
   void parsesAFileOnceAndSubscribesBeforeStarting() throws Exception {
@@ -48,6 +50,7 @@ class ActorExecutionTest {
 
     assertEquals("Completed demo", execution.run(line(file.toString()), false, () -> localServices));
     assertEquals("console\n", stdout.toString());
+    assertTrue(progress.isEmpty());
     verify(resources).parseAsset(file.toUri().toURL(), KActorsBehavior.class, user);
     verify(runtime).createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user);
     verifyNoMoreInteractions(resources, runtime);
@@ -60,8 +63,25 @@ class ActorExecutionTest {
     var urn = "project/tests.example";
     var line = line(urn);
     line.getOptions().put("urn", true);
-    var report = DomainObject.create("tests", 1, "testsFinished", 1, "testsFailed", 1, "assertionsFailed", 1);
-    var agent = new FiniteAgent(report);
+    var running = DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000L);
+    var done = DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000L,
+        "end", 1015L, "outcome", false,
+        DomainObject.create("type", "assertion", "description", "Expected two regions", "outcome", false));
+    var second = DomainObject.create("urn", "count", "name", "Count cells", "start", 1005L,
+        "end", 1020L, "outcome", true);
+    var report = DomainObject.create("start", 995L, "end", 1025L,
+        "tests", 2, "testsFinished", 2L, "testsFailed", 1L, "assertions", 2L,
+        "assertionsFailed", 1L, done, second);
+    FiniteAgent agent = new FiniteAgent(report) {
+      @Override
+      void sendProgress() {
+        send(RuntimeAgent.TestMessageType.TEST_STARTED.constant(), running);
+        assertEquals("RUN  Verify region", progress.getFirst().toString());
+        send(RuntimeAgent.TestMessageType.TEST_FINISHED.constant(), done);
+        assertEquals("FAIL  Verify region  15 ms", progress.get(1).toString());
+        assertTrue(progress.get(1).toAnsi().contains("\u001b["));
+      }
+    };
     when(behavior.getBehaviorType()).thenReturn(KActorsBehavior.Type.UNITTEST);
     when(resources.retrieve(urn, KActorsBehavior.class, user)).thenReturn(behavior);
     when(runtime.createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user))
@@ -69,7 +89,14 @@ class ActorExecutionTest {
 
     var error = assertThrows(IllegalStateException.class,
         () -> execution.run(line, true, () -> localServices));
-    assertTrue(error.getMessage().contains("1 failed assertions"));
+    assertEquals("Test case failed", error.getMessage());
+    assertEquals(List.of(
+        "RUN  Verify region",
+        "FAIL  Verify region  15 ms",
+        "  Assertion  Expected two regions",
+        "PASS  Count cells  15 ms",
+        "FAIL  2/2 tests completed, 1 passed, 1 failed, 0 incomplete | 1/2 assertions passed, 1 failed | 30 ms"),
+        progress.stream().map(AttributedString::toString).toList());
     verify(resources).retrieve(urn, KActorsBehavior.class, user);
     verify(runtime).createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user);
     verifyNoMoreInteractions(resources, runtime);
@@ -77,15 +104,70 @@ class ActorExecutionTest {
     assertTrue(agent.disconnected);
   }
 
+  @Test
+  void explicitExecutionTimeoutStopsAnUnfinishedTest() {
+    var urn = "project.longTest";
+    var line = line(urn);
+    line.getOptions().put("timeout", 1);
+    when(behavior.getBehaviorType()).thenReturn(KActorsBehavior.Type.UNITTEST);
+    when(resources.retrieve(urn, KActorsBehavior.class, user)).thenReturn(behavior);
+    var stopped = new java.util.concurrent.atomic.AtomicBoolean();
+    var agent = new FiniteAgent(null) {
+      @Override
+      public boolean start(Object... arguments) {
+        return true;
+      }
+
+      @Override
+      public boolean stop() {
+        stopped.set(true);
+        return true;
+      }
+    };
+    when(runtime.createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user))
+        .thenReturn(agent);
+
+    var error = assertThrows(IllegalStateException.class,
+        () -> execution.run(line, true, () -> localServices));
+    assertTrue(error.getMessage().contains("did not complete within 1 second"));
+    assertTrue(stopped.get());
+  }
+
+  @Test
+  void successfulTestCaseReportsElapsedTimeAndKeepsPlainTextAvailable() {
+    var feedback = new TerminalTestFeedback(progress::add);
+    var test = DomainObject.create("urn", "verify", "start", 100L, "end", 150L, "outcome", true);
+    feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
+    feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
+    var report = DomainObject.create("start", 90L, "end", 160L, "tests", 1,
+        "testsFinished", 1L, "testsFailed", 0L, "assertions", 1L, "assertionsFailed", 0L, test);
+    feedback.accept(RuntimeAgent.TestMessageType.TESTCASE_FINISHED.messageClass(), report);
+    assertDoesNotThrow(feedback::complete);
+    assertEquals(2, progress.size());
+    assertEquals("PASS  verify  50 ms", progress.getFirst().toString());
+    assertEquals("PASS  1/1 tests completed, 1 passed, 0 failed, 0 incomplete | "
+        + "1/1 assertions passed, 0 failed | 70 ms", progress.getLast().toString());
+  }
+
+  @Test
+  void missingFinalReportMarksTheRunningTestIncomplete() {
+    var feedback = new TerminalTestFeedback(progress::add);
+    feedback.accept(RuntimeAgent.TestMessageType.TEST_STARTED.messageClass(),
+        DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000));
+    var error = assertThrows(IllegalStateException.class, feedback::complete);
+    assertEquals("The runtime did not return a test report", error.getMessage());
+    assertEquals("INCOMPLETE  Verify region", progress.get(1).toString());
+    assertTrue(progress.getLast().toString().contains("0/1 reported tests completed"));
+  }
+
   private CommandLine line(String source) {
     var line = new CommandLine();
     line.getParameters().add(source);
-    line.getOptions().put("timeout", 1);
     line.setScopeSupplier(() -> fail("Finite execution must not use the CLI's selected scope"));
     return line;
   }
 
-  private static final class FiniteAgent extends AgentImpl {
+  private static class FiniteAgent extends AgentImpl {
     private final DomainObject report;
     private Consumer<Message> listener;
     private boolean disconnected;
@@ -107,13 +189,16 @@ class ActorExecutionTest {
     public boolean start(Object... arguments) {
       assertNotNull(listener);
       send(RuntimeAgent.ConsoleMessageType.STDOUT.constant(), "console\n");
+      sendProgress();
       if (report != null) send(RuntimeAgent.TestMessageType.TESTCASE_FINISHED.constant(), report);
       listener.accept(Message.create("agent", Message.MessageClass.AgentCommunication,
           Message.MessageType.AgentStopped));
       return true;
     }
 
-    private void send(org.integratedmodelling.klab.api.collections.Constant type, Serializable payload) {
+    void sendProgress() {}
+
+    void send(org.integratedmodelling.klab.api.collections.Constant type, Serializable payload) {
       listener.accept(Message.create("agent", Message.MessageClass.AgentCommunication,
           Message.MessageType.CustomAgentMessage, new RuntimeAgent.CustomMessage(type, payload)));
     }

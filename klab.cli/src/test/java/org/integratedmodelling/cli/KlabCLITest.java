@@ -70,6 +70,21 @@ class KlabCLITest {
   }
 
   @Test
+  void scriptsAndTestsAdvertiseAnOptInExecutionTimeout() {
+    for (var command : List.of("run", "test")) {
+      var stdout = new StringWriter();
+      var stderr = new StringWriter();
+      var out = new PrintWriter(stdout, true);
+      var err = new PrintWriter(stderr, true);
+      assertEquals(0, KlabCLI.run(new String[] {command, "--help"}, out, err));
+      assertTrue(stdout.toString().contains("unlimited if omitted"));
+      assertTrue(stdout.toString().contains("(default 120)"));
+      assertEquals(2, KlabCLI.run(new String[] {command, "--timeout", "0", "example"}, out, err));
+      assertTrue(stderr.toString().contains("--timeout must be positive"));
+    }
+  }
+
+  @Test
   void batchHelpAndUsageFailuresDoNotOpenATerminalOrStartServices() {
     var stdout = new StringWriter();
     var stderr = new StringWriter();

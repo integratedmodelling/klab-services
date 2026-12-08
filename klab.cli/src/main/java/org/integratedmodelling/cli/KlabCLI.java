@@ -156,7 +156,7 @@ public final class KlabCLI extends KlabCommandLine implements AutoCloseable {
   private static CommandSpec completionSpec(Command command) {
     var spec = CommandSpec.create().name(command.getName());
     command.getSubcommands().forEach(sub -> spec.addSubcommand(sub.getName(), completionSpec(sub)));
-    for (var option : command.getOptions()) {
+    for (var option : command.getEffectiveOptions()) {
       var names = option.getShortName() == null
           ? new String[] {"--" + option.getName()}
           : new String[] {"--" + option.getName(), "-" + option.getShortName()};

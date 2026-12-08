@@ -50,6 +50,7 @@ class TerminalDiagnosticsTest {
     when(health.isOperational()).thenReturn(true);
     when(service.isLocal()).thenReturn(true);
     when(service.serviceId()).thenReturn("resource-id");
+    when(service.serviceName()).thenReturn("Research Resources");
 
     var view = TerminalStatus.render(user, new Federation("fixture", null),
         List.of(context), context, List.of(service));
@@ -62,7 +63,10 @@ class TerminalDiagnosticsTest {
     assertFalse(text.contains("\u001b"));
     assertTrue(view.toAnsi().contains("\u001b["));
     verify(service).status();
-    verify(service, never()).serviceName();
+    assertTrue(text.contains("Research Resources"));
+    assertFalse(text.contains("resource-id"));
+    assertFalse(text.contains("runtime-id"));
+    verify(service).serviceName();
     verify(user, never()).getActiveSessions();
   }
 

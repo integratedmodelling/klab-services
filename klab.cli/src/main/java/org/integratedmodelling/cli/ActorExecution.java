@@ -10,7 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.integratedmodelling.common.runtime.actors.AgentImpl;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent;
@@ -22,6 +22,7 @@ import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Message;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
+import org.jline.utils.AttributedString;
 
 final class ActorExecution {
 
@@ -29,14 +30,16 @@ final class ActorExecution {
 
   private final PrintWriter out;
   private final PrintWriter err;
+  private final Consumer<AttributedString> progress;
 
-  ActorExecution(PrintWriter out, PrintWriter err) {
+  ActorExecution(PrintWriter out, PrintWriter err, Consumer<AttributedString> progress) {
     this.out = out;
     this.err = err;
+    this.progress = progress;
   }
 
   Object run(CommandLine line, boolean testCase, Supplier<LocalServices> connect) {
-    int timeout = TerminalSession.timeout(line);
+    Integer timeout = line.getOptions().containsKey("timeout") ? TerminalSession.timeout(line) : null;
     var source = line.getParameters().getFirst();
     boolean file = line.getOptions().containsKey("file");
     boolean urn = line.getOptions().containsKey("urn");
@@ -76,7 +79,7 @@ final class ActorExecution {
     }
 
     var finished = new CompletableFuture<Void>();
-    var report = new AtomicReference<DomainObject>();
+    var feedback = testCase ? new TerminalTestFeedback(progress) : null;
     boolean completed = false;
     try {
       if (errors || !agent.isViable()) throw new IllegalStateException("Agent compilation failed");
@@ -84,19 +87,28 @@ final class ActorExecution {
         throw new IllegalStateException("The runtime did not establish deferred agent execution");
       }
 
-      try (var listener = agent.addMessageListener(message -> receive(message, finished, report))) {
+      try (var listener = agent.addMessageListener(message -> receive(message, finished, feedback))) {
         agent.tell(new RuntimeAgent.CustomMessage(
             RuntimeAgent.ConsoleMessageType.CONSOLE_ATTACH.constant(), null));
         if (!agent.start()) throw new IllegalStateException("The runtime did not accept the agent start");
-        finished.get(timeout, TimeUnit.SECONDS);
+        if (timeout == null) {
+          finished.get();
+        } else {
+          finished.get(timeout, TimeUnit.SECONDS);
+        }
         completed = true;
       }
     } catch (TimeoutException failure) {
-      throw new IllegalStateException("Behavior did not complete within " + timeout + " seconds", failure);
+      if (feedback != null) feedback.incomplete();
+      throw new IllegalStateException(
+          "Behavior did not complete within " + timeout + (timeout == 1 ? " second" : " seconds"),
+          failure);
     } catch (InterruptedException failure) {
+      if (feedback != null) feedback.incomplete();
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Behavior execution interrupted", failure);
     } catch (ExecutionException failure) {
+      if (feedback != null) feedback.incomplete();
       throw new IllegalStateException(failure.getCause().getMessage(), failure.getCause());
     } catch (Exception failure) {
       throw new IllegalStateException(failure.getMessage(), failure);
@@ -107,7 +119,11 @@ final class ActorExecution {
         agent.disconnect();
       }
     }
-    return testCase ? reviewReport(report.get()) : "Completed " + behavior.getUrn();
+    if (feedback != null) {
+      feedback.complete();
+      return null;
+    }
+    return "Completed " + behavior.getUrn();
   }
 
   private boolean reportNotifications(java.util.Collection<Notification> notifications) {
@@ -124,7 +140,7 @@ final class ActorExecution {
   }
 
   private void receive(Message message, CompletableFuture<Void> finished,
-      AtomicReference<DomainObject> report) {
+      TerminalTestFeedback feedback) {
     switch (message.getMessageType()) {
       case AgentFailed -> {
         var status = message.getPayload(RuntimeAgent.Status.class);
@@ -142,29 +158,11 @@ final class ActorExecution {
         } else if (RuntimeAgent.ConsoleMessageType.STDERR.name().equals(type)) {
           err.print(custom.payload());
           err.flush();
-        } else if (RuntimeAgent.TestMessageType.TESTCASE_FINISHED.messageClass().equals(type)
-            && custom.payload() instanceof DomainObject result) {
-          report.set(result);
+        } else if (feedback != null && custom.payload() instanceof DomainObject result) {
+          feedback.accept(type, result);
         }
       }
       default -> { }
     }
-  }
-
-  private String reviewReport(DomainObject result) {
-    if (result == null) throw new IllegalStateException("The runtime did not return a test report");
-    int tests = result.get("tests", 0);
-    int completed = result.get("testsFinished", 0);
-    int failed = result.get("testsFailed", 0);
-    int failedAssertions = result.get("assertionsFailed", 0);
-    String summary = "%d/%d tests completed, %d failed, %d failed assertions"
-        .formatted(completed, tests, failed, failedAssertions);
-    if (completed != tests || failed != 0 || failedAssertions != 0) {
-      for (var test : result.getChildren()) {
-        if (!test.get("outcome", false)) err.println(test);
-      }
-      throw new IllegalStateException(summary);
-    }
-    return summary;
   }
 }

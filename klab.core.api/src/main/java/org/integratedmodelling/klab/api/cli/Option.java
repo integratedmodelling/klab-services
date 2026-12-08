@@ -8,6 +8,7 @@ public class Option {
   private final boolean hasValue;
   private final Object defaultValue;
   private final Class<?> valueClass;
+  private final boolean inherited;
 
   public Option(
       String name,
@@ -16,6 +17,12 @@ public class Option {
       String shortDescription,
       Class<?> valueClass,
       Object defaultValue) {
+    this(name, shortName, description, shortDescription, valueClass, defaultValue, false);
+  }
+
+  Option(String name, String shortName, String description, String shortDescription,
+      Class<?> valueClass, Object defaultValue, boolean inherited) {
+    this.inherited = inherited;
     this.name = name;
     this.shortName = shortName;
     this.shortDescription = shortDescription;
@@ -23,6 +30,10 @@ public class Option {
     this.hasValue = valueClass != null && valueClass != Void.class;
     this.valueClass = valueClass;
     this.defaultValue = defaultValue;
+  }
+
+  public boolean isInherited() {
+    return inherited;
   }
 
   public String getName() {

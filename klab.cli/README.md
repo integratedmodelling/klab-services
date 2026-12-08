@@ -15,7 +15,9 @@ The k.LAB Modeler installer ships the console launcher as **klab**. Run it with 
 | `klab run --file "my script.kactors"` | Run a local k.Actors script and print its console output. |
 | `klab test --urn my.project.tests` | Run a k.Actors test case synchronized with the local Resources service. |
 
-Both `run` and `test` use local Resources and Runtime services. They reuse a running stack and start the installed distribution if any primary local service needs to come up. `--startup-timeout` controls the wait for services and `--timeout` controls the wait for execution. The defaults are 120 and 300 seconds. A source containing a path separator or ending in `.kactors` is treated as a file unless `--urn` is given. Use `--file` to select a file explicitly.
+Both `run` and `test` use local Resources and Runtime services. They reuse a running stack and start the installed distribution if any primary local service needs to come up. `--startup-timeout` controls the wait for services and `--timeout` controls the wait for execution. The startup wait defaults to 120 seconds. Scripts and tests have no execution timeout unless you supply one. A source containing a path separator or ending in `.kactors` is treated as a file unless `--urn` is given. Use `--file` to select a file explicitly.
+
+During a test run, the CLI reports when each test starts and prints its outcome and duration on completion. The final report totals completed, passed, failed and incomplete tests, assertions, and the elapsed test-case time. ANSI colors follow terminal support and the `NO_COLOR` setting.
 
 A successful command exits with status **0**, an execution or service failure with **1**, and invalid command syntax or arguments with **2**. A failed or incomplete test report is an execution failure. Local service processes launched by the CLI continue across terminal invocations and write logs beside their PID files in the configured run directory. `services stop` follows the engine setting for shutting down auxiliary services.
 
@@ -29,6 +31,19 @@ Tab completes command names and options. The shell saves command history in the 
 - `scope create NAME` and `scope connect URL` select a digital twin for subsequent commands. `scope show`, `scope list`, `scope focus OBSERVATION_ID`, `scope up` and `scope reset` inspect or change the selection. `scope send TYPE TEXT` sends a custom message to the selected scope's live agent.
 - `reason info`, `reason parents`, `reason children`, `reason resolving`, `reason distance` and `reason base` are shared with the IDE Notebook. The terminal prints Markdown documentation as text and renders hierarchies as ASCII outlines.
 
+## Service dashboards
+
+Use `reasoner`, `resources`, `runtime`, or `resolver` to open that service's dashboard in your default browser. A bare command chooses an available local service, or the only available remote when there is no local service. If several remote services are available, the CLI lists their advertised names.
+
+```sh
+klab runtime
+klab runtime list
+klab runtime -id "Research Runtime"
+klab runtime list -id "Research Runtime"
+```
+
+Pass `-id` (or `--id`) to select a service by its exact advertised name. Service subcommands accept the same selector. If the launcher has no desktop browser, it prints the dashboard URL.
+
 ## Status and diagnostics
 
 Enter `?` in the shell or run `klab "?"` to see your identity, registered sessions and digital twins, selected focus and observer, and cached health for local and remote services. Terminal output highlights health and severity when ANSI colors are available. Set `NO_COLOR` for plain text.
@@ -40,9 +55,9 @@ CLI diagnostics, including library logs during authentication, are appended to `
 | `klab log` | Show the last 50 client log lines. |
 | `klab log --level WARN --lines 20 --follow` | Show recent client warnings or errors and follow new lines. |
 | `klab log --local runtime --level ERROR` | Show recent Runtime errors through the service log API. |
-| `klab log --remote SERVICE_ID --follow` | Follow a discovered remote service's redacted log records. |
+| `klab log --remote SERVICE_NAME --follow` | Follow a discovered remote service's redacted log records. |
 
-Use a service type or an ID shown by `?`. An ID disambiguates multiple remote services of the same type. Service logs require an account authorized for the target's administrative log API. Press Ctrl+C to stop following.
+Use a service type or an advertised name shown by `?`. A name disambiguates multiple remote services of the same type. Service logs require an account authorized for the target's administrative log API. Press Ctrl+C to stop following.
 
 ## Defining commands
 

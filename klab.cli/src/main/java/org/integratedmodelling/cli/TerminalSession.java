@@ -114,31 +114,29 @@ final class TerminalSession implements AutoCloseable {
         monitor == null ? List.of() : monitor.getAllServices(KlabService.class));
   }
 
-  private BaseServiceClient logService(String selection, boolean local, CommandLine line) {
+  private List<BaseServiceClient> serviceClients() {
     var monitor = engine().getServiceMonitor();
     if (monitor == null) throw new IllegalStateException("Service discovery is unavailable");
-    var clients = monitor.getAllServices(BaseServiceClient.class).stream()
-        .filter(service -> service.isLocal() == local).toList();
-    var matches = clients.stream().filter(service -> selection.equals(service.serviceId())).toList();
+    return monitor.getAllServices(BaseServiceClient.class);
+  }
+
+  private BaseServiceClient logService(String selection, boolean local, CommandLine line) {
+    var available = TerminalServiceDirectory.available(serviceClients(), service -> service.isLocal() == local);
+    var matches = available.stream().filter(entry -> selection.equals(entry.name())).toList();
     if (matches.isEmpty()) {
-      matches = clients.stream()
-          .filter(service -> TerminalStatus.serviceType(service).equalsIgnoreCase(selection))
-          .toList();
+      // Preserve the category shorthand when it identifies a single service.
+      matches = available.stream().filter(entry ->
+          TerminalServiceDirectory.type(entry.client()).equalsIgnoreCase(selection)).toList();
     }
+    if (matches.size() == 1) return (BaseServiceClient) matches.getFirst().client();
     if (matches.isEmpty()) {
-      // A one-shot invocation can arrive before the first background service-status poll.
-      for (var service : clients) {
-        if (service.serviceId() == null) service.refreshStatus();
-      }
-      matches = clients.stream().filter(service -> selection.equals(service.serviceId())).toList();
+      return (BaseServiceClient) TerminalServiceCommands.named(available, selection, line).client();
     }
-    if (matches.isEmpty()) throw usage(line, "Unknown " + (local ? "local" : "remote") + " service: " + selection);
-    if (matches.size() > 1) throw usage(line, "More than one service matches. Select a service ID from ?");
-    return matches.getFirst();
+    throw usage(line, "More than one service matches. Select an advertised service name from ?");
   }
 
   private Object logs(CommandLine line) {
-    arguments(line, 0, "log [--local SERVICE | --remote SERVICE] [--level LEVEL] [--lines N] [--follow]");
+    arguments(line, 0, "log [--local SERVICE_NAME | --remote SERVICE_NAME] [--level LEVEL] [--lines N] [--follow]");
     String local = line.getOptions().get("local", String.class);
     String remote = line.getOptions().get("remote", String.class);
     if (local != null && remote != null) throw usage(line, "Choose either --local or --remote");
@@ -174,11 +172,12 @@ final class TerminalSession implements AutoCloseable {
   }
 
   void register(KlabCommandLine cli) {
+    new TerminalServiceCommands(this::serviceClients, TerminalServiceCommands::openBrowser).register(cli);
     cli.command("?", "Current status", "Show authentication, scopes, observation focus and services")
         .handler(this::status).build();
     cli.command("log", "Show diagnostics", "Show or follow the client log or an administrative service log")
-        .option("local", null, "Select a local service by type or ID", "Local service", String.class, null)
-        .option("remote", null, "Select a remote service by type or ID", "Remote service", String.class, null)
+        .option("local", null, "Select a local service by name or type", "Local service", String.class, null)
+        .option("remote", null, "Select a remote service by name or type", "Remote service", String.class, null)
         .option("level", "l", "Minimum level (TRACE, DEBUG, INFO, WARN, or ERROR)", "Minimum level", String.class, null)
         .option("lines", "n", "Number of recent lines or service records", "History size", Integer.class, 50)
         .option("follow", "f", "Continue printing new records until interrupted", "Follow")
@@ -327,13 +326,14 @@ final class TerminalSession implements AutoCloseable {
           "Execute a local .kactors file, or retrieve a synchronized behavior by URN");
       command.option("file", "f", "Treat SOURCE as a local file", "Local file")
           .option("urn", "u", "Treat SOURCE as a synchronized behavior URN", "Behavior URN")
-          .option("timeout", "t", "Maximum execution time in seconds", "Timeout", Integer.class, 300)
+          .option("timeout", "t", "Maximum execution time in seconds (unlimited if omitted)",
+              "Timeout", Integer.class, null)
           .option("startup-timeout", null, "Maximum local service startup wait in seconds",
               "Startup timeout", Integer.class, 120)
           .handler(line -> {
             arguments(line, 1, name + " [--file | --urn] SOURCE");
             int startupTimeout = positiveTime(line, "startup-timeout");
-            return new ActorExecution(out, err).run(line, testCase,
+            return new ActorExecution(out, err, this::print).run(line, testCase,
                 () -> localActorServices(startupTimeout));
           }).build();
     }
@@ -379,9 +379,14 @@ final class TerminalSession implements AutoCloseable {
 
   private Object serviceStatus(CommandLine line) {
     arguments(line, 0, "services status");
-    return localStatuses().entrySet().stream().map(entry -> {
+    var monitor = engine().getServiceMonitor();
+    return monitor.localStatuses().entrySet().stream().map(entry -> {
       var status = entry.getValue();
-      return entry.getKey() + " " + entry.getKey().localServiceUrl() + " "
+      var type = entry.getKey();
+      var client = monitor.localService(type, KlabService.class);
+      var name = client == null ? null : TerminalServiceDirectory.describe(client, status).name();
+      return type + (name == null ? "" : " " + TerminalServiceDirectory.safe(name))
+          + " " + type.localServiceUrl() + " "
           + (status == null || !status.isAvailable() ? "offline"
               : status.isOperational() ? "operational" : "available");
     }).toList();

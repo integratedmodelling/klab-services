@@ -205,7 +205,7 @@ public abstract class CLI {
         FormattedString.Style.BOLD);
     output.add(Objects.toString(command.getLongDescription(), ""), FormattedString.Style.ITALIC);
     output.addLine();
-    for (var option : command.getOptions()) {
+    for (var option : command.getEffectiveOptions()) {
       var shortName = option.getShortName();
       output.addLine(spacer + "  " + (shortName == null ? "" : "-" + shortName + ", ")
           + "--" + option.getName() + (option.hasValue() ? " <value>" : "") + "  "

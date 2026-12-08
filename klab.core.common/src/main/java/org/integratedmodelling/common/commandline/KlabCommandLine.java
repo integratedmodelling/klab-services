@@ -11,6 +11,7 @@ import org.apache.commons.cli.ParseException;
 import org.integratedmodelling.klab.api.cli.CLI;
 import org.integratedmodelling.klab.api.cli.Command;
 import org.integratedmodelling.klab.api.cli.CommandLine;
+import org.integratedmodelling.klab.api.cli.Option;
 import org.integratedmodelling.klab.api.scope.Scope;
 
 public class KlabCommandLine extends CLI {
@@ -79,13 +80,15 @@ public class KlabCommandLine extends CLI {
     if (args.length == 0) {
       return CommandLine.error(source, "Enter a command");
     }
-    var command = findCommand(args);
-    if (command == null) {
+    var root = findCommand(new String[] {args[0]});
+    if (root == null) {
       return CommandLine.error(source, "Unknown command: " + args[0]);
     }
 
-    if (args.length == command.depth() + 1
-        && ("--help".equals(args[command.depth()]) || "-h".equals(args[command.depth()]))) {
+    var invocation = invocation(root, args);
+    var command = invocation.command();
+    var arguments = invocation.arguments();
+    if (arguments.size() == 1 && List.of("--help", "-h").contains(arguments.getFirst())) {
       return commandHelp(source, command);
     }
 
@@ -94,9 +97,11 @@ public class KlabCommandLine extends CLI {
     ret.setCommand(command);
     ret.setScopeSupplier(scopeSupplier);
     try {
-      var parsed = DefaultParser.builder().setAllowPartialMatching(false).setStripLeadingAndTrailingQuotes(false).build().parse(
-          computeOptions(command), Arrays.copyOfRange(args, command.depth(), args.length));
-      for (var option : command.getOptions()) {
+      var options = command.getEffectiveOptions();
+      var parsed = DefaultParser.builder().setAllowPartialMatching(false)
+          .setStripLeadingAndTrailingQuotes(false).build()
+          .parse(computeOptions(options), arguments.toArray(String[]::new));
+      for (var option : options) {
         var value = parsed.hasOption(option.getName())
             ? (option.hasValue()
                 ? convert(parsed.getOptionValue(option.getName()), option)
@@ -125,6 +130,40 @@ public class KlabCommandLine extends CLI {
     }
   }
 
+  private record Invocation(Command command, List<String> arguments) {}
+
+  private Invocation invocation(Command command, String[] args) {
+    var optionsBeforeSubcommand = new ArrayList<String>();
+    int index = 1;
+    while (index < args.length && !command.getSubcommands().isEmpty()) {
+      var token = args[index];
+      var child = command.getSubcommands().stream()
+          .filter(subcommand -> subcommand.getName().equals(token)).findFirst();
+      if (child.isPresent()) {
+        command = child.get();
+        index++;
+        continue;
+      }
+
+      // An inherited option may appear before the subcommand it will be passed to.
+      int equals = token.indexOf('=');
+      var name = equals < 0 ? token : token.substring(0, equals);
+      var option = command.getEffectiveOptions().stream()
+          .filter(Option::isInherited)
+          .filter(candidate -> name.equals("--" + candidate.getName())
+              || candidate.getShortName() != null && name.equals("-" + candidate.getShortName()))
+          .findFirst();
+      if (option.isEmpty()) break;
+      optionsBeforeSubcommand.add(token);
+      index++;
+      if (option.get().hasValue() && equals < 0 && index < args.length) {
+        optionsBeforeSubcommand.add(args[index++]);
+      }
+    }
+    optionsBeforeSubcommand.addAll(Arrays.asList(args).subList(index, args.length));
+    return new Invocation(command, optionsBeforeSubcommand);
+  }
+
   private CommandLine commandHelp(String source, Command command) {
     var path = command.getPath().split("\\.");
     var help = new String[path.length + 1];
@@ -133,7 +172,7 @@ public class KlabCommandLine extends CLI {
     return parseArguments(source, help);
   }
 
-  private Object convert(String value, org.integratedmodelling.klab.api.cli.Option option) {
+  private Object convert(String value, Option option) {
     try {
       var type = option.getValueClass();
       var converted = org.integratedmodelling.klab.api.utils.Utils.Data.asType(value, type);
@@ -144,9 +183,9 @@ public class KlabCommandLine extends CLI {
     }
   }
 
-  private Options computeOptions(Command command) {
+  private Options computeOptions(List<Option> definitions) {
     var options = new Options();
-    for (var option : command.getOptions()) {
+    for (var option : definitions) {
       options.addOption(org.apache.commons.cli.Option.builder(option.getShortName())
           .longOpt(option.getName()).desc(option.getLongDescription()).hasArg(option.hasValue()).build());
     }
