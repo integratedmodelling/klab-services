@@ -72,25 +72,30 @@
 
         <dependency>
             <groupId>org.integratedmodelling</groupId>
-            <artifactId>klab.modeler</artifactId>
+            <artifactId>klab.core.common</artifactId>
             <version>${klab.version}</version>
         </dependency>
         <dependency>
             <groupId>info.picocli</groupId>
-            <artifactId>picocli-shell-jline3</artifactId>
-            <version>4.7.6</version>
+            <artifactId>picocli</artifactId>
+            <version>4.7.7</version>
         </dependency>
         <dependency>
-            <groupId>args4j</groupId>
-            <artifactId>args4j</artifactId>
-            <version>2.37</version>
-            <scope>compile</scope>
+            <groupId>org.jline</groupId>
+            <artifactId>jline</artifactId>
+            <version>3.26.1</version>
         </dependency>
         <dependency>
-            <groupId>com.github.vlsi.mxgraph</groupId>
-            <artifactId>jgraphx</artifactId>
-            <version>4.2.2</version>
-            <scope>compile</scope>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.10.1</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>5.18.0</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

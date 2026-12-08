@@ -18,7 +18,9 @@ public interface LocalInstance {
 
   enum Option {
     PROVIDE_INPUT_STREAM,
-    PROVIDE_OUTPUT_STREAM
+    PROVIDE_OUTPUT_STREAM,
+    /** Redirect process output to a log so the product can outlive its launcher. */
+    DETACHED
   }
 
   /** The release this is an instance of */

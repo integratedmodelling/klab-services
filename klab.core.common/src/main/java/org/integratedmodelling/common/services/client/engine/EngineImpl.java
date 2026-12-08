@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import org.integratedmodelling.common.authentication.AnonymousEngineCertificate;
 import org.integratedmodelling.common.authentication.Authentication;
 import org.integratedmodelling.common.authentication.CertificateCatalog;
 import org.integratedmodelling.common.authentication.CertificateInstallation;
@@ -75,11 +76,21 @@ public class EngineImpl implements Engine, PropertyHolder {
   private Stack.Tag distributionTag = Stack.Tag.LATEST_STABLE;
   private Worldview worldview;
   private long lastWorldviewUpdate;
+  private final boolean manageRuntimeAuxiliaries;
   private final ScopeAdvertisements scopeAdvertisements = new ScopeAdvertisements();
 
   public EngineImpl(
       Consumer<Status> engineStatusMonitor,
       BiConsumer<KlabService, KlabService.ServiceStatus> serviceStatusMonitor) {
+    this(engineStatusMonitor, serviceStatusMonitor, true);
+  }
+
+  /** Construct a client whose runtime auxiliaries may be managed explicitly by its host. */
+  public EngineImpl(
+      Consumer<Status> engineStatusMonitor,
+      BiConsumer<KlabService, KlabService.ServiceStatus> serviceStatusMonitor,
+      boolean manageRuntimeAuxiliaries) {
+    this.manageRuntimeAuxiliaries = manageRuntimeAuxiliaries;
     Configuration.INSTANCE.setDefaults(settings);
     this.serviceStatusMonitor = serviceStatusMonitor;
     this.engineStatusMonitor = engineStatusMonitor;
@@ -125,7 +136,7 @@ public class EngineImpl implements Engine, PropertyHolder {
     scopeAdvertisements.close();
     booted.set(false);
 
-    if (serviceMonitor != null) {
+    if (manageRuntimeAuxiliaries && serviceMonitor != null) {
       serviceMonitor.stopApplicationAuxiliaryServices();
     }
     ClientScopeManager.INSTANCE.close();
@@ -238,6 +249,10 @@ public class EngineImpl implements Engine, PropertyHolder {
 
   @Override
   public Map<KlabService.Type, KlabService> startLocalServices() {
+    return startLocalServices(false);
+  }
+
+  public Map<KlabService.Type, KlabService> startLocalServices(boolean detached) {
     if (!localServiceStartupRunning.compareAndSet(false, true)) {
       throw new IllegalStateException("Local service startup is already in progress");
     }
@@ -247,7 +262,8 @@ public class EngineImpl implements Engine, PropertyHolder {
       // becomes operational again only when the 4 local are available
       onlineStatusNotified = false;
       scopeAdvertisements.clear();
-      return serviceMonitor.startLocalServices(softwareStack, distributionTag, defaultUser);
+      if (detached) prepareLocalStack();
+      return serviceMonitor.startLocalServices(softwareStack, distributionTag, defaultUser, detached);
     } finally {
       localServiceStartupRunning.set(false);
     }
@@ -260,7 +276,15 @@ public class EngineImpl implements Engine, PropertyHolder {
 
   @Override
   public void boot() {
+    boot(null);
+  }
 
+  /** Boot the terminal client without resolving a distribution until lifecycle work needs it. */
+  public void bootCli(boolean skipAuthentication) {
+    boot(skipAuthentication);
+  }
+
+  private void boot(Boolean cliSkipAuthentication) {
     Klab.INSTANCE.setExecutionContext(
         new Klab.ExecutionContext(KlabService.Type.ENGINE) {
           @Override
@@ -270,11 +294,22 @@ public class EngineImpl implements Engine, PropertyHolder {
         });
 
     if (this.defaultUser == null) {
-      this.defaultUser = authenticate();
+      this.defaultUser = cliSkipAuthentication == null
+          ? authenticate() : authenticateCliStartup(cliSkipAuthentication);
     }
 
     setupUserMessaging();
+    if (cliSkipAuthentication == null) {
+      loadLocalStack();
+      ensureRuntimeAuxiliariesForLocalRuntime(null);
+    }
+  }
 
+  private void prepareLocalStack() {
+    if (this.softwareStack == null) loadLocalStack();
+  }
+
+  private void loadLocalStack() {
     this.softwareStack = Stack.of("klab", settings);
 
     var restoredTag =
@@ -296,12 +331,11 @@ public class EngineImpl implements Engine, PropertyHolder {
         this.distributionTag = Stack.Tag.LATEST_DEVELOP;
       }
     }
+  }
 
-    ensureRuntimeAuxiliariesForLocalRuntime(null);
-
-    // TODO now check what is available and default to any admissible defaults if present
-
-    // TODO see if we need the local federation and if so, ensure the local broker is running
+  public CompletableFuture<Void> stopInstalledLocalServices() {
+    prepareLocalStack();
+    return serviceMonitor.stopInstalledServices(softwareStack, distributionTag);
   }
 
   private void setupUserMessaging() {
@@ -342,7 +376,7 @@ public class EngineImpl implements Engine, PropertyHolder {
   }
 
   private void ensureRuntimeAuxiliariesForLocalRuntime(Engine.Status status) {
-    if (replacingCertificate.get()) return;
+    if (!manageRuntimeAuxiliaries || replacingCertificate.get()) return;
     if (serviceMonitor == null || softwareStack == null || distributionTag == null) {
       return;
     }
@@ -424,6 +458,45 @@ public class EngineImpl implements Engine, PropertyHolder {
     return activateAuthentication(data, Authentication.INSTANCE.getLastEngineAuthenticationResponse());
   }
 
+  /**
+   * Establish the initial CLI identity. Only the invocation's explicit skip flag bypasses
+   * an installed certificate, leaving the persisted engine preferences untouched.
+   */
+  private synchronized UserScope authenticateCliStartup(boolean skipAuthentication) {
+    if (defaultUser != null) return defaultUser;
+    var file = certificateDirectory().resolve(KlabCertificate.DEFAULT_ENGINE_CERTIFICATE_FILENAME);
+    var certificate = !skipAuthentication && Files.isRegularFile(file)
+        ? KlabCertificateImpl.createFromFile(file.toFile())
+        : new AnonymousEngineCertificate();
+    var data = Authentication.INSTANCE.authenticateCertificate(certificate, settings);
+    return activateAuthentication(data, Authentication.INSTANCE.getLastEngineAuthenticationResponse());
+  }
+
+  /** Activate the installed certificate from an already started anonymous CLI session. */
+  public UserScope loginWithInstalledCertificate() {
+    beginCertificateChange();
+    try {
+      synchronized (this) {
+        requireStoppedLocalServices();
+        var file = certificateDirectory().resolve(KlabCertificate.DEFAULT_ENGINE_CERTIFICATE_FILENAME);
+        if (!Files.isRegularFile(file)) throw new IllegalStateException("No k.LAB certificate is installed");
+        var certificate = KlabCertificateImpl.createFromFile(file.toFile());
+        var candidate = Authentication.INSTANCE.authenticateCertificate(certificate, settings);
+        var response = Authentication.INSTANCE.getLastEngineAuthenticationResponse();
+        if (!(candidate.getFirst() instanceof UserIdentity identity)
+            || !identity.isAuthenticated() || identity.isAnonymous()) {
+          throw new IllegalStateException("The installed certificate could not authenticate");
+        }
+        requireStoppedLocalServices();
+        return switchAuthentication(certificateCatalog(), file, candidate, response, false);
+      }
+    } catch (IOException failure) {
+      throw new IllegalStateException("Cannot activate the installed certificate", failure);
+    } finally {
+      replacingCertificate.set(false);
+    }
+  }
+
   private UserScope activateAuthentication(
       Pair<Identity, List<ServiceReference>> data, EngineAuthenticationResponse response) {
     this.authData = data;
@@ -479,7 +552,8 @@ public class EngineImpl implements Engine, PropertyHolder {
               synchronized (EngineImpl.this) {
                 if (generation == authenticationGeneration) notifyLocalEngine(status);
               }
-            });
+            },
+            manageRuntimeAuxiliaries);
     this.serviceMonitor.setLocalAuthenticationResponse(this.authenticationResponse);
 
     return this.defaultUser;
@@ -551,7 +625,7 @@ public class EngineImpl implements Engine, PropertyHolder {
           throw new IllegalStateException("Could not authenticate " + username + " with the saved certificate");
         }
         requireStoppedLocalServices();
-        return switchAuthentication(catalog, source, candidate, response);
+        return switchAuthentication(catalog, source, candidate, response, true);
       }
     } catch (IOException e) {
       throw new IllegalStateException("Cannot activate the saved certificate", e);
@@ -561,11 +635,11 @@ public class EngineImpl implements Engine, PropertyHolder {
   }
 
   private UserScope switchAuthentication(CertificateCatalog catalog, Path source,
-      Pair<Identity, List<ServiceReference>> candidate, EngineAuthenticationResponse response)
-      throws IOException {
+      Pair<Identity, List<ServiceReference>> candidate, EngineAuthenticationResponse response,
+      boolean updateAnonymousSetting) throws IOException {
     var previousData = authData;
     var previousResponse = authenticationResponse;
-    boolean anonymous = settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class);
+    boolean anonymous = updateAnonymousSetting && settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class);
     var directory = certificateDirectory();
     catalog.retainActiveCertificate();
     var installation = source.equals(directory.resolve("klab.cert"))

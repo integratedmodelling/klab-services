@@ -1,0 +1,450 @@
+package org.integratedmodelling.cli;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.integratedmodelling.common.commandline.KlabCommandLine;
+import org.integratedmodelling.common.configuration.CommonConfiguration;
+import org.integratedmodelling.common.logging.Logging;
+import org.integratedmodelling.klab.api.Klab;
+import org.integratedmodelling.common.services.client.engine.EngineImpl;
+import org.integratedmodelling.klab.api.actors.RuntimeAgent;
+import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
+import org.integratedmodelling.klab.api.cli.Command;
+import org.integratedmodelling.klab.api.cli.CommandLine;
+import org.integratedmodelling.klab.api.collections.Constant;
+import org.integratedmodelling.klab.api.configuration.Setting;
+import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.Persistence;
+import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.api.services.KlabService;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.RuntimeService;
+
+final class TerminalSession implements AutoCloseable {
+  private final PrintWriter out;
+  private final PrintWriter err;
+  private final boolean skipAuthentication;
+  private EngineImpl engine;
+  private java.util.function.Consumer<String> previousInfoWriter;
+  private ContextScope context;
+
+  TerminalSession(PrintWriter out, PrintWriter err, boolean skipAuthentication) {
+    this.out = out;
+    this.err = err;
+    this.skipAuthentication = skipAuthentication;
+  }
+
+  PrintWriter out() {
+    return out;
+  }
+
+  PrintWriter err() {
+    return err;
+  }
+
+  private EngineImpl engine() {
+    return engine(skipAuthentication);
+  }
+
+  private EngineImpl engine(boolean skip) {
+    if (engine == null) {
+      // Read-only commands should not implicitly launch local infrastructure.
+      if (Klab.INSTANCE.getConfiguration() == null) {
+        Klab.INSTANCE.setConfiguration(new CommonConfiguration());
+      }
+      engine = new EngineImpl(null, null, false);
+      previousInfoWriter = Logging.INSTANCE.getInfoWriter();
+      // The SLF4J logger already writes engine diagnostics to stderr.
+      Logging.INSTANCE.setInfoWriter(null);
+      engine.bootCli(skip);
+    }
+    return engine;
+  }
+
+  UserScope scope() {
+    return context == null ? engine().getUser() : context;
+  }
+
+  void startInteractive() {
+    engine();
+  }
+
+  String prompt() {
+    return context == null ? "k.LAB> " : context.getName() + "> ";
+  }
+
+  void register(KlabCommandLine cli) {
+    cli.command("services", "Local services", "Start, stop or report on local services")
+        .handler(this::serviceStatus)
+        .subCommand("status", "Service status", "Report availability of local service endpoints")
+        .handler(this::serviceStatus).parent()
+        .subCommand("start", "Start services", "Start the installed stack and wait for operational endpoints")
+        .option("timeout", "t", "Maximum wait in seconds", "Timeout", Integer.class, 120)
+        .handler(this::startServices).parent()
+        .subCommand("stop", "Stop services", "Stop local services and wait for shutdown")
+        .option("timeout", "t", "Maximum wait in seconds", "Timeout", Integer.class, 60)
+        .handler(this::stopServices).parent()
+        .build();
+
+    cli.command("auth", "Authentication", "Authenticate with the active certificate or manage installed certificates")
+        .subCommand("login", "Certificate login", "Authenticate with the active certificate")
+        .handler(line -> identity(line, true)).parent()
+        .subCommand("who", "Current user", "Show the current user")
+        .handler(line -> identity(line, false)).parent()
+        .subCommand("list", "Installed identities", "List identities in the certificate catalog")
+        .handler(line -> {
+          arguments(line, 0, "auth list");
+          return engine().getCertificateUsers();
+        }).parent()
+        .subCommand("install", "Install a certificate", "Install and authenticate with a certificate file")
+        .option("confirm", null, "Ask before installing the certificate", "Confirm installation")
+        .handler(this::installCertificate).parent()
+        .subCommand("use", "Switch identity", "Switch to an installed certificate by username")
+        .handler(line -> {
+          arguments(line, 1, "auth use USERNAME");
+          return changeIdentity(client -> client.switchCertificateUser(line.getParameters().getFirst()));
+        }).parent()
+        .build();
+
+    cli.command("state", "Shell state", "Read or change values held for the life of this shell")
+        .subCommand("list", "List shell values", "Show all shell values")
+        .handler(line -> {
+          arguments(line, 0, "state list");
+          return new TreeMap<>(line.getState());
+        }).parent()
+        .subCommand("set", "Set a shell value", "Set NAME VALUE, or prompt for VALUE with --prompt NAME")
+        .option("prompt", "p", "Read the value interactively", "Prompt for the value")
+        .handler(line -> {
+          boolean prompt = line.getOptions().containsKey("prompt");
+          arguments(line, prompt ? 1 : 2, "state set NAME VALUE | state set --prompt NAME");
+          var name = line.getParameters().getFirst();
+          var value = prompt ? line.ask(name + "> ") : line.getParameters().get(1);
+          line.getState().put(name, value);
+          return null;
+        }).parent()
+        .subCommand("get", "Get a shell value", "Print the value of NAME")
+        .handler(line -> {
+          arguments(line, 1, "state get NAME");
+          var name = line.getParameters().getFirst();
+          if (!line.getState().containsKey(name)) throw usage(line, "Unknown shell value: " + name);
+          return line.getState().get(name);
+        }).parent()
+        .subCommand("unset", "Remove a shell value", "Remove NAME from the shell state")
+        .handler(line -> {
+          arguments(line, 1, "state unset NAME");
+          line.getState().remove(line.getParameters().getFirst());
+          return null;
+        }).parent()
+        .build();
+
+    cli.command("scope", "Execution scope", "Select, inspect or communicate with a digital twin")
+        .handler(this::scopeStatus)
+        .subCommand("show", "Current scope", "Show the user, twin and observation selected in this shell")
+        .handler(this::scopeStatus).parent()
+        .subCommand("list", "List contexts", "List contexts visible on the selected runtime")
+        .handler(line -> {
+          arguments(line, 0, "scope list");
+          var current = scope();
+          return current.getService(RuntimeService.class).getContextInfo(current).stream()
+              .map(info -> info.getConfiguration().getName() + " [" + info.getConfiguration().getId() + "]")
+              .toList();
+        }).parent()
+        .subCommand("connect", "Connect to a twin", "Select a digital twin by URL for subsequent commands")
+        .handler(line -> {
+          arguments(line, 1, "scope connect URL");
+          try {
+            var url = URI.create(line.getParameters().getFirst()).toURL();
+            return select(engine().getUser().connect(url));
+          } catch (java.net.MalformedURLException failure) {
+            throw usage(line, "A digital twin URL is required");
+          }
+        }).parent()
+        .subCommand("create", "Create a twin", "Create a digital twin on the selected runtime")
+        .handler(line -> {
+          arguments(line, 1, "scope create NAME");
+          var user = engine().getUser();
+          var runtime = user.getService(RuntimeService.class);
+          var configuration = DigitalTwin.Configuration.builder()
+              .name(line.getParameters().getFirst())
+              .serverUrl(runtime.getUrl())
+              .serviceId(runtime.serviceId())
+              .accessRights(ResourcePrivileges.create(user))
+              .persistence(Persistence.IDLE_TIMEOUT)
+              .build();
+          return select(user.getUserSession(runtime).createContext(configuration));
+        }).parent()
+        .subCommand("focus", "Focus an observation", "Select an observation by ID within the current twin")
+        .handler(line -> {
+          arguments(line, 1, "scope focus OBSERVATION_ID");
+          var current = requireContext();
+          long id;
+          try {
+            id = Long.parseLong(line.getParameters().getFirst());
+          } catch (NumberFormatException failure) {
+            throw usage(line, "An integer observation ID is required");
+          }
+          var observation = current.getObservation(id);
+          if (observation == null) throw usage(line, "Unknown observation: " + id);
+          return select(current.within(observation));
+        }).parent()
+        .subCommand("up", "Move up a scope", "Move from an observation to its parent, or return to the user")
+        .handler(line -> {
+          arguments(line, 0, "scope up");
+          context = context != null && context.getParentScope() instanceof ContextScope parent
+              ? parent : null;
+          return scopeStatus(line);
+        }).parent()
+        .subCommand("reset", "Select user scope", "Clear the current selection")
+        .handler(line -> {
+          arguments(line, 0, "scope reset");
+          context = null;
+          return scopeStatus(line);
+        }).parent()
+        .subCommand("send", "Send an agent message", "Send TYPE TEXT to the agent in the current scope")
+        .handler(line -> {
+          arguments(line, 2, "scope send TYPE TEXT");
+          var agent = requireContext().getAgent();
+          if (agent == null || !agent.isAlive()) throw new IllegalStateException("No live agent in this scope");
+          agent.tell(new RuntimeAgent.CustomMessage(
+              Constant.create(line.getParameters().getFirst()), line.getParameters().get(1)));
+          return null;
+        }).parent()
+        .build();
+
+    for (var testCase : new boolean[] {false, true}) {
+      String name = testCase ? "test" : "run";
+      Command.Builder command = cli.command(name,
+          testCase ? "Run a k.Actors test case" : "Run a k.Actors script",
+          "Execute a local .kactors file, or retrieve a synchronized behavior by URN");
+      command.option("file", "f", "Treat SOURCE as a local file", "Local file")
+          .option("urn", "u", "Treat SOURCE as a synchronized behavior URN", "Behavior URN")
+          .option("timeout", "t", "Maximum execution time in seconds", "Timeout", Integer.class, 300)
+          .option("startup-timeout", null, "Maximum local service startup wait in seconds",
+              "Startup timeout", Integer.class, 120)
+          .handler(line -> {
+            arguments(line, 1, name + " [--file | --urn] SOURCE");
+            int startupTimeout = positiveTime(line, "startup-timeout");
+            return new ActorExecution(out, err).run(line, testCase,
+                () -> localActorServices(startupTimeout));
+          }).build();
+    }
+  }
+
+  private Object identity(CommandLine line, boolean login) {
+    arguments(line, 0, login ? "auth login" : "auth who");
+    boolean started = engine != null;
+    var user = engine(login ? false : skipAuthentication).getUser();
+    if (!login) return user.getUser().getUsername();
+    if (started && user.getUser().isAnonymous()) {
+      return changeIdentity(EngineImpl::loginWithInstalledCertificate);
+    }
+    return authenticated(user);
+  }
+
+  private Object installCertificate(CommandLine line) {
+    arguments(line, 1, "auth install [--confirm] CERTIFICATE");
+    if (line.getOptions().containsKey("confirm")
+        && !"yes".equalsIgnoreCase(line.ask("Install certificate? Type yes to continue: ").strip())) {
+      return "Certificate installation cancelled";
+    }
+    var file = Path.of(line.getParameters().getFirst()).toFile();
+    return changeIdentity(client -> client.installCertificate(file));
+  }
+
+  private String changeIdentity(java.util.function.Function<EngineImpl, UserScope> change) {
+    var client = engine();
+    var previous = client.getOwner();
+    try {
+      return authenticated(change.apply(client));
+    } finally {
+      if (client.getOwner() != previous) context = null;
+    }
+  }
+
+  private String authenticated(UserScope scope) {
+    if (scope == null || scope.getUser().isAnonymous() || !scope.getUser().isAuthenticated()) {
+      throw new IllegalStateException("Certificate authentication failed");
+    }
+    return "Authenticated as " + scope.getUser().getUsername();
+  }
+
+  private Object serviceStatus(CommandLine line) {
+    arguments(line, 0, "services status");
+    return localStatuses().entrySet().stream().map(entry -> {
+      var status = entry.getValue();
+      return entry.getKey() + " " + entry.getKey().localServiceUrl() + " "
+          + (status == null || !status.isAvailable() ? "offline"
+              : status.isOperational() ? "operational" : "available");
+    }).toList();
+  }
+
+  private Object startServices(CommandLine line) {
+    arguments(line, 0, "services start [--timeout SECONDS]");
+    long deadline = deadline(line);
+    ensureLocalServices(deadline);
+    return "Local services are operational";
+  }
+
+  private void ensureLocalServices(long deadline) {
+    if (!localServicesOperational()) {
+      withLifecycleLock(deadline, () -> {
+        if (!localServicesOperational()) {
+          engine().startLocalServices(true);
+          waitUntil(deadline, this::localServicesOperational, "Local services did not become operational");
+        }
+      });
+    }
+  }
+
+  private void withLifecycleLock(long deadline, Runnable action) {
+    var directory = engine().getSettings().get(Setting.RUN_DIRECTORY, java.io.File.class).toPath();
+    try {
+      Files.createDirectories(directory);
+      try (var channel = FileChannel.open(directory.resolve("cli-services.lock"),
+          StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+        while (System.nanoTime() < deadline) {
+          try (var lock = channel.tryLock()) {
+            if (lock != null) {
+              action.run();
+              return;
+            }
+          }
+          TimeUnit.MILLISECONDS.sleep(100);
+        }
+        throw new IllegalStateException("Another process is changing local services");
+      }
+    } catch (IOException failure) {
+      throw new UncheckedIOException("Cannot lock local service lifecycle", failure);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while waiting for local services", interrupted);
+    }
+  }
+
+  private boolean localServicesOperational() {
+    return localStatuses().values().stream().allMatch(status -> status != null && status.isOperational());
+  }
+
+  private ActorExecution.LocalServices localActorServices(int seconds) {
+    ensureLocalServices(System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds));
+    var monitor = engine().getServiceMonitor();
+    var resources = monitor.localService(KlabService.Type.RESOURCES, ResourcesService.class);
+    var runtime = monitor.localService(KlabService.Type.RUNTIME, RuntimeService.class);
+    if (resources == null || runtime == null) {
+      throw new IllegalStateException("Local Resources and Runtime services are required");
+    }
+    return new ActorExecution.LocalServices(engine().getUser(), resources, runtime);
+  }
+
+  private Object stopServices(CommandLine line) {
+    arguments(line, 0, "services stop [--timeout SECONDS]");
+    long deadline = deadline(line);
+    withLifecycleLock(deadline, () -> stopLocalServices(deadline));
+    context = null;
+    return "Local services are stopped";
+  }
+
+  private void stopLocalServices(long deadline) {
+    var client = engine();
+    var monitor = client.getServiceMonitor();
+    try {
+      client.stopInstalledLocalServices()
+          .get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException failure) {
+      throw new IllegalStateException("Local service shutdown timed out", failure);
+    } catch (InterruptedException failure) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Local service shutdown interrupted", failure);
+    } catch (java.util.concurrent.ExecutionException failure) {
+      throw new IllegalStateException("Local service shutdown failed", failure.getCause());
+    }
+    waitUntil(deadline, () -> monitor.arePrimaryProcessesStopped()
+        && localStatuses().values().stream().noneMatch(status -> status != null && status.isAvailable()),
+        "Local services did not stop");
+  }
+
+  private Map<KlabService.Type, KlabService.ServiceStatus> localStatuses() {
+    return engine().getServiceMonitor().localStatuses();
+  }
+
+  private Object scopeStatus(CommandLine line) {
+    arguments(line, 0, "scope show");
+    if (context == null) return "User " + engine().getUser().getUser().getUsername();
+    var observation = context.getContextObservation();
+    return describe(context) + (observation == null ? "" : " / observation " + observation.getId());
+  }
+
+  private Object select(ContextScope selected) {
+    if (selected == null) throw new IllegalStateException("The runtime did not return a context");
+    context = selected;
+    return describe(selected);
+  }
+
+  private String describe(ContextScope selected) {
+    return selected.getName() + " [" + selected.getId() + "]";
+  }
+
+  private ContextScope requireContext() {
+    if (context == null) throw new IllegalStateException("Select a twin with scope connect or scope create");
+    return context;
+  }
+
+  static int timeout(CommandLine line) {
+    return positiveTime(line, "timeout");
+  }
+
+  private static int positiveTime(CommandLine line, String optionName) {
+    int timeout = (Integer) line.getOptions().get(optionName);
+    if (timeout <= 0) throw usage(line, "--" + optionName + " must be positive");
+    return timeout;
+  }
+
+  private static long deadline(CommandLine line) {
+    return System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout(line));
+  }
+
+  private static void waitUntil(long deadline, java.util.function.BooleanSupplier ready, String message) {
+    while (!ready.getAsBoolean()) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) throw new IllegalStateException(message);
+      try {
+        TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)));
+      } catch (InterruptedException failure) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("Interrupted while waiting for local services", failure);
+      }
+    }
+  }
+
+  static void arguments(CommandLine line, int count, String usage) {
+    if (line.getParameters().size() != count) throw usage(line, "Usage: " + usage);
+  }
+
+  static KlabCommandLineError usage(CommandLine line, String message) {
+    return new KlabCommandLineError(message, line.getCommandLine());
+  }
+
+  @Override
+  public void close() {
+    if (engine != null) {
+      try {
+        engine.shutdown();
+        if (engine.getServiceMonitor() != null) engine.getServiceMonitor().disconnect();
+      } finally {
+        Logging.INSTANCE.setInfoWriter(previousInfoWriter);
+      }
+    }
+  }
+}

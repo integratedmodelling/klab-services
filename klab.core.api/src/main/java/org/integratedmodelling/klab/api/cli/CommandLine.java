@@ -2,6 +2,9 @@ package org.integratedmodelling.klab.api.cli;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -19,10 +22,13 @@ public class CommandLine {
   private List<String> parameters = new ArrayList<>();
   private String commandLine;
   private Scope scope;
+  private Supplier<Scope> scopeSupplier;
   private String errorMessage;
   private boolean error;
   private Command command;
   private Object result;
+  private Map<String, Object> state = Map.of();
+  private Function<String, String> input;
 
   public static CommandLine error(String commandLine, String message) {
     var result = new CommandLine();
@@ -57,10 +63,20 @@ public class CommandLine {
   }
 
   public Scope getScope() {
+    if (scopeSupplier != null) {
+      var supplier = scopeSupplier;
+      scopeSupplier = null;
+      scope = supplier.get();
+    }
     return scope;
   }
 
+  public void setScopeSupplier(Supplier<Scope> scopeSupplier) {
+    this.scopeSupplier = scopeSupplier;
+  }
+
   public void setScope(Scope scope) {
+    this.scopeSupplier = null;
     this.scope = scope;
   }
 
@@ -97,7 +113,7 @@ public class CommandLine {
    * @param <T>
    */
   public <T> T getAs(int n, Class<T> tClass) {
-    var param = parameters.size() > n ? parameters.get(n) : null;
+    var param = n >= 0 && parameters.size() > n ? parameters.get(n) : null;
     return param == null ? null : convert(param, tClass);
   }
 
@@ -112,7 +128,9 @@ public class CommandLine {
 
     if (Utils.Data.isPODClass(tClass)) {
       return Utils.Data.asType(string, tClass);
-    } else if (Concept.class.isAssignableFrom(tClass) && scope != null) {
+    }
+    var scope = getScope();
+    if (Concept.class.isAssignableFrom(tClass) && scope != null) {
       return (T) scope.getService(Reasoner.class).resolveConcept(string);
     } else if (Observable.class.isAssignableFrom(tClass) && scope != null) {
       return (T) scope.getService(Reasoner.class).resolveObservable(string);
@@ -128,8 +146,26 @@ public class CommandLine {
     return null;
   }
 
+  void setEnvironment(Map<String, Object> state, Function<String, String> input) {
+    this.state = state;
+    this.input = input;
+  }
+
+  /** Mutable session state shared by commands on the same CLI. */
+  public Map<String, Object> getState() {
+    return state;
+  }
+
+  public boolean isInteractive() {
+    return input != null;
+  }
+
+  /** Ask the host for input. Batch and notebook hosts without an input callback fail immediately. */
   public String ask(String prompt) {
-    return null;
+    if (input == null) {
+      throw new IllegalStateException("Interactive input is unavailable");
+    }
+    return input.apply(prompt);
   }
 
   public void setCommand(Command command) {

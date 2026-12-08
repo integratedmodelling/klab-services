@@ -3,6 +3,7 @@ package org.integratedmodelling.common.distribution;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
@@ -261,6 +262,13 @@ public abstract class LocalInstanceImpl implements LocalInstance {
       }
     }
 
+    if (startOptions.contains(Option.DETACHED)) {
+      if (startOptions.size() != 1 || customStreamHandler) {
+        throw new IllegalArgumentException("Detached products cannot expose process streams");
+      }
+      return startDetached(commandLine);
+    }
+
     boolean provideOutputStream = startOptions.contains(Option.PROVIDE_OUTPUT_STREAM);
     boolean provideInputStream = startOptions.contains(Option.PROVIDE_INPUT_STREAM);
 
@@ -328,7 +336,52 @@ public abstract class LocalInstanceImpl implements LocalInstance {
     }
   }
 
-  private void persistState(long pid) {
+  private boolean startDetached(CommandLine command) {
+    var arguments = new ArrayList<String>();
+    arguments.add(command.getExecutable());
+    for (var argument : command.getArguments()) {
+      // Commons Exec may have quoted an argument for its platform launcher.
+      if (argument.length() > 1
+          && (argument.charAt(0) == '"' || argument.charAt(0) == '\'')
+          && argument.charAt(0) == argument.charAt(argument.length() - 1)) {
+        argument = argument.substring(1, argument.length() - 1);
+      }
+      arguments.add(argument);
+    }
+    var builder = new ProcessBuilder(arguments)
+        .directory(product.getLocalPath())
+        .redirectErrorStream(true)
+        .redirectOutput(ProcessBuilder.Redirect.appendTo(
+            new File(pidFile.getParentFile(), product.getType().getId() + ".log")));
+    builder.environment().putAll(environmentOverrides);
+    try {
+      process = builder.start();
+      pid = process.pid();
+      if (!persistState(pid)) throw new IOException("Cannot record the detached process ID");
+      status.set(Status.RUNNING);
+      var started = process;
+      started.onExit().thenAccept(exited -> {
+        synchronized (this) {
+          if (process != exited) return;
+          if (stopRequested.get() || exited.exitValue() == 0) {
+            markStopped();
+          } else {
+            markError();
+          }
+        }
+      });
+      // These products do not consume input. Close the pipe before the launcher exits.
+      process.getOutputStream().close();
+      return true;
+    } catch (IOException failure) {
+      if (process != null) process.destroy();
+      markError();
+      Logging.INSTANCE.error("Failed to start " + product.getType().getId() + ": " + failure.getMessage());
+      return false;
+    }
+  }
+
+  private boolean persistState(long pid) {
     try {
       var startMillis =
           ProcessHandle.of(pid)
@@ -338,8 +391,10 @@ public abstract class LocalInstanceImpl implements LocalInstance {
       this.processStartMillis = startMillis;
       String data = pid + ":" + product.getType().getId() + ":" + startMillis;
       Files.writeString(pidFile.toPath(), data, StandardCharsets.UTF_8);
+      return true;
     } catch (IOException e) {
       Logging.INSTANCE.error("Failed to save PID file: " + e.getMessage());
+      return false;
     }
   }
 

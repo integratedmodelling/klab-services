@@ -69,6 +69,47 @@ class CertificateAuthenticationTest {
     } finally { engine.shutdown(); }
   }
 
+  @Test void cliStartupUsesInstalledCertificateUnlessExplicitlySkipped() throws Exception {
+    var requests = new AtomicInteger();
+    var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    hub.createContext(ServicesAPI.HUB.AUTHENTICATE_ENGINE, exchange -> {
+      requests.incrementAndGet();
+      try (exchange) {
+        exchange.getRequestBody().readAllBytes();
+        var body = """
+            {"userData":{"identity":{"id":"fixture-user","email":"fixture@example.test"},
+              "token":"fixture-token","expiry":"2099-01-01T00:00:00Z"}}
+            """.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, body.length);
+        exchange.getResponseBody().write(body);
+      }
+    });
+    hub.start();
+    try (var monitors = mockConstruction(ServiceMonitor.class)) {
+      var installed = certificate("klab.cert", "fixture-user",
+          "http://127.0.0.1:" + hub.getAddress().getPort());
+      var original = Files.readString(installed);
+      for (boolean skip : List.of(true, false)) {
+        var client = engine(null, mock(ServiceMonitor.class));
+        client.getUsers().clear();
+        var settings = client.getSettings();
+        when(settings.get(Setting.LOGIN_ANONYMOUSLY, Boolean.class)).thenReturn(true);
+        try {
+          client.bootCli(skip);
+          assertEquals(skip, client.getUser().getUser().isAnonymous());
+          assertEquals(skip ? 0 : 1, requests.get());
+          verify(settings, never()).set(eq(Setting.LOGIN_ANONYMOUSLY), anyBoolean());
+        } finally {
+          client.shutdown();
+        }
+      }
+      assertEquals(original, Files.readString(installed));
+    } finally {
+      hub.stop(0);
+    }
+  }
+
   @Test void importsAndSwitchesBetweenTwoCertificates() throws Exception {
     var requests = new AtomicInteger();
     var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

@@ -10,14 +10,26 @@ import org.integratedmodelling.klab.api.utils.Utils;
 public abstract class CLI {
 
   List<Command> commands = new ArrayList<>();
-  Map<String, Command> commandMap = new HashMap<>();
+  Map<String, Command> commandMap = new LinkedHashMap<>();
+  private final Map<String, Object> state = new java.util.concurrent.ConcurrentHashMap<>();
+  private Function<String, String> input;
+
+  /** Session-local values shared by handlers on this CLI instance. */
+  public Map<String, Object> getState() {
+    return state;
+  }
+
+  /** Install a prompt callback, or pass null to disable interactive input. */
+  public void setInput(Function<String, String> input) {
+    this.input = input;
+  }
 
   private Function<Object, Object> resultHandler = Function.identity();
 
   public static void main(String[] args) {}
 
   public List<Command> getCommands() {
-    return commands;
+    return Collections.unmodifiableList(commands);
   }
 
   public void run() {}
@@ -68,21 +80,8 @@ public abstract class CLI {
    * @return
    */
   public Object submit(String commandLine) {
-    var cl = parse(commandLine);
-    if (cl == null) {
-      return resultHandler.apply(
-          new KlabCommandLineError("Command line parsing failed for: " + commandLine, commandLine));
-    }
-    if (cl.isError()) {
-      return resultHandler.apply(new KlabCommandLineError(cl.getErrorMessage(), commandLine));
-    } else if (cl.getCommand() != null && cl.getCommand().getHandler() != null) {
-      try {
-        return resultHandler.apply(cl.getCommand().getHandler().apply(cl));
-      } catch (Throwable t) {
-        return resultHandler.apply(t);
-      }
-    }
-    return resultHandler.apply(null);
+    var execution = execute(commandLine);
+    return execution.getResult();
   }
 
   /**
@@ -98,32 +97,60 @@ public abstract class CLI {
    * @return
    */
   public CommandLine execute(String commandLine) {
-    var cl = parse(commandLine);
-    if (cl == null) {
-      cl = CommandLine.error(commandLine, "Command line parsing failed for: " + commandLine);
-      cl.setResult(resultHandler.apply(null));
+    try {
+      return executeParsed(parse(commandLine), commandLine);
+    } catch (RuntimeException failure) {
+      return failed(CommandLine.error(commandLine, failure.getMessage()), failure);
     }
-    if (cl.isError()) {
-      return cl;
-    } else if (cl.getCommand() != null && cl.getCommand().getHandler() != null) {
-      try {
-        var ret = cl.getCommand().getHandler().apply(cl);
-        cl.setResult(resultHandler.apply(ret));
-      } catch (Throwable t) {
-        cl.setResult(resultHandler.apply(t));
-        cl.setError(true);
-        cl.setErrorMessage(t.getMessage());
-      }
-    }
-    return cl;
   }
 
-  public void registerCommand(Command ret) {
-    if (ret.parent == null) {
-      commands.add(ret);
+  protected CommandLine executeParsed(CommandLine line, String source) {
+    if (line == null) {
+      line = CommandLine.error(source, "Command line parsing failed");
     }
-    commandMap.put(ret.getPath(), ret);
-    ret.subcommands.forEach(this::registerCommand);
+    if (line.isError()) {
+      return failed(line, new KlabCommandLineError(line.getErrorMessage(), source));
+    }
+    line.setEnvironment(state, input);
+    try {
+      var handler = line.getCommand() == null ? null : line.getCommand().getHandler();
+      var result = handler == null ? null : handler.apply(line);
+      if (line.isError()) {
+        return failed(line, new KlabCommandLineError(line.getErrorMessage(), source));
+      }
+      if (result instanceof Throwable failure) {
+        return failed(line, failure);
+      }
+      line.setResult(resultHandler.apply(result));
+      return line;
+    } catch (Exception failure) {
+      return failed(line, failure);
+    }
+  }
+
+  private CommandLine failed(CommandLine line, Throwable failure) {
+    line.setError(true);
+    line.setErrorMessage(Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
+    try {
+      line.setResult(resultHandler.apply(failure));
+    } catch (RuntimeException renderingFailure) {
+      line.setResult(failure);
+    }
+    return line;
+  }
+
+  public void registerCommand(Command command) {
+    var previous = commandMap.get(command.getPath());
+    if (command.parent == null) {
+      if (previous == null) {
+        commands.add(command);
+      } else {
+        commands.set(commands.indexOf(previous), command);
+        commandMap.keySet().removeIf(path -> path.startsWith(command.getPath() + "."));
+      }
+    }
+    commandMap.put(command.getPath(), command);
+    command.subcommands.forEach(this::registerCommand);
   }
 
   protected Command findCommand(String[] args) {
@@ -153,24 +180,37 @@ public abstract class CLI {
 
     ret.addLine("Commands: \n");
 
-    for (var command : commands) {
+    if (!commandLine.getParameters().isEmpty()) {
+      var path = commandLine.getParameters().toArray(String[]::new);
+      var command = findCommand(path);
+      if (command == null || command.depth() != path.length) {
+        throw new KlabCommandLineError("Unknown command: " + String.join(" ", path),
+            commandLine.getCommandLine());
+      }
       documentCommand(command, ret, 2, cmdLength);
+    } else {
+      for (var command : commands) {
+        documentCommand(command, ret, 2, cmdLength);
+      }
     }
 
     return ret;
   }
 
-  // TODO add subcommands, options, arguments
   private void documentCommand(Command command, FormattedString output, int level, int cmdLength) {
     var spacer = " ".repeat(level);
     output.add(
         spacer + Utils.Strings.fillUpLeftAligned(command.getName(), " ", cmdLength),
         new Color(153, 0, 0), // dark red. Use Theme.KEYWORD when theme is internalized
         FormattedString.Style.BOLD);
-    output.add(command.getLongDescription(), FormattedString.Style.ITALIC);
+    output.add(Objects.toString(command.getLongDescription(), ""), FormattedString.Style.ITALIC);
     output.addLine();
     for (var option : command.getOptions()) {
-      // TODO
+      var shortName = option.getShortName();
+      output.addLine(spacer + "  " + (shortName == null ? "" : "-" + shortName + ", ")
+          + "--" + option.getName() + (option.hasValue() ? " <value>" : "") + "  "
+          + option.getLongDescription()
+          + (option.getDefaultValue() == null ? "" : " (default " + option.getDefaultValue() + ")"));
     }
     for (var subcommand : command.getSubcommands()) {
       documentCommand(subcommand, output, level + 2, cmdLength);

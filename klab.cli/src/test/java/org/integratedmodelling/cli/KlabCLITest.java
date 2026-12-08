@@ -1,0 +1,86 @@
+package org.integratedmodelling.cli;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.integratedmodelling.common.commandline.KlabCommandLine;
+import org.integratedmodelling.klab.api.cli.FormattedString;
+import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
+import org.junit.jupiter.api.Test;
+
+class KlabCLITest {
+
+  @Test
+  void preservesArgumentsAndProvidesOptionAliasesAndDefaults() {
+    var cli = new KlabCommandLine();
+    cli.command("show", "Show", "Show values")
+        .option("count", "c", "Number of values", "Count", Integer.class, 2)
+        .option("verbose", null, "Show details", "Verbose")
+        .handler(line -> List.of(line.getOptions().get("count"), line.getOptions().get("c"),
+            line.getOptions().containsKey("verbose"), List.copyOf(line.getParameters())))
+        .build();
+    assertEquals(List.of(2, 2, false, List.of("C:\\Program Files\\sample.kactors", "")),
+        cli.submit(" show \"C:\\Program Files\\sample.kactors\" '' "));
+    assertEquals(List.of(4, 4, true, List.of("a b", "-file", "\"quoted\"")),
+        cli.executeArguments("show", "--count=4", "--verbose", "--", "a b", "-file", "\"quoted\"")
+            .getResult());
+    assertInstanceOf(KlabCommandLineError.class, cli.submit("show --count=zero"));
+    assertInstanceOf(KlabCommandLineError.class, cli.submit("show --ver"));
+    assertInstanceOf(KlabCommandLineError.class, cli.submit("show \"unterminated"));
+  }
+
+  @Test
+  void exposesScopedStateAndInputAndKeepsHelpLocal() {
+    var scopeLookups = new AtomicInteger();
+    var cli = new KlabCommandLine(() -> {
+      scopeLookups.incrementAndGet();
+      return null;
+    });
+    cli.command("store", "Store", "Store a value")
+        .handler(line -> line.getState().put("value", line.ask("Value?"))).build();
+    cli.command("read", "Read", "Read a value")
+        .handler(line -> line.getState().get("value")).build();
+    assertInstanceOf(IllegalStateException.class, cli.submit("store"));
+    cli.setInput(prompt -> "input");
+    cli.submit("store");
+    assertEquals("input", cli.submit("read"));
+    var help = assertInstanceOf(FormattedString.class, cli.submit("help reason info"));
+    assertTrue(help.toString().contains("--syntax"));
+    assertEquals(0, scopeLookups.get());
+  }
+
+  @Test
+  void replacementRemovesOldChildrenAndBothExecutionMethodsReportFailures() {
+    var cli = new KlabCommandLine();
+    cli.command("group", "Group", "Group")
+        .subCommand("old", "Old", "Old command").handler(line -> "old").parent().build();
+    cli.command("group", "Replacement", "Replacement")
+        .subCommand("new", "New", "New command").handler(line -> {
+          line.setError(true);
+          line.setErrorMessage("explicit failure");
+          return "ignored";
+        }).parent().build();
+    assertInstanceOf(KlabCommandLineError.class, cli.submit("group old"));
+    assertEquals("explicit failure", cli.execute("group new").getErrorMessage());
+    assertInstanceOf(KlabCommandLineError.class, cli.submit("group new"));
+    assertEquals(1, cli.getCommands().stream().filter(c -> c.getName().equals("group")).count());
+  }
+
+  @Test
+  void batchHelpAndUsageFailuresDoNotOpenATerminalOrStartServices() {
+    var stdout = new StringWriter();
+    var stderr = new StringWriter();
+    var out = new PrintWriter(stdout, true);
+    var err = new PrintWriter(stderr, true);
+    assertEquals(0, KlabCLI.run(new String[] {"run", "--help"}, out, err));
+    assertTrue(stdout.toString().contains("--startup-timeout"));
+    assertEquals(0, KlabCLI.run(new String[] {"--skip-auth", "--help"}, out, err));
+    assertTrue(stdout.toString().contains("Start with an anonymous identity"));
+    assertFalse(stdout.toString().contains("k.LAB>"));
+    assertEquals(2, KlabCLI.run(new String[] {"test", "--file", "--urn", "example"}, out, err));
+    assertTrue(stderr.toString().contains("Choose either --file or --urn"));
+  }
+}

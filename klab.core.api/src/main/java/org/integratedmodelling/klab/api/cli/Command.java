@@ -56,6 +56,7 @@ public class Command {
   }
 
   public void addSubcommand(Command subcommand) {
+    subcommand.parent = this;
     this.subcommands.add(subcommand);
   }
 
@@ -68,11 +69,9 @@ public class Command {
     private Function<CommandLine, Object> handler;
     private List<Option> options = new ArrayList<>();
     private List<Builder> subCommands = new ArrayList<>();
-    private Function<CommandLine, Object> commandConsumer;
     private String commandName;
     private String commandDescription;
     private String commandShortDescription;
-    private String commandHelp;
     private Builder parent;
 
     CLI cli;

@@ -1,6 +1,7 @@
 package org.integratedmodelling.common.services.client.engine;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,6 +42,10 @@ import org.integratedmodelling.klab.rest.ServiceReference;
  */
 public class ServiceMonitor {
 
+  public static final List<KlabService.Type> PRIMARY_TYPES =
+      List.of(KlabService.Type.RESOURCES, KlabService.Type.REASONER,
+          KlabService.Type.RUNTIME, KlabService.Type.RESOLVER);
+
   private final AtomicBoolean processShutdownMonitorRunning = new AtomicBoolean();
 
   private final Map<BaseServiceClient, KlabService.ServiceStatus> clients =
@@ -75,14 +80,22 @@ public class ServiceMonitor {
   private volatile Thread languageServerShutdownHook;
   private volatile String localAuthenticationPackage;
 
-  @SuppressWarnings("unchecked")
   public ServiceMonitor(
+      Scope user, Settings settings, boolean useLocalServices, List<ServiceReference> services,
+      BiConsumer<KlabService, KlabService.ServiceStatus> serviceChangeMonitor,
+      Consumer<Engine.Status> engineChangeMonitor) {
+    this(user, settings, useLocalServices, services, serviceChangeMonitor, engineChangeMonitor, true);
+  }
+
+  @SuppressWarnings("unchecked")
+  ServiceMonitor(
       Scope user,
       Settings settings,
       boolean useLocalServices,
       List<ServiceReference> services,
       BiConsumer<KlabService, KlabService.ServiceStatus> serviceChangeMonitor,
-      Consumer<Engine.Status> engineChangeMonitor) {
+      Consumer<Engine.Status> engineChangeMonitor,
+      boolean refreshImmediately) {
 
     this.settings = settings;
     if (serviceChangeMonitor != null) {
@@ -151,7 +164,7 @@ public class ServiceMonitor {
 
       for (var client : clientSnapshot()) {
         client.addListener((status, message) -> handleStatus(client, status, message));
-        refreshClientStatusAsync(client);
+        if (refreshImmediately) refreshClientStatusAsync(client);
       }
     }
   }
@@ -206,6 +219,11 @@ public class ServiceMonitor {
     return instance != null && instance.getStatus() == LocalInstance.Status.RUNNING
         ? instance
         : null;
+  }
+
+  public boolean arePrimaryProcessesStopped() {
+    return PRIMARY_TYPES.stream().map(serviceInstances::get)
+        .allMatch(instance -> instance == null || !instance.isAlive());
   }
 
   public boolean areLocalProcessesStopped() {
@@ -603,13 +621,40 @@ public class ServiceMonitor {
 
   public int stopLocalServices() {
 
+    var services = clientSnapshot().stream().filter(BaseServiceClient::isLocal).toList();
+    stopLocalServices(services);
+    return services.size();
+  }
+
+  /** Discover processes from an earlier launcher and wait for the existing shutdown operation. */
+  public CompletableFuture<Void> stopInstalledServices(Stack stack, Stack.Tag tag) {
+    for (var type : PRIMARY_TYPES) {
+      restoreInstance(stack, tag, type, Distribution.Product.Type.forService(type));
+    }
+    if (settings.get(Setting.STOP_AUXILIARY_SERVICES, Boolean.class)) {
+      restoreInstance(stack, tag, KlabService.Type.DATABASE, Distribution.Product.Type.DATABASE_SERVER);
+      restoreInstance(stack, tag, KlabService.Type.AMQP_BROKER, Distribution.Product.Type.AMQP_BROKER);
+    }
+    var services = clientSnapshot().stream()
+        .filter(service -> service.isLocal() && service.isAlive()).toList();
+    return stopLocalServices(services).thenRun(this::stopApplicationAuxiliaryServices);
+  }
+
+  private void restoreInstance(Stack stack, Stack.Tag tag, KlabService.Type type,
+      Distribution.Product.Type productType) {
+    if (stack != null && tag != null) {
+      serviceInstances.computeIfAbsent(type, ignored -> stack.instance(productType, tag));
+    }
+  }
+
+  private CompletableFuture<Void> stopLocalServices(List<BaseServiceClient> services) {
     stoppingLocalServices = true;
     publishTransitionStatus(true);
-
-    var services = clientSnapshot().stream().filter(BaseServiceClient::isLocal).toList();
+    var completed = new CompletableFuture<Void>();
 
     Thread.ofVirtual()
         .name("klab-local-instance-stop")
+        .uncaughtExceptionHandler((thread, failure) -> completed.completeExceptionally(failure))
         .start(
             () -> {
               var shutdownThreads = new ArrayList<Thread>();
@@ -651,9 +696,9 @@ public class ServiceMonitor {
               refreshLocalClientStatuses();
               recomputeEngineStatus();
               recomputeWhenProcessesHaveStopped();
+              completed.complete(null);
             });
-
-    return services.size();
+    return completed;
   }
 
   /**
@@ -745,6 +790,12 @@ public class ServiceMonitor {
       KlabService.Type serviceType,
       UserScope user,
       boolean publishStatus) {
+    return startAuxiliaryService(softwareStack, distributionTag, serviceType, user, publishStatus, false);
+  }
+
+  private boolean startAuxiliaryService(
+      Stack softwareStack, Stack.Tag distributionTag, KlabService.Type serviceType,
+      UserScope user, boolean publishStatus, boolean detached) {
     if (softwareStack == null || distributionTag == null) {
       return false;
     }
@@ -767,7 +818,7 @@ public class ServiceMonitor {
       return true;
     }
 
-    var ret = product.start();
+    var ret = start(product, detached);
 //    if (ret && user != null) {
 //      user.info("Service " + serviceType + " is starting");
 //    }
@@ -847,6 +898,11 @@ public class ServiceMonitor {
 
   public Map<KlabService.Type, KlabService> startLocalServices(
       Stack softwareStack, Stack.Tag distributionTag, UserScope user) {
+    return startLocalServices(softwareStack, distributionTag, user, false);
+  }
+
+  public Map<KlabService.Type, KlabService> startLocalServices(
+      Stack softwareStack, Stack.Tag distributionTag, UserScope user, boolean detached) {
 
     var ret = new HashMap<KlabService.Type, KlabService>();
 
@@ -854,18 +910,12 @@ public class ServiceMonitor {
 
       stoppingLocalServices = false;
       publishTransitionStatus(false);
-      startAuxiliaryService(softwareStack, distributionTag, KlabService.Type.DATABASE, user, false);
+      startAuxiliaryService(softwareStack, distributionTag, KlabService.Type.DATABASE, user, false, detached);
       if (shouldStartLocalBroker(user)) {
         startAuxiliaryService(
-            softwareStack, distributionTag, KlabService.Type.AMQP_BROKER, user, false);
+            softwareStack, distributionTag, KlabService.Type.AMQP_BROKER, user, false, detached);
       }
-      for (var serviceType :
-          new KlabService.Type[] {
-            KlabService.Type.RESOURCES,
-            KlabService.Type.REASONER,
-            KlabService.Type.RUNTIME,
-            KlabService.Type.RESOLVER
-          }) {
+      for (var serviceType : PRIMARY_TYPES) {
 
         var product =
             softwareStack.instance(
@@ -889,7 +939,7 @@ public class ServiceMonitor {
 //                    + serviceType);
           } else if (product.getStatus() == LocalInstance.Status.STOPPED) {
             prepareLocalAuthenticationHandoff(product, serviceType, user);
-            if (product.start()) {
+            if (start(product, detached)) {
 //              user.info("Service " + serviceType + " is starting");
             }
           } else {
@@ -909,10 +959,45 @@ public class ServiceMonitor {
       }
       refreshLocalClientStatusesAsync();
     } else {
+      if (detached) throw new IllegalStateException("No usable local k.LAB distribution is installed");
       user.error("Software stack " + softwareStack + " is not usable");
     }
 
     return ret;
+  }
+
+  private boolean start(LocalInstance product, boolean detached) {
+    return detached ? product.start(LocalInstance.Option.DETACHED) : product.start();
+  }
+
+  /** Return current availability at each standard local endpoint. */
+  public Map<KlabService.Type, KlabService.ServiceStatus> localStatuses() {
+    var result = new LinkedHashMap<KlabService.Type, KlabService.ServiceStatus>();
+    var snapshot = clientSnapshot();
+    for (var type : PRIMARY_TYPES) {
+      var client = localClient(type, snapshot);
+      if (client == null) {
+        result.put(type, null);
+      } else {
+        var status = client.refreshStatus();
+        result.put(type, status);
+        handleStatus(client, status, false);
+      }
+    }
+    return result;
+  }
+
+  /** Select the client at the standard local endpoint, independent of user service preferences. */
+  public <T extends KlabService> T localService(KlabService.Type type, Class<T> serviceClass) {
+    return serviceClass.cast(localClient(type, clientSnapshot()));
+  }
+
+  private BaseServiceClient localClient(KlabService.Type type, List<BaseServiceClient> snapshot) {
+    var localUrl = type.localServiceUrl().toExternalForm();
+    return snapshot.stream()
+        .filter(client -> isLocalServiceClient(client, type)
+            && localUrl.equals(client.getUrl().toExternalForm()))
+        .findFirst().orElse(null);
   }
 
   private void prepareLocalAuthenticationHandoff(
