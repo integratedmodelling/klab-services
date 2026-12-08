@@ -20,7 +20,7 @@ final class TerminalStatus {
 
   static AttributedString render(UserScope user, Federation federation,
       Collection<SessionScope> scopes, ContextScope context, Collection<KlabService> services,
-      TerminalStackStatus stack) {
+      TerminalStackStatus stack, String localProcesses) {
     var entries = services.stream()
         .map(service -> TerminalServiceDirectory.describe(service, service.status())).toList();
     var names = new HashMap<String, String>();
@@ -44,6 +44,7 @@ final class TerminalStatus {
       }
     }
     output.append("\nStack           ", BOLD).append(stack.line());
+    output.append("\nLocal processes ", BOLD).append(localProcesses);
     output.append("\nCurrent scope   ", BOLD);
     output.append(context == null ? (user == null ? "none" : "user") : scopeName(context));
     output.append("\nFocus           ", BOLD);

@@ -11,11 +11,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.configuration.CommonConfiguration;
 import org.integratedmodelling.common.distribution.LocalInstanceImpl;
@@ -35,6 +37,7 @@ import org.integratedmodelling.klab.api.collections.Constant;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.engine.distribution.Distribution;
 import org.integratedmodelling.klab.api.engine.distribution.LocalInstance;
 import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
@@ -103,8 +106,18 @@ final class TerminalSession implements AutoCloseable {
     var runDirectory = settings.get(Setting.RUN_DIRECTORY, File.class);
     withLifecycleLock(runDirectory.toPath(), System.nanoTime() + TimeUnit.SECONDS.toNanos(60), () -> {
       try {
-        if ((engine != null && !engine.areLocalServicesStopped())
-            || LocalInstanceImpl.hasRunningServices(runDirectory)) {
+        var running = LocalInstanceImpl.runningServices(runDirectory);
+        if (!running.isEmpty()) {
+          boolean languageServer = running.contains(Distribution.Product.Type.LANGUAGE_SERVER);
+          var guidance = languageServer
+              ? "Close Modeler before changing the distribution."
+              : "Run services stop before changing the distribution.";
+          if (languageServer && running.size() > 1) {
+            guidance += " Run services stop for the remaining services.";
+          }
+          throw new IllegalStateException(guidance + " Still running: " + processNames(running) + ".");
+        }
+        if (engine != null && !engine.areLocalServicesStopped()) {
           throw new IllegalStateException("Stop local stack services before changing the distribution");
         }
       } catch (IOException failure) {
@@ -156,7 +169,22 @@ final class TerminalSession implements AutoCloseable {
         client == null ? List.of() : ClientScopeManager.INSTANCE.registeredScopes(client),
         context,
         monitor == null ? List.of() : monitor.getAllServices(KlabService.class),
-        stackStatus(client));
+        stackStatus(client), localProcessStatus());
+  }
+
+  private String localProcessStatus() {
+    try {
+      var runDirectory = stackSettings().get(Setting.RUN_DIRECTORY, File.class);
+      var running = LocalInstanceImpl.runningServices(runDirectory);
+      return running.isEmpty() ? "none" : processNames(running);
+    } catch (IOException | RuntimeException failure) {
+      Logging.INSTANCE.warn("Could not check local stack processes", failure);
+      return "unavailable";
+    }
+  }
+
+  private static String processNames(Set<Distribution.Product.Type> running) {
+    return running.stream().map(Distribution.Product.Type::getName).collect(Collectors.joining(", "));
   }
 
   private TerminalStackStatus stackStatus(EngineImpl client) {

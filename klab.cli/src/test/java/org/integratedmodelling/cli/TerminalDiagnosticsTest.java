@@ -56,13 +56,15 @@ class TerminalDiagnosticsTest {
     when(service.serviceName()).thenReturn("Research Resources");
 
     var view = TerminalStatus.render(user, new Federation("fixture", null),
-        List.of(context), context, List.of(service), TerminalStackStatus.unavailable());
+        List.of(context), context, List.of(service), TerminalStackStatus.unavailable(),
+        "k.LAB LSP language server");
     var text = view.toString();
     assertTrue(text.contains("authenticated  operator  federation fixture"));
     assertTrue(text.contains("Test twin [twin-id]"));
     assertTrue(text.contains("Focus [21]"));
     assertTrue(text.contains("messaging connected"));
     assertTrue(text.contains("RESOURCES  local  operational"));
+    assertTrue(text.contains("Local processes k.LAB LSP language server"));
     assertFalse(text.contains("\u001b"));
     assertTrue(view.toAnsi().contains("\u001b["));
     verify(service).status();

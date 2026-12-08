@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.common.services.client.engine.ServiceMonitor;
+import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.klab.api.cli.FormattedString;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
@@ -100,6 +102,25 @@ class KlabCLITest {
     assertEquals(1, KlabCLI.run(
         new String[] {"stack", "delete", "--remote", "1.0.0/master/202608051200"}, out, err));
     assertTrue(stderr.toString().contains("published distribution catalog is read-only"));
+  }
+
+  @Test
+  void updateNamesTheLanguageServerEvenWhenPrimaryServicesAreStopped(@TempDir Path temp)
+      throws Exception {
+    var process = ProcessHandle.current();
+    var start = process.info().startInstant().orElseThrow().toEpochMilli();
+    Files.writeString(temp.resolve("lsp.pid"), process.pid() + ":lsp:" + start);
+    var settings = mock(Settings.class);
+    when(settings.get(Setting.RUN_DIRECTORY, File.class)).thenReturn(temp.toFile());
+    var stderr = new StringWriter();
+    try (var factory = mockStatic(SettingsImpl.class)) {
+      factory.when(SettingsImpl::forEngine).thenReturn(settings);
+      assertEquals(1, KlabCLI.run(new String[] {"stack", "update"},
+          new PrintWriter(new StringWriter(), true), new PrintWriter(stderr, true)));
+      assertTrue(stderr.toString().contains("Still running: k.LAB LSP language server."));
+      assertTrue(stderr.toString().startsWith("Close Modeler before changing the distribution."));
+      verify(settings, never()).get(Setting.DISTRIBUTION_SOURCE_URL, String.class);
+    }
   }
 
   @Test
