@@ -179,7 +179,27 @@ public abstract class LocalInstanceImpl implements LocalInstance {
     return isSameProcess(savedPid, savedStartMillis);
   }
 
-  private boolean isSameProcess(long expectedPid, Long expectedStartMillis) {
+  /** Check PID records written by this launcher, including instances from another client. */
+  public static boolean hasRunningServices(File runDirectory) throws IOException {
+    for (var type : Distribution.Product.Type.values()) {
+      if (!type.isService()) {
+        continue;
+      }
+      var pidFile = runDirectory.toPath().resolve(type.getId() + ".pid");
+      try {
+        var fields = Files.readString(pidFile, StandardCharsets.UTF_8).trim().split(":");
+        if (fields.length == 3 && type.getId().equals(fields[1])
+            && isSameProcess(Long.parseLong(fields[0]), Long.parseLong(fields[2]))) {
+          return true;
+        }
+      } catch (java.nio.file.NoSuchFileException | NumberFormatException ignored) {
+        // A stopped process can remove the file while the check is running.
+      }
+    }
+    return false;
+  }
+
+  private static boolean isSameProcess(long expectedPid, Long expectedStartMillis) {
     if (expectedStartMillis == null || expectedStartMillis < 0) {
       return false;
     }

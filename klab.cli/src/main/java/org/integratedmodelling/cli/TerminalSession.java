@@ -1,5 +1,6 @@
 package org.integratedmodelling.cli;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UncheckedIOException;
@@ -15,9 +16,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.configuration.CommonConfiguration;
+import org.integratedmodelling.common.distribution.LocalInstanceImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
+import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.common.services.client.scope.ClientScopeManager;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent;
@@ -26,6 +29,7 @@ import org.integratedmodelling.klab.api.cli.Command;
 import org.integratedmodelling.klab.api.cli.CommandLine;
 import org.integratedmodelling.klab.api.collections.Constant;
 import org.integratedmodelling.klab.api.configuration.Setting;
+import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
 import org.integratedmodelling.klab.api.scope.ContextScope;
@@ -68,13 +72,43 @@ final class TerminalSession implements AutoCloseable {
   private EngineImpl engine(boolean skip) {
     if (engine == null) {
       // Read-only commands should not implicitly launch local infrastructure.
-      if (Klab.INSTANCE.getConfiguration() == null) {
-        Klab.INSTANCE.setConfiguration(new CommonConfiguration());
-      }
+      initializeConfiguration();
       engine = new EngineImpl(null, null, false);
     }
     if (engine.getUser() == null) engine.bootCli(skip);
     return engine;
+  }
+
+  private static void initializeConfiguration() {
+    if (Klab.INSTANCE.getConfiguration() == null) {
+      Klab.INSTANCE.setConfiguration(new CommonConfiguration());
+    }
+  }
+
+  private Settings stackSettings() {
+    initializeConfiguration();
+    return engine == null ? SettingsImpl.forEngine() : engine.getSettings();
+  }
+
+  private void changeStack(Settings settings, Runnable operation) {
+    var runDirectory = settings.get(Setting.RUN_DIRECTORY, File.class);
+    withLifecycleLock(runDirectory.toPath(), System.nanoTime() + TimeUnit.SECONDS.toNanos(60), () -> {
+      try {
+        if ((engine != null && !engine.areLocalServicesStopped())
+            || LocalInstanceImpl.hasRunningServices(runDirectory)) {
+          throw new IllegalStateException("Stop local stack services before changing the distribution");
+        }
+      } catch (IOException failure) {
+        throw new UncheckedIOException("Cannot check local service processes", failure);
+      }
+      try {
+        operation.run();
+      } finally {
+        if (engine != null) {
+          engine.invalidateCliStack();
+        }
+      }
+    });
   }
 
   UserScope scope() {
@@ -173,6 +207,7 @@ final class TerminalSession implements AutoCloseable {
 
   void register(KlabCommandLine cli) {
     new TerminalServiceCommands(this::serviceClients, TerminalServiceCommands::openBrowser).register(cli);
+    new TerminalStackCommands(this::stackSettings, this::changeStack, out::println).register(cli);
     cli.command("?", "Current status", "Show authentication, scopes, observation focus and services")
         .handler(this::status).build();
     cli.command("log", "Show diagnostics", "Show or follow the client log or an administrative service log")
@@ -411,7 +446,11 @@ final class TerminalSession implements AutoCloseable {
   }
 
   private void withLifecycleLock(long deadline, Runnable action) {
-    var directory = engine().getSettings().get(Setting.RUN_DIRECTORY, java.io.File.class).toPath();
+    var directory = engine().getSettings().get(Setting.RUN_DIRECTORY, File.class).toPath();
+    withLifecycleLock(directory, deadline, action);
+  }
+
+  private static void withLifecycleLock(Path directory, long deadline, Runnable action) {
     try {
       Files.createDirectories(directory);
       try (var channel = FileChannel.open(directory.resolve("cli-services.lock"),

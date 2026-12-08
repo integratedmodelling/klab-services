@@ -284,6 +284,12 @@ public class EngineImpl implements Engine, PropertyHolder {
     boot(skipAuthentication);
   }
 
+  /** Make the next terminal lifecycle command load the updated distribution catalog. */
+  public void invalidateCliStack() {
+    softwareStack = null;
+    distributionTag = Stack.Tag.LATEST_STABLE;
+  }
+
   private void boot(Boolean cliSkipAuthentication) {
     Klab.INSTANCE.setExecutionContext(
         new Klab.ExecutionContext(KlabService.Type.ENGINE) {

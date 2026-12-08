@@ -44,6 +44,19 @@ klab runtime list -id "Research Runtime"
 
 Pass `-id` (or `--id`) to select a service by its exact advertised name. Service subcommands accept the same selector. If the launcher has no desktop browser, it prints the dashboard URL.
 
+## Software distributions
+
+Run `klab stack list` to see build tags in the form `VERSION/RELEASE/BUILD`. The output shows which tags are installed, published, or built from your local source checkout. Use `--local` or `--remote` to filter the list. Use a tag from that list in the commands below.
+
+| Command | Action |
+| --- | --- |
+| `klab stack verify TAG` | Check the local build's files against its manifest. |
+| `klab stack verify --remote TAG` | Stream the published build's files and verify their sizes and hashes without installing them. |
+| `klab stack sync TAG` | Install or repair the published distribution containing the tag. `synchronize` is an alias for `sync`. |
+| `klab stack delete TAG` | Remove the specified binary build from the local cache. If it is still published, it can be downloaded again. |
+
+Synchronization applies the configured retention policy for older installed builds. Stop local stack services before synchronizing or deleting. Source builds are managed in the source checkout. Published builds are removed through the publisher's release tools.
+
 ## Status and diagnostics
 
 Enter `?` in the shell or run `klab "?"` to see your identity, registered sessions and digital twins, selected focus and observer, and cached health for local and remote services. Terminal output highlights health and severity when ANSI colors are available. Set `NO_COLOR` for plain text.

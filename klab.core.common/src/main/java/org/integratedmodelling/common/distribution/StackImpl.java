@@ -262,6 +262,13 @@ public class StackImpl implements Stack {
     return false;
   }
 
+  @Override
+  public synchronized boolean verifyRemote(Tag distributionTag) {
+    var tag = disambiguateTag(distributionTag);
+    var source = tag == null ? null : synchronizationSources.get(tag);
+    return source != null && source.verifyRemote(tag);
+  }
+
   /**
    * Return one of the physical tags after substituting for supported mnemonics like HEAD, "latest",
    * etc.
@@ -306,11 +313,18 @@ public class StackImpl implements Stack {
     var versionRoot = stackRoot.resolve(tag.version().toString()).normalize();
     var releaseRoot = versionRoot.resolve(tag.release()).normalize();
     var buildRoot = releaseRoot.resolve(tag.build()).normalize();
-    if (!buildRoot.startsWith(stackRoot) || !Files.isDirectory(buildRoot)) {
+    if (!stackRoot.equals(versionRoot.getParent())
+        || !versionRoot.equals(releaseRoot.getParent())
+        || !releaseRoot.equals(buildRoot.getParent())
+        || !Files.isDirectory(buildRoot)) {
       return false;
     }
 
     try {
+      var expectedBuild = distributionRoot.toRealPath().resolve(distributionRoot.relativize(buildRoot));
+      if (!buildRoot.toRealPath().equals(expectedBuild)) {
+        return false;
+      }
       org.apache.commons.io.FileUtils.deleteDirectory(buildRoot.toFile());
       removeMetadataEntry(
           releaseRoot.resolve(Distribution.RELEASE_PROPERTIES_FILE).toFile(),

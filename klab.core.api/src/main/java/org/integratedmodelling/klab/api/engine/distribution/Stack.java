@@ -97,6 +97,11 @@ public interface Stack {
   /** Verify a tag while reporting progress before and after each file is checked. */
   boolean verify(Tag distributionTag, Distribution.Verification monitor);
 
+  /** Verify a tag's published files against its remote manifest without installing them. */
+  default boolean verifyRemote(Tag distributionTag) {
+    throw new UnsupportedOperationException("Remote distribution verification is unavailable");
+  }
+
   /**
    * Return all the known tags for this stack, latest first. Based on settings
    *

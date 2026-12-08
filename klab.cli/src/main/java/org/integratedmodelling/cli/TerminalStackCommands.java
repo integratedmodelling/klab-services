@@ -1,0 +1,148 @@
+package org.integratedmodelling.cli;
+
+import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import org.integratedmodelling.common.commandline.KlabCommandLine;
+import org.integratedmodelling.common.distribution.DistributionImpl;
+import org.integratedmodelling.klab.api.cli.CommandLine;
+import org.integratedmodelling.klab.api.configuration.Settings;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.engine.distribution.Stack;
+
+final class TerminalStackCommands {
+  private final Supplier<Settings> settings;
+  private final BiConsumer<Settings, Runnable> changeStack;
+  private final Consumer<String> progress;
+
+  TerminalStackCommands(
+      Supplier<Settings> settings, BiConsumer<Settings, Runnable> changeStack,
+      Consumer<String> progress) {
+    this.settings = settings;
+    this.changeStack = changeStack;
+    this.progress = progress;
+  }
+
+  void register(KlabCommandLine cli) {
+    cli.command("stack", "Manage distributions", "Inspect and manage installed and published k.LAB builds")
+        .handler(this::list)
+        .subCommand("list", "List distribution tags", "List installed, source and published distribution tags")
+        .option("local", null, "Show only locally available builds", "Local builds")
+        .option("remote", null, "Show only builds in the published catalog", "Published builds")
+        .handler(this::list).parent()
+        .subCommand("verify", "Verify a build", "Check VERSION/RELEASE/BUILD against its file manifest")
+        .option("remote", null, "Read the published files without installing them", "Verify published files")
+        .handler(this::verify).parent()
+        .subCommand("sync", "Synchronize a distribution", "Install or repair the published distribution containing VERSION/RELEASE/BUILD")
+        .handler(this::synchronize).parent()
+        .subCommand("synchronize", "Synchronize a distribution", "Alias for stack sync")
+        .handler(this::synchronize).parent()
+        .subCommand("delete", "Delete an installed build", "Remove VERSION/RELEASE/BUILD from the local cache")
+        .option("remote", null, "Select the publisher's repository (read-only)", "Published build")
+        .handler(this::delete).parent()
+        .build();
+  }
+
+  private Object list(CommandLine line) {
+    TerminalSession.arguments(line, 0, "stack list [--local | --remote]");
+    boolean local = line.getOptions().containsKey("local");
+    boolean remote = line.getOptions().containsKey("remote");
+    if (local && remote) {
+      throw TerminalSession.usage(line, "Choose either --local or --remote");
+    }
+
+    var entries = Stack.of("klab", settings.get()).tags().stream()
+        .filter(tag -> !local || tag.availableLocally())
+        .filter(tag -> !remote || published(tag))
+        .map(tag -> name(tag) + "  " + location(tag))
+        .toList();
+    return entries.isEmpty() ? List.of("No matching distribution tags") : entries;
+  }
+
+  private Object verify(CommandLine line) {
+    String selection = selection(line, "stack verify [--remote] VERSION/RELEASE/BUILD");
+    var stack = Stack.of("klab", settings.get());
+    var tag = find(stack, selection);
+    boolean remote = line.getOptions().containsKey("remote");
+    if (remote && !published(tag)) {
+      throw new IllegalStateException(selection + " is not in the published catalog");
+    }
+    if (!remote && !tag.availableLocally()) {
+      throw new IllegalStateException(selection + " is not installed. Use stack sync or stack verify --remote");
+    }
+    if (!(remote ? stack.verifyRemote(tag) : stack.verify(tag))) {
+      throw new IllegalStateException("Integrity verification failed for " + selection);
+    }
+    return "Verified " + selection + (remote ? " in the published catalog" : " locally");
+  }
+
+  private Object synchronize(CommandLine line) {
+    String selection = selection(line, "stack sync VERSION/RELEASE/BUILD");
+    var currentSettings = settings.get();
+    changeStack.accept(currentSettings, () -> {
+      var stack = Stack.of("klab", currentSettings);
+      var tag = find(stack, selection);
+      if (!published(tag)) {
+        throw new IllegalStateException(selection + " is not in the published catalog");
+      }
+      if (!stack.synchronize(tag, DistributionImpl.synchronizer(progress))) {
+        throw new IllegalStateException("Could not synchronize the distribution for " + selection);
+      }
+    });
+    return "Synchronized the distribution for " + selection;
+  }
+
+  private Object delete(CommandLine line) {
+    String selection = selection(line, "stack delete VERSION/RELEASE/BUILD");
+    if (line.getOptions().containsKey("remote")) {
+      throw new UnsupportedOperationException("The published distribution catalog is read-only. "
+          + "Use the publisher's release tools to remove a published build");
+    }
+    var currentSettings = settings.get();
+    changeStack.accept(currentSettings, () -> {
+      var stack = Stack.of("klab", currentSettings);
+      var tag = find(stack, selection);
+      if (Version.HEAD.equals(tag.version()) || !tag.availableLocally()) {
+        throw new IllegalStateException(selection + " is not an installed binary build");
+      }
+      if (!stack.delete(tag)) {
+        throw new IllegalStateException("Could not delete the local build " + selection);
+      }
+    });
+    return "Deleted the local build " + selection;
+  }
+
+  private static String selection(CommandLine line, String usage) {
+    TerminalSession.arguments(line, 1, usage);
+    var selection = line.getParameters().getFirst();
+    if (!selection.matches("[^/]+/[^/]+/[^/]+")) {
+      throw TerminalSession.usage(line, "Use a VERSION/RELEASE/BUILD tag from stack list");
+    }
+    return selection;
+  }
+
+  private static Stack.Tag find(Stack stack, String selection) {
+    return stack.tags().stream().filter(tag -> name(tag).equals(selection)).findFirst()
+        .orElseThrow(() -> new IllegalStateException(
+            "Unknown distribution tag " + selection + ". See stack list"));
+  }
+
+  private static String name(Stack.Tag tag) {
+    return tag.version() + "/" + tag.release() + "/" + tag.build();
+  }
+
+  private static boolean published(Stack.Tag tag) {
+    return !tag.orphan() && !Version.HEAD.equals(tag.version());
+  }
+
+  private static String location(Stack.Tag tag) {
+    if (Version.HEAD.equals(tag.version())) {
+      return "source";
+    }
+    if (tag.orphan()) {
+      return "local only";
+    }
+    return tag.availableLocally() ? "local and remote" : "remote";
+  }
+}

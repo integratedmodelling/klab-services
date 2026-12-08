@@ -70,6 +70,21 @@ class KlabCLITest {
   }
 
   @Test
+  void stackHelpAndInvalidOperationsDoNotLoadTheDistributionCatalog() {
+    var stdout = new StringWriter();
+    var stderr = new StringWriter();
+    var out = new PrintWriter(stdout, true);
+    var err = new PrintWriter(stderr, true);
+    assertEquals(0, KlabCLI.run(new String[] {"stack", "--help"}, out, err));
+    assertTrue(stdout.toString().contains("stack sync"));
+    assertEquals(2, KlabCLI.run(new String[] {"stack", "list", "--local", "--remote"}, out, err));
+    assertEquals(2, KlabCLI.run(new String[] {"stack", "delete", "latest"}, out, err));
+    assertEquals(1, KlabCLI.run(
+        new String[] {"stack", "delete", "--remote", "1.0.0/master/202608051200"}, out, err));
+    assertTrue(stderr.toString().contains("published distribution catalog is read-only"));
+  }
+
+  @Test
   void scriptsAndTestsAdvertiseAnOptInExecutionTimeout() {
     for (var command : List.of("run", "test")) {
       var stdout = new StringWriter();

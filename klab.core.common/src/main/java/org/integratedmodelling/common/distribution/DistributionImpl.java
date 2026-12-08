@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
 import org.integratedmodelling.common.logging.Logging;
@@ -42,7 +43,9 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
 
     for (var remoteDistribution : remoteDistributions) {
       for (var tag : remoteDistribution.getTags()) {
-        ret.put(tag, remoteDistribution);
+        ret.put(
+            Stack.Tag.of(tag.version(), tag.release(), tag.build(), false, false),
+            remoteDistribution);
       }
     }
 
@@ -471,9 +474,7 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
           var productFileList = new ArrayList<ProductFile>();
           productFiles.put(product, productFileList);
           for (var file : product.getFiles()) {
-            var sourceUrl =
-                Utils.URLs.newURL(
-                    product.getUrl() + "/" + UriUtils.encodePath(file.name(), StandardCharsets.UTF_8));
+            var sourceUrl = productFileUrl(product, file);
             var productDestination = new File(productDirectory, file.name());
             var common = commonFiles.contains(file);
             var storageDestination =
@@ -631,26 +632,39 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
     if (expectedHash == null || expectedHash.isBlank()) {
       return true;
     }
-    var actualHash = md5(file);
-    return actualHash != null && expectedHash.equalsIgnoreCase(actualHash);
+    try (var input = new BufferedInputStream(new FileInputStream(file))) {
+      return contentMatches(input, fileData);
+    } catch (IOException e) {
+      return false;
+    }
   }
 
-  private String md5(File file) {
-    try (var input = new BufferedInputStream(new FileInputStream(file))) {
+  private static boolean contentMatches(InputStream input, FileData expected) throws IOException {
+    if (expected.size() < 0) {
+      return false;
+    }
+    try {
       var digest = MessageDigest.getInstance("MD5");
       var buffer = new byte[8192];
-      int read;
-      while ((read = input.read(buffer)) >= 0) {
+      long remaining = expected.size();
+      while (remaining > 0) {
+        int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+        if (read < 0) {
+          return false;
+        }
         digest.update(buffer, 0, read);
+        remaining -= read;
       }
-      var ret = new StringBuilder();
-      for (var b : digest.digest()) {
-        ret.append(String.format("%02x", b));
-      }
-      return ret.toString();
-    } catch (IOException | NoSuchAlgorithmException e) {
-      return null;
+      return input.read() == -1
+          && HexFormat.of().formatHex(digest.digest()).equalsIgnoreCase(expected.hash());
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("MD5 is unavailable", e);
     }
+  }
+
+  private static URL productFileUrl(Product product, FileData file) {
+    return Utils.URLs.newURL(
+        product.getUrl() + "/" + UriUtils.encodePath(file.name(), StandardCharsets.UTF_8));
   }
 
   private boolean sameFile(File first, File second) {
@@ -811,6 +825,36 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
     return false;
   }
 
+  boolean verifyRemote(Stack.Tag tag) {
+    var build = findBuild(tag);
+    if (build == null
+        || build.getInvalidProductReferences().stream()
+            .anyMatch(name -> !"null".equalsIgnoreCase(name))) {
+      return false;
+    }
+    for (var product : build.getProducts()) {
+      for (var file : product.getFiles()) {
+        var url = productFileUrl(product, file);
+        try {
+          var connection = url.openConnection();
+          connection.setConnectTimeout(15_000);
+          connection.setReadTimeout(60_000);
+          try (var input = connection.getInputStream()) {
+            if (!contentMatches(input, file)) {
+              Logging.INSTANCE.warn(
+                  "Published file does not match the distribution manifest: " + url);
+              return false;
+            }
+          }
+        } catch (IOException failure) {
+          Logging.INSTANCE.warn("Cannot verify published file " + url, failure);
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   public void setName(String name) {
     this.name = name;
   }
@@ -880,8 +924,11 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
         public void notifyProductSynchronized(Product product) {}
       };
 
-  static Synchronization actingSynchronizer =
-      new Synchronization() {
+  static Synchronization actingSynchronizer = synchronizer(message -> System.out.println(message));
+
+  /** Apply the same download, copy and link operations as the distribution test console. */
+  public static Synchronization synchronizer(Consumer<String> progress) {
+    return new Synchronization() {
         @Override
         public boolean isSynchronizing() {
           return true;
@@ -894,7 +941,7 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
             Map<FileData, FileTarget> fullList,
             Map<FileData, FileTarget> downloadList) {
 
-          System.out.println(
+          progress.accept(
               "Synchronizing "
                   + downloadList.size()
                   + " files: "
@@ -909,13 +956,13 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
 
         @Override
         public boolean download(URL url, File file, FileData fileData) {
-          System.out.println("Downloading " + url + " -> " + file);
+          progress.accept("Downloading " + fileData.name());
           try {
             var parent = file.getParentFile();
             if (parent != null) {
               parent.mkdirs();
             }
-            FileUtils.copyURLToFile(url, file);
+            FileUtils.copyURLToFile(url, file, 15_000, 60_000);
           } catch (IOException e) {
             return false;
           }
@@ -924,7 +971,6 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
 
         @Override
         public boolean link(File file, File destination) {
-          System.out.println("Linking " + file + " -> " + destination);
           var parent = destination.getParentFile();
           if (parent != null) {
             parent.mkdirs();
@@ -934,8 +980,11 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
 
         @Override
         public void delete(File file) {
-          System.out.println("Deleting " + file);
-          FileUtils.deleteQuietly(file);
+          try {
+            Files.deleteIfExists(file.toPath());
+          } catch (IOException failure) {
+            throw new UncheckedIOException("Cannot remove " + file, failure);
+          }
         }
 
         @Override
@@ -961,6 +1010,7 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
         @Override
         public void notifyProductSynchronized(Product product) {}
       };
+  }
 
   public Product findProduct(Product.Type productType, Stack.Tag chosenRelease) {
     var build = findBuild(chosenRelease);

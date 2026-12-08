@@ -182,6 +182,40 @@ class StackImplTest {
   }
 
   @Test
+  void checksRemotePayloadWithoutInstallingOrConsultingTheLocalCopy() throws Exception {
+    var local = temporaryDirectory.resolve("local");
+    createDistribution(remoteDirectory, true);
+    var stack = new StackImpl("klab", settings(local));
+    var tag = stack.tags().getFirst();
+    assertTrue(stack.verifyRemote(tag));
+    assertFalse(Files.exists(local));
+
+    assertTrue(stack.synchronize(tag, DistributionImpl.synchronizer(message -> {})));
+    assertTrue(stack.verify(tag));
+    var remotePayload = buildRoot(remoteDirectory).resolve("engine/payload.jar");
+    var content = Files.readAllBytes(remotePayload);
+    content[0] ^= 1;
+    Files.write(remotePayload, content);
+    assertFalse(stack.verifyRemote(tag));
+    assertTrue(stack.verify(tag));
+
+    Files.delete(remotePayload);
+    assertFalse(stack.verifyRemote(tag));
+  }
+
+  @Test
+  void checksTheProcessIdentityInServicePidFiles() throws Exception {
+    var runDirectory = Files.createDirectory(temporaryDirectory.resolve("run"));
+    var process = ProcessHandle.current();
+    var start = process.info().startInstant().orElseThrow().toEpochMilli();
+    var pidFile = runDirectory.resolve("runtime.pid");
+    Files.writeString(pidFile, process.pid() + ":runtime:" + (start - 1000));
+    assertFalse(LocalInstanceImpl.hasRunningServices(runDirectory.toFile()));
+    Files.writeString(pidFile, process.pid() + ":runtime:" + start);
+    assertTrue(LocalInstanceImpl.hasRunningServices(runDirectory.toFile()));
+  }
+
+  @Test
   void synchronizesAdditionalJarsAndKeepsThemOffTheJavaClasspath() throws Exception {
     var local = temporaryDirectory.resolve("local");
     createDistribution(remoteDirectory, true);
