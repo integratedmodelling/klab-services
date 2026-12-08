@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.integratedmodelling.klab.api.identities.Federation;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
@@ -20,6 +22,7 @@ import org.integratedmodelling.klab.api.services.logging.LogPage;
 import org.integratedmodelling.klab.api.services.logging.LogQuery;
 import org.integratedmodelling.klab.api.services.logging.LogRecord;
 import org.jline.utils.AttributedString;
+import org.jline.utils.AttributedStyle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -53,7 +56,7 @@ class TerminalDiagnosticsTest {
     when(service.serviceName()).thenReturn("Research Resources");
 
     var view = TerminalStatus.render(user, new Federation("fixture", null),
-        List.of(context), context, List.of(service));
+        List.of(context), context, List.of(service), TerminalStackStatus.unavailable());
     var text = view.toString();
     assertTrue(text.contains("authenticated  operator  federation fixture"));
     assertTrue(text.contains("Test twin [twin-id]"));
@@ -68,6 +71,32 @@ class TerminalDiagnosticsTest {
     assertFalse(text.contains("runtime-id"));
     verify(service).serviceName();
     verify(user, never()).getActiveSessions();
+  }
+
+  @Test
+  void reportsMissingStackInRedAndUsesTheRunningBuildForUpdateChecks() {
+    var stack = mock(Stack.class);
+    when(stack.tags()).thenReturn(List.of());
+    var missing = TerminalStackStatus.inspect(stack, null, null);
+    assertTrue(missing.notice());
+    assertTrue(missing.line().toString().contains("No local k.LAB stack installed"));
+    assertEquals(AttributedStyle.DEFAULT.foreground(AttributedStyle.RED), missing.line().styleAt(0));
+
+    var version = Version.create("1.2.3");
+    var running = Stack.Tag.of(version, "master", "100", true, false);
+    var selected = Stack.Tag.of(version, "master", "200", true, false);
+    var otherRelease = Stack.Tag.of(version, "develop", "300", false, false);
+    var orphan = Stack.Tag.of(version, "master", "400", true, true);
+    when(stack.tags()).thenReturn(List.of(orphan, selected, running, otherRelease));
+    var outdated = TerminalStackStatus.inspect(stack, selected, running);
+    assertTrue(outdated.notice());
+    assertEquals("1.2.3/master/100 (running)  Update available: 1.2.3/master/200",
+        outdated.line().toString());
+    assertEquals(AttributedStyle.DEFAULT.foreground(AttributedStyle.YELLOW), outdated.line().styleAt(0));
+
+    var current = TerminalStackStatus.inspect(stack, selected, null);
+    assertFalse(current.notice());
+    assertEquals("1.2.3/master/200 (selected)", current.line().toString());
   }
 
   @Test

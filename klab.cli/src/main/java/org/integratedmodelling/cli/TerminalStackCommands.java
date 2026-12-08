@@ -165,7 +165,7 @@ final class TerminalStackCommands {
             "Unknown distribution tag " + selection + ". See stack list"));
   }
 
-  private static String name(Stack.Tag tag) {
+  static String name(Stack.Tag tag) {
     return tag.version() + "/" + tag.release() + "/" + tag.build();
   }
 

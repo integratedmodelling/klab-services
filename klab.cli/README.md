@@ -64,6 +64,8 @@ Synchronization applies the configured retention policy for older installed buil
 
 Enter `?` in the shell or run `klab "?"` to see your identity, registered sessions and digital twins, selected focus and observer, and cached health for local and remote services. Terminal output highlights health and severity when ANSI colors are available. Set `NO_COLOR` for plain text.
 
+The status also shows the selected local stack build or the running build when the CLI can identify it. A missing stack is shown in red. A newer published build on the same release channel is shown in yellow. The shell repeats these notices before its first prompt and after a successful certificate change.
+
 CLI diagnostics, including library logs during authentication, are appended to `logs/cli.log` in the k.LAB data directory. Command results, script output and command errors remain visible.
 
 | Command | Action |

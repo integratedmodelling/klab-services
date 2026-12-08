@@ -12,6 +12,8 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
@@ -20,6 +22,7 @@ import org.integratedmodelling.common.distribution.LocalInstanceImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
+import org.integratedmodelling.common.services.client.engine.ServiceMonitor;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.common.services.client.scope.ClientScopeManager;
 import org.integratedmodelling.klab.api.Klab;
@@ -31,6 +34,8 @@ import org.integratedmodelling.klab.api.collections.Constant;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.engine.distribution.LocalInstance;
+import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Persistence;
@@ -42,6 +47,7 @@ import org.jline.terminal.Terminal;
 import org.jline.utils.AttributedString;
 
 final class TerminalSession implements AutoCloseable {
+  private static final long STACK_CATALOG_MAX_AGE = TimeUnit.MINUTES.toNanos(1);
   private final PrintWriter out;
   private final PrintWriter err;
   private final boolean skipAuthentication;
@@ -49,6 +55,8 @@ final class TerminalSession implements AutoCloseable {
   private EngineImpl engine;
   private Terminal terminal;
   private ContextScope context;
+  private CompletableFuture<Stack> stackCatalog;
+  private long stackCatalogLoadedAt;
 
   TerminalSession(PrintWriter out, PrintWriter err, boolean skipAuthentication, boolean color) {
     this.out = out;
@@ -104,6 +112,7 @@ final class TerminalSession implements AutoCloseable {
       try {
         operation.run();
       } finally {
+        stackCatalog = null;
         if (engine != null) {
           engine.invalidateCliStack();
         }
@@ -116,7 +125,7 @@ final class TerminalSession implements AutoCloseable {
   }
 
   void startInteractive() {
-    initializeForStatus();
+    showStackNotice(initializeForStatus());
   }
 
   void attachTerminal(Terminal terminal) {
@@ -145,7 +154,45 @@ final class TerminalSession implements AutoCloseable {
         client == null ? null : client.getFederation(),
         client == null ? List.of() : ClientScopeManager.INSTANCE.registeredScopes(client),
         context,
-        monitor == null ? List.of() : monitor.getAllServices(KlabService.class));
+        monitor == null ? List.of() : monitor.getAllServices(KlabService.class),
+        stackStatus(client));
+  }
+
+  private TerminalStackStatus stackStatus(EngineImpl client) {
+    try {
+      var settings = stackSettings();
+      if (stackCatalog == null || (stackCatalog.isDone()
+          && System.nanoTime() - stackCatalogLoadedAt >= STACK_CATALOG_MAX_AGE)) {
+        stackCatalog = CompletableFuture.supplyAsync(
+            () -> Stack.of("klab", settings), Thread::startVirtualThread);
+        stackCatalogLoadedAt = System.nanoTime();
+      }
+      var catalog = stackCatalog.get(5, TimeUnit.SECONDS);
+      var monitor = client == null ? null : client.getServiceMonitor();
+      var running = monitor == null ? null : ServiceMonitor.PRIMARY_TYPES.stream()
+          .map(monitor::getServiceInstance)
+          .filter(instance -> instance != null && instance.isAlive())
+          .map(LocalInstance::getTag)
+          .filter(tag -> tag != null)
+          .findFirst().orElse(null);
+      var selected = catalog.resolve(EngineImpl.selectDistributionTag(catalog, settings,
+          settings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class),
+          () -> client != null && client.getUser() != null && client.hasDeveloperGroup()));
+      return TerminalStackStatus.inspect(catalog, selected, running);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return TerminalStackStatus.unavailable();
+    } catch (ExecutionException | RuntimeException | TimeoutException failure) {
+      Logging.INSTANCE.warn("Could not check the local k.LAB stack", failure);
+      return TerminalStackStatus.unavailable();
+    }
+  }
+
+  private void showStackNotice(EngineImpl client) {
+    var status = stackStatus(client);
+    if (status.notice()) {
+      print(status.line());
+    }
   }
 
   private List<BaseServiceClient> serviceClients() {
@@ -400,7 +447,11 @@ final class TerminalSession implements AutoCloseable {
     var client = engine();
     var previous = client.getOwner();
     try {
-      return authenticated(change.apply(client));
+      var result = authenticated(change.apply(client));
+      if (terminal != null) {
+        showStackNotice(client);
+      }
+      return result;
     } finally {
       if (client.getOwner() != previous) context = null;
     }

@@ -105,12 +105,12 @@ public final class KlabCLI extends KlabCommandLine implements AutoCloseable {
   }
 
   private int interactive() throws Exception {
-    session.startInteractive();
     var data = Configuration.INSTANCE.getDataPath().toPath();
     Files.createDirectories(data);
     try (var terminal = TerminalBuilder.builder()
         .systemOutput(TerminalBuilder.SystemOutput.ForcedSysOut).build()) {
       session.attachTerminal(terminal);
+      session.startInteractive();
       var completion = CommandSpec.create().name("klab");
       getCommands().forEach(command -> completion.addSubcommand(command.getName(), completionSpec(command)));
       var parser = new DefaultParser();

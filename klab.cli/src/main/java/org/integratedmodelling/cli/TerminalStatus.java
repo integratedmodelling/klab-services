@@ -19,7 +19,8 @@ final class TerminalStatus {
   private TerminalStatus() {}
 
   static AttributedString render(UserScope user, Federation federation,
-      Collection<SessionScope> scopes, ContextScope context, Collection<KlabService> services) {
+      Collection<SessionScope> scopes, ContextScope context, Collection<KlabService> services,
+      TerminalStackStatus stack) {
     var entries = services.stream()
         .map(service -> TerminalServiceDirectory.describe(service, service.status())).toList();
     var names = new HashMap<String, String>();
@@ -42,6 +43,7 @@ final class TerminalStatus {
         output.append("  federation ").append(safe(federation.getId()));
       }
     }
+    output.append("\nStack           ", BOLD).append(stack.line());
     output.append("\nCurrent scope   ", BOLD);
     output.append(context == null ? (user == null ? "none" : "user") : scopeName(context));
     output.append("\nFocus           ", BOLD);
