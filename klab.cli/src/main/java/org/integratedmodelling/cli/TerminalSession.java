@@ -21,6 +21,7 @@ import org.integratedmodelling.common.configuration.CommonConfiguration;
 import org.integratedmodelling.common.distribution.LocalInstanceImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
+import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.common.services.client.engine.ServiceMonitor;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
@@ -536,13 +537,21 @@ final class TerminalSession implements AutoCloseable {
 
   private ActorExecution.LocalServices localActorServices(int seconds) {
     ensureLocalServices(System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds), true);
-    var monitor = engine().getServiceMonitor();
+    var client = engine();
+    var monitor = client.getServiceMonitor();
     var resources = monitor.localService(KlabService.Type.RESOURCES, ResourcesService.class);
-    var runtime = monitor.localService(KlabService.Type.RUNTIME, RuntimeService.class);
+    var runtime = monitor.localService(KlabService.Type.RUNTIME, RuntimeClient.class);
     if (resources == null || runtime == null) {
       throw new IllegalStateException("Local Resources and Runtime services are required");
     }
-    return new ActorExecution.LocalServices(engine().getUser(), resources, runtime);
+    var user = client.getUser();
+    // An operational endpoint can accept requests before the engine's background advertisement
+    // arrives. The Runtime must register the caller's peers before it constructs the agent scope.
+    var topology = BaseServiceClient.scopeNotification(user, monitor.getAllServices(KlabService.class));
+    if (!runtime.notifyScope(topology, user)) {
+      throw new IllegalStateException("The local Runtime did not acknowledge the CLI service scope");
+    }
+    return new ActorExecution.LocalServices(user, resources, runtime);
   }
 
   private Object stopServices(CommandLine line) {

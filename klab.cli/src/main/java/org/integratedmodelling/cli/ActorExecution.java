@@ -130,10 +130,10 @@ final class ActorExecution {
     boolean errors = false;
     for (var notification : notifications) {
       if (notification.getLevel().severity >= Notification.Level.Error.severity) {
-        err.println(notification);
+        err.println(TerminalRendering.render(notification));
         errors = true;
       } else {
-        out.println(notification);
+        out.println(TerminalRendering.render(notification));
       }
     }
     return errors;

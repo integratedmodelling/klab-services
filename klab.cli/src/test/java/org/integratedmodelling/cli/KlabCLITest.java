@@ -12,16 +12,18 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
+import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.common.services.client.engine.ServiceMonitor;
 import org.integratedmodelling.klab.api.cli.FormattedString;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
+import org.integratedmodelling.klab.api.identities.UserIdentity;
+import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
-import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.impl.ServiceStatusImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -105,6 +107,10 @@ class KlabCLITest {
     var ready = new AtomicBoolean(false);
     var monitor = mock(ServiceMonitor.class);
     var settings = mock(Settings.class);
+    var user = mock(UserScope.class);
+    var identity = mock(UserIdentity.class);
+    var runtime = mock(RuntimeClient.class);
+    var resources = mock(ResourcesService.class);
     var out = new PrintWriter(new StringWriter(), true);
     var diagnostics = new StringWriter();
     var err = new PrintWriter(diagnostics, true);
@@ -114,12 +120,16 @@ class KlabCLITest {
       status.setOperational(ready.get());
       return Map.of(KlabService.Type.RUNTIME, status);
     });
-    when(monitor.localService(KlabService.Type.RESOURCES, ResourcesService.class))
-        .thenReturn(mock(ResourcesService.class));
-    when(monitor.localService(KlabService.Type.RUNTIME, RuntimeService.class))
-        .thenReturn(mock(RuntimeService.class));
+    when(user.getUser()).thenReturn(identity);
+    when(identity.getData()).thenReturn(org.integratedmodelling.klab.api.collections.Parameters.create());
+    when(runtime.getUrl()).thenReturn(KlabService.Type.RUNTIME.localServiceUrl());
+    when(runtime.serviceId()).thenReturn("local-runtime");
+    when(runtime.notifyScope(any(), same(user))).thenReturn(true);
+    when(monitor.getAllServices(KlabService.class)).thenReturn(List.of(runtime));
+    when(monitor.localService(KlabService.Type.RESOURCES, ResourcesService.class)).thenReturn(resources);
+    when(monitor.localService(KlabService.Type.RUNTIME, RuntimeClient.class)).thenReturn(runtime);
     try (var engines = mockConstruction(EngineImpl.class, (engine, context) -> {
-      when(engine.getUser()).thenReturn(mock(UserScope.class));
+      when(engine.getUser()).thenReturn(user);
       when(engine.getSettings()).thenReturn(settings);
       when(engine.getServiceMonitor()).thenReturn(monitor);
       when(engine.startLocalServices(true)).thenAnswer(call -> {
@@ -141,6 +151,19 @@ class KlabCLITest {
       verify(engines.constructed().getLast(), never()).startLocalServices(true);
       verify(monitor).localStatuses();
       assertFalse(diagnostics.toString().contains("Starting local k.LAB services"));
+
+      var requests = inOrder(runtime, resources);
+      requests.verify(runtime).notifyScope(argThat(topology -> topology.getServices().stream()
+          .anyMatch(peer -> "local-runtime".equals(peer.getId()))), same(user));
+      requests.verify(resources).retrieve("example.script", KActorsBehavior.class, user);
+      requests.verify(runtime).notifyScope(any(), same(user));
+      requests.verify(resources).retrieve("example.tests", KActorsBehavior.class, user);
+      verify(runtime, times(2)).notifyScope(any(), same(user));
+
+      when(runtime.notifyScope(any(), same(user))).thenReturn(false);
+      assertEquals(1, KlabCLI.run(new String[] {"test", "--urn", "example.unreachable"}, out, err));
+      assertTrue(diagnostics.toString().contains("did not acknowledge the CLI service scope"));
+      verify(resources, never()).retrieve("example.unreachable", KActorsBehavior.class, user);
     }
   }
 

@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import org.integratedmodelling.cli.utils.Graphs;
 import org.integratedmodelling.klab.api.cli.MarkdownDocument;
+import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.jgrapht.Graph;
 
 final class TerminalRendering {
@@ -13,6 +14,7 @@ final class TerminalRendering {
   static String render(Object result) {
     return switch (result) {
       case MarkdownDocument markdown -> markdown.content();
+      case Notification notice -> notice.getLevel() + ": " + notice.getMessage();
       case Graph<?, ?> graph -> Graphs.dump(graph);
       case Map<?, ?> map -> map.entrySet().stream()
           .map(entry -> entry.getKey() + " = " + render(entry.getValue()))

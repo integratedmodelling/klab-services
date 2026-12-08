@@ -19,6 +19,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Message;
+import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.jline.utils.AttributedString;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,9 +35,10 @@ class ActorExecutionTest {
   private final ActorExecution.LocalServices localServices =
       new ActorExecution.LocalServices(user, resources, runtime);
   private final StringWriter stdout = new StringWriter();
+  private final StringWriter stderr = new StringWriter();
   private final java.util.List<AttributedString> progress = new java.util.ArrayList<>();
   private final ActorExecution execution =
-      new ActorExecution(new PrintWriter(stdout, true), new PrintWriter(new StringWriter(), true), progress::add);
+      new ActorExecution(new PrintWriter(stdout, true), new PrintWriter(stderr, true), progress::add);
 
   @Test
   void parsesAFileOnceAndSubscribesBeforeStarting() throws Exception {
@@ -131,6 +133,24 @@ class ActorExecutionTest {
         () -> execution.run(line, true, () -> localServices));
     assertTrue(error.getMessage().contains("did not complete within 1 second"));
     assertTrue(stopped.get());
+  }
+
+  @Test
+  void rendersAgentDiagnosticsWithoutExposingTheNotificationObject() {
+    var urn = "project.tests";
+    when(behavior.getBehaviorType()).thenReturn(KActorsBehavior.Type.UNITTEST);
+    when(resources.retrieve(urn, KActorsBehavior.class, user)).thenReturn(behavior);
+    var agent = new AgentImpl();
+    agent.getNotifications().add(Notification.warning("Compilation used the default profile"));
+    agent.getNotifications().add(Notification.error("No suitable service for request of RuntimeService"));
+    when(runtime.createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user))
+        .thenReturn(agent);
+
+    var failure = assertThrows(IllegalStateException.class,
+        () -> execution.run(line(urn), true, () -> localServices));
+    assertEquals("Agent compilation failed", failure.getMessage());
+    assertEquals(List.of("Warning: Compilation used the default profile"), stdout.toString().lines().toList());
+    assertEquals(List.of("Error: No suitable service for request of RuntimeService"), stderr.toString().lines().toList());
   }
 
   @Test

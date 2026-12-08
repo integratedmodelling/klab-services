@@ -538,7 +538,8 @@ public abstract class BaseServiceClient implements KlabService {
     return notifyScope(request, null);
   }
 
-  boolean notifyScope(UserScopeNotification request, UserScope caller) {
+  /** Advertise service topology using the identity of the caller that will use it. */
+  public boolean notifyScope(UserScopeNotification request, UserScope caller) {
     /*
     If we're notifying a remote service, do not add local services to the request.
      */
