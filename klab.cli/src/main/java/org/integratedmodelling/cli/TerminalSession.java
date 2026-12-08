@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
@@ -15,8 +16,10 @@ import java.util.concurrent.TimeoutException;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.configuration.CommonConfiguration;
 import org.integratedmodelling.common.logging.Logging;
-import org.integratedmodelling.klab.api.Klab;
+import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
+import org.integratedmodelling.common.services.client.scope.ClientScopeManager;
+import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.cli.Command;
@@ -31,19 +34,23 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.jline.terminal.Terminal;
+import org.jline.utils.AttributedString;
 
 final class TerminalSession implements AutoCloseable {
   private final PrintWriter out;
   private final PrintWriter err;
   private final boolean skipAuthentication;
+  private final boolean color;
   private EngineImpl engine;
-  private java.util.function.Consumer<String> previousInfoWriter;
+  private Terminal terminal;
   private ContextScope context;
 
-  TerminalSession(PrintWriter out, PrintWriter err, boolean skipAuthentication) {
+  TerminalSession(PrintWriter out, PrintWriter err, boolean skipAuthentication, boolean color) {
     this.out = out;
     this.err = err;
     this.skipAuthentication = skipAuthentication;
+    this.color = color;
   }
 
   PrintWriter out() {
@@ -65,11 +72,8 @@ final class TerminalSession implements AutoCloseable {
         Klab.INSTANCE.setConfiguration(new CommonConfiguration());
       }
       engine = new EngineImpl(null, null, false);
-      previousInfoWriter = Logging.INSTANCE.getInfoWriter();
-      // The SLF4J logger already writes engine diagnostics to stderr.
-      Logging.INSTANCE.setInfoWriter(null);
-      engine.bootCli(skip);
     }
+    if (engine.getUser() == null) engine.bootCli(skip);
     return engine;
   }
 
@@ -78,7 +82,91 @@ final class TerminalSession implements AutoCloseable {
   }
 
   void startInteractive() {
-    engine();
+    initializeForStatus();
+  }
+
+  void attachTerminal(Terminal terminal) {
+    this.terminal = terminal;
+  }
+
+  void print(AttributedString line) {
+    boolean useColor = terminal == null ? color : System.getenv("NO_COLOR") == null;
+    out.println(!useColor ? line.toString() : terminal == null ? line.toAnsi() : line.toAnsi(terminal));
+  }
+
+  private EngineImpl initializeForStatus() {
+    try {
+      return engine();
+    } catch (RuntimeException failure) {
+      Logging.INSTANCE.error("CLI engine startup failed", failure);
+      return engine;
+    }
+  }
+
+  private Object status(CommandLine line) {
+    arguments(line, 0, "?");
+    var client = initializeForStatus();
+    var monitor = client == null ? null : client.getServiceMonitor();
+    return TerminalStatus.render(client == null ? null : client.getUser(),
+        client == null ? null : client.getFederation(),
+        client == null ? List.of() : ClientScopeManager.INSTANCE.registeredScopes(client),
+        context,
+        monitor == null ? List.of() : monitor.getAllServices(KlabService.class));
+  }
+
+  private BaseServiceClient logService(String selection, boolean local, CommandLine line) {
+    var monitor = engine().getServiceMonitor();
+    if (monitor == null) throw new IllegalStateException("Service discovery is unavailable");
+    var clients = monitor.getAllServices(BaseServiceClient.class).stream()
+        .filter(service -> service.isLocal() == local).toList();
+    var matches = clients.stream().filter(service -> selection.equals(service.serviceId())).toList();
+    if (matches.isEmpty()) {
+      matches = clients.stream()
+          .filter(service -> TerminalStatus.serviceType(service).equalsIgnoreCase(selection))
+          .toList();
+    }
+    if (matches.isEmpty()) {
+      // A one-shot invocation can arrive before the first background service-status poll.
+      for (var service : clients) {
+        if (service.serviceId() == null) service.refreshStatus();
+      }
+      matches = clients.stream().filter(service -> selection.equals(service.serviceId())).toList();
+    }
+    if (matches.isEmpty()) throw usage(line, "Unknown " + (local ? "local" : "remote") + " service: " + selection);
+    if (matches.size() > 1) throw usage(line, "More than one service matches. Select a service ID from ?");
+    return matches.getFirst();
+  }
+
+  private Object logs(CommandLine line) {
+    arguments(line, 0, "log [--local SERVICE | --remote SERVICE] [--level LEVEL] [--lines N] [--follow]");
+    String local = line.getOptions().get("local", String.class);
+    String remote = line.getOptions().get("remote", String.class);
+    if (local != null && remote != null) throw usage(line, "Choose either --local or --remote");
+    int lines = line.getOptions().get("lines", Integer.class);
+    if (lines < 1 || lines > 1000) throw usage(line, "--lines must be between 1 and 1000");
+    var level = TerminalLogs.Level.parse(line);
+    boolean follow = line.getOptions().containsKey("follow");
+    var logs = new TerminalLogs(this::print);
+    var thread = Thread.currentThread();
+    var previous = follow && terminal != null
+        ? terminal.handle(Terminal.Signal.INT, ignored -> thread.interrupt()) : null;
+    try {
+      if (local == null && remote == null) {
+        logs.client(KlabCLI.logFile(), lines, level, follow);
+      } else {
+        var service = logService(local == null ? remote : local, local != null, line);
+        logs.service(service::queryLogs, lines, level, follow);
+      }
+    } catch (InterruptedException cancelled) {
+      // Ctrl+C ends the log command and returns to the shell.
+    } catch (RuntimeException failure) {
+      if (!Thread.interrupted()) throw failure;
+    } catch (IOException failure) {
+      throw new UncheckedIOException("Cannot read the CLI diagnostic log", failure);
+    } finally {
+      if (previous != null) terminal.handle(Terminal.Signal.INT, previous);
+    }
+    return null;
   }
 
   String prompt() {
@@ -86,6 +174,15 @@ final class TerminalSession implements AutoCloseable {
   }
 
   void register(KlabCommandLine cli) {
+    cli.command("?", "Current status", "Show authentication, scopes, observation focus and services")
+        .handler(this::status).build();
+    cli.command("log", "Show diagnostics", "Show or follow the client log or an administrative service log")
+        .option("local", null, "Select a local service by type or ID", "Local service", String.class, null)
+        .option("remote", null, "Select a remote service by type or ID", "Remote service", String.class, null)
+        .option("level", "l", "Minimum level (TRACE, DEBUG, INFO, WARN, or ERROR)", "Minimum level", String.class, null)
+        .option("lines", "n", "Number of recent lines or service records", "History size", Integer.class, 50)
+        .option("follow", "f", "Continue printing new records until interrupted", "Follow")
+        .handler(this::logs).build();
     cli.command("services", "Local services", "Start, stop or report on local services")
         .handler(this::serviceStatus)
         .subCommand("status", "Service status", "Report availability of local service endpoints")
@@ -439,12 +536,8 @@ final class TerminalSession implements AutoCloseable {
   @Override
   public void close() {
     if (engine != null) {
-      try {
-        engine.shutdown();
-        if (engine.getServiceMonitor() != null) engine.getServiceMonitor().disconnect();
-      } finally {
-        Logging.INSTANCE.setInfoWriter(previousInfoWriter);
-      }
+      engine.shutdown();
+      if (engine.getServiceMonitor() != null) engine.getServiceMonitor().disconnect();
     }
   }
 }

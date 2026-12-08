@@ -153,6 +153,15 @@ public enum ClientScopeManager {
         clientSessionScope.getUser() == null ? null : clientSessionScope.getUser().getUsername()), clientSessionScope);
   }
 
+  /** Snapshot of initialized peers registered to this engine, without consulting the runtimes. */
+  public List<SessionScope> registeredScopes(
+      org.integratedmodelling.common.services.client.engine.EngineImpl engine) {
+    return scopes.values().stream()
+        .filter(scope -> scope.getEngine() == engine)
+        .map(SessionScope.class::cast)
+        .toList();
+  }
+
   /** Disconnect this client; remote twins are governed by the runtime's persistence policy. */
   public void close() {
     closePeers();

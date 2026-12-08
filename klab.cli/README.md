@@ -29,6 +29,21 @@ Tab completes command names and options. The shell saves command history in the 
 - `scope create NAME` and `scope connect URL` select a digital twin for subsequent commands. `scope show`, `scope list`, `scope focus OBSERVATION_ID`, `scope up` and `scope reset` inspect or change the selection. `scope send TYPE TEXT` sends a custom message to the selected scope's live agent.
 - `reason info`, `reason parents`, `reason children`, `reason resolving`, `reason distance` and `reason base` are shared with the IDE Notebook. The terminal prints Markdown documentation as text and renders hierarchies as ASCII outlines.
 
+## Status and diagnostics
+
+Enter `?` in the shell or run `klab "?"` to see your identity, registered sessions and digital twins, selected focus and observer, and cached health for local and remote services. Terminal output highlights health and severity when ANSI colors are available. Set `NO_COLOR` for plain text.
+
+CLI diagnostics, including library logs during authentication, are appended to `logs/cli.log` in the k.LAB data directory. Command results, script output and command errors remain visible.
+
+| Command | Action |
+| --- | --- |
+| `klab log` | Show the last 50 client log lines. |
+| `klab log --level WARN --lines 20 --follow` | Show recent client warnings or errors and follow new lines. |
+| `klab log --local runtime --level ERROR` | Show recent Runtime errors through the service log API. |
+| `klab log --remote SERVICE_ID --follow` | Follow a discovered remote service's redacted log records. |
+
+Use a service type or an ID shown by `?`. An ID disambiguates multiple remote services of the same type. Service logs require an account authorized for the target's administrative log API. Press Ctrl+C to stop following.
+
 ## Defining commands
 
 The shared registry is `org.integratedmodelling.common.commandline.KlabCommandLine`. Define common groups there and host-specific groups on its subclasses, or register them with the host's instance. Keep handlers independent of the renderer so each host can display the same result.
