@@ -87,7 +87,7 @@ final class TerminalSession implements AutoCloseable {
 
   private Settings stackSettings() {
     initializeConfiguration();
-    return engine == null ? SettingsImpl.forEngine() : engine.getSettings();
+    return SettingsImpl.forEngine();
   }
 
   private void changeStack(Settings settings, Runnable operation) {
@@ -207,7 +207,8 @@ final class TerminalSession implements AutoCloseable {
 
   void register(KlabCommandLine cli) {
     new TerminalServiceCommands(this::serviceClients, TerminalServiceCommands::openBrowser).register(cli);
-    new TerminalStackCommands(this::stackSettings, this::changeStack, out::println).register(cli);
+    new TerminalStackCommands(this::stackSettings, this::changeStack,
+        () -> engine().hasDeveloperGroup(), out::println).register(cli);
     cli.command("?", "Current status", "Show authentication, scopes, observation focus and services")
         .handler(this::status).build();
     cli.command("log", "Show diagnostics", "Show or follow the client log or an administrative service log")
@@ -430,14 +431,18 @@ final class TerminalSession implements AutoCloseable {
   private Object startServices(CommandLine line) {
     arguments(line, 0, "services start [--timeout SECONDS]");
     long deadline = deadline(line);
-    ensureLocalServices(deadline);
+    ensureLocalServices(deadline, false);
     return "Local services are operational";
   }
 
-  private void ensureLocalServices(long deadline) {
+  private void ensureLocalServices(long deadline, boolean automatic) {
     if (!localServicesOperational()) {
       withLifecycleLock(deadline, () -> {
         if (!localServicesOperational()) {
+          if (automatic) {
+            err.println("Starting local k.LAB services...");
+            err.flush();
+          }
           engine().startLocalServices(true);
           waitUntil(deadline, this::localServicesOperational, "Local services did not become operational");
         }
@@ -479,7 +484,7 @@ final class TerminalSession implements AutoCloseable {
   }
 
   private ActorExecution.LocalServices localActorServices(int seconds) {
-    ensureLocalServices(System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds));
+    ensureLocalServices(System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds), true);
     var monitor = engine().getServiceMonitor();
     var resources = monitor.localService(KlabService.Type.RESOURCES, ResourcesService.class);
     var runtime = monitor.localService(KlabService.Type.RUNTIME, RuntimeService.class);

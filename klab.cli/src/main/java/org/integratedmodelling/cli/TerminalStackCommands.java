@@ -1,12 +1,18 @@
 package org.integratedmodelling.cli;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.distribution.DistributionImpl;
+import org.integratedmodelling.common.distribution.DistributionTagCodec;
+import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.klab.api.cli.CommandLine;
+import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.engine.distribution.Stack;
@@ -14,13 +20,15 @@ import org.integratedmodelling.klab.api.engine.distribution.Stack;
 final class TerminalStackCommands {
   private final Supplier<Settings> settings;
   private final BiConsumer<Settings, Runnable> changeStack;
+  private final BooleanSupplier developer;
   private final Consumer<String> progress;
 
   TerminalStackCommands(
       Supplier<Settings> settings, BiConsumer<Settings, Runnable> changeStack,
-      Consumer<String> progress) {
+      BooleanSupplier developer, Consumer<String> progress) {
     this.settings = settings;
     this.changeStack = changeStack;
+    this.developer = developer;
     this.progress = progress;
   }
 
@@ -31,6 +39,8 @@ final class TerminalStackCommands {
         .option("local", null, "Show only locally available builds", "Local builds")
         .option("remote", null, "Show only builds in the published catalog", "Published builds")
         .handler(this::list).parent()
+        .subCommand("use", "Select an installed build", "Use VERSION/RELEASE/BUILD for subsequent local service starts")
+        .handler(this::use).parent()
         .subCommand("verify", "Verify a build", "Check VERSION/RELEASE/BUILD against its file manifest")
         .option("remote", null, "Read the published files without installing them", "Verify published files")
         .handler(this::verify).parent()
@@ -52,12 +62,39 @@ final class TerminalStackCommands {
       throw TerminalSession.usage(line, "Choose either --local or --remote");
     }
 
-    var entries = Stack.of("klab", settings.get()).tags().stream()
+    var currentSettings = settings.get();
+    var stack = Stack.of("klab", currentSettings);
+    var selected = stack.resolve(EngineImpl.selectDistributionTag(stack, currentSettings,
+        currentSettings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class),
+        () -> !Objects.equals(stack.resolve(Stack.Tag.LATEST_STABLE), stack.resolve(Stack.Tag.LATEST_DEVELOP))
+            && stack.tags().stream().anyMatch(Stack.Tag::availableLocally) && developer.getAsBoolean()));
+    var entries = stack.tags().stream()
         .filter(tag -> !local || tag.availableLocally())
         .filter(tag -> !remote || published(tag))
-        .map(tag -> name(tag) + "  " + location(tag))
+        .map(tag -> name(tag) + "  " + location(tag)
+            + (tag.availableLocally() && tag.equals(selected) ? " (selected)" : ""))
         .toList();
     return entries.isEmpty() ? List.of("No matching distribution tags") : entries;
+  }
+
+  private Object use(CommandLine line) {
+    String selection = selection(line, "stack use VERSION/RELEASE/BUILD");
+    changeStack.accept(settings.get(), () -> {
+      var currentSettings = settings.get();
+      var tag = find(Stack.of("klab", currentSettings), selection);
+      if (!tag.availableLocally()) {
+        throw new IllegalStateException(selection + " is not installed. Use stack sync first");
+      }
+      try {
+        currentSettings.set(Setting.CURRENT_DISTRIBUTION_TAG, DistributionTagCodec.encode(tag)).get();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("Interrupted while saving the selected build", interrupted);
+      } catch (ExecutionException failed) {
+        throw new IllegalStateException("Could not save the selected build", failed.getCause());
+      }
+    });
+    return "Selected " + selection + " for local services";
   }
 
   private Object verify(CommandLine line) {

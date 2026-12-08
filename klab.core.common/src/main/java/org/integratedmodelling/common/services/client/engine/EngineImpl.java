@@ -11,6 +11,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.integratedmodelling.common.authentication.AnonymousEngineCertificate;
 import org.integratedmodelling.common.authentication.Authentication;
@@ -74,6 +75,7 @@ public class EngineImpl implements Engine, PropertyHolder {
   private final AtomicBoolean runtimeAuxiliaryCheckRunning = new AtomicBoolean(false);
   private Stack softwareStack;
   private Stack.Tag distributionTag = Stack.Tag.LATEST_STABLE;
+  private String cliDistributionSelection;
   private Worldview worldview;
   private long lastWorldviewUpdate;
   private final boolean manageRuntimeAuxiliaries;
@@ -306,37 +308,44 @@ public class EngineImpl implements Engine, PropertyHolder {
 
     setupUserMessaging();
     if (cliSkipAuthentication == null) {
-      loadLocalStack();
+      loadLocalStack(settings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class));
       ensureRuntimeAuxiliariesForLocalRuntime(null);
     }
   }
 
   private void prepareLocalStack() {
-    if (this.softwareStack == null) loadLocalStack();
+    // The CLI holds the lifecycle lock here. Read selections made by another invocation.
+    var persisted = SettingsImpl.forEngine().get(Setting.CURRENT_DISTRIBUTION_TAG, String.class);
+    if (softwareStack == null || !Objects.equals(cliDistributionSelection, persisted)) {
+      loadLocalStack(persisted);
+      cliDistributionSelection = persisted;
+    }
   }
 
-  private void loadLocalStack() {
-    this.softwareStack = Stack.of("klab", settings);
+  private void loadLocalStack(String persisted) {
+    softwareStack = Stack.of("klab", settings);
+    distributionTag = selectDistributionTag(softwareStack, settings, persisted, this::hasDeveloperGroup);
+  }
 
-    var restoredTag =
-        softwareStack.resolve(
-            deserializeDistributionTag(
-                settings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class)));
+  /** Resolve the saved selection or apply the engine's source, stable and developer defaults. */
+  public static Stack.Tag selectDistributionTag(
+      Stack stack, Settings settings, String persisted, BooleanSupplier developer) {
+    var restoredTag = stack.resolve(deserializeDistributionTag(persisted));
     if (restoredTag != null && restoredTag.availableLocally()) {
-      this.distributionTag = restoredTag;
-    } else {
-      if (settings.get(Setting.USE_DEVELOPMENT_DISTRIBUTION_IF_AVAILABLE, Boolean.class)) {
-        softwareStack.tags().stream()
-            .filter(tag -> tag.version() == Version.HEAD)
-            .findFirst()
-            .ifPresent(head -> this.distributionTag = head);
-      }
-      if (this.distributionTag.version() != Version.HEAD
-          && getUser().getUser().getGroups().stream()
-              .anyMatch(group -> group.getName().equals("DEVELOPERS"))) {
-        this.distributionTag = Stack.Tag.LATEST_DEVELOP;
+      return restoredTag;
+    }
+    if (settings.get(Setting.USE_DEVELOPMENT_DISTRIBUTION_IF_AVAILABLE, Boolean.class)) {
+      var source = stack.tags().stream().filter(tag -> tag.version() == Version.HEAD).findFirst();
+      if (source.isPresent()) {
+        return source.get();
       }
     }
+    return developer.getAsBoolean() ? Stack.Tag.LATEST_DEVELOP : Stack.Tag.LATEST_STABLE;
+  }
+
+  public boolean hasDeveloperGroup() {
+    return getUser().getUser().getGroups().stream()
+        .anyMatch(group -> "DEVELOPERS".equals(group.getName()));
   }
 
   public CompletableFuture<Void> stopInstalledLocalServices() {

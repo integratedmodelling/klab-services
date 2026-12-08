@@ -2,6 +2,7 @@ package org.integratedmodelling.common.services.client.engine;
 
 import org.mockito.Mockito;
 import org.mockito.ArgumentMatchers;
+import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -18,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.configuration.Setting;
+import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.junit.jupiter.api.Test;
 
@@ -112,5 +115,63 @@ class EngineImplTest {
     assertNull(EngineImpl.deserializeDistributionTag(""));
     assertNull(EngineImpl.deserializeDistributionTag("not-a-tag"));
     assertNull(EngineImpl.deserializeDistributionTag("1.2.3|invalid*base64|also-invalid"));
+  }
+
+  @Test
+  void usesTheSavedLocalBuildAheadOfSourceAndAccountDefaults() {
+    var stack = Mockito.mock(Stack.class);
+    var settings = Mockito.mock(Settings.class);
+    var installed = Stack.Tag.of(Version.create("1.2.3"), "master", "build", true, false);
+    var source = Stack.Tag.of(Version.HEAD, "develop", "source", true, false);
+    var persisted = EngineImpl.serializeDistributionTag(installed);
+    var exact = EngineImpl.deserializeDistributionTag(persisted);
+    Mockito.when(stack.resolve(exact)).thenReturn(installed);
+    Mockito.when(stack.tags()).thenReturn(List.of(source, installed));
+    Mockito.when(settings.get(Setting.USE_DEVELOPMENT_DISTRIBUTION_IF_AVAILABLE, Boolean.class))
+        .thenReturn(true);
+    assertEquals(installed, EngineImpl.selectDistributionTag(stack, settings, persisted, () -> true));
+
+    Mockito.when(stack.resolve(exact)).thenReturn(
+        Stack.Tag.of(installed.version(), installed.release(), installed.build(), false, false));
+    assertEquals(source, EngineImpl.selectDistributionTag(stack, settings, persisted, () -> true));
+    Mockito.when(stack.tags()).thenReturn(List.of());
+    assertEquals(Stack.Tag.LATEST_DEVELOP,
+        EngineImpl.selectDistributionTag(stack, settings, persisted, () -> true));
+    assertEquals(Stack.Tag.LATEST_STABLE,
+        EngineImpl.selectDistributionTag(stack, settings, persisted, () -> false));
+  }
+
+  @Test
+  void detachedStartupReadsASelectionSavedAfterTheEngineWasCreated() throws Exception {
+    var configuration = Klab.INSTANCE.getConfiguration();
+    var stackFactory = Mockito.mock(Klab.Configuration.class);
+    var settings = Mockito.mock(Settings.class);
+    var diskSettings = Mockito.mock(Settings.class);
+    var stack = Mockito.mock(Stack.class);
+    var monitor = Mockito.mock(ServiceMonitor.class);
+    var version = Version.create("1.2.3");
+    var first = Stack.Tag.of(version, "master", "first", true, false);
+    var second = Stack.Tag.of(version, "master", "second", true, false);
+    var firstSelection = EngineImpl.serializeDistributionTag(first);
+    var secondSelection = EngineImpl.serializeDistributionTag(second);
+    Mockito.when(stackFactory.createSoftwareStack("klab", settings)).thenReturn(stack);
+    Mockito.when(stack.resolve(EngineImpl.deserializeDistributionTag(firstSelection))).thenReturn(first);
+    Mockito.when(stack.resolve(EngineImpl.deserializeDistributionTag(secondSelection))).thenReturn(second);
+    Mockito.when(diskSettings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class))
+        .thenReturn(firstSelection, secondSelection, secondSelection);
+    try (var settingsFactory = Mockito.mockStatic(SettingsImpl.class)) {
+      Klab.INSTANCE.setConfiguration(stackFactory);
+      settingsFactory.when(SettingsImpl::forEngine).thenReturn(settings, diskSettings);
+      var engine = new EngineImpl(null, null, false);
+      setField(engine, "serviceMonitor", monitor);
+      engine.startLocalServices(true);
+      engine.startLocalServices(true);
+      engine.startLocalServices(true);
+      Mockito.verify(monitor).startLocalServices(stack, first, null, true);
+      Mockito.verify(monitor, Mockito.times(2)).startLocalServices(stack, second, null, true);
+      Mockito.verify(stackFactory, Mockito.times(2)).createSoftwareStack("klab", settings);
+    } finally {
+      Klab.INSTANCE.setConfiguration(configuration);
+    }
   }
 }

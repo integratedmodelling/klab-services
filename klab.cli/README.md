@@ -19,6 +19,8 @@ Both `run` and `test` use local Resources and Runtime services. They reuse a run
 
 During a test run, the CLI reports when each test starts and prints its outcome and duration on completion. The final report totals completed, passed, failed and incomplete tests, assertions, and the elapsed test-case time. ANSI colors follow terminal support and the `NO_COLOR` setting.
 
+A script or test prints a short startup notice to standard error when it needs to start local services.
+
 A successful command exits with status **0**, an execution or service failure with **1**, and invalid command syntax or arguments with **2**. A failed or incomplete test report is an execution failure. Local service processes launched by the CLI continue across terminal invocations and write logs beside their PID files in the configured run directory. `services stop` follows the engine setting for shutting down auxiliary services.
 
 The shell authenticates with the installed certificate when it starts. One-shot commands that need an engine do the same. Put `--skip-auth` before any command to start anonymously for that invocation, for example `klab --skip-auth services status`. `auth login` explicitly requests certificate authentication, including in an anonymous shell.
@@ -46,16 +48,17 @@ Pass `-id` (or `--id`) to select a service by its exact advertised name. Service
 
 ## Software distributions
 
-Run `klab stack list` to see build tags in the form `VERSION/RELEASE/BUILD`. The output shows which tags are installed, published, or built from your local source checkout. Use `--local` or `--remote` to filter the list. Use a tag from that list in the commands below.
+Run `klab stack list` to see build tags in the form `VERSION/RELEASE/BUILD`. The list shows installed, published, and source builds, and marks the selected local build. Use `--local` or `--remote` to filter the list. Use a tag from that list in the commands below.
 
 | Command | Action |
 | --- | --- |
+| `klab stack use TAG` | Select a locally available build for future service starts, including starts triggered by scripts and tests. |
 | `klab stack verify TAG` | Check the local build's files against its manifest. |
 | `klab stack verify --remote TAG` | Stream the published build's files and verify their sizes and hashes without installing them. |
 | `klab stack sync TAG` | Install or repair the published distribution containing the tag. `synchronize` is an alias for `sync`. |
 | `klab stack delete TAG` | Remove the specified binary build from the local cache. If it is still published, it can be downloaded again. |
 
-Synchronization applies the configured retention policy for older installed builds. Stop local stack services before synchronizing or deleting. Source builds are managed in the source checkout. Published builds are removed through the publisher's release tools.
+Synchronization applies the configured retention policy for older installed builds. Stop local stack services before changing the selection, synchronizing, or deleting. Source builds are managed in the source checkout. Published builds are removed through the publisher's release tools.
 
 ## Status and diagnostics
 
