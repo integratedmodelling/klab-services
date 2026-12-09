@@ -52,6 +52,10 @@ class ObservationTableExecutionTest {
   @BeforeAll static void configure() { ServiceConfiguration.injectInstantiators(); }
 
   static KimSymbolDefinition definition(String source) throws Exception {
+    return definition(source, java.util.Map.of());
+  }
+
+  static KimSymbolDefinition definition(String source, java.util.Map<String, SemanticSyntax.Type> types) throws Exception {
     var parsed = PARSER.parse(new StringReader(source));
     for (var error : parsed.getSyntaxErrors())
       fail("k.IM line " + error.getStartLine() + " at '" + error.getText() + "': "
@@ -59,7 +63,8 @@ class ObservationTableExecutionTest {
     var validation = new BasicObservableValidationScope() {
       @Override public ConceptDescriptor getConceptDescriptor(String urn) {
         var parts = urn.split(":");
-        return new ConceptDescriptor(parts[0], parts[1], SemanticSyntax.Type.LENGTH, urn, "fixture", false, false);
+        return new ConceptDescriptor(parts[0], parts[1], types.getOrDefault(urn, SemanticSyntax.Type.LENGTH),
+            urn, "fixture", false, false);
       }
     };
     var syntax = new NamespaceSyntaxImpl((Model) parsed.getRootASTElement(), validation) {

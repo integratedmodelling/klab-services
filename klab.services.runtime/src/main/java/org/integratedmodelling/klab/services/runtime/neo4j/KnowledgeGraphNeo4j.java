@@ -3244,6 +3244,29 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return rows.records().size() == 1;
   }
 
+  /** Batch status exclusively for a committed read in the owning twin. */
+  public Set<Long> currentObservationIds(Collection<Long> ids, ContextScope scope) {
+    if (scope.getCurrentTransaction() != null || !Objects.equals(rootContextId, scope.getId()))
+      throw new IllegalArgumentException("Expected a committed observation status read in the owning twin");
+    if (ids.isEmpty()) return Set.of();
+    var rows = query("""
+        MATCH (ctx:Context{id:$context})
+        UNWIND $ids AS id
+        MATCH (n:Observation{id:id})
+        WHERE coalesce(n.klabCurrent,true) AND NOT coalesce(n.`klab.event.pending`,false)
+          AND coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context
+          AND (coalesce(n.ownerContextId,n.`im:context-id`)=$context
+            OR EXISTS{MATCH(ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(n)})
+        RETURN n.id AS id
+        """, Map.of("context", rootContextId, "ids", List.copyOf(ids)), scope);
+    if (rows == null) throw new KlabStorageException("Current observation status is unavailable");
+    var result = new HashSet<Long>();
+    for (var row : rows.records())
+      if (!result.add(row.get("id").asLong()))
+        throw new KlabStorageException("Ambiguous current observation identity");
+    return result;
+  }
+
   @Override
   public List<ObservationCessation> getObservationHistory(long id, ContextScope scope) {
     if (id <= 0 || scope == null || !Objects.equals(rootContextId, scope.getId()))

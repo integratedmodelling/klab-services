@@ -37,6 +37,24 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Observation table aggregation
+
+The numeric snapshot benchmark compares the same 32 counts over a 256 × 256 native double grid
+before and after adding object dimensions. On the local Java 21 runner, both builds planned and
+opened one scan, visited and classified 65,536 values, and matched every reference count. The
+five-trial warm processor median moved from 7.574 ms to 5.138 ms. The warm ranges were
+3.604–8.674 ms and 3.418–9.243 ms. Timings cover scan acquisition, reduction, and layout. The
+four-location numeric fixture serialized to 12,038 result bytes in both builds.
+
+Object tables add committed cohort discovery and footprint allocation when the definition uses a
+polygon dimension. An eight-zone fractional area table over 4,096 cells captured the cohort once,
+visited 4,096 grid locations, and recorded 4,096 positive memberships plus a union total. Every area
+matched the independent spherical rectangle calculation. The five-trial warm median was
+34.592 ms (21.008–40.979 ms) with an in-process cohort fixture. On the four-cell boundary workload,
+one native open produced five positive memberships and four valid elevation contributions. Reading
+the captured CSV added zero opens. Neo4j current-member checks are batched per cohort, outside
+the scan. No object-table timing includes live graph or network latency.
+
 ### Local context reconstruction, 9 December 2026
 
 In the first VXII run after startup, Resolver rejected 33 resolution requests because the caller's

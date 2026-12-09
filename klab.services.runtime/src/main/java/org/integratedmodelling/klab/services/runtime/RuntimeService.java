@@ -2079,6 +2079,13 @@ public class RuntimeService extends BaseService
 
   List<Observation> classificationMembers(
       Observation producer, Geometry requested, ServiceContextScope scope) {
+    return classificationMembers(producer, requested, scope,
+        member -> nativeMemberMatches(member, producer, scope), false);
+  }
+
+  private List<Observation> classificationMembers(
+      Observation producer, Geometry requested, ServiceContextScope scope,
+      java.util.function.Predicate<Observation> matches, boolean objectTable) {
     // Capture before graph/cache member reads, even if every member already has its family.
     // The outer selection's native baseline cannot guard an independent prerequisite cohort.
     if (scope.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl)
@@ -2120,15 +2127,19 @@ public class RuntimeService extends BaseService
       support = complete.getGeometry();
     }
     if (!hasMemberSupport(support)) throw new IllegalStateException("Missing member support");
+    Set<Long> current = objectTable && !members.isEmpty()
+        && graph instanceof org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j neo4j
+        ? neo4j.currentObservationIds(members.values().stream().map(Observation::getId).toList(), scope) : null;
     var ret = new ArrayList<Observation>();
     for (var candidate : members.values()) {
-      if (!graph.isObservationCurrent(candidate, scope)) continue;
+      if (!(current == null ? graph.isObservationCurrent(candidate, scope) : current.contains(candidate.getId())))
+        continue;
       var member =
           scope.getCurrentTransaction() == null
               ? candidate
               : scope.getCurrentTransaction().readObservation(candidate);
       var overlap = intersection(member.getGeometry(), support);
-      if (hasMemberSupport(overlap) && nativeMemberMatches(member, producer, scope))
+      if (hasMemberSupport(overlap) && matches.test(member))
         ret.add(member);
     }
     return ret;
@@ -2186,7 +2197,16 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection) {
+    return queryCollective(query, scope, reduction, memberView, selection, null);
+  }
 
+  private Observation queryCollective(
+      Observation query,
+      ServiceContextScope scope,
+      org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
+      org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
+      org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection,
+      java.util.function.Predicate<Activity> tableCompletion) {
     if (scope.getCurrentTransaction() != null && scope.getCurrentTransaction().isFailed())
       return Observation.empty(
           Notification.error("Cannot query completed discovery from a failed attempt"));
@@ -2200,7 +2220,7 @@ public class RuntimeService extends BaseService
     List<Object> completionChecks = selection == null ? null : new ArrayList<>();
     var contributors =
         findCollectiveContributors(
-            query, cohort, scope, reduction, memberView, selection, completionChecks);
+            query, cohort, scope, reduction, memberView, selection, completionChecks, tableCompletion);
     if (contributors.isEmpty()) {
       return Observation.empty(
           Notification.info(
@@ -2262,7 +2282,7 @@ public class RuntimeService extends BaseService
             composition.isEmpty()
                 ? List.of(selected.observation().getId())
                 : composition.stream().map(c -> c.observation().getId()).distinct().toList());
-    if (!composition.isEmpty())
+    if (!composition.isEmpty() && tableCompletion == null)
       result.setChildrenCount(classificationMembers(result, requestedGeometry, scope).size());
     var semanticSources = new SemanticExecutionEvidence.Collector();
     for (var contribution : composition.isEmpty() ? List.of(selected) : composition)
@@ -2291,7 +2311,12 @@ public class RuntimeService extends BaseService
 
   /** Native completion query only: never invokes resolution, allocation or contextualization. */
   Observation completedCohortReference(Observation request, ServiceContextScope scope) {
-    var result = queryCollective(request, scope);
+    return completedCohortReference(request, scope, null);
+  }
+
+  private Observation completedCohortReference(Observation request, ServiceContextScope scope,
+      java.util.function.Predicate<Activity> tableCompletion) {
+    var result = queryCollective(request, scope, null, null, null, tableCompletion);
     if (result == null
         || result.isEmpty()
         || result.getGeometry() == null
@@ -2502,7 +2527,7 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection) {
 
-    return findCollectiveContributors(query, cohort, scope, reduction, memberView, selection, null);
+    return findCollectiveContributors(query, cohort, scope, reduction, memberView, selection, null, null);
   }
 
   private List<CollectiveContribution> findCollectiveContributors(
@@ -2512,7 +2537,8 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection,
-      List<Object> completionChecks) {
+      List<Object> completionChecks,
+      java.util.function.Predicate<Activity> tableCompletion) {
     var ret = new LinkedHashMap<String, Observation>();
     var observableUrn = query.getObservable().getUrn();
     var transaction = scope.getCurrentTransaction();
@@ -2541,7 +2567,7 @@ public class RuntimeService extends BaseService
         .flatMap(
             producer ->
                 completedCollectiveEvidence(
-                        producer, scope, reduction, memberView, selection, completionChecks)
+                        producer, scope, reduction, memberView, selection, completionChecks, tableCompletion)
                     .stream()
                     .map(
                         proof ->
@@ -2598,7 +2624,7 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection) {
-    return completedCollectiveEvidence(producer, scope, reduction, memberView, selection, null);
+    return completedCollectiveEvidence(producer, scope, reduction, memberView, selection, null, null);
   }
 
   private static List<CollectiveCompletionEvidence> completedCollectiveEvidence(
@@ -2607,7 +2633,8 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection,
-      List<Object> checks) {
+      List<Object> checks,
+      java.util.function.Predicate<Activity> tableCompletion) {
     var diagnostic =
         checks == null
             ? null
@@ -2688,6 +2715,7 @@ public class RuntimeService extends BaseService
                   currentActivities.contains(activity));
       if (checks != null) checks.add(row);
       if (activity.getType() != type || activity.getOutcome() != Activity.Outcome.SUCCESS) continue;
+      if (tableCompletion != null && !tableCompletion.test(activity)) continue;
       if (row != null) row.put("gate", "reductionAdmission");
       if (reduction != null
           && !reductionActivityMatches(
@@ -2931,8 +2959,43 @@ public class RuntimeService extends BaseService
       var byId = new java.util.HashMap<Long, Observation>();
       sources.forEach(source -> byId.put(source.getId(), source));
       var ordered = binding.sources().stream().map(byId::get).toList();
-      return processor.compute(ordered, admitted, admitted::isInterrupted, binding.actuator());
+      return processor.compute(ordered, admitted, admitted::isInterrupted, binding.actuator(),
+          (port, requested, grid) -> readTableCohort(observation, binding.objectObserver(),
+              ordered.get(port), requested, grid, admitted));
     }, Thread::startVirtualThread));
+  }
+
+  org.integratedmodelling.klab.runtime.table.ObservationTableProcessor.Cohort readTableCohort(
+      Observation table, Long observer, Observation witness, Observable requested, Observation grid,
+      ServiceContextScope scope) {
+    if (scope.getCurrentTransaction() != null)
+      throw new IllegalStateException("Object tables require committed cohort discovery");
+    if (witness == null || !witness.getObservable().getSemantics().isCollective())
+      throw new IllegalStateException("Object table has no committed collective producer");
+    long selectedObserver = scope.getObserver() == null ? 0 : scope.getObserver().getId();
+    if (observer == null || observer != selectedObserver || scope.getContextObservation() == null
+        || table.getParentId() != scope.getContextObservation().getId())
+      throw new IllegalArgumentException("Read an object table in its original bearer and observer scope");
+    var geometry = grid.getGeometry();
+    var time = geometry.dimension(Geometry.Dimension.Type.TIME);
+    if (time != null && time.size() > 1)
+      throw new IllegalArgumentException("Object table geometry requires untimed or single-state support");
+    var query = new Observation.NaiveBuilder(requested, scope).geometry(geometry).query().build();
+    var completed = completedCohortReference(query, scope, activity ->
+        activity.getMetadata().get(Metadata.IM_OBSERVER_SELECTION_ID) instanceof Number selected
+            && selected.longValue() == observer);
+    var sources = completed.getMetadata().get(Metadata.IM_QUERY_SOURCE_IDS);
+    if (!(sources instanceof List<?> ids)
+        || ids.stream().noneMatch(id -> id instanceof Number number && number.longValue() == witness.getId()))
+      throw new IllegalStateException("Object table discovery changed; resubmit the table");
+    var memberEligibility = new HashMap<List<String>, Boolean>();
+    var members = classificationMembers(completed, geometry, scope, member ->
+        memberEligibility.computeIfAbsent(java.util.Arrays.asList(member.getObservable().getUrn(),
+                member.getObservable().getObserverSemantics() == null
+                    ? null : member.getObservable().getObserverSemantics().getUrn()),
+            meaning -> nativeMemberMatches(member, completed, scope)), true);
+    return new org.integratedmodelling.klab.runtime.table.ObservationTableProcessor.Cohort(
+        witness, ids.stream().map(id -> ((Number) id).longValue()).toList(), members);
   }
 
   @Override

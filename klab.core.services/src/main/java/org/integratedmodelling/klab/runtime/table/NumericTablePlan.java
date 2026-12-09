@@ -31,13 +31,20 @@ final class NumericTablePlan {
     }
   }
 
-  record Axis(List<Member> members, Range domain, boolean implicit) {}
+  record ZoneAxis(String name, int port, boolean centre, boolean allowOverlap, boolean outside) {}
+  record Axis(List<Member> members, Range domain, boolean implicit, double[] cuts, ZoneAxis zones) {}
   enum Margin { NONE, ROW, COLUMN }
-  record Measure(int source, Margin margin) {}
+  enum Reduction { COUNT, AREA, MEAN }
+  record Measure(int source, Margin margin, Reduction reduction, String unit, boolean areaWeight) {
+    Measure share(Margin margin) { return new Measure(source, margin, reduction, "%", areaWeight); }
+  }
   record Field(String id, String title, String subtitle, Measure measure, Layout child) {}
   record Layout(String title, String subtitle, Axis rows, Axis columns, List<Field> fields, int size) {}
 
-  final int primary;
+  final int binSource;
+  final int support;
+  final Set<Integer> objectPorts;
+  final boolean spatial;
   final boolean initialization;
   final Layout root;
   final double[] cuts;
@@ -45,7 +52,7 @@ final class NumericTablePlan {
   NumericTablePlan(KimSymbolDefinition definition, TableModel model) {
     if (!"table".equals(definition.getDefineClass())) throw error("definition", "expected define table");
     var spec = map(definition.getValue(), "table");
-    keys(spec, "table", "version", "inputs", "dimensions", "measures", "time", "refresh",
+    keys(spec, "table", "version", "inputs", "support", "dimensions", "measures", "time", "refresh",
         "title", "subtitle", "rows", "columns", "cells", "totals");
     if (!(spec.get("version") instanceof Number version) || version.doubleValue() != 1)
       throw error("version", "expected 1");
@@ -60,13 +67,20 @@ final class NumericTablePlan {
       throw error("refresh", "only on_request is implemented");
     var compiler = new Compiler(model, spec);
     root = compiler.layout(spec, definition.getName(), "table", 0);
-    primary = compiler.binSource < 0 ? 0 : compiler.binSource;
+    binSource = compiler.binSource;
+    support = spec.containsKey("support") ? compiler.source(spec, "support", "support") : -1;
+    objectPorts = Set.copyOf(compiler.objectPorts);
+    if (support >= 0 && (objectPorts.contains(support) || binSource >= 0 && support != binSource))
+      throw error("support", "expected the numeric binning input when bins are used");
+    spatial = !objectPorts.isEmpty() || compiler.measures.values().stream()
+        .anyMatch(m -> m.reduction() != Reduction.COUNT);
     cuts = compiler.usedCuts.stream().mapToDouble(Double::doubleValue).toArray();
   }
 
   private static final class Compiler {
     final Map<String, Integer> sources = new HashMap<>();
     int binSource = -1;
+    final Set<Integer> objectPorts = new HashSet<>();
     final Map<String, Dimension> dimensions = new HashMap<>();
     final Map<String, Measure> measures = new HashMap<>();
     final TreeSet<Double> usedCuts = new TreeSet<>();
@@ -86,11 +100,26 @@ final class NumericTablePlan {
         if (!model.usesMeasure(name)) continue;
         var measure = map(entry.getValue(), "measures." + name);
         String op = string(measure, "op", null);
-        if (op.equals("count")) {
-          keys(measure, "measures." + name, "op", "source");
-          measures.put(name, new Measure(sources.getOrDefault(measure.get("source"), -1), Margin.NONE));
-        } else if (!op.equals("share")) {
-          throw error("measures." + name, "unsupported reduction " + op);
+        String path = "measures." + name;
+        switch (op) {
+          case "count" -> {
+            keys(measure, path, "op", "source");
+            measures.put(name, new Measure(measure.containsKey("source") ? source(measure, "source", path) : -1,
+                Margin.NONE, Reduction.COUNT, "1", false));
+          }
+          case "area" -> {
+            keys(measure, path, "op", "unit");
+            measures.put(name, new Measure(-1, Margin.NONE, Reduction.AREA,
+                string(measure, "unit", "m2"), false));
+          }
+          case "mean" -> {
+            keys(measure, path, "op", "source", "weight", "unit");
+            String weight = choice(measure, "weight", path, "area", "sample");
+            measures.put(name, new Measure(source(measure, "source", path), Margin.NONE, Reduction.MEAN,
+                string(measure, "unit", ""), weight.equals("area")));
+          }
+          case "share" -> {}
+          default -> throw error(path, "unsupported reduction " + op);
         }
       }
       for (var entry : defs.entrySet()) {
@@ -99,18 +128,32 @@ final class NumericTablePlan {
         var measure = map(entry.getValue(), "measures." + name);
         keys(measure, "measures." + name, "op", "of", "over");
         var base = measures.get(string(measure, "of", null));
-        if (base == null || base.margin != Margin.NONE) throw error("measures." + name, "share requires a count measure");
+        if (base == null || base.margin != Margin.NONE || base.reduction == Reduction.MEAN)
+          throw error("measures." + name, "share requires a count or area measure");
         var margin = switch (string(measure, "over", null)) {
           case "row" -> Margin.ROW;
           case "column" -> Margin.COLUMN;
           default -> throw error("measures." + name, "expected row or column marginal");
         };
-        measures.put(name, new Measure(base.source, margin));
+        measures.put(name, base.share(margin));
       }
+      if (objectPorts.contains(binSource)
+          || measures.values().stream().anyMatch(m -> objectPorts.contains(m.source())))
+        throw error("inputs", "an object collection cannot supply numeric values");
     }
 
     private Dimension dimension(String name, Map<?, ?> spec) {
       String path = "dimensions." + name;
+      if (spec.containsKey("objects")) {
+        keys(spec, path, "objects", "membership", "overlap", "outside");
+        int port = source(spec, "objects", path);
+        objectPorts.add(port);
+        var zones = new ZoneAxis(name, port,
+            choice(spec, "membership", path, "centre", "fraction").equals("centre"),
+            choice(spec, "overlap", path, "error", "all").equals("all"),
+            choice(spec, "outside", path, "drop", "bucket").equals("bucket"));
+        return new Dimension(new double[0], new Axis(List.of(), ALL, false, new double[0], zones));
+      }
       keys(spec, path, "bins", "cuts", "labels", "missing");
       var source = sources.get(spec.get("bins"));
       if (source == null) throw error(path, "expected a numeric bins operand");
@@ -139,7 +182,14 @@ final class NumericTablePlan {
       if (!(policy.equals("drop") || policy.equals("bucket"))) throw error(path, "unknown missing policy");
       boolean missing = policy.equals("bucket");
       if (missing) members.add(new Member(name + "/missing", "Missing", new Range(0, 0, true), false));
-      return new Dimension(cuts, new Axis(List.copyOf(members), new Range(ALL.low, ALL.high, missing), false));
+      return new Dimension(cuts,
+          new Axis(List.copyOf(members), new Range(ALL.low, ALL.high, missing), false, cuts, null));
+    }
+
+    int source(Map<?, ?> spec, String key, String path) {
+      var source = sources.get(spec.get(key));
+      if (source == null) throw error(path + "." + key, "expected a declared input alias");
+      return source;
     }
 
     Layout layout(Map<?, ?> spec, String defaultTitle, String path, int depth) {
@@ -175,7 +225,7 @@ final class NumericTablePlan {
         }
         size += (long) rows.members.size() * columns.members.size() * (1 + (child == null ? 0 : child.size));
         if (size > MAX_CELLS) throw error(where, "result exceeds " + MAX_CELLS + " logical cells");
-        String unit = measure == null ? "" : measure.margin == Margin.NONE ? "1" : "%";
+        String unit = measure == null ? "" : measure.unit;
         fields.add(new Field(id, caption(title, unit, where),
             caption(string(field, "subtitle", ""), unit, where), measure, child));
       }
@@ -188,7 +238,7 @@ final class NumericTablePlan {
       var names = list(spec.containsKey(key) ? spec.get(key) : List.of(), path + "." + key);
       if (names.isEmpty()) {
         if (totals.contains(key)) throw error(path + ".totals", "a total requires an explicit " + key + " dimension");
-        return new Axis(List.of(new Member("", "", ALL, false)), ALL, true);
+        return new Axis(List.of(new Member("", "", ALL, false)), ALL, true, new double[0], null);
       }
       if (names.size() != 1) throw error(path + "." + key, "this increment supports one bin dimension per axis");
       String name = text(names.getFirst(), path + "." + key);
@@ -199,7 +249,7 @@ final class NumericTablePlan {
       if (!totals.contains(key)) return axis;
       var members = new ArrayList<>(axis.members);
       members.add(new Member(name + "/all", "All", axis.domain, true));
-      return new Axis(List.copyOf(members), axis.domain, false);
+      return new Axis(List.copyOf(members), axis.domain, false, axis.cuts, axis.zones);
     }
   }
 
@@ -228,6 +278,13 @@ final class NumericTablePlan {
   private static String string(Map<?, ?> map, String key, String fallback) {
     if (!map.containsKey(key) && fallback != null) return fallback;
     return text(map.get(key), key);
+  }
+
+  private static String choice(Map<?, ?> map, String key, String path, String first, String second) {
+    var value = string(map, key, null);
+    if (!(value.equals(first) || value.equals(second)))
+      throw error(path + "." + key, "expected " + first + " or " + second);
+    return value;
   }
 
   private static String text(Object value, String path) {

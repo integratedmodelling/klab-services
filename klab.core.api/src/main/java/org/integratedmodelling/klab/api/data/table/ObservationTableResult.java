@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.api.data.table;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import java.util.Objects;
 import org.integratedmodelling.klab.api.data.StorageScan;
@@ -64,7 +65,12 @@ public record ObservationTableResult(
 
   /** Keys are stable within the parent. Span is the number of descendant leaves including this leaf. */
   public record Header(String key, String title, String subtitle, boolean total, int span,
-                       List<Header> children) {
+                       List<Header> children,
+                       @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean nonAdditive) {
+    public Header(String key, String title, String subtitle, boolean total, int span,
+                  List<Header> children) {
+      this(key, title, subtitle, total, span, children, false);
+    }
     public Header {
       Objects.requireNonNull(key);
       Objects.requireNonNull(title);

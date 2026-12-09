@@ -1,0 +1,32 @@
+namespace reports.terrain;
+
+define table regional_terrain as {
+  version: 1
+  title: "Regional terrain"
+  inputs: {
+    height: {{ geography:Elevation in m }}
+    regions: {{ each earth:Region }}
+  }
+  dimensions: {
+    region: { objects: "regions", membership: "fraction", overlap: "error", outside: "drop" }
+    band: { bins: "height", cuts: (500, 1500), labels: ("Low", "Middle", "High") }
+  }
+  measures: {
+    extent: { op: "area", unit: "ha" }
+    elevation: { op: "mean", source: "height", weight: "area", unit: "m" }
+    portion: { op: "share", of: "extent", over: "row" }
+  }
+  rows: ("region")
+  totals: ("rows")
+  cells: (
+    { id: "area", value: "extent", title: "Area ({unit})" }
+    { id: "mean", value: "elevation", title: "Mean elevation ({unit})" }
+    { id: "bands", title: "Area by elevation band", table: {
+      columns: ("band")
+      cells: (
+        { id: "area", value: "extent" }
+        { id: "share", value: "portion" }
+      )
+    } }
+  )
+};

@@ -2011,6 +2011,10 @@ public class CompiledDataflow {
     // A collective dependency changes when its current native cohort changes, not only when
     // the original discovery producer executes again. Bind it to its exact portable plan.
     for (var entry : actuatorObservations.entrySet()) {
+      // The table terminal binds its committed producer witnesses below. Generic process bindings
+      // require one durable producer or a selection receipt and cannot bind a native query view.
+      if (entry.getKey() == rootActuator && rootActuator.getData().containsKey(TableObservation.PLAN))
+        continue;
       var consumer = entry.getValue();
       if (consumer == null) continue;
       var reduction = collectiveReduction(entry.getKey());
@@ -2441,21 +2445,44 @@ public class CompiledDataflow {
       var source = actuatorObservations.get(child);
       if (source == null) source = child.getObservation();
       if (source == null) throw new IllegalStateException("Unbound table port " + child.getName());
-      if (source.getId() == Observation.QUERY_ID) source = StorageReads.source(source, scope);
+      var witnesses = source.getId() == Observation.QUERY_ID
+              && source.getObservable().getSemantics().isCollective()
+          ? tableCohortWitnesses(source) : List.of(
+              source.getId() == Observation.QUERY_ID ? StorageReads.source(source, scope) : source);
+      source = witnesses.getFirst();
       if (bindings.putIfAbsent(child.getName(), source) != null)
         throw new IllegalStateException("Ambiguous table port " + child.getName());
       var edge = dependencyGraph.getEdge(child, rootActuator);
       int rank = edge == null ? 0 : edge.order;
-      transaction.link(source, table, GraphModel.Relationship.AFFECTS,
-          "rank", rank, ProcessPlan.EDGE_ROLE, ProcessPlan.PREREQUISITE, "readState", "CURRENT",
-          StorageScan.Binding.PROPERTY, Utils.Json.asString(storageBinding(child, source, rank)));
+      for (var witness : witnesses)
+        transaction.link(witness, table, GraphModel.Relationship.AFFECTS,
+            "rank", rank, ProcessPlan.EDGE_ROLE, ProcessPlan.PREREQUISITE, "readState", "CURRENT",
+            StorageScan.Binding.PROPERTY, Utils.Json.asString(storageBinding(child, witness, rank)));
     }
     if (!bindings.keySet().equals(new HashSet<>(plan.ports())))
       throw new IllegalStateException("Table dataflow does not bind its declared model ports");
+    boolean objects = bindings.values().stream().anyMatch(source -> source.getObservable().getSemantics().isCollective());
+    Long observer = objects ? (scope.getObserver() == null ? 0L : scope.getObserver().getId()) : null;
     transaction.update(table);
     return () -> table.getMetadata().put(TableObservation.BINDING, Utils.Json.asString(
         new TableObservation.Binding(plan, rootActuator.getId(),
-            plan.ports().stream().map(name -> bindings.get(name).getId()).toList())));
+            plan.ports().stream().map(name -> bindings.get(name).getId()).toList(), observer)));
+  }
+
+  private List<Observation> tableCohortWitnesses(Observation reference) {
+    if (reference.getMetadata().get(org.integratedmodelling.klab.api.knowledge.CollectiveSelectionView.DATA_KEY) != null)
+      throw new IllegalArgumentException("Object tables require a native collective discovery");
+    var ids = reference.getMetadata().get(Metadata.IM_QUERY_SOURCE_IDS);
+    if (!(ids instanceof List<?> list) || list.isEmpty())
+      throw new IllegalStateException("Object table discovery has no committed producer evidence");
+    return list.stream().map(id -> {
+      if (!(id instanceof Number number) || number.longValue() <= 0)
+        throw new IllegalStateException("Object table producer evidence is not durable");
+      var witness = scope.getObservation(number.longValue());
+      if (witness == null || witness.isEmpty())
+        throw new IllegalStateException("Object table producer evidence is unavailable");
+      return witness;
+    }).toList();
   }
 
   private void recordSelectionInputs(DigitalTwinImpl.TransactionImpl transaction) {

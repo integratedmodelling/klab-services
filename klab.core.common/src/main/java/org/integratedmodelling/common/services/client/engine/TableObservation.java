@@ -89,11 +89,19 @@ public final class TableObservation {
   }
 
   /** Positive IDs are written only after native input observations and the actuator receive IDs. */
-  public record Binding(Plan model, long actuator, List<Long> sources) {
+  public record Binding(Plan model, long actuator, List<Long> sources,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Long objectObserver) {
+    public Binding(Plan model, long actuator, List<Long> sources) {
+      this(model, actuator, sources, null);
+    }
+
     public Binding {
       sources = List.copyOf(sources);
       if (actuator <= 0 || sources.size() != model.ports().size() || sources.stream().anyMatch(id -> id <= 0))
         throw new IllegalArgumentException("Incomplete table dataflow binding");
+      if (objectObserver != null && objectObserver < 0)
+        throw new IllegalArgumentException("Object tables require a committed observer");
     }
   }
 }

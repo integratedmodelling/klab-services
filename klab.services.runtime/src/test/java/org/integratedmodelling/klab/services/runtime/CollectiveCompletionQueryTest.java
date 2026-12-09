@@ -218,12 +218,12 @@ class CollectiveCompletionQueryTest {
   @Test void consolidatedDiagnosticRecordsActualCompletionAndUnsupportedProducerGate() throws Exception {
     var method=RuntimeService.class.getDeclaredMethod("completedCollectiveEvidence",Observation.class,ServiceContextScope.class,
         CollectiveReductionBinding.class,org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.class,
-        CollectiveSelectionBinding.class,List.class);method.setAccessible(true);
+        CollectiveSelectionBinding.class,List.class,java.util.function.Predicate.class);method.setAccessible(true);
     complete();var checks=new ArrayList<Object>();
-    assertFalse(((List<?>)method.invoke(null,producer,scope,null,null,null,checks)).isEmpty());
+    assertFalse(((List<?>)method.invoke(null,producer,scope,null,null,null,checks,null)).isEmpty());
     assertTrue(checks.stream().filter(Map.class::isInstance).map(Map.class::cast).anyMatch(row->Boolean.TRUE.equals(row.get("accepted"))&&"supportIntersection".equals(row.get("gate"))));
     ((ObservableImpl)producer.getObservable()).setDescriptionType(Contextualization.QUANTIFICATION);
-    checks.clear();assertTrue(((List<?>)method.invoke(null,producer,scope,null,null,null,checks)).isEmpty());
+    checks.clear();assertTrue(((List<?>)method.invoke(null,producer,scope,null,null,null,checks,null)).isEmpty());
     assertEquals("contextualization",((Map<?,?>)checks.getFirst()).get("gate"));
     verify(storage,never()).store(any());
   }
@@ -278,6 +278,86 @@ class CollectiveCompletionQueryTest {
     assertEquals(List.of(producer.getId()),result.getMetadata().get(Metadata.IM_QUERY_SOURCE_IDS));
     assertTrue(durable.values().stream().anyMatch(asset->asset instanceof Activity activity
         && activity.getType()==Activity.Type.INSTANTIATION && activity.getOutcome()==Activity.Outcome.SUCCESS));
+  }
+  @Test void tableReadsOnlyCommittedDiscoveryForItsBearerAndObserver() {
+    var table = new ObservationImpl();
+    table.setId(81);
+    table.setParentId(80);
+    var grid = new ObservationImpl();
+    grid.setId(80);
+    grid.setGeometry(producer.getGeometry());
+    when(scope.getContextObservation()).thenReturn(grid);
+    assertThrows(IllegalStateException.class,
+        () -> runtime.readTableCohort(table, 0L, producer, producer.getObservable(), grid, scope));
+    var member = new ObservationImpl();
+    member.setId(-30);
+    member.setObservable(memberObservable());
+    member.setGeometry(grid.getGeometry());
+    root.link(this.cohort, member, GraphModel.Relationship.HAS_MEMBER);
+    complete();
+    assertTrue(root.commit() > 0);
+    when(scope.getCurrentTransaction()).thenReturn(null);
+    var activity = durable.values().stream().filter(Activity.class::isInstance)
+        .map(Activity.class::cast).filter(a -> a.getType() == Activity.Type.INSTANTIATION)
+        .findFirst().orElseThrow();
+    activity.getMetadata().put(Metadata.IM_OBSERVER_SELECTION_ID, 0L);
+    when(graph.currentObservationIds(List.of(member.getId()), scope))
+        .thenReturn(Set.of(member.getId())).thenReturn(Set.of());
+    var cohort = runtime.readTableCohort(table, 0L, producer, producer.getObservable(), grid, scope);
+    assertEquals(List.of(producer.getId()), cohort.contributors());
+    assertEquals(List.of(member.getId()), cohort.members().stream().map(Observation::getId).toList());
+    assertTrue(runtime.readTableCohort(table, 0L, producer, producer.getObservable(), grid, scope).members().isEmpty());
+    verify(graph, times(2)).currentObservationIds(List.of(member.getId()), scope);
+    assertThrows(IllegalArgumentException.class,
+        () -> runtime.readTableCohort(table, 99L, producer, producer.getObservable(), grid, scope));
+    activity.getMetadata().put(Metadata.IM_OBSERVER_SELECTION_ID, 99L);
+    assertThrows(IllegalStateException.class,
+        () -> runtime.readTableCohort(table, 0L, producer, producer.getObservable(), grid, scope));
+    table.setParentId(82);
+    assertThrows(IllegalArgumentException.class,
+        () -> runtime.readTableCohort(table, 0L, producer, producer.getObservable(), grid, scope));
+  }
+  @Test void tableBindingLinksDurableWitnessesOfADetachedCohort() throws Exception {
+    var table = new ObservationImpl();
+    table.setId(81);
+    table.setParentId(80);
+    var first = new ObservationImpl();
+    first.setId(61);
+    first.setObservable(producer.getObservable());
+    var second = new ObservationImpl();
+    second.setId(62);
+    second.setObservable(producer.getObservable());
+    when(scope.getObservation(61L)).thenReturn(first);
+    when(scope.getObservation(62L)).thenReturn(second);
+    query.getMetadata().put(Metadata.IM_QUERY_SOURCE_IDS, List.of(61L, 62L));
+    var compiler = new CompiledDataflow(runtime, table, scope);
+    var terminal = new org.integratedmodelling.common.runtime.ActuatorImpl();
+    terminal.setId(91);
+    var port = new org.integratedmodelling.common.runtime.ActuatorImpl();
+    port.setName("regions");
+    port.setObservation(query);
+    terminal.setChildren(List.of(port));
+    var rootActuator = CompiledDataflow.class.getDeclaredField("rootActuator");
+    rootActuator.setAccessible(true);
+    rootActuator.set(compiler, terminal);
+    var edges = CompiledDataflow.class.getDeclaredField("dependencyGraph");
+    edges.setAccessible(true);
+    edges.set(compiler, mock(org.jgrapht.Graph.class));
+    var method = CompiledDataflow.class.getDeclaredMethod("bindTable",
+        DigitalTwinImpl.TransactionImpl.class, Observation.class,
+        org.integratedmodelling.common.services.client.engine.TableObservation.Plan.class);
+    method.setAccessible(true);
+    var transaction = mock(DigitalTwinImpl.TransactionImpl.class);
+    var plan = new org.integratedmodelling.common.services.client.engine.TableObservation.Plan(
+        "reports.regions", "revision", List.of("regions"));
+    var persist = (Runnable) method.invoke(compiler, transaction, table, plan);
+    persist.run();
+    verify(transaction).link(same(first), same(table), eq(GraphModel.Relationship.AFFECTS), any(Object[].class));
+    verify(transaction).link(same(second), same(table), eq(GraphModel.Relationship.AFFECTS), any(Object[].class));
+    var binding = mapper.readValue(table.getMetadata().get("klab.table.binding").toString(),
+        org.integratedmodelling.common.services.client.engine.TableObservation.Binding.class);
+    assertEquals(List.of(61L), binding.sources());
+    assertEquals(0L, binding.objectObserver());
   }
   @Test void failedDurableCloseCannotPublishCompletionDespiteAssignedIds() throws Exception {
     complete(); doThrow(new IllegalStateException("durable close failed")).when(storage).close();

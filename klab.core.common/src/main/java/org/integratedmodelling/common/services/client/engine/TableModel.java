@@ -36,6 +36,7 @@ public final class TableModel {
     dimensionDefinitions = map(spec.containsKey("dimensions") ? spec.get("dimensions") : Map.of(), "dimensions");
     measureDefinitions = map(spec.get("measures"), "measures");
     layout(spec, 0);
+    if (spec.containsKey("support")) input(spec.get("support"));
     // Geometry-only measures can use a sole declared input as their sampling support.
     if (aliases.isEmpty() && inputs.size() == 1) input(inputs.keySet().iterator().next());
     if (aliases.isEmpty()) throw invalid("sampling support is ambiguous for a table without source operands");

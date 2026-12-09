@@ -3,6 +3,9 @@ package org.integratedmodelling.klab.runtime.table;
 import org.integratedmodelling.common.services.client.engine.TableModel;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
@@ -17,7 +20,6 @@ import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
 import org.integratedmodelling.klab.api.scope.ContextScope;
-import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.runtime.storage.StorageReads;
 import org.integratedmodelling.klab.runtime.table.NumericTablePlan.*;
@@ -29,14 +31,16 @@ public final class ObservationTableProcessor {
   private final TableModel model;
   private final List<Observable> inputs;
   private final String revision;
+  private final int primary;
 
   private ObservationTableProcessor(String urn, NumericTablePlan spec, TableModel model,
-      List<Observable> inputs, String revision) {
+      List<Observable> inputs, String revision, int primary) {
     this.urn = urn;
     this.spec = spec;
     this.model = model;
     this.inputs = inputs;
     this.revision = revision;
+    this.primary = primary;
   }
   public static ObservationTableProcessor prepare(String urn, ContextScope scope) {
     if (urn == null || urn.isBlank()) throw new IllegalArgumentException("Expected a table URN");
@@ -50,14 +54,43 @@ public final class ObservationTableProcessor {
     var model = new TableModel(definition);
     var spec = new NumericTablePlan(definition, model);
     var inputs = model.resolvePorts(scope);
-    if (inputs.stream().anyMatch(input -> !input.is(SemanticType.QUALITY)))
-      throw new IllegalArgumentException("The numeric table reducer requires quality inputs");
-    return new ObservationTableProcessor(urn, spec, model, inputs, model.revision());
+    int primary = spec.binSource >= 0 ? spec.binSource : spec.support;
+    for (int port = 0; port < inputs.size(); port++) {
+      var input = inputs.get(port);
+      if (spec.objectPorts.contains(port)) {
+        if (!input.is(SemanticType.SUBJECT) || !input.getSemantics().isCollective())
+          throw new IllegalArgumentException("An objects dimension requires a collective subject input");
+      } else {
+        if (!input.is(SemanticType.QUALITY))
+          throw new IllegalArgumentException("Table sampling and measure inputs must be qualities");
+        if (primary < 0) primary = port;
+      }
+    }
+    if (primary < 0)
+      throw new IllegalArgumentException("An object table needs a numeric grid input; specify support when it has no numeric measure or bin");
+    return new ObservationTableProcessor(urn, spec, model, inputs, model.revision(), primary);
   }
 
   public String revision() { return revision; }
 
-  public Observable input() { return inputs.get(spec.primary); }
+  public Observable input() { return inputs.get(primary); }
+
+  /** Object membership is verified by the owning Runtime in the same committed cycle as the scan. */
+  @FunctionalInterface
+  public interface CohortReader {
+    Cohort read(int port, Observable requested, Observation samplingGrid);
+  }
+
+  public record Cohort(Observation source, List<Long> contributors, List<Observation> members) {
+    public Cohort {
+      contributors = contributors.stream().distinct().sorted().toList();
+      members = members.stream().sorted(Comparator.comparingLong(Observation::getId)).toList();
+      if (source.getId() <= 0 || !contributors.contains(source.getId())
+          || members.stream().anyMatch(member -> member.getId() <= 0)
+          || members.stream().map(Observation::getId).distinct().count() != members.size())
+        throw new IllegalArgumentException("Table requires durable, unique cohort bindings");
+    }
+  }
 
   public ObservationTableResult compute(Observation observed, ContextScope scope, BooleanSupplier cancelled) {
     return compute(java.util.Collections.singletonList(observed), scope, cancelled, 0);
@@ -65,11 +98,19 @@ public final class ObservationTableProcessor {
 
   public ObservationTableResult compute(List<Observation> observations, ContextScope scope,
       BooleanSupplier cancelled, long planId) {
+    return compute(observations, scope, cancelled, planId, null);
+  }
+
+  public ObservationTableResult compute(List<Observation> observations, ContextScope scope,
+      BooleanSupplier cancelled, long planId, CohortReader cohorts) {
     if (observations.size() != inputs.size()) throw new IllegalArgumentException("Table port count changed");
+    if (!spec.objectPorts.isEmpty() && cohorts == null)
+      throw new IllegalArgumentException("Object table reads require the owning Runtime's committed cohort reader");
     for (int attempt = 0; ; attempt++) {
       checkCancellation(cancelled);
       try {
-        return snapshot(observations, scope, cancelled, planId);
+        return spec.spatial ? spatialSnapshot(observations, scope, cancelled, planId, cohorts)
+            : snapshot(observations, scope, cancelled, planId);
       } catch (StorageScan.StalePlanException stale) {
         if (attempt == 2) throw stale;
       }
@@ -124,13 +165,13 @@ public final class ObservationTableProcessor {
   private ObservationTableResult snapshot(List<Observation> observations, ContextScope scope,
       BooleanSupplier cancelled, long planId) {
     var operands = new Operand[inputs.size()];
-    var primary = plan(observations.get(spec.primary), input(), scope, null);
-    operands[spec.primary] = primary;
+    var primary = plan(observations.get(this.primary), input(), scope, null);
+    operands[this.primary] = primary;
     for (int i = 0; i < operands.length; i++)
-      if (i != spec.primary) operands[i] = plan(observations.get(i), inputs.get(i), scope, primary);
+      if (i != this.primary) operands[i] = plan(observations.get(i), inputs.get(i), scope, primary);
     var pinned = new ArrayList<StorageScan.Session<Storage.Scanner>>();
     var evidence = new ArrayList<Input>();
-    var histogram = new Histogram(spec.cuts, inputs.size(), spec.primary);
+    var histogram = new Histogram(spec.cuts, inputs.size(), this.primary);
     checkCancellation(cancelled);
     try {
       for (int i = 0; i < operands.length; i++) {
@@ -140,7 +181,7 @@ public final class ObservationTableProcessor {
         evidence.add(new Input(model.ports().get(i).aliases(), inputs.get(i).getUrn(), operand.source.getId(),
             description.sourceRevision(), description.slice(), operand.source.getGeometry().encode()));
       }
-      var primaryScanners = pinned.get(spec.primary).scanners();
+      var primaryScanners = pinned.get(this.primary).scanners();
       for (int part = 0; part < primaryScanners.size(); part++) {
         if (pinned.size() == 1) histogram.read(primaryScanners.get(part), cancelled);
         else {
@@ -163,7 +204,91 @@ public final class ObservationTableProcessor {
     return new ObservationTableResult(1, urn, scope.getId(), primary.source.getId(), description.sourceRevision(),
         description.slice(), histogram.locations, histogram.valid, root, evidence, planId, revision);
   }
-  private static void checkCancellation(BooleanSupplier cancelled) {
+  private ObservationTableResult spatialSnapshot(List<Observation> observations, ContextScope scope,
+      BooleanSupplier cancelled, long planId, CohortReader cohorts) {
+    var grid = plan(observations.get(primary), input(), scope, null);
+    var description = grid.plan.description();
+    var operands = new Operand[inputs.size()];
+    var objectMembers = new HashMap<Integer, List<Observation>>();
+    var evidence = new ArrayList<Input>(Collections.nCopies(inputs.size(), null));
+    for (int port = 0; port < inputs.size(); port++) {
+      checkCancellation(cancelled);
+      if (spec.objectPorts.contains(port)) {
+        var cohort = cohorts.read(port, inputs.get(port), grid.source);
+        objectMembers.put(port, cohort.members());
+        evidence.set(port, new Input(model.ports().get(port).aliases(), inputs.get(port).getUrn(),
+            cohort.source().getId(), cohortRevision(cohort), description.slice(), grid.source.getGeometry().encode()));
+      } else {
+        operands[port] = port == primary ? grid : plan(observations.get(port), inputs.get(port), scope, grid);
+        var operand = operands[port];
+        var planned = operand.plan.description();
+        evidence.set(port, new Input(model.ports().get(port).aliases(), inputs.get(port).getUrn(),
+            operand.source.getId(), planned.sourceRevision(), planned.slice(), operand.source.getGeometry().encode()));
+      }
+    }
+    var pinned = new java.util.LinkedHashMap<Integer, StorageScan.Session<Storage.Scanner>>();
+    long locations = 0, valid = 0;
+    // The requested grid CRS is available even when the consumer mask admits no values.
+    var spatial = grid.source.getGeometry().dimension(
+        org.integratedmodelling.klab.api.geometry.Geometry.Dimension.Type.SPACE);
+    if (spatial == null || spatial.getDimensionality() != 2)
+      throw new IllegalArgumentException("Spatial table support requires a two-dimensional grid");
+    var scale = org.integratedmodelling.common.knowledge.GeometryRepository.INSTANCE.scale(grid.source.getGeometry());
+    var reducer = new SpatialTableReducer(
+        spec, objectMembers, inputs, scale.getSpace().getProjection().getCode(), cancelled);
+    try {
+      for (int port = 0; port < operands.length; port++) {
+        checkCancellation(cancelled);
+        var operand = operands[port];
+        if (operand != null) pinned.put(port, operand.storage.open(operand.plan));
+      }
+      var gridScanners = pinned.get(primary).scanners();
+      var values = new double[inputs.size()];
+      var scanners = new Storage.Scanner[inputs.size()];
+      var readers = new DoubleSupplier[inputs.size()];
+      for (int part = 0; part < gridScanners.size(); part++) {
+        for (var entry : pinned.entrySet()) {
+          var list = entry.getValue().scanners();
+          if (list.size() != gridScanners.size()) throw new IllegalStateException("Unaligned table partitions");
+          scanners[entry.getKey()] = list.get(part);
+          readers[entry.getKey()] = Histogram.reader(list.get(part));
+        }
+        var scanner = gridScanners.get(part);
+        while (scanner.hasNext()) {
+          if ((locations & 1023) == 0) checkCancellation(cancelled);
+          var cell = scanner.cell();
+          for (int port = 0; port < readers.length; port++) {
+            if (readers[port] == null) continue;
+            if (!scanners[port].hasNext()) throw new IllegalStateException("Short table partition");
+            values[port] = readers[port].getAsDouble();
+          }
+          locations++;
+          if (!Double.isNaN(values[primary])) valid++;
+          reducer.add(cell, spec.binSource < 0 ? Double.NaN : values[spec.binSource], values);
+        }
+        for (var input : scanners)
+          if (input != null && input.hasNext()) throw new IllegalStateException("Long table partition");
+      }
+    } finally {
+      for (var session : pinned.reversed().values()) session.close();
+    }
+    return new ObservationTableResult(1, urn, scope.getId(), grid.source.getId(), description.sourceRevision(),
+        description.slice(), locations, valid, reducer.result(), evidence, planId, revision);
+  }
+
+  private static String cohortRevision(Cohort cohort) {
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      var bytes = org.integratedmodelling.common.utils.Utils.Json.newObjectMapper().writeValueAsBytes(List.of(
+          cohort.contributors(), cohort.members().stream().map(member -> java.util.Arrays.asList(
+              member.getId(), member.getName(), member.getGeometry().encode())).toList()));
+      return "cohort-v1:" + java.util.HexFormat.of().formatHex(digest.digest(bytes));
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException ex) {
+      throw new IllegalStateException("Cannot record table cohort revision", ex);
+    }
+  }
+
+  static void checkCancellation(BooleanSupplier cancelled) {
     if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
       throw new CancellationException("Table computation cancelled");
   }

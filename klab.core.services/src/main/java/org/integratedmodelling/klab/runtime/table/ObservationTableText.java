@@ -27,6 +27,9 @@ public final class ObservationTableText {
     String title = escape(view.title());
     out.append("### ").append(heading).append(title).append("\n\n");
     if (!view.subtitle().isEmpty()) out.append(escape(view.subtitle())).append("\n\n");
+    if (view.rows().stream().anyMatch(Header::nonAdditive)
+        || view.columns().stream().anyMatch(Header::nonAdditive))
+      out.append("Overlapping members can contribute to more than one group. Totals use their union.\n\n");
     var rows = leaves(view.rows());
     var columns = leaves(view.columns());
     out.append("| |");

@@ -2,7 +2,7 @@
 
 A k.IM `define table` statement projects to a model whose output is a named observation view.
 Resolution commits the model binding and provenance in the twin. Reading that observation computes
-a typed snapshot from the bound sources. See the [authoring and usage guide](TABLES.md) for the
+a typed snapshot from the bound qualities and any native polygon collections. See the [authoring and usage guide](TABLES.md) for the
 version 1 definition language.
 
 ## Java API
@@ -49,7 +49,9 @@ The result payload is `ObservationTableResult`. `RuntimeClient.readTable` handle
    eligible committed observations. `DataflowCompiler` encodes a plan on the terminal actuator.
    `CompiledDataflow` commits the definition fingerprint, terminal actuator ID and ordered source
    IDs. The table observation links to its terminal via `CONTEXTUALIZED_BY` and to its sources via
-   incoming `AFFECTS`. [ResolutionCompiler][ResolutionCompiler] · [DataflowCompiler][DataflowCompiler] ·
+   incoming `AFFECTS`. A detached native collective reference contributes its committed producer
+   witnesses to those edges. An object table binding records its observer selection.
+   [ResolutionCompiler][ResolutionCompiler] · [DataflowCompiler][DataflowCompiler] ·
    [CompiledDataflow][CompiledDataflow]
 4. **Read committed bindings.** Runtime runs the read in a serialized twin cycle, verifies the
    terminal and its plan, reloads the readable definition, checks its fingerprint and orders the
@@ -79,6 +81,34 @@ classifies the binning input at most *N* times. Histogram memory grows with the 
 Output expansion and text rendering use the accumulated counts without rereading storage.
 [ObservationTableProcessor][ObservationTableProcessor]
 
+## Spatial evaluation
+
+`NumericTablePlan` also compiles object dimensions and the area and mean reductions. The Runtime
+revalidates completed native discovery over the sampling grid for the bound producer and original
+observer. It captures the current eligible members during the read cycle. The graph batches
+current-status checks and the Runtime reuses membership eligibility for identical observable
+declarations within the capture. Empty completed discovery yields an empty member list. A changed
+producer witness requires resubmission. [Runtime service implementation][RuntimeService implementation]
+
+`SpatialTableReducer` indexes polygon-component envelopes once per distinct object port. For each
+covered grid location it reuses candidate results and allocations across layouts. It uses prepared
+geometry for covered footprints and robust polygon overlays at boundaries. Wrapped cells use the
+pieces supplied by the storage scanner. Margins use union support, and child layouts intersect the
+actual polygons inherited from their parent. One aligned storage pass supplies the numeric values.
+The Runtime and Reasoner are outside the location loop. [SpatialTableReducer][SpatialTableReducer] ·
+[TableCellGeometry][TableCellGeometry]
+
+Overlays use the sampling-grid CRS. Physical area integrates polygons on the WGS 84 authalic
+sphere (radius 6,371,007.1809 m). Projected edges are densified at intervals of at most 1 km before
+inverse projection. Areas and weighted sums use compensated arithmetic. Square metres convert to
+the requested compatible area unit at output. For a mean, area weights use allocated square metres
+and sample weights use allocated area divided by the full cell area. [TableCellGeometry][TableCellGeometry]
+
+Object-port revisions are content fingerprints of the completed contributor IDs and the ordered
+member IDs, labels, and geometries. Numeric ports record their pinned storage revisions. The
+object membership capture and geometry index belong to the result read and are reacquired with the
+whole vector after a stale scan plan. [ObservationTableProcessor][ObservationTableProcessor]
+
 ## Result records
 
 The JSON and Java representations follow the same immutable record structure.
@@ -87,11 +117,11 @@ The JSON and Java representations follow the same immutable record structure.
 | Record | Contract |
 | --- | --- |
 | `ObservationTableResult` | Schema version, definition URN, twin ID, primary source ID and revision, modeled slice, visited and valid primary counts, root view, ordered input vector, terminal actuator ID (`planId`) and definition fingerprint. |
-| `Input` | Authored aliases, resolved observable URN, durable observation ID, pinned revision, modeled slice and encoded geometry for one distinct port. |
+| `Input` | Authored aliases, resolved observable URN, durable observation ID, pinned storage or cohort revision, modeled slice and encoded support for one distinct port. |
 | `View` | Title, subtitle, ordered row and column header trees, and a complete row-major rectangle of cells. |
-| `Header` | Stable key within the parent, title, subtitle, total flag, leaf span and ordered children. |
+| `Header` | Stable key within the parent, title, subtitle, total flag, leaf span and ordered children. `nonAdditive` is set on an object axis that permits overlapping allocations. |
 | `Cell` | Zero-based row and column leaf indices, field ID, and exactly one scalar or embedded view. |
-| `Scalar` | Status, unit, eligible and valid counts, and exactly one signed 64-bit integer or double when the status is `VALUE`. The current reducer emits `VALUE`, `EMPTY` and `UNDEFINED`. The DTO and text renderer also recognize `NO_DATA`. |
+| `Scalar` | Status, unit, eligible and valid counts, and exactly one signed 64-bit integer or double when the status is `VALUE`. Other statuses are `EMPTY`, `NO_DATA` for a mean with no valid inputs, and `UNDEFINED` for a share with a zero denominator. |
 
 `CoreActorLibrary.Context.table` submits with the calling agent's provenance, reads the result and
 returns a `CoreActorLibrary.Table` holding the captured snapshot. `ObservationTableText` exposes
@@ -120,3 +150,5 @@ as escaped tokens. [CoreActorLibrary][CoreActorLibrary] · [ObservationTableText
 [ObservationTableResult]: ../klab.core.api/src/main/java/org/integratedmodelling/klab/api/data/table/ObservationTableResult.java
 [ObservationTableText]: ../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/table/ObservationTableText.java
 [CoreActorLibrary]: ../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/libraries/CoreActorLibrary.java
+[SpatialTableReducer]: ../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/table/SpatialTableReducer.java
+[TableCellGeometry]: ../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/table/TableCellGeometry.java

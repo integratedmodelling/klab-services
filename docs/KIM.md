@@ -491,9 +491,9 @@ Two-way matching uses `match` and a two-way table. The exact table header,
 classifier, and result syntax is defined by the grammar; named tables can be
 declared once with `define` and reused.
 
-Use `define table` to summarize aligned numeric observations in a digital twin, including counts,
-percentages, totals, and nested detail. A Runtime-hosted behavior can request the named report as a
-`core.table` handle. [Observation tables](TABLES.md) · [Implementation and APIs](TABLES_IMPLEMENTATION.md)
+Use `define table` to summarize observations in a digital twin, including numeric bands, area
+and mean by polygon, totals, and nested detail. A Runtime-hosted behavior can request the named
+report as a `core.table` handle. [Observation tables](TABLES.md) · [Implementation and APIs](TABLES_IMPLEMENTATION.md)
 
 ## 7. Resource URNs
 

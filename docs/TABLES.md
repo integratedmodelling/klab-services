@@ -1,7 +1,7 @@
 # Observation tables
 
-Use an observation table to summarize numeric observations in a digital twin. A table can count
-grid locations in elevation bands, compare coverage across bands, or show a finer breakdown inside
+Use an observation table to summarize observations in a digital twin. A table can count grid
+locations in elevation bands, compare measured area across regions, or show a finer breakdown inside
 each summary row. Publish the layout as a named k.IM statement and request it in the twin and
 subject you want to study. The same definition can be used for different study areas.
 
@@ -56,6 +56,57 @@ The Upper detail shows one Middle and one High location, each 50% of the measure
 The Missing row shows one covered location and zero measured elevations. Its detail drops missing
 values under the finer band's default policy.
 
+## Summarize values by polygon
+
+Use an object dimension to produce one row or column per member of a polygon collection. For
+example, request the regions that cover your study area and use their boundaries to calculate
+area and mean elevation. The grid comes from the elevation observation.
+
+```kim
+namespace reports.terrain;
+
+define table regional_elevation as {
+  version: 1
+  inputs: {
+    height: {{ geography:Elevation in m }}
+    regions: {{ each earth:Region }}
+  }
+  dimensions: {
+    region: { objects: "regions", membership: "fraction", overlap: "error", outside: "bucket" }
+  }
+  measures: {
+    extent: { op: "area", unit: "ha" }
+    average: { op: "mean", source: "height", weight: "area", unit: "m" }
+  }
+  rows: ("region")
+  totals: ("rows")
+  cells: (
+    { id: "area", value: "extent", title: "Area ({unit})" }
+    { id: "mean", value: "average", title: "Mean elevation ({unit})" }
+  )
+};
+```
+
+In the focused twin, submit `reports.terrain.regional_elevation` as you would an elevation-band
+table. The region model must complete native discovery over the sampling grid. A successful
+discovery with no members is a valid result. If you only need polygon areas and no measure or bin
+uses the grid values, add `support: "height"` to select the sampling grid explicitly.
+
+| Property | Behavior |
+| --- | --- |
+| `membership: "centre"` | Allocate a whole covered cell to a polygon that covers its physical centre. A centre on a shared edge goes to the member with the lowest observation ID. |
+| `membership: "fraction"` | Allocate the portion of a covered grid-cell footprint that intersects each polygon. Holes, multipart boundaries, and clipped or wrapped cell footprints affect the allocation. |
+| `overlap: "error"` | Reject polygon interiors that overlap within the covered grid. Shared boundaries are permitted. |
+| `overlap: "all"` | Report each member's contribution. A location can appear under multiple members. Totals and share denominators use the union once. |
+| `outside: "drop"` | Skip grid support that falls outside the polygons. |
+| `outside: "bucket"` | Group the unallocated cell footprint under Outside and include it in All. |
+
+Set all three policies explicitly. The display uses the member's name and the coordinate key uses
+its durable observation ID, so two members with the same name remain distinct. A child layout
+with another object selection uses the actual intersection of the selected footprints. For two
+adjacent polygons dividing a cell in half, each receives its own half and their intersection has
+no area. [Regional table with a nested breakdown by elevation band](../klab.core.services/src/test/resources/tables/regional_terrain.kim)
+
 ## Request and export a table
 
 In Modeler, select the twin and its focal subject, then submit the named statement or its qualified
@@ -92,14 +143,15 @@ new inputs or revisions. A failure to resolve or read a required input fails the
 | Entry | Meaning |
 | --- | --- |
 | `version` | Required schema version, `1`. |
-| `inputs` | Map aliases to k.IM observable literals. At least one input must be referenced by an axis or measure. Aliases for the same observable declaration share a source. |
-| `dimensions` | Optional map of named numeric bins. Use `bins` for the input alias, `cuts` for strictly increasing finite boundaries in the input's units, and optional `labels` with one title per bin. A cut starts the higher bin. |
+| `inputs` | Map aliases to k.IM observable literals. Aliases for the same observable declaration share a source. |
+| `support` | Optional alias of a numeric quality to use as the sampling grid. Specify it for an object table that has no numeric bin or measure input. When the table uses bins, use their input as the support. |
+| `dimensions` | Optional map of named bins or object groups. Use `bins` for a numeric input alias, `cuts` for strictly increasing finite boundaries in the input's units, and optional `labels` with one title per bin. A cut starts the higher bin. Use `objects` for a collective subject input alias and specify the three spatial policies above. |
 | `missing` | Dimension policy. `"drop"` is the default. `"bucket"` adds a Missing member and includes it in that axis's total. |
-| `measures` | Named `count` and `share` definitions. A count without `source` counts all eligible locations. A count with `source` counts locations where that input is valid. |
-| `rows`, `columns` | Lists naming zero or one bin dimension per axis in each layout. An omitted or empty axis adds no bin restriction. All dimensions in the definition use the same binning input. |
+| `measures` | Named `count`, `area`, `mean` and `share` definitions. A count without `source` counts eligible locations. A count with `source` counts locations where that input is valid. Area measures the allocated footprint. A mean uses a numeric `source` and a `weight` of `"area"` or `"sample"`. A share divides a count or area by its row or column margin. |
+| `rows`, `columns` | Lists naming zero or one dimension per axis in each layout. An omitted or empty axis adds no grouping restriction. All numeric bins use the same binning input. |
 | `totals` | Optional list containing `"rows"`, `"columns"`, or both. Each listed axis must name a dimension. Its All member uses that axis's full eligible domain. |
 | `cells` | Nonempty ordered list of fields with unique `id` values in that layout. Each field has either `value` naming a measure or `table` containing a child layout. Fields appear as columns under each column member. |
-| `title`, `subtitle` | Optional literal captions for tables and fields. Scalar field captions can include `{unit}`, expanded to `1` for counts or `%` for shares. |
+| `title`, `subtitle` | Optional literal captions for tables and fields. Scalar field captions can include `{unit}` for counts, shares, area and means with an explicit output unit. |
 | `time`, `refresh` | `time: { mode: "snapshot", at: "focus" }` and `refresh: "on_request"` are the defaults. Use `at: "init"` to select initialization explicitly. |
 
 A child uses the definition's inputs, dimensions, and measures. It can declare its own captions,
@@ -110,15 +162,23 @@ logical cells across the entire expanded result, including cells hosting childre
 ### Counts, shares and missing values
 
 Declare a percentage with `{ op: "share", of: "measured", over: "row" }` or use
-`over: "column"` for a column share. The denominator repeats the same count over the corresponding
-row or column margin, preserving the parent selection and the opposite axis's missing policy.
+`over: "column"` for a column share. The denominator repeats the same count or area over the
+corresponding margin, preserving the parent selection and the opposite axis's missing and Outside policies.
 Shares use the 0–100 percentage scale. Totals and shares are evaluated over their selections.
 
 A cell with no eligible locations is **Empty**. A source-bound count of zero in a nonempty cell
 means that none of its locations had a valid value for that input. A share in a nonempty cell with
 a zero denominator is **Undefined**. Use the eligible and valid counts when interpreting coverage.
-These are location counts, so the percentage of locations need not equal the percentage of
-physical area.
+Location counts count each positive allocation once. A split cell can therefore count under both
+of two adjoining regions, while their total counts it once. Use an area share when fractional
+allocations or varying cell sizes matter to the result. Area defaults to square metres (`m2`) and can use
+a compatible output unit such as `ha`. It includes allocated footprint even where a quality has
+missing data, unless an axis restricts that footprint.
+
+A mean with `weight: "area"` weights each finite measurement by its allocated physical area.
+`weight: "sample"` uses the allocated fraction of the full cell, so a whole allocated cell has
+weight one. A mean defaults to the input's unit and can use a compatible output unit. A nonempty
+selection with no finite input values produces **No data** for a mean.
 
 ### Input support and modeled time
 
@@ -128,8 +188,8 @@ observable and units. Different physical partitions and traversal orders can be 
 upstream models to prepare comparable support and units when necessary.
 
 Focus works for untimed observations and for a source with an unambiguous single modeled state.
-For a source with several modeled states, use explicit initialization. The table language covers
-numeric binning, counts and count shares over a single slice. Unknown layout or reduction clauses
-are rejected.
+For a source with several modeled states, use explicit initialization for numeric tables. Object
+tables require an untimed or single-state support and use the committed polygons visible to the
+same bearer and observer used for submission. Unknown layout or reduction clauses are rejected.
 
 [Java and HTTP APIs, Runtime execution, and result records](TABLES_IMPLEMENTATION.md)
