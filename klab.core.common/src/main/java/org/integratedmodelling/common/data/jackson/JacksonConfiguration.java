@@ -1,5 +1,6 @@
 package org.integratedmodelling.common.data.jackson;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
@@ -30,6 +31,7 @@ import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.mediation.Currency;
 import org.integratedmodelling.klab.api.data.mediation.NumericRange;
 import org.integratedmodelling.klab.api.data.mediation.Unit;
+import org.integratedmodelling.klab.api.data.table.ObservationTableResult;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIOException;
@@ -523,6 +525,11 @@ public class JacksonConfiguration {
     return mapper;
   }
 
+  private interface ObservationTableHeaderMixin {
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    boolean nonAdditive();
+  }
+
   @SuppressWarnings({"unchecked"})
   public static void configureObjectMapperForKlabTypes(ObjectMapper mapper) {
 
@@ -531,6 +538,7 @@ public class JacksonConfiguration {
     mapper.configure(DeserializationFeature.ACCEPT_EMPTY_ARRAY_AS_NULL_OBJECT, true);
 
     SimpleModule module = new SimpleModule();
+    module.setMixInAnnotation(ObservationTableResult.Header.class, ObservationTableHeaderMixin.class);
     module.setSerializerModifier(new com.fasterxml.jackson.databind.ser.BeanSerializerModifier() {
       @Override public JsonSerializer<?> modifySerializer(SerializationConfig config,
           BeanDescription bean, JsonSerializer<?> serializer) {
