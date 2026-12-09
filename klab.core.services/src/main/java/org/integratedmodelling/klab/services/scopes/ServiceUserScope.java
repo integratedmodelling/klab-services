@@ -573,6 +573,11 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     list.add(klabService);
   }
 
+  boolean hasServiceRoute(KlabService.Type type) {
+    var routes = serviceMap.get(type);
+    return routes != null && !routes.isEmpty();
+  }
+
   private List<KlabService> serviceList(KlabService.Type type) {
     return serviceMap.computeIfAbsent(type, key -> new CopyOnWriteArrayList<>());
   }

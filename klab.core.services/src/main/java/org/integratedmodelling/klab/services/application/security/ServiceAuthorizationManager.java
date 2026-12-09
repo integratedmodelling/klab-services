@@ -493,15 +493,6 @@ public class ServiceAuthorizationManager {
       }
     }
 
-    if (resolvedScope == null) {
-      Logging.INSTANCE.error(
-          "Internal error: user "
-              + ret.getUsername()
-              + " was authorized with null"
-              + " scope using scope ID "
-              + scopeHeader);
-    }
-
     ret.setInfo("scopeHeader=" + scopeHeader + "; runtimeId=" + runtimeId);
 
     ret.setScope(resolvedScope);

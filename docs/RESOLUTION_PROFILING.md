@@ -37,6 +37,17 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Local context reconstruction, 9 December 2026
+
+In the first VXII run after startup, Resolver rejected 33 resolution requests because the caller's
+scope had no Reasoner route. The previous day's retry reconstructed 30 contexts with zero such
+errors on the same Resolver process. The fallback uses the service's existing local monitors after
+Runtime verifies context access. The focused scope check performs one local peer enumeration per
+request while routes are missing and zero once both routes are present. Four requests before
+advertisement and one afterward require a single Runtime configuration fetch and a single context
+registration. The history recovery check issues one query across four attempts after a one-off
+context returns HTTP 404. The previous implementation issued a query on all four attempts.
+
 ### Resource catalog editing, 6 December 2026
 
 The catalog uses one request per settled search and one descriptor request when a user opens a

@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +33,8 @@ import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.services.KlabService;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.services.UserServiceScope;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
@@ -189,6 +192,9 @@ class ScopeManagerTest {
     var fixture = fixture(true);
     var monitoredRuntime = mock(RuntimeClient.class);
     var runtime = mock(RuntimeClient.class);
+    var reasoner = mock(Reasoner.class);
+    var remoteReasoner = mock(Reasoner.class);
+    var resources = mock(ResourcesService.class);
     var contextId = "test_user_agent-1.local-context";
     var configuration =
         DigitalTwin.Configuration.builder()
@@ -198,6 +204,7 @@ class ScopeManagerTest {
             .build();
     var topology = mock(UserServiceScope.class);
     fixture.authorization.setLocal(true);
+    fixture.authorization.setAuthenticated(true);
     when(fixture.ownerService.serviceScope()).thenReturn(topology);
     when(monitoredRuntime.serviceId()).thenReturn("local-runtime");
     when(monitoredRuntime.isLocal()).thenReturn(true);
@@ -205,6 +212,11 @@ class ScopeManagerTest {
     when(runtime.serviceId()).thenReturn("local-runtime");
     var operational = fixture.runtime.status();
     when(runtime.status()).thenReturn(operational);
+    when(reasoner.isLocal()).thenReturn(true);
+    when(reasoner.status()).thenReturn(operational);
+    when(resources.isLocal()).thenReturn(true);
+    when(resources.status()).thenReturn(operational);
+    when(topology.getServices(KlabService.class)).thenReturn(List.of(remoteReasoner, reasoner, resources));
     when(topology.findService(eq(RuntimeService.class), any()))
         .thenAnswer(call -> Optional.of(monitoredRuntime)
             .filter(call.<Predicate<RuntimeService>>getArgument(1)));
@@ -212,6 +224,8 @@ class ScopeManagerTest {
     when(fixture.ownerService.declareContextScope(any(), any(), any())).thenAnswer(call -> {
       var context = call.<ServiceContextScope>getArgument(0);
       assertSame(runtime, context.getService(RuntimeService.class));
+      assertSame(reasoner, context.getService(Reasoner.class));
+      assertSame(resources, context.getService(ResourcesService.class));
       fixture.manager.registerScope(context);
       return configuration;
     });
@@ -222,12 +236,24 @@ class ScopeManagerTest {
           fixture.authorization, ContextScope.class, contextId, "local-runtime");
       assertNotNull(context);
       assertSame(runtime, context.getService(RuntimeService.class));
+      assertSame(reasoner, context.getService(Reasoner.class));
+      assertSame(resources, context.getService(ResourcesService.class));
       assertEquals(fixture.authorization.getToken(), context.getUser().getId());
     }
+
+    var advertisedReasoner = mock(Reasoner.class);
+    when(advertisedReasoner.status()).thenReturn(operational);
+    fixture.userScope.addService(advertisedReasoner);
+    fixture.userScope.addService(resources);
+    var advertised = fixture.manager.getScope(
+        fixture.authorization, ContextScope.class, contextId, "local-runtime");
+    assertSame(advertisedReasoner, advertised.getService(Reasoner.class));
+    assertSame(resources, advertised.getService(ResourcesService.class));
 
     verify(runtime).getConfiguration(eq(contextId), argThat(scope ->
         "test.user".equals(scope.getUser().getUsername()) && "token".equals(scope.getUser().getId())));
     verify(topology).findService(eq(RuntimeService.class), any());
+    verify(topology, times(4)).getServices(KlabService.class);
     verify(monitoredRuntime).forScope(topology);
     verify(fixture.ownerService).declareContextScope(any(), any(), any());
     assertSame(fixture.runtime, fixture.userScope.getService(RuntimeService.class));

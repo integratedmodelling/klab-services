@@ -97,6 +97,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
   private org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle<?> resolutionCycle;
   private ConsequenceSubmissionAdmission consequenceSubmissionAdmission;
   private RuntimeService localOrigin;
+  private boolean localRuntime;
   private java.util.concurrent.atomic.AtomicBoolean cycleSubscriberDetached;
   private java.util.concurrent.atomic.AtomicReference<String> consequenceFailure =
       new java.util.concurrent.atomic.AtomicReference<>();
@@ -132,6 +133,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     this.resolutionCycle = parent.resolutionCycle;
     this.consequenceSubmissionAdmission = parent.consequenceSubmissionAdmission;
     this.localOrigin = parent.localOrigin;
+    this.localRuntime = parent.localRuntime;
     this.cycleSubscriberDetached = parent.cycleSubscriberDetached;
     this.consequenceFailure = parent.consequenceFailure;
     this.consequenceErrors = parent.consequenceErrors;
@@ -653,6 +655,14 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     localOrigin = runtime;
     serviceMap.remove(KlabService.Type.RUNTIME);
     addService(runtime);
+  }
+
+  boolean hasLocalRuntime() {
+    return localRuntime;
+  }
+
+  void setLocalRuntime(boolean localRuntime) {
+    this.localRuntime = localRuntime;
   }
 
   //  @Override

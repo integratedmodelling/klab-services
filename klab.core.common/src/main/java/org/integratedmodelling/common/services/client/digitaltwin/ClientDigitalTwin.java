@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
+import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
@@ -16,6 +17,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.Provenance;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Message;
@@ -175,6 +177,15 @@ public class ClientDigitalTwin implements DigitalTwin {
       }
       recoveryFailures=0;lastRecoveryFailure=null;nextRecoveryAttempt=0;
     } catch(Exception failure) {
+      if (failure instanceof KnowledgeGraph.QueryException
+          && failure.getCause() instanceof Utils.Http.Client.RequestFailure requestFailure
+          && requestFailure.getStatus() == 404
+          && scope.getConfiguration() != null
+          && scope.getConfiguration().getPersistence() == Persistence.ONE_OFF) {
+        // The Runtime has discarded the one-off context. Its close event may have been missed.
+        dispose();
+        return;
+      }
       if(!recovery.isShutdown()) {
         recoveryFailures=Math.min(6,recoveryFailures+1);
         long delaySeconds=Math.min(300,10L << (recoveryFailures-1));

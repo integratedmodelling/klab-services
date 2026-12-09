@@ -267,11 +267,21 @@ public enum ServiceClientCatalog {
               existing.updateFromAdvertisement(request);
               return existing;
             });
-    return switch (request.getType()) {
-      case REASONER -> new ReasonerClient(monitor, userScope, null);
-      case RESOURCES -> new ResourcesClient(monitor, userScope, null);
-      case RESOLVER -> new ResolverClient(monitor, userScope, null);
-      case RUNTIME -> new RuntimeClient(monitor, userScope, null);
+    return bind(request.getType(), monitor, userScope);
+  }
+
+  /** Reuse endpoint monitoring while signing requests with the current caller's identity. */
+  public BaseServiceClient forScope(BaseServiceClient client, Scope scope) {
+    var monitor = client.serviceMonitor();
+    return bind(monitor.getType(), monitor, scope);
+  }
+
+  private BaseServiceClient bind(KlabService.Type type, ClientMonitor monitor, Scope scope) {
+    return switch (type) {
+      case REASONER -> new ReasonerClient(monitor, scope, null);
+      case RESOURCES -> new ResourcesClient(monitor, scope, null);
+      case RESOLVER -> new ResolverClient(monitor, scope, null);
+      case RUNTIME -> new RuntimeClient(monitor, scope, null);
       default ->
           throw new KlabIllegalStateException(
               "Wrong service type in UserScopeNotification.ServiceInfo request");

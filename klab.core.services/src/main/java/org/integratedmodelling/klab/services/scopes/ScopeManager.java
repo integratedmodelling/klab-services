@@ -15,6 +15,7 @@ import org.integratedmodelling.common.authentication.UserIdentityImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.RuntimeClient;
+import org.integratedmodelling.common.services.client.ServiceClientCatalog;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.ServicesAPI;
@@ -681,6 +682,9 @@ public class ScopeManager {
               "Scope is not accessible to the requesting user");
         }
         if (ret instanceof ServiceContextScope context) {
+          if (context.hasLocalRuntime()) {
+            addLocalResolutionPeers(userScope);
+          }
           ret = context.forRequest(userScope);
           Logging.INSTANCE.debug(
               "Using context scope "
@@ -754,6 +758,11 @@ public class ScopeManager {
                   + serviceId());
           var configuration = originalService.getConfiguration(scopeId, userScope);
           if (configuration != null && scopeId.equals(configuration.getId())) {
+            boolean localRuntime = (localOrigin != null || originalService.isLocal())
+                && !Objects.equals(runtimeId, serviceId());
+            if (localRuntime) {
+              addLocalResolutionPeers(userScope);
+            }
             /*
              * The host runtime has confirmed that this authenticated user can access the context.
              * This is the authority needed to accept a noncanonical parent session, such as the
@@ -784,11 +793,9 @@ public class ScopeManager {
             var context =
                 new ServiceContextScope(
                     sessionScope.forRequest(userScope), configuration, userScope.getUser());
-            for (var service : sessionScope.getServices(KlabService.class)) {
-              context.addService(service);
-            }
             context.setId(scopeId);
             context.setHostServiceId(runtimeId);
+            context.setLocalRuntime(localRuntime);
             if (localOrigin != null) {
               context.setLocalOrigin(localOrigin);
             }
@@ -848,6 +855,27 @@ public class ScopeManager {
             + " for "
             + describeAuthorization(authorization));
     return null;
+  }
+
+  /** Supply same-stack dependencies after the originating Runtime verifies a local context. */
+  private void addLocalResolutionPeers(ServiceUserScope requester) {
+    if (!requester.isLocal() || !requester.getUser().isAuthenticated()
+        || (requester.hasServiceRoute(KlabService.Type.REASONER)
+            && requester.hasServiceRoute(KlabService.Type.RESOURCES))
+        || !(service.serviceScope() instanceof UserServiceScope localServices)) {
+      return;
+    }
+    // Engine advertisements arrive asynchronously. Keep their routes when present, including
+    // temporarily offline routes, and use only already monitored local peers for missing types.
+    for (var peer : localServices.getServices(KlabService.class)) {
+      var type = KlabService.Type.classify(peer);
+      if ((type == KlabService.Type.REASONER || type == KlabService.Type.RESOURCES)
+          && peer.isLocal() && !requester.hasServiceRoute(type)) {
+        requester.addService(peer instanceof BaseServiceClient client
+            ? ServiceClientCatalog.INSTANCE.forScope(client, requester)
+            : peer);
+      }
+    }
   }
 
   /**

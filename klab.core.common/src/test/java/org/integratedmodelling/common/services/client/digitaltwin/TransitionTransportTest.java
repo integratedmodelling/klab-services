@@ -6,6 +6,7 @@ import java.util.*;
 import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
 import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.utils.Utils;
+import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.digitaltwin.impl.CommitImpl;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
@@ -13,6 +14,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationIm
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.impl.ActivityImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Message;
 import org.junit.jupiter.api.Test;
@@ -66,6 +68,26 @@ class TransitionTransportTest {
     twin.ingest(message(activity(transition(20,"a",false,Scheduler.Event.Type.EVENT))));
     assertTrue(twin.getTransitionHistory().commits().isEmpty());
     verify(runtime,never()).queryKnowledgeGraph(any(),any());
+  }
+
+  @Test void missingOneOffContextStopsHistoryRecoveryWhenCloseMessageWasMissed() {
+    var scope = mock(ContextScope.class);
+    var configuration = mock(DigitalTwin.Configuration.class);
+    var runtime = mock(RuntimeClient.class);
+    when(scope.getConfiguration()).thenReturn(configuration);
+    when(scope.getService(RuntimeService.class)).thenReturn(runtime);
+    when(configuration.getPersistence()).thenReturn(Persistence.ONE_OFF);
+    var missing = new KnowledgeGraph.QueryException(KnowledgeGraph.QueryException.Code.EXECUTION_FAILED,
+        "Scope unavailable", new Utils.Http.Client.RequestFailure(404, "Not found", null));
+    when(runtime.queryKnowledgeGraph(any(), eq(scope))).thenThrow(missing);
+    var twin = new ClientDigitalTwin(scope, "context", false);
+    try {
+      for (int attempt = 0; attempt < 4; attempt++) twin.recoverTransitions();
+      verify(runtime, times(1)).queryKnowledgeGraph(any(), eq(scope));
+      assertTrue(twin.isDisposed());
+    } finally {
+      twin.dispose();
+    }
   }
   static TransitionCommit transition(long id,String event,boolean changed,Scheduler.Event.Type kind) {
     var commit=new CommitImpl();commit.setId(id);commit.getModifiedAssets().add(10L);
