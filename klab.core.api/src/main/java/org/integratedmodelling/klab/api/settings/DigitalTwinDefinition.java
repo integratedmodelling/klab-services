@@ -10,7 +10,6 @@ import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication
 public record DigitalTwinDefinition(
     String name, String description, String behaviorUrn, Persistence persistence,
     Integer idleTimeoutMinutes, Template template,
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     TwinPublication.Content publicationDraft)
     implements Serializable {
 

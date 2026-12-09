@@ -267,50 +267,15 @@ class ConsequenceReadSetTest {
     assertNull(rows("MATCH (n:Observation {id:43}) RETURN n.tentative AS value").getFirst().get("value"));
   }
   private static org.neo4j.driver.Driver allocationDriver() {
-    var driver=mock(org.neo4j.driver.Driver.class);var session=mock(org.neo4j.driver.Session.class);
-    when(driver.session()).thenReturn(session);
-    when(session.beginTransaction(any(org.neo4j.driver.TransactionConfig.class))).thenAnswer(call->{
-      var embedded=ClassificationPersistenceTest.database.defaultDatabaseService().beginTx();
-      var nativeTx=mock(org.neo4j.driver.Transaction.class);var open=new java.util.concurrent.atomic.AtomicBoolean(true);
-      when(nativeTx.isOpen()).thenAnswer(ignored->open.get());
-      when(nativeTx.run(anyString(),anyMap())).thenAnswer(query->{
-        var records=new ArrayList<org.neo4j.driver.Record>();
-        try(var result=embedded.execute(query.getArgument(0),query.getArgument(1))) {
-          while(result.hasNext()) {var row=result.next();var record=mock(org.neo4j.driver.Record.class);
-            when(record.get(anyString())).thenAnswer(key->org.neo4j.driver.Values.value(row.get(key.getArgument(0))));
-            var value=mock(org.neo4j.driver.Value.class);
-            when(value.asNode()).thenReturn(mock(org.neo4j.driver.types.Node.class));when(record.get(0)).thenReturn(value);records.add(record);
-          }
-        }
-        var result=mock(org.neo4j.driver.Result.class);when(result.list()).thenReturn(records);
-        var iterator=records.iterator();when(result.hasNext()).thenAnswer(ignored->iterator.hasNext());
-        when(result.next()).thenAnswer(ignored->iterator.next());return result;
-      });
-      doAnswer(ignored->{embedded.commit();open.set(false);return null;}).when(nativeTx).commit();
-      doAnswer(ignored->{embedded.rollback();open.set(false);return null;}).when(nativeTx).rollback();return nativeTx;
-    });
-   when(driver.executableQuery(anyString())).thenAnswer(call->{
-    String cypher=call.getArgument(0);var parameters=new AtomicReference<Map<String,Object>>(Map.of());
-    var query=mock(org.neo4j.driver.ExecutableQuery.class);
-    when(query.withParameters(anyMap())).thenAnswer(p->{parameters.set(p.getArgument(0));return query;});
-    when(query.execute()).thenAnswer(ignored->{
-     try(var tx=ClassificationPersistenceTest.database.defaultDatabaseService().beginTx()) {
-
-      var records=new ArrayList<org.neo4j.driver.Record>();List<String> keys;
-      try(var rows=tx.execute(cypher,parameters.get())) {
-       keys=rows.columns();
-       while(rows.hasNext()) {var row=rows.next();var record=mock(org.neo4j.driver.Record.class);
-        when(record.get(anyString())).thenAnswer(k->org.neo4j.driver.Values.value(row.get(k.getArgument(0))));records.add(record);}
-      }
-      tx.commit();var eager=mock(org.neo4j.driver.EagerResult.class);when(eager.records()).thenReturn(records);when(eager.keys()).thenReturn(keys);return eager;
-     }
-    });return query;
-   });
-
-    return driver;
+    return new EmbeddedBindingGraph(
+            ClassificationPersistenceTest.database.defaultDatabaseService(), "a", "runtime")
+        .driver;
   }
+
   private static ClassificationPersistenceTest.Fixture allocationGraph() {
-    return new ClassificationPersistenceTest.Fixture("a"){{driver=allocationDriver();}};
+    var allocationDriver = allocationDriver();
+    RuntimeAssetSequence.initialize(allocationDriver);
+    return new ClassificationPersistenceTest.Fixture("a"){{driver=allocationDriver;}};
   }
   @Test void guardedStoreAllocatesWithoutGraphMonitorHeldByCompetingStandaloneUpdate()throws Exception {
     var graph=allocationGraph();var executor=Executors.newFixedThreadPool(2);
@@ -335,12 +300,28 @@ class ConsequenceReadSetTest {
       assertEquals(1L,rows("MATCH (n:Activity {id:"+id+"}) RETURN count(n) AS n").getFirst().get("n"));
     }finally{storeNow.countDown();executor.shutdownNow();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS));}
   }
-  @Test void sameInstanceConcurrentAllocationRemainsUnique()throws Exception {
-    var graph=allocationGraph();var executor=Executors.newFixedThreadPool(4);
+  @Test void concurrentAllocationAcrossContextsAndDriversPreservesLegacyHighWater()throws Exception {
+    rows("CREATE (:Statistics {nextId:120}), (:Statistics {nextId:130}), (:Data {id:150})");
+    var firstDriver=allocationDriver();
+    var secondDriver=allocationDriver();
+    var graph=new ClassificationPersistenceTest.Fixture("a"){{driver=firstDriver;}};
+    var other=new ClassificationPersistenceTest.Fixture("b"){{driver=secondDriver;}};
+    RuntimeAssetSequence.initialize(firstDriver);
+    RuntimeAssetSequence.initialize(secondDriver);
+    var executor=Executors.newFixedThreadPool(4);
     try {
-      var futures=new ArrayList<Future<Long>>();for(int i=0;i<24;i++)futures.add(executor.submit(graph::nextKey));
-      var ids=new HashSet<Long>();for(var future:futures){long id=future.get(5,TimeUnit.SECONDS);assertTrue(id>0);assertTrue(ids.add(id));}
+      clearInvocations(firstDriver, secondDriver);
+      var futures=new ArrayList<Future<Long>>();
+      for(int i=0;i<24;i++) futures.add(executor.submit((i % 2 == 0 ? graph : other)::nextKey));
+      var ids=new HashSet<Long>();
+      for(var future:futures) assertTrue(ids.add(future.get(30,TimeUnit.SECONDS)));
       assertEquals(24,ids.size());
+      assertEquals(151L,Collections.min(ids));
+      assertEquals(174L,Collections.max(ids));
+      verify(firstDriver,times(12)).executableQuery(anyString());
+      verify(secondDriver,times(12)).executableQuery(anyString());
+      RuntimeAssetSequence.initialize(secondDriver);
+      assertEquals(175L,other.nextKey());
     }finally{executor.shutdownNow();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS));}
   }
   @Test void offlineAllocatorFailsAndGuardedStoreRollsBack()throws Exception {
@@ -351,7 +332,7 @@ class ConsequenceReadSetTest {
     transaction.captureConsequenceInputs(List.of(43L),List.of());
     var field=transaction.getClass().getDeclaredField("transaction");field.setAccessible(true);
     ((org.neo4j.driver.Transaction)field.get(transaction)).run("MATCH (n:Observation {id:43}) SET n.tentative=true",Map.of()).consume();
-    online.set(false);assertEquals(-1,graph.nextKey());
+    online.set(false);assertThrows(RuntimeException.class,graph::nextKey);
     assertThrows(RuntimeException.class,()->transaction.store(org.integratedmodelling.klab.api.provenance.Activity.of(
         org.integratedmodelling.klab.api.provenance.Activity.Type.SUBMISSION)));
     transaction.close();

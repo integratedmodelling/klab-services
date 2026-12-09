@@ -65,6 +65,8 @@ import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Message;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication;
+import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition;
 import org.integratedmodelling.klab.api.view.modeler.navigation.NavigableAsset;
 
 public class JacksonConfiguration {
@@ -535,6 +537,11 @@ public class JacksonConfiguration {
     boolean nonAdditive();
   }
 
+  private interface DigitalTwinDefinitionMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    TwinPublication.Content publicationDraft();
+  }
+
   @SuppressWarnings({"unchecked"})
   public static void configureObjectMapperForKlabTypes(ObjectMapper mapper) {
 
@@ -544,6 +551,7 @@ public class JacksonConfiguration {
 
     SimpleModule module = new SimpleModule();
     module.setMixInAnnotation(ObservationTableResult.Header.class, ObservationTableHeaderMixin.class);
+    module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
     module.setSerializerModifier(new com.fasterxml.jackson.databind.ser.BeanSerializerModifier() {
       @Override public JsonSerializer<?> modifySerializer(SerializationConfig config,
           BeanDescription bean, JsonSerializer<?> serializer) {
@@ -801,6 +809,7 @@ public class JacksonConfiguration {
     resolver.addMapping(Flow.InitializationRequest.class, FlowImpl.InitializationRequestImpl.class);
     var module = new SimpleModule();
     module.setAbstractTypes(resolver);
+    module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
     mapper.registerModule(module);
     mapper.registerModule(new JavaTimeModule());
   }

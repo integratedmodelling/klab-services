@@ -2,10 +2,13 @@ package org.integratedmodelling.klab.services.runtime.neo4j;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader.InvalidCacheLoadException;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -120,7 +123,6 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   protected Driver driver;
 
-  private final Object keyAllocationMonitor = new Object();
   protected Agent user;
   protected Agent klab;
   protected String rootContextId;
@@ -235,14 +237,6 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ("MATCH (n:{"
             + GraphModel.Fields.TYPE
             + "} {"
-            + GraphModel.Fields.ID
-            + ": $"
-            + GraphModel.Fields.ID
-            + "}) SET n += $"
-            + GraphModel.Fields.PROPERTIES
-            + " RETURN n");
-    String UPDATE_PROPERTIES_GENERIC =
-        ("MATCH (n {"
             + GraphModel.Fields.ID
             + ": $"
             + GraphModel.Fields.ID
@@ -1748,16 +1742,6 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             "Cannot link assets in a closed knowledge-graph transaction");
       }
       try {
-        // KLAB-DEBUG-GUARD: links with unassigned endpoints are still attempted by design here;
-        // report them without changing submission or commit behavior.
-        if (source.getId() == 0 || destination.getId() == 0) {
-          Logging.INSTANCE.warn(
-              "KLAB-DEBUG-GUARD: attempting KG link with unassigned endpoint: source={} target={} "
-                  + "relationship={}",
-              source.getId(),
-              destination.getId(),
-              relationship);
-        }
         if (relationship == GraphModel.Relationship.HAS_MEMBER) {
           boolean capture = eventInterests.contains(ContextEvent.MEMBERSHIP)
               && source instanceof Cohort && destination instanceof Observation;
@@ -1813,20 +1797,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
 
     private void flushParentIds() {
-      for (var link : List.copyOf(links)) {
+      for (var link : links) {
         var asset = idCache.get(link.getSecond());
         if (asset != null) {
           var props = Map.of(GraphModel.Fields.PARENT_ID, link.getFirst());
-          // update parent ID in the asset that gets out of the transaction
-          setParentId(asset, link.getFirst());
-          query(
-              transaction,
-              Queries.UPDATE_PROPERTIES_GENERIC,
-              Map.of(GraphModel.Fields.ID, asset.getId(), GraphModel.Fields.PROPERTIES, props),
-              userScope);
+          requireSingleWrite(
+              query(
+                  transaction,
+                  Queries.UPDATE_PROPERTIES.replace("{type}", getLabel(asset)),
+                  Map.of(GraphModel.Fields.ID, asset.getId(), GraphModel.Fields.PROPERTIES, props),
+                  userScope),
+              "updating parent of " + getLabel(asset));
         }
       }
-      links.clear();
     }
 
     @Override
@@ -1883,6 +1866,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         boolean wake = !changes.isEmpty() && ContextEventJournal.append(transaction, rootContextId,
             graphChangeCommit == 0 ? nextKey() : graphChangeCommit, changes);
         transaction.commit();
+        for (var link : links) {
+          var asset = idCache.get(link.getSecond());
+          if (asset != null) setParentId(asset, link.getFirst());
+        }
         stored.forEach(asset -> assetCache.put(asset.getId(), asset));
         revisions.owners().forEach(assetCache::invalidate);
         semanticUpdates.forEach(assetCache::invalidate);
@@ -1963,12 +1950,6 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   protected synchronized EagerResult query(
       String query, Map<String, Object> parameters, Scope scope) {
-    return executeStandaloneQuery(query, parameters, scope);
-  }
-
-  // Allocation retains its own per-instance serialization, independent of observation/native
-  // locks.
-  private EagerResult queryStatistics(String query, Map<String, Object> parameters, Scope scope) {
     return executeStandaloneQuery(query, parameters, scope);
   }
 
@@ -2615,6 +2596,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           .consume();
       transaction.commit();
     }
+    if (Objects.equals(contextId, rootContextId)) assetCache.invalidateAll();
   }
 
   /**
@@ -3360,7 +3342,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   @Override
   public void clear() {
     if (rootContextId == null) {
-      driver.executableQuery("MATCH (n) DETACH DELETE n").execute();
+      driver.executableQuery("MATCH (n) WHERE NOT n:RuntimeAssetSequence DETACH DELETE n").execute();
+      assetCache.invalidateAll();
     } else {
       deleteContextAtomically(rootContextId);
     }
@@ -3369,27 +3352,30 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private RuntimeAsset retrieveFromGraph(
       Object key, Class<? extends RuntimeAsset> assetClass, Scope scope) {
     var field = key instanceof String ? GraphModel.Fields.URN : GraphModel.Fields.ID;
+    var label = assetClass == RuntimeAsset.class ? "" : ":" + getLabel(assetClass);
+    var parameters = new HashMap<String, Object>();
+    parameters.put(GraphModel.Fields.KEY, key);
+    var ownership = ownedAssetFilter("n", parameters);
     var result =
-        assetClass == RuntimeAsset.class
-            ? query(
-                "MATCH (n {"
-                    + field
-                    + (": $"
-                        + GraphModel.Fields.KEY
-                        + "}) WHERE NOT n:Observation OR coalesce(n.klabCurrent,true)=true return n"),
-                Map.of(GraphModel.Fields.KEY, key),
-                scope)
-            : query(
-                ("MATCH (n:{assetLabel} {"
-                        + field
-                        + (": $"
-                            + GraphModel.Fields.KEY
-                            + "}) WHERE NOT n:Observation OR coalesce(n.klabCurrent,true)=true return n"))
-                    .replace("{assetLabel}", getLabel(assetClass)),
-                Map.of(GraphModel.Fields.KEY, key),
-                scope);
+        query(
+            "MATCH (n" + label + " {" + field + ":$" + GraphModel.Fields.KEY + "})"
+                + " WHERE (NOT n:Observation OR coalesce(n.klabCurrent,true))"
+                + ownership + " RETURN n",
+            parameters,
+            scope);
+    if (result == null) throw new KlabStorageException("Knowledge graph lookup failed");
     var adapted = adapt(result, assetClass, scope);
+    if (adapted.size() > 1) {
+      throw new KlabStorageException("Ambiguous knowledge graph identity: " + key);
+    }
     return adapted.isEmpty() ? null : adapted.getFirst();
+  }
+
+  private String ownedAssetFilter(String alias, Map<String, Object> parameters) {
+    if (rootContextId == null) return "";
+    parameters.put("assetOwnerContext", rootContextId);
+    return " AND coalesce(" + alias + ".ownerContextId, " + alias
+        + ".`im:context-id`, $assetOwnerContext) = $assetOwnerContext";
   }
 
   @Override
@@ -3470,27 +3456,28 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       assetCache.invalidateAll();
       cachedSemanticRevision = revision;
     }
-    if (key instanceof Long id) {
-      try {
-        var ret = assetCache.get(id, () -> retrieveFromGraph(id, assetClass, scope));
-        if (Cohort.class.isAssignableFrom(ret.getClass())
-            && ret instanceof CohortImpl cohort
-            && scope instanceof ContextScope contextScope) {
-          // the cohort geometry is recomputed at each query
-          var cohortGeometry = getAssetGeometry(ret, contextScope);
-          if (!cohortGeometry.isEmpty()) {
-            cohort.setGeometry(cohortGeometry);
-          }
-        }
-        return (T) ret;
-      } catch (Throwable e) {
-        // fall back to other strategy
-        Logging.INSTANCE.warn("Ignoring unexpected cache error in service-side knowledge graph", e);
-      }
-    }
+    if (scope instanceof ContextScope context
+        && rootContextId != null && !rootContextId.equals(context.getId())) return null;
+    if (!(key instanceof Long id)) return assetClass.cast(retrieveFromGraph(key, assetClass, scope));
 
-    // this only happens in case of cache error or if the ID is not a long
-    return (T) retrieveFromGraph(key, assetClass, scope);
+    RuntimeAsset asset;
+    try {
+      asset = assetCache.get(id, () -> retrieveFromGraph(id, assetClass, scope));
+    } catch (InvalidCacheLoadException e) {
+      return null;
+    } catch (ExecutionException | UncheckedExecutionException e) {
+      if (e.getCause() instanceof KlabStorageException failure) throw failure;
+      throw new KlabStorageException(e.getCause());
+    }
+    if (!assetClass.isInstance(asset)) {
+      asset = retrieveFromGraph(id, assetClass, scope);
+    }
+    if (asset instanceof CohortImpl cohort && scope instanceof ContextScope contextScope) {
+      // The cohort geometry is recomputed at each query.
+      var geometry = getAssetGeometry(cohort, contextScope);
+      if (!geometry.isEmpty()) cohort.setGeometry(geometry);
+    }
+    return assetClass.cast(asset);
   }
 
   @Override
@@ -3524,20 +3511,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             Queries.CREATE_WITH_PROPERTIES.replace("{type}", type),
             Map.of(GraphModel.Fields.PROPERTIES, props),
             scope);
-    if (result != null && result.records().size() == 1) {
-      setId(asset, ret, null);
-      var geometry =
-          switch (asset) {
-            case Observation observation -> observation.getGeometry();
-            case Actuator actuator -> actuator.getCoverage();
-            // only store geometries for shards that are partial
-            case Storage.Shard shard -> shard.getGeometry();
-            default -> null;
-          };
-
-      if (geometry != null) {
-        storeGeometry(geometry, asset, null);
-      }
+    if (result == null || result.records().size() != 1) {
+      throw new KlabStorageException("Could not confirm creation of " + type);
+    }
+    setId(asset, ret, null);
+    var geometry =
+        switch (asset) {
+          case Observation observation -> observation.getGeometry();
+          case Actuator actuator -> actuator.getCoverage();
+          case Storage.Shard shard -> shard.getGeometry();
+          default -> null;
+        };
+    if (geometry != null) {
+      storeGeometry(geometry, asset, null);
     }
 
     return ret;
@@ -3612,38 +3598,20 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 GraphModel.Fields.LAYER_NAME,
                 getShapeLayerName())
             : Map.<String, Object>of(GraphModel.Fields.PROPERTIES, props);
-    var result = query(transaction, query, parameters, scope);
-    if (result != null && result.hasNext()) {
-      var record = result.next();
-      var neo4jNode = record.get(0).asNode();
-      setId(asset, ret, scope);
-      var geometry =
-          switch (asset) {
-            case Observation observation -> observation.getGeometry();
-            case Actuator actuator -> actuator.getCoverage();
-            // only store geometries for shards that are partial
-            case Storage.Shard shard -> shard.getGeometry();
-            default -> null;
-          };
-
-      if (geometry != null) {
-        storeGeometry(geometry, asset, transaction);
-      }
-      if (perceived != null) {
-        storeGeometry(perceived, asset, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY);
-      }
-    } else {
-      // KLAB-DEBUG-GUARD: preserve the current no-ID-assignment path when CREATE produces no
-      // record, but identify it before the caller records the asset as stored.
-      Logging.INSTANCE.warn(
-          ("KLAB-DEBUG-GUARD: "
-              + "KG"
-              + " CREATE returned no node record: class={} generatedId={} "
-              + GraphModel.Fields.ASSET_ID
-              + "={}"),
-          asset.getClass().getName(),
-          ret,
-          asset.getId());
+    requireSingleWrite(query(transaction, query, parameters, scope), "creating " + type);
+    setId(asset, ret, scope);
+    var geometry =
+        switch (asset) {
+          case Observation observation -> observation.getGeometry();
+          case Actuator actuator -> actuator.getCoverage();
+          case Storage.Shard shard -> shard.getGeometry();
+          default -> null;
+        };
+    if (geometry != null) {
+      storeGeometry(geometry, asset, transaction);
+    }
+    if (perceived != null) {
+      storeGeometry(perceived, asset, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY);
     }
 
     return ret;
@@ -3667,27 +3635,23 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ("MATCH (n:{fromLabel}), (c:{toLabel}) WHERE {sourceQuery} AND {targetQuery} CREATE (n)"
                 + ("-[r:{relationshipLabel}]->(c) SET r = $"
                     + GraphModel.Fields.PROPERTIES
-                    + " RETURN r"))
+                    + " RETURN 1"))
             .replace("{sourceQuery}", sourceQuery)
             .replace("{targetQuery}", targetQuery)
             .replace("{relationshipLabel}", relationship.name())
             .replace("{fromLabel}", getLabel(source))
             .replace("{toLabel}", getLabel(destination));
 
-    var result = query(
-        transaction,
-        query,
-        Map.of(
-            GraphModel.Fields.SOURCE_ID,
-            getId(source),
-            GraphModel.Fields.TARGET_ID,
-            getId(destination),
-            GraphModel.Fields.PROPERTIES,
-            props),
-        scope);
-    if (relationship == GraphModel.Relationship.HAS_DATA && destination instanceof ShardImpl shard
-        && shard.publication() != null && (result == null || !result.hasNext()))
-      throw new KlabStorageException("Shared storage descriptor could not be linked to its owner");
+    var result =
+        query(
+            transaction,
+            query,
+            Map.of(
+                GraphModel.Fields.SOURCE_ID, getId(source),
+                GraphModel.Fields.TARGET_ID, getId(destination),
+                GraphModel.Fields.PROPERTIES, props),
+            scope);
+    requireSingleWrite(result, "creating " + relationship + " relationship");
     if (source instanceof Cohort
         && destination instanceof Observation
         && relationship == GraphModel.Relationship.HAS_MEMBER)
@@ -4221,18 +4185,30 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Object... parameters) {
     var props = asParameters(runtimeAsset, parameters);
     props.remove(GraphModel.Fields.ID);
+    props.remove(Queries.OWNER_CONTEXT);
+    props.remove("im:context-id");
+    var bindings = new HashMap<String, Object>();
+    bindings.put(GraphModel.Fields.ID, runtimeAsset.getId());
+    bindings.put(GraphModel.Fields.PROPERTIES, props);
+    var ownership = ownedAssetFilter("n", bindings);
+    var observationLock = runtimeAsset instanceof Observation
+        ? " SET n.id=n.id WITH n WHERE coalesce(n.klabCurrent,true)"
+        : "";
     var statement =
-        runtimeAsset instanceof Observation
-            ? "MATCH(n:Observation{id:$id}) SET n.id=n.id WITH n WHERE coalesce(n.klabCurrent,true)=true SET n += $properties RETURN n.id AS id"
-            : Queries.UPDATE_PROPERTIES.replace("{type}", getLabel(runtimeAsset));
-    var result =
-        query(
-            transaction,
-            statement,
-            Map.of(GraphModel.Fields.ID, runtimeAsset.getId(), GraphModel.Fields.PROPERTIES, props),
-            scope);
-    if (runtimeAsset instanceof Observation && (result == null || result.list().size() != 1))
-      throw new KlabStorageException("Current observation update target is no longer operative");
+        "MATCH(n:" + getLabel(runtimeAsset) + "{id:$id}) WHERE true"
+            + ownership + observationLock + " SET n += $properties RETURN n.id";
+    requireSingleWrite(
+        query(transaction, statement, bindings, scope), "updating " + getLabel(runtimeAsset));
+  }
+
+  private static void requireSingleWrite(Result result, String operation) {
+    if (!result.hasNext()) {
+      throw new KlabStorageException("Missing target while " + operation);
+    }
+    result.next();
+    if (result.hasNext()) {
+      throw new KlabStorageException("Ambiguous target while " + operation);
+    }
   }
 
   //  @Override
@@ -4254,62 +4230,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   @Override
   public long nextKey() {
-    synchronized (keyAllocationMonitor) {
-      var ret = -1L;
-      var lastActivity = System.currentTimeMillis();
-      var result =
-          queryStatistics(
-              ("MATCH (n:"
-                  + GraphModel.Labels.STATISTICS
-                  + ") return n."
-                  + GraphModel.Fields.NEXT_ID),
-              Map.of(),
-              userScope);
-      if (result != null) {
-        if (result.records().isEmpty()) {
-          ret = 1;
-          queryStatistics(
-              ("CREATE (n:"
-                  + GraphModel.Labels.STATISTICS
-                  + " {"
-                  + GraphModel.Fields.NEXT_ID
-                  + ": 1})"),
-              Map.of(),
-              userScope);
-        } else {
-          var id = result.records().getFirst().get(result.keys().getFirst()).asLong();
-          ret = id + 1;
-          queryStatistics(
-              ("MATCH (n:"
-                      + GraphModel.Labels.STATISTICS
-                      + ") WHERE n."
-                      + GraphModel.Fields.NEXT_ID
-                      + " = $"
-                      + GraphModel.Fields.ID
-                      + " SET n."
-                      + GraphModel.Fields.NEXT_ID
-                      + " = $"
-                      + GraphModel.Fields.NEXT_ID
-                      + ", n."
-                      + GraphModel.Fields.LAST_ACTIVITY
-                      + " = ")
-                  + ("$" + GraphModel.Fields.LAST_ACTIVITY),
-              Map.of(
-                  GraphModel.Fields.ID,
-                  id,
-                  GraphModel.Fields.NEXT_ID,
-                  ret,
-                  GraphModel.Fields.LAST_ACTIVITY,
-                  lastActivity),
-              userScope);
-        }
-      }
-      // KLAB-DEBUG-GUARD: -1 means next-key allocation failed; preserve the existing return value.
-      if (ret == 0) {
-        Logging.INSTANCE.warn("KLAB-DEBUG-GUARD: KG nextKey() returned unassigned key: {}", ret);
-      }
-      return ret;
-    }
+    if (!isOnline()) throw new KlabStorageException("Knowledge graph is offline");
+    // Reserve outside the asset transaction so rollback leaves gaps and never reuses a key.
+    return RuntimeAssetSequence.allocate(driver);
   }
 
   private List<Activity> getActivity(ContextScope scope, Object... queriables) {
@@ -5460,9 +5383,13 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       pattern = relTypeFilter == null ? "(n)<-[r]-(m)" : "(n)<-[r:" + relTypeFilter + "]-(m)";
     }
 
+    var parameters = new HashMap<String, Object>();
+    parameters.put(GraphModel.Fields.ID, sourceKey);
+    var ownership = ownedAssetFilter("n", parameters) + ownedAssetFilter("m", parameters);
     String query =
         (("MATCH (n:{label} {" + GraphModel.Fields.ID + ": $" + GraphModel.Fields.ID + "}) MATCH ")
                 + pattern
+                + " WHERE true" + ownership
                 + (" RETURN type(r) AS "
                     + GraphModel.Fields.RTYPE
                     + ", properties(r) AS "
@@ -5473,7 +5400,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     + GraphModel.Fields.MID))
             .replace("{label}", sourceLabel);
 
-    var result = query(query, Map.of(GraphModel.Fields.ID, sourceKey), scope);
+    var result = query(query, parameters, scope);
     if (result == null || result.records().isEmpty()) {
       return List.of();
     }
@@ -5641,10 +5568,15 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     + ".id IN $configurationReplacements) OR (type(r)='AFFECTS' AND r.role='configuration-input' AND "
                     + (direction == GraphModel.Relationship.Direction.OUTGOING ? "m" : "n")
                     + ".id IN $configurationReplacements)) ");
+    var parameters = new HashMap<String, Object>();
+    parameters.put(GraphModel.Fields.ID, idValue);
+    if (!replaced.isEmpty()) parameters.put("configurationReplacements", List.copyOf(replaced));
+    var ownership = ownedAssetFilter("n", parameters) + ownedAssetFilter("m", parameters);
     String query =
         (("MATCH (n:{label} {" + GraphModel.Fields.ID + ": $" + GraphModel.Fields.ID + "}) MATCH ")
                 + pattern
                 + replacementFilter
+                + ownership
                 + (" RETURN type(r) AS "
                     + GraphModel.Fields.RTYPE
                     + ", properties(r) AS "
@@ -5655,9 +5587,6 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     + GraphModel.Fields.MID))
             .replace("{label}", sourceLabel);
 
-    var parameters = new HashMap<String, Object>();
-    parameters.put(GraphModel.Fields.ID, idValue);
-    if (!replaced.isEmpty()) parameters.put("configurationReplacements", List.copyOf(replaced));
     var result = query(query, parameters, scope);
     if (result == null || result.records().isEmpty()) {
       return ret;

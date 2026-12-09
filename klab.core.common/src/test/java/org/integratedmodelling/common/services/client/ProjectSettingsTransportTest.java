@@ -2,16 +2,46 @@ package org.integratedmodelling.common.services.client;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.*;
+import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.knowledge.organization.impl.ProjectImpl;
+import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication;
+import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition;
 import org.junit.jupiter.api.Test;
 
 class ProjectSettingsTransportTest {
+  @Test void optionalPublicationDraftKeepsItsJsonAndYamlRepresentation() throws Exception {
+    var definition = new DigitalTwinDefinition("Basin", null, null, null, null, null);
+    var withDraft = definition.withPublicationDraft(
+        new TwinPublication.Content("Basin report", "Draft summary", List.of(), List.of()));
+    var yaml = new ObjectMapper(new YAMLFactory());
+    JacksonConfiguration.configureObjectMapperForKlabBeanTypes(yaml);
+
+    for (var mapper : List.of(JacksonConfiguration.newObjectMapper(), yaml)) {
+      var withoutDraft = mapper.writeValueAsString(definition);
+      assertFalse(mapper.readTree(withoutDraft).has("publicationDraft"));
+      assertEquals(definition, mapper.readValue(withoutDraft, DigitalTwinDefinition.class));
+      var withDraftText = mapper.writeValueAsString(withDraft);
+      assertTrue(mapper.readTree(withDraftText).hasNonNull("publicationDraft"));
+      assertEquals(withDraft, mapper.readValue(withDraftText, DigitalTwinDefinition.class));
+    }
+  }
+
+  @Test void deploymentAccessIsExcludedEvenByAnUnconfiguredJacksonMapper() {
+    var mapper = new ObjectMapper();
+    var bean = mapper.getSerializationConfig().introspect(mapper.constructType(ContextScope.class));
+    assertFalse(bean.findProperties().stream().anyMatch(property -> property.getName().equals("deploymentAccess")));
+  }
+
   @Test void projectCoordinatesStayInBodyAndHttpFailuresAreNotEmptyResults() throws Exception {
     var path = new AtomicReference<String>(); var payload = new AtomicReference<String>();
     var status = new AtomicInteger(200);

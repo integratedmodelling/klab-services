@@ -10,6 +10,9 @@ restoration work begun on 2026-09-05. See [DIGITALTWINS](DIGITALTWINS.md),
 [DISTRIBUTED_TWINS](DISTRIBUTED_TWINS.md). Reopening stored observations and autonomously
 resuming a running simulation are different capabilities; the latter remains incomplete.
 
+For the state that must be recovered together after data loss, see the
+[graph backup and restore boundary](KNOWLEDGE_GRAPH.md#backup-and-restore-boundary).
+
 ## Current restoration path
 
 `RuntimeService.declareContextScope` accepts an existing context ID and constructs a new
@@ -162,8 +165,8 @@ state but cannot establish transaction completion or these policies on its own.
    without invoking the Resolver. Fail before execution if closure cannot be reconstructed.
 5. Add transactional event checkpoints and source-versioned storage; restore schedulers paused,
    validate state, then resume under the chosen policy and a single execution lease.
-6. Add retained-version/orphan cleanup, driver ownership shutdown, durable messaging recovery,
-   and upgrades across serialization/schema versions.
+6. Complete retained-version and orphan cleanup, durable messaging recovery, and upgrades
+   across serialization and schema versions. Runtime shutdown closes its shared graph driver.
 
 ## Context behavior
 

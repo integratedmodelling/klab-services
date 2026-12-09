@@ -201,16 +201,32 @@ Activity FlowChart nor the latest Dataflow alone supplies that [reproduction con
 
 ## Identity
 
-Persisted runtime assets generally receive positive numeric IDs. Observations additionally receive
-context-qualified URNs; uncommitted assets use transient identities. Special graph roots use
-context-derived string keys internally, and agent matching uses names in some paths.
-Do not assume that every database key can be passed to `getAsset(long, ...)`.
+Persisted runtime assets generally receive positive numeric IDs. Observations also carry
+context-qualified URNs. Context, dataflow and provenance roots use context-derived string keys in
+Neo4j and synthetic numeric IDs in the transfer API. Shared provenance agents use names in some
+write patterns. Uncommitted assets use transaction-local identities.
 
-`nextKey()` allocates IDs from a `Statistics` node. Those numbers are intended to be unique in
-one database; they do not identify assets across independent runtime databases. Even within a
-database, the current allocator has a concurrency defect described below. A distributed reference
-must include an origin runtime, source context, and source asset identity. Semantic equality,
-asset number equality, and identity equality are three different tests.
+The Runtime initializes one database-wide sequence under a Neo4j uniqueness constraint. On first
+startup after upgrade it seeds the sequence from the highest legacy `Statistics.nextId` and
+positive integer node ID in the database. Each reservation commits independently of the asset
+transaction. Concurrent twins share the sequence, and rollback can leave gaps. An offline graph or
+an unavailable sequence fails ID allocation explicitly.
+
+Stop old Runtime writers before opening their database with the new allocator. Old writers still
+use the legacy statistics records. The migration preserves existing IDs. Historical duplicates
+require separate reconciliation. Inspect duplicate application identities before publishing a restored graph
+or importing it into a coordinator. Retain the sequence node with whole-database backups, including
+its head above the highest currently reachable asset. The service-wide graph reset preserves it.
+
+A source reference for coordination needs the stable origin Runtime, context, dataset generation
+and source asset identity. A restart can preserve that identity. Restoring to an earlier cut or
+running an independent clone needs a new generation before consumers reconnect.
+
+For 100 sequential reservations, the allocator uses 100 database statements, down from 200.
+Two embedded Neo4j runs on Windows measured warm reference and candidate medians of 5.24 and
+8.61 seconds, then 9.62 and 3.14 seconds, for the same workload. Each median is from three
+batches after warm-up. Concurrent local work and the spread of the samples limit the timing
+comparison. These runs exclude Bolt, and the statement count is the repeatable result.
 
 ## Reads and queries
 
@@ -318,11 +334,12 @@ Spatial `INTERSECT`, `COVERS`, `NEAREST` are explicitly unsupported: geometry/CR
 and ranking semantics still need design. They are never silently ignored. Arbitrary
 projections, aggregates, path results and semantic reasoning are outside this API.
 
-Context visibility is checked through directed structural/provenance reachability, bounded
-at 64 edges, for results and intermediate nodes. This does not replace HTTP authorization
-or repair the separate primitive lookup/mutation issues in KG-3. `getLinks` also includes
-transaction-local links; general queries read committed database state. Numeric retrieval
-has its own mutable asset cache.
+Compiled queries check results and intermediate nodes through directed structural and provenance
+reachability, bounded at 64 edges. The Runtime service authorizes the scope before graph access.
+Primitive lookups, committed link reads and ordinary transaction updates filter explicit owner stamps. Records
+without a stamp still use legacy behavior on these paths, which includes shared agents.
+`getLinks` also includes transaction-local links. General queries read committed database state.
+Numeric retrieval has a mutable per-graph asset cache.
 
 ## Writes, provenance, and commit visibility
 
@@ -331,10 +348,12 @@ collects assets, updates, relationships, and activities; children contribute to 
 `KnowledgeGraph.Transaction` is the lower database transaction. Its implementation opens a
 Neo4j session/transaction, stores and links assets, and commits on `close` unless marked failed.
 
-On successful close it updates parent IDs for recorded containment/membership links and the
-context's last-update timestamp, commits, and populates the stored-asset cache. A scalar
-`parentId` is only a convenience: multiple graph parents cannot be represented by that scalar.
-Use actual relations for authoritative traversal, especially in a composed view.
+On successful close it writes parent IDs for recorded containment and membership links and
+updates the context's last-update timestamp. After the database commits, it publishes parent IDs
+on the stored objects and populates the asset cache. Transactional asset creation, ordinary
+updates and relationship creation require exactly one result. A missing or ambiguous target
+fails the transaction. The scalar `parentId` records one parent. Use actual relations for
+authoritative traversal, especially in a composed view.
 
 Observation IDs/URNs are assigned during storage, before database commit, and quality storage
 is rekeyed at that point. Rollback clears transaction bookkeeping but does not restore all
@@ -347,9 +366,12 @@ added observations/cohorts/assets, modified/deleted assets, and added/deleted re
 triples. Some durable cohort catalog links are deliberately included even if created by an
 earlier independent transaction, allowing clients to discover that structure.
 
-The commit is cached, not written as a durable change log. Its timestamp is not a per-source
-contiguous replication sequence. Its relationship triples omit properties and edge identity.
-Changes cannot be safely reconstructed after restart or cache eviction from this API alone.
+The commit cache supports client refresh. Its entries can disappear on restart or eviction, and
+its relationship triples omit properties and edge identities. The graph also persists selected
+context facts and alarms through the [context event journal](AGENT_COMMUNICATION.md), with
+membership and perception changes captured when the owning context declares the corresponding
+interests. These records support their specific recovery paths. A complete graph change stream
+still needs durable coverage of every exported node, relationship, revision and deletion.
 
 ## Client projection and messaging
 
@@ -367,117 +389,49 @@ the distributed twin design.
 
 ## Review findings
 
-The following are concrete source paths and failure scenarios. Except for the emitter probe
-reported in [DIGITALTWINS](DIGITALTWINS.md), findings are static analysis, not live database
-reproductions. Priorities reflect impact on correctness and the proposed composition feature.
+| Original finding | Current behavior and remaining work |
+| --- | --- |
+| KG-1, incoming links | Inbound traversal preserves the stored source and target in both materialized links and transfer records. Root handling differs between the two APIs. |
+| KG-2, ID allocation | One locked counter increment reserves an ID per call. Initial migration takes the maximum of the legacy counters and stored numeric node IDs. Historical duplicate IDs and independent dataset identity remain import concerns. |
+| KG-3, context isolation | Compiled queries use bounded reachability. Several specialized operations also check owner or execution bindings. Primitive lookups, committed link reads and ordinary transaction updates filter explicit owner stamps. Full isolation requires unstamped legacy ownership, shared-agent access rules, and explicit authority for structural link writers that can currently operate across contexts. |
+| KG-4 and KG-7, graph queries | The compiler implements typed predicates, bounded traversal and ordering, reports unsupported operators, and binds endpoint identities. |
+| KG-5 and KG-6, write failures | The native query helper propagates failures. Transactional asset create, update and link consume and check the result, and the twin marks an assembly failure before the graph transaction closes. Standalone and specialized writers still have individual contracts. |
+| KG-8, rollback and caches | Parent-ID publication waits for graph commit. Graph IDs, URNs, and some storage rekeys can still change in Java before commit. Durable revision receipts and semantic invalidation cover their respective paths. Generic mutation through a different object, cache coherence across graph instances, and retry after rollback still require care. |
+| KG-9, lifecycle and root links | Runtime owns and closes the shared Neo4j driver. Child graphs see the service driver's startup and shutdown state. Continuous health and reconnection remain separate work. The link DTO recognizes synthetic root IDs, while the materialized link helper still skips string-ID endpoints. |
 
-### KG-1: incoming links reversed endpoints (high; fixed in this change)
+## Backup and restore boundary
 
-In [`KnowledgeGraphNeo4j.getLinks`][neo4j], the incoming pattern is `(n)<-[r]-(m)`, but adaptation
-previously always set source to the requested asset n and target to m. For persisted `A -AFFECTS-> B`,
-`getLinks(B, INCOMING, ...)` therefore returned B as the source. The scheduler recursively
-contextualizes `affecting.source()`, which could recurse into B again. Transaction-local links
-have correct orientation, making the bug dependent on persistence and cache state.
+A restart reopens the existing dataset. A restorable backup needs a consistent cut across the
+graph and the data it references. Preserve the following state together.
 
-The code now sets source=m/target=n for incoming traversal and source=n/target=m for outgoing,
-preserving properties. `KnowledgeGraphLinkDirectionTest` exercises both result-adaptation paths
-using a fake database result. Those tests pass; they are not live database tests. Still test both directions on persisted nodes, compare transaction-local and
-persisted traversal, and execute the resulting two-node dependency graph in integration.
+| State | Recovery requirement |
+| --- | --- |
+| Neo4j database and schema | Preserve context access and configuration, ownership, activity and actuator links, the allocator, spatial layers, durable behavior state, and scheduler and event records. Record the Neo4j, spatial extension and Runtime versions with the backup. |
+| Runtime storage | Retain legacy shard files, dictionaries, and storage operation state. For immutable shared storage, derive the set of retained roots from the **backed-up graph** and verify their reachable objects before publishing the backup. [Shared storage backup and reclamation](BIG_DATA_STORAGE.md#stage-2-recoverable-shared-storage) |
+| Project and execution inputs | Preserve each required source archive and its supplier, revision and digest, plus the worldview and component references needed for executable recovery. Project archives are held by Resources. [Project deployment](DIGITAL_TWIN_DEPLOYMENT_ARCHITECTURE.md#deploy-an-installed-project-or-a-git-revision) |
+| In-memory and transport state | Rebuild caches and connections on reopen. Reconstruct supported execution state from its durable receipts and bindings. Preserve event IDs and positions where a recovery protocol uses them. [Persistent twins](PERSISTENT_TWINS.md) |
 
-### KG-2: key allocation races across contextualized instances (high)
+Use a quiesced copy until a backup operation can enforce a shared checkpoint and pin its storage
+roots. Before bringing a restored dataset online, verify that contexts and policies reopen, graph
+IDs and spatial queries agree with the snapshot, retained storage revisions read successfully,
+and supported actor and scheduler state can recover. Restore into an isolated environment before
+letting that dataset publish timers or notifications. A whole-database copy and a portable
+single-twin export have different ownership requirements. Single-twin export needs explicit
+handling for shared agents, geometries, archives, and external dependencies.
 
-`nextKey()` synchronizes on one Java graph object but reads and updates `Statistics` in
-separate database queries. Contextualized graphs are separate objects sharing the driver.
-Two can read N, both calculate N+1, and both return N+1; the conditional update does not check
-whether it actually changed a row. Concurrent first use can also create multiple statistics
-nodes. Context initialization installs lookup indexes, but does not establish allocator uniqueness.
+## Coordination between twins
 
-Use a transactionally locked allocator or an appropriate unique identity strategy, plus a
-uniqueness constraint and retry semantics. Test concurrent allocations from two context
-instances and two runtime processes, including an empty database. Add lookup indexes only
-after auditing and migrating pre-existing duplicates.
+Authorized users can connect to the same hosted twin and use its persistent state. Combining
+independently hosted twins through `ContextScope.connect` and `KnowledgeGraph.merge` remains
+proposed. The [connected-twin design](DISTRIBUTED_TWINS.md) defines a coordinator-owned overlay,
+authorized source selections, source-qualified identities, and revision vectors.
 
-### KG-3: context isolation is not enforced in primitive lookups (high)
-
-`retrieveFromGraph` matches label and ID/URN without a root-context ownership predicate.
-`getLinks` and update/link queries likewise do not establish context authorization merely by
-accepting `Scope`. In these helpers scope primarily supports adaptation/logging. A caller
-that can supply an asset identity may address another context; endpoint exploitability depends
-on upstream checks and has not been demonstrated in this review.
-
-Enforce authorized membership at the backend boundary before cache access, with explicit rules
-for shared agents/catalog assets. Test cross-context reads, writes, links, URN and numeric
-lookups, and cache hits under two users. Never treat federation membership as unrestricted
-access to every observation.
-
-### KG-4: silently ignored query features (fixed)
-
-The replacement compiler implements ranges, hop bounds, ordering, pagination and Boolean
-composition. It retains typed values across transport, corrects reversed AND/OR builders,
-and preserves composed result types. Unsupported requests fail explicitly.
-
-### Query visibility follow-up
-
-Context reachability includes `TRIGGERED` and the typed contextualization effects, so members
-reachable through nested execution remain visible. Effect traversal does not imply deletion
-ownership. Cross-context `AFFECTS` edges do not confer ownership. Negation also
-normalizes an absent-property comparison to false before complementing it, so missing fields
-do not incorrectly disappear from NOT results.
-
-### KG-5: failed or unmatched mutations can appear successful (high)
-
-The transactional `query` helper catches `Throwable`, logs it, and returns null. `update` and
-`link` do not validate returned results. A link query matching no endpoints is a successful
-Cypher statement with zero created relationships; the twin still records its triple in the
-commit. A query failure may instead surface later at commit, obscuring the actual cause.
-
-Propagate database failures, validate required row/update counts, and advertise only confirmed
-changes. Test a missing endpoint, an invalid query, an offline driver, and a failed update.
-The explicit transaction wrapper catches errors only if lower helpers actually throw them.
-
-### KG-6: failure must precede transaction closure
-
-The root commit marks the graph transaction failed inside its resource lifetime when assembly or
-storage fails. This prevents close-on-success semantics from committing a partial semantic-update
-batch. Lower helpers must still propagate errors; a silently ignored mutation cannot be repaired
-by transaction orchestration alone. See KG-5 for the remaining general mutation concern.
-
-### KG-7: interpolated relationship endpoints (fixed)
-
-Both endpoint identities are bound parameters in the replacement compiler, including
-quote-bearing URNs. Caller values are never concatenated into Cypher source.
-
-### KG-8: rollback and cache coherence are incomplete (high for retry/recovery)
-
-`setId` mutates assets and rekeys storage before commit; failure cleanup does not undo those
-changes. Generic updates must maintain asset-cache coherence. Semantic attribution uses dedicated
-baseline-checked updates and post-commit graph/scope invalidation; this does not by itself establish
-coherence for every other mutation path. Deletion/reset also need explicit
-cache invalidation. Test failed-store retries and update-through-a-copy followed by lookup.
-
-### KG-9: incomplete link adaptation and lifecycle (medium)
-
-`getLinks` skips opposite nodes with string IDs. Graph roots therefore cannot all be reached
-through the same numeric adaptation path. Agent lookup also needs consistency between name
-matching and ID matching. Neo4j `shutdown()` is empty, and `isOnline` reflects connection-time
-state rather than periodic health. Define typed root references and service-owned driver
-shutdown; test disconnect/reconnect and root/agent traversal.
-
-## Implementation and test checklist
-
-Verify the KG-1 correction and address KG-2, KG-3, and KG-5 before broadening graph federation. Preserve explicit failures when building a federated planner. Add source-qualified identity and durable
-revision/change records through a versioned schema migration, not ad hoc extra cache keys.
-
-Relevant existing tests are `DigitalTwinCommitTest`, `ClientKnowledgeGraphTest`, and the file
-`KnowledgeGraphNeo4jContractTest`. The latter's test code is commented out. Restore an executable
-Neo4j-backed contract suite covering two contexts, permissions, all mutation outcomes, links in
-both directions, cache invalidation, and crash/retry boundaries. A mock-only test cannot prove
-database locking or rollback behavior.
-
-The focused reactor build now passes through the runtime server, including compiler, actuator
-serialization, link direction, commit, scheduler and storage regression tests: 30 tests pass,
-including three embedded Neo4j execution cases. These checks
-do not establish production permissions, allocator safety or crash recovery.
+Before enabling a composed view, define an authorized snapshot and a versioned per-source
+replay stream, including stable edge identities and properties. Pin the graph and data revision
+used for each computation and record those references in its provenance. Retain the separation
+between graph visibility, write authority, and deletion ownership. Source changes, permission
+revocation, unavailable revisions, and a restored source generation all need explicit handling
+before a coordinator can present a result as current.
 
 [api]: ../klab.core.api/src/main/java/org/integratedmodelling/klab/api/data/KnowledgeGraph.java
 [model]: ../klab.core.api/src/main/java/org/integratedmodelling/klab/api/digitaltwin/GraphModel.java

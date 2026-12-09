@@ -7,9 +7,12 @@ import static org.integratedmodelling.klab.services.runtime.neo4j.Classification
 import java.util.*;
 import org.integratedmodelling.common.services.client.runtime.KnowledgeGraphQuery;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.exceptions.KlabStorageException;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.provenance.impl.AgentImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.junit.jupiter.api.*;
 
 /** Real Neo4j storage and query execution, using the existing embedded driver test adapter. */
@@ -68,5 +71,47 @@ class RelationshipPersistenceTest {
     assertEquals(List.of(), query(44, true, GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE));
     assertEquals(List.of(), query(44, true, GraphModel.Relationship.HAS_RELATIONSHIP_TARGET));
     assertFalse(KnowledgeGraphNeo4j.Queries.DELETION_OWNERSHIP.contains("HAS_RELATIONSHIP"));
+  }
+
+  @Test void missingRelationshipEndpointRollsBackEarlierWrites() throws Exception {
+    var absent = new ShardImpl();
+    absent.setId(999);
+    try (var tx = new ClassificationPersistenceTest.Fixture("a").createTransaction(mock(ContextScope.class))) {
+      tx.link(observation(43), observation(41), GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
+      var failure = assertThrows(KlabStorageException.class,
+          () -> tx.link(observation(43), absent, GraphModel.Relationship.HAS_DATA));
+      assertEquals("Missing target while creating HAS_DATA relationship", failure.getMessage());
+    }
+    assertEquals(List.of(), query(43, true, GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE));
+  }
+
+  @Test void missingNonObservationUpdateRollsBackEarlierWrites() throws Exception {
+    var absent = new AgentImpl();
+    absent.setId(999);
+    absent.setName("Absent");
+    try (var tx = new ClassificationPersistenceTest.Fixture("a").createTransaction(mock(ContextScope.class))) {
+      tx.link(observation(43), observation(41), GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
+      var failure = assertThrows(KlabStorageException.class,
+          () -> tx.update(absent, GraphModel.Fields.NAME, "missing"));
+      assertEquals("Missing target while updating Agent", failure.getMessage());
+    }
+    assertEquals(List.of(), query(43, true, GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE));
+  }
+
+  @Test void scopedLookupUsesOwnershipBeforeReturningAStoredAsset() {
+    rows("MATCH (:Context {id:'b'}) CREATE (:Agent {id:101,name:'Scoped',ownerContextId:'b'})", Map.of());
+    var database = ClassificationPersistenceTest.database.defaultDatabaseService();
+    var first = new EmbeddedBindingGraph(database, "a", "runtime");
+    var second = new EmbeddedBindingGraph(database, "b", "runtime");
+    var ownScope = mock(ContextScope.class);
+    when(ownScope.getId()).thenReturn("b");
+    var type = org.integratedmodelling.klab.api.provenance.Agent.class;
+    var owned = second.getAsset(101, ownScope, type);
+    assertNotNull(owned);
+    assertSame(owned, second.getAsset(101, ownScope, type));
+    var otherScope = mock(ContextScope.class);
+    when(otherScope.getId()).thenReturn("a");
+    assertNull(second.getAsset(101, otherScope, type));
+    assertNull(first.getAsset(101, otherScope, type));
   }
 }

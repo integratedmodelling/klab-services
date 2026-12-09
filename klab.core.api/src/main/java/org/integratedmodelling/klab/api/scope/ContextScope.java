@@ -461,7 +461,7 @@ public interface ContextScope extends SessionScope {
   String getTransactionId();
 
   /** Internal access for service calls made while a twin is being initialized. */
-  @com.fasterxml.jackson.annotation.JsonIgnore
+  @java.beans.Transient
   default String getDeploymentAccess() {
     return null;
   }
