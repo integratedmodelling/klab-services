@@ -2,7 +2,6 @@ package org.integratedmodelling.common.services.client.engine;
 
 import org.mockito.Mockito;
 import org.mockito.ArgumentMatchers;
-import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -11,6 +10,7 @@ import org.integratedmodelling.klab.api.services.impl.ServiceStatusImpl;
 import org.integratedmodelling.common.services.client.ResolverClient;
 import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
+import org.integratedmodelling.common.distribution.StackImpl;
 import java.util.List;
 import java.util.Set;
 import java.net.URI;
@@ -143,8 +143,6 @@ class EngineImplTest {
 
   @Test
   void detachedStartupReadsASelectionSavedAfterTheEngineWasCreated() throws Exception {
-    var configuration = Klab.INSTANCE.getConfiguration();
-    var stackFactory = Mockito.mock(Klab.Configuration.class);
     var settings = Mockito.mock(Settings.class);
     var diskSettings = Mockito.mock(Settings.class);
     var stack = Mockito.mock(Stack.class);
@@ -154,13 +152,13 @@ class EngineImplTest {
     var second = Stack.Tag.of(version, "master", "second", true, false);
     var firstSelection = EngineImpl.serializeDistributionTag(first);
     var secondSelection = EngineImpl.serializeDistributionTag(second);
-    Mockito.when(stackFactory.createSoftwareStack("klab", settings)).thenReturn(stack);
     Mockito.when(stack.resolve(EngineImpl.deserializeDistributionTag(firstSelection))).thenReturn(first);
     Mockito.when(stack.resolve(EngineImpl.deserializeDistributionTag(secondSelection))).thenReturn(second);
     Mockito.when(diskSettings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class))
         .thenReturn(firstSelection, secondSelection, secondSelection);
-    try (var settingsFactory = Mockito.mockStatic(SettingsImpl.class)) {
-      Klab.INSTANCE.setConfiguration(stackFactory);
+    try (var settingsFactory = Mockito.mockStatic(SettingsImpl.class);
+        var stackFactory = Mockito.mockStatic(StackImpl.class)) {
+      stackFactory.when(() -> StackImpl.installed("klab", settings)).thenReturn(stack);
       settingsFactory.when(SettingsImpl::forEngine).thenReturn(settings, diskSettings);
       var engine = new EngineImpl(null, null, false);
       setField(engine, "serviceMonitor", monitor);
@@ -169,9 +167,7 @@ class EngineImplTest {
       engine.startLocalServices(true);
       Mockito.verify(monitor).startLocalServices(stack, first, null, true);
       Mockito.verify(monitor, Mockito.times(2)).startLocalServices(stack, second, null, true);
-      Mockito.verify(stackFactory, Mockito.times(2)).createSoftwareStack("klab", settings);
-    } finally {
-      Klab.INSTANCE.setConfiguration(configuration);
+      stackFactory.verify(() -> StackImpl.installed("klab", settings), Mockito.times(2));
     }
   }
 }

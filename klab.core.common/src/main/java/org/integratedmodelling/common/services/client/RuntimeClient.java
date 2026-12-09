@@ -43,6 +43,7 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.ObservationExportRequest;
 import org.integratedmodelling.klab.api.services.runtime.objects.ScopeRequest;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.utils.Utils;
 import org.integratedmodelling.klab.rest.AgentInstantiationRequest;
 
@@ -62,6 +63,24 @@ public class RuntimeClient extends BaseServiceClient
   /** Bind a fresh client to the same monitored endpoint. */
   public RuntimeClient forScope(Scope scope) {
     return new RuntimeClient(serviceMonitor(), scope, null);
+  }
+
+  public TwinDeployment.Preview prepareDeployment(String folder, UserScope user) {
+    return prepareDeployment(new TwinDeployment.Prepare(folder), user);
+  }
+
+  public TwinDeployment.Preview prepareDeployment(TwinDeployment.Prepare request, UserScope user) {
+    if (request.kind() == TwinDeployment.SourceKind.FOLDER && !isLocal())
+      throw new IllegalArgumentException("Select a local Runtime for a project folder.");
+    return client.withScope(user).post(TwinDeployment.PREPARE, request, TwinDeployment.Preview.class);
+  }
+
+  public TwinDeployment.Status confirmDeployment(TwinDeployment.Confirm confirmation, UserScope user) {
+    return client.withScope(user).post(TwinDeployment.CONFIRM, confirmation, TwinDeployment.Status.class);
+  }
+
+  public TwinDeployment.Status deploymentStatus(String id, UserScope user) {
+    return client.withScope(user).get(TwinDeployment.STATUS, TwinDeployment.Status.class, "id", id);
   }
 
   @Override

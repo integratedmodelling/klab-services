@@ -185,6 +185,20 @@ class ProjectSettingsSaveTest {
     assertEquals("", info.getRights().toString());
     assertEquals(Set.of("trusted-service"), info.getRights().getAllowedServices());
   }
+  @Test void twinOnlySettingsUseTheManifestWithoutUpdatingCatalogRights() throws Exception {
+    var before = settings(null);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
+    var twin = new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition(
+        "Basin", null, null, null, null, null);
+    before.setDigitalTwin(twin);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
+    assertEquals(twin, org.integratedmodelling.common.utils.Utils.Json.load(
+        root.resolve("META-INF/manifest.json").toUri().toURL(), ProjectImpl.ManifestImpl.class).getDigitalTwin());
+    verify(catalog, never()).putStatus(any());
+    verify(manager, never()).getNamespaces();
+  }
   @Test void worldviewDeclarationRequiresAdministratorAndObserverRequiresWorldview() throws Exception {
     var settings = settings(null); settings.setDefinedWorldview("earth");
     assertTrue(Utils.Notifications.hasErrors(manager.replaceProjectSettings("workspace", "project", settings, user).getNotifications()));

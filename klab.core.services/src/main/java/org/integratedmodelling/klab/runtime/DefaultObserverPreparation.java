@@ -40,6 +40,12 @@ public final class DefaultObserverPreparation {
    */
   public static CompletableFuture<Observation> prepare(
       Worldview worldview, ContextScope scope, Geometry geometry) {
+    return prepare(worldview, scope, geometry, false);
+  }
+
+  /** For a newly provisioned twin, its chosen extent also initializes observed geometry. */
+  public static CompletableFuture<Observation> prepare(
+      Worldview worldview, ContextScope scope, Geometry geometry, boolean perceiveExtent) {
     try {
       if (worldview != null) worldview.getNotifications().forEach(scope::warn);
       String semantics =
@@ -80,12 +86,13 @@ public final class DefaultObserverPreparation {
         throw new IllegalArgumentException(
             "A valid geometry is required to instantiate the default observer");
       }
-      return scope
+      var observation = scope
           .observation(observable)
           .identity(Urn.of(identity))
           .geometry(geometry)
-          .metadata(DefaultObserver.AUTOMATIC, true)
-          .submit();
+          .metadata(DefaultObserver.AUTOMATIC, true);
+      if (perceiveExtent) observation.geometry(geometry, Observation.GeometryRelationship.PERCEIVES);
+      return observation.submit();
     } catch (RuntimeException e) {
       scope.warn("Cannot prepare default observer: " + e.getMessage());
       return CompletableFuture.failedFuture(e);

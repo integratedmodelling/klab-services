@@ -204,13 +204,19 @@ public final class ObservationBehaviors {
     });
   }
 
-  private void activate(Binding intent, Prepared prepared, Observation observation) {
+  void startDeploymentBehavior(Binding intent, Prepared prepared) {
+    noteInterests(intent);
+    if (!activate(intent, prepared, null))
+      throw new IllegalStateException("Could not start context behavior " + intent.urn());
+  }
+
+  private boolean activate(Binding intent, Prepared prepared, Observation observation) {
     Live instance;
     lifecycle.readLock().lock();
     try {
-      if (closed) return;
+      if (closed) return false;
       var claim = store.transition(intent, RUNNING, intent.checkpoint(), null, prepared.source().handlers());
-      if (claim == null) return;
+      if (claim == null) return false;
       try {
         Map<String, Object> snapshot = intent.checkpoint() == null ? null
             : ObservationCheckpoint.decode(intent.checkpoint());
@@ -229,7 +235,7 @@ public final class ObservationBehaviors {
     // User initialization can submit more observations or retire this very observation.
     instance.startup.lock();
     try {
-      if (instance.stopping) return;
+      if (instance.stopping) return false;
       var request = new AgentImpl();
       request.setBehaviorUrn(intent.urn());
       var batch = prepared.batch();
@@ -245,12 +251,14 @@ public final class ObservationBehaviors {
         directory.connected(instance);
         instance.runtime.onTermination(() -> completed(instance));
         wake(instance);
+        return true;
       }
     } catch (RuntimeException failure) {
       if (live.remove(intent.id(), instance))
         store.transition(instance.binding, PAUSED, intent.checkpoint(), failure.toString());
       instance.stopping = true;
       prepared.batch().scope.error(failure);
+      return false;
     } finally {
       if (instance.stopping && instance.handle != null && instance.handle.getUrn() != null) {
         directory.disconnected(instance);
@@ -258,6 +266,7 @@ public final class ObservationBehaviors {
       }
       instance.startup.unlock();
     }
+    return false;
   }
 
 
@@ -385,6 +394,7 @@ public final class ObservationBehaviors {
     if (closed) return;
     if (!loaded) {
       for (var binding : store.recoverable(contextBound)) {
+        if (live.containsKey(binding.id())) continue;
         noteInterests(binding);
         if (binding.state() == RUNNING) {
           store.transition(binding, PAUSED, binding.checkpoint(), "Runtime stopped without a clean behavior checkpoint");

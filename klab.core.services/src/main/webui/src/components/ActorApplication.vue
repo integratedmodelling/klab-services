@@ -8,7 +8,8 @@ import {ApplicationConnection, type InstanceState, type UiSnapshot, type WidgetI
 import "../styles/application-ui.css";
 import {resolveExtension} from "../services/extensions";
 
-const props = defineProps<{urn: string; context: DashboardContext}>();
+const props = defineProps<{urn: string; context: DashboardContext; twinId?: string}>();
+const emit = defineEmits<{unavailable: []}>();
 const snapshot = ref<UiSnapshot | null>(null);
 const error = ref("");
 const connected = ref(false);
@@ -65,12 +66,13 @@ async function start(fresh = false): Promise<void> {
   clean(); error.value = ""; snapshot.value = null; launching.value = true;
   const hintKey = previousKey = key();
   try {
-    const hint = fresh ? null : readHint(hintKey);
+    // A twin app has its own instance in each tab, even when session storage was cloned.
+    const hint = fresh ? null : props.twinId ? (instance.value ? {id: instance.value.id} : null) : readHint(hintKey);
     const creationKey = hint?.key || crypto.randomUUID();
-    writeHint(hintKey, {key: creationKey, id: hint?.id});
+    if (!props.twinId) writeHint(hintKey, {key: creationKey, id: hint?.id});
     const result = await props.context.api.request<InstanceState>("api/v1/ui/instances", {method: "POST",
       headers: {"Content-Type": "application/json"}, body: JSON.stringify({urn: props.urn, locale: navigator.language,
-        idempotencyKey: creationKey, resume: hint?.id})});
+        idempotencyKey: creationKey, resume: hint?.id, twinId: props.twinId})});
     if (current !== generation) return;
     instance.value = result;
     if (result.toolkit && result.toolkit.protocolVersion !== 1) throw new Error("Unsupported toolkit protocol");
@@ -81,7 +83,7 @@ async function start(fresh = false): Promise<void> {
         modules: {"application-toolkit": result.rendererUrl}});
     }
     snapshot.value = result.state.snapshot;
-    writeHint(hintKey, {key: creationKey, id: result.id});
+    if (!props.twinId) writeHint(hintKey, {key: creationKey, id: result.id});
     for (const css of Object.values(result.stylesheets)) {
       const element = document.createElement("style");
       // Stylesheets are trusted, project-authored CSS; keep their rules inside the application.
@@ -90,9 +92,18 @@ async function start(fresh = false): Promise<void> {
     }
     connection = new ApplicationConnection(props.context.api, result.id,
       (state, rebuild) => { if (current === generation) { snapshot.value = state; if (rebuild) rendererEpoch.value++; } },
-      (online, message) => { if (current === generation) { connected.value = online; error.value = message; } });
+      (online, message, terminal) => {
+        if (current !== generation) return;
+        connected.value = online; error.value = message;
+        if (props.twinId && terminal) emit("unavailable");
+      });
     await connection.connect();
-  } catch (reason) { if (current === generation) error.value = reason instanceof Error ? reason.message : "Application unavailable"; }
+  } catch (reason) {
+    if (current === generation) {
+      error.value = reason instanceof Error ? reason.message : "Application unavailable";
+      if (props.twinId) emit("unavailable");
+    }
+  }
   finally { if (current === generation) launching.value = false; }
 }
 function input(event: WidgetInput): void { connection?.send(event); }
@@ -104,16 +115,22 @@ async function stop(): Promise<void> {
     writeHint(key()); error.value = "Application stopped";
   } catch (reason) { error.value = String(reason); }
 }
-watch(() => [props.urn, props.context.auth.ready, props.context.auth.authenticated, props.context.auth.username], () => {
+watch(() => [props.urn, props.twinId, props.context.auth.ready, props.context.auth.authenticated, props.context.auth.username], () => {
   generation++; clean(); snapshot.value = null; instance.value = null;
   if (!props.context.auth.authenticated) { if (previousKey) writeHint(previousKey); return; }
   if (props.context.auth.ready) void start();
 }, {immediate: true});
-onBeforeUnmount(() => { generation++; clean(); });
+onBeforeUnmount(() => {
+  generation++;
+  clean();
+  if (props.twinId && instance.value) {
+    void props.context.api.request(`api/v1/ui/instances/${instance.value.id}`, {method: "DELETE"}).catch(() => {});
+  }
+});
 </script>
 
 <template>
-  <main class="actor-application">
+  <component :is="twinId ? 'section' : 'main'" class="actor-application">
     <div class="application-controls">
       <span>{{ urn }}</span><q-space />
       <q-btn v-if="context.auth.authenticated" flat no-caps label="Reconnect" :loading="launching" @click="start()" />
@@ -126,5 +143,5 @@ onBeforeUnmount(() => { generation++; clean(); });
     <ApplicationScaffold v-else-if="snapshot && context.auth.authenticated" :key="rendererEpoch"
       :snapshot="snapshot" :disabled="!connected" @input="input" />
     <AuthenticationDialog :visible="context.auth.ready && !context.auth.authenticated" :auth="context.auth" :page="authPage" />
-  </main>
+  </component>
 </template>

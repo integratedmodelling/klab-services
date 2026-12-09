@@ -19,6 +19,7 @@ public final class ProjectSettingsIO {
     if (!manifests.isEmpty()) {
       var manifest = Utils.Json.load(manifests.getFirst(), ProjectImpl.ManifestImpl.class);
       settings.setSnapshot(manifest.isSnapshot());
+      settings.setDigitalTwin(manifest.getDigitalTwin());
       if (manifest.getMetadata() != null) settings.getMetadata().putAll(manifest.getMetadata());
     }
     // Preserve the former override precedence until the next successful save migrates the file.
@@ -58,6 +59,14 @@ public final class ProjectSettingsIO {
                 new String(previousManifest, StandardCharsets.UTF_8), Map.class);
     fields.put("metadata", settings.getMetadata());
     if (settings.getSnapshot() != null) fields.put("snapshot", settings.getSnapshot());
+    if (Boolean.TRUE.equals(settings.getRemoveDigitalTwin())) {
+      if (settings.getDigitalTwin() != null) {
+        throw new IOException("A digital twin definition cannot be set and removed in the same update.");
+      }
+      fields.remove("digitalTwin");
+    } else if (settings.getDigitalTwin() != null) {
+      fields.put("digitalTwin", settings.getDigitalTwin());
+    }
     if (settings.getDefinedWorldview() != null) {
       if (settings.getDefinedWorldview().isBlank()) fields.remove("definedWorldview");
       else fields.put("definedWorldview", settings.getDefinedWorldview().strip());

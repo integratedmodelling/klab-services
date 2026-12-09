@@ -20,6 +20,7 @@ import org.integratedmodelling.common.authentication.CertificateInstallation;
 import org.integratedmodelling.common.authentication.KlabCertificateImpl;
 import org.integratedmodelling.common.authentication.scope.MessagingChannelImpl;
 import org.integratedmodelling.common.distribution.DistributionTagCodec;
+import org.integratedmodelling.common.distribution.StackImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.scope.ClientScopeManager;
@@ -317,9 +318,11 @@ public class EngineImpl implements Engine, PropertyHolder {
     // The CLI holds the lifecycle lock here. Read selections made by another invocation.
     var persisted = SettingsImpl.forEngine().get(Setting.CURRENT_DISTRIBUTION_TAG, String.class);
     if (softwareStack == null || !Objects.equals(cliDistributionSelection, persisted)) {
-      loadLocalStack(persisted);
+      softwareStack = StackImpl.installed("klab", settings);
       cliDistributionSelection = persisted;
     }
+    distributionTag =
+        selectInstalledDistributionTag(softwareStack, settings, persisted, this::hasDeveloperGroup);
   }
 
   private void loadLocalStack(String persisted) {
@@ -341,6 +344,27 @@ public class EngineImpl implements Engine, PropertyHolder {
       }
     }
     return developer.getAsBoolean() ? Stack.Tag.LATEST_DEVELOP : Stack.Tag.LATEST_STABLE;
+  }
+
+  /** Choose a build the CLI can use immediately, even when its preferred channel is absent. */
+  public static Stack.Tag selectInstalledDistributionTag(
+      Stack stack, Settings settings, String persisted, BooleanSupplier developer) {
+    var preferred = selectDistributionTag(stack, settings, persisted, developer);
+    if (preferred != Stack.Tag.LATEST_STABLE && preferred != Stack.Tag.LATEST_DEVELOP) {
+      return preferred;
+    }
+    var resolved = stack.resolve(preferred);
+    if (resolved != null && resolved.availableLocally()) {
+      return resolved;
+    }
+    var installed = stack.tags().stream().filter(Stack.Tag::availableLocally).toList();
+    if (preferred == Stack.Tag.LATEST_STABLE) {
+      var stable = installed.stream().filter(tag -> "master".equals(tag.release())).findFirst();
+      if (stable.isPresent()) {
+        return stable.get();
+      }
+    }
+    return installed.isEmpty() ? null : installed.getFirst();
   }
 
   public boolean hasDeveloperGroup() {

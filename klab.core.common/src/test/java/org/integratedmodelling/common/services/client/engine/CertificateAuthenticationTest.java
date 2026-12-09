@@ -3,14 +3,18 @@ package org.integratedmodelling.common.services.client.engine;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.sun.net.httpserver.HttpServer;
+import java.net.ServerSocket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.integratedmodelling.common.distribution.StackImpl;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.configuration.*;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.collections.Parameters;
@@ -107,6 +111,37 @@ class CertificateAuthenticationTest {
       assertEquals(original, Files.readString(installed));
     } finally {
       hub.stop(0);
+    }
+  }
+
+  @Test void cliCanStartAnInstalledStackWithNoCertificateOrAnUnreachableHub() throws Exception {
+    int closedPort;
+    try (var socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    var stack = mock(Stack.class);
+    var installed = Stack.Tag.of(Version.create("1.2.3"), "develop", "installed", true, false);
+    when(stack.tags()).thenReturn(List.of(installed));
+    try (var monitors = mockConstruction(ServiceMonitor.class);
+        var stacks = mockStatic(StackImpl.class)) {
+      for (boolean hasCertificate : List.of(false, true)) {
+        if (hasCertificate) {
+          certificate("klab.cert", "fixture-user", "http://127.0.0.1:" + closedPort);
+        }
+        var client = engine(null, mock(ServiceMonitor.class));
+        client.getUsers().clear();
+        var settings = client.getSettings();
+        stacks.when(() -> StackImpl.installed("klab", settings)).thenReturn(stack);
+        try {
+          client.bootCli(false);
+          assertTrue(client.getUser().getUser().isAnonymous());
+          client.startLocalServices(true);
+          verify(monitors.constructed().getLast()).startLocalServices(
+              stack, installed, client.getUser(), true);
+        } finally {
+          client.shutdown();
+        }
+      }
     }
   }
 

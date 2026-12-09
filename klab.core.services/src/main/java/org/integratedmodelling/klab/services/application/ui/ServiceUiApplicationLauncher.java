@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.runtime.kactors.ApplicationBase;
 import org.integratedmodelling.klab.runtime.kactors.compiler.runtime.AgentRegistry;
 import org.integratedmodelling.klab.runtime.kactors.view.UiPresentation;
@@ -101,12 +102,31 @@ public final class ServiceUiApplicationLauncher implements UiApplicationLauncher
     try {
       preferred = scope.getService(ResourcesService.class);
     } catch (org.integratedmodelling.klab.api.exceptions.KlabServiceAccessException unavailable) {
-      return null;
+      preferred = null;
     }
     if (id == null || preferred != null && id.equals(preferred.serviceId())) return preferred;
-    return scope
-        .findService(ResourcesService.class, service -> id.equals(service.serviceId()))
-        .orElse(null);
+    if (id != null) {
+      var selected = scope.findService(ResourcesService.class, service -> id.equals(service.serviceId())).orElse(null);
+      if (selected != null) return selected;
+      if (scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope browser
+          && browser.getId() != null && browser.getId().startsWith("webui:")
+          && instance.klabService().serviceScope() != null) {
+        var host = instance.klabService().serviceScope().getServices(ResourcesService.class).stream()
+            .filter(service -> id.equals(service.serviceId()) && service.getUrl() != null).findFirst().orElse(null);
+        if (host != null) {
+          var info = new org.integratedmodelling.klab.api.services.runtime.objects.UserScopeNotification.ServiceInfo();
+          info.setId(id);
+          info.setUrl(host.getUrl());
+          info.setType(org.integratedmodelling.klab.api.services.KlabService.Type.RESOURCES);
+          info.setStatus(host.status());
+          var client = clients.apply(info, browser);
+          browser.addService(client);
+          return (ResourcesService) client;
+        }
+      }
+      return null;
+    }
+    return null;
   }
 
   @Override
@@ -163,23 +183,60 @@ public final class ServiceUiApplicationLauncher implements UiApplicationLauncher
           throw new ResponseStatusException(BAD_REQUEST, "A unique project application is required");
         behavior = applications.getFirst();
       }
-      assets =
-          path -> {
-            var material =
-                resources.retrieve(
-                    project + "/ui/" + ProjectMaterial.canonicalPath(path),
-                    ProjectMaterial.class,
-                    scope);
-            if (material == null || material.getContent() == null) return null;
-            if (material.getContent().length > 131072)
-              throw new ResponseStatusException(PAYLOAD_TOO_LARGE, "UI asset too large");
-            return new ByteArrayInputStream(material.getContent());
-          };
+      assets = materialAssets(resources, project, scope);
     }
-    if (behavior == null
-        || behavior.getBehaviorType() != KActorsBehavior.Type.APP
-        || (behavior.getPlatform() != KActorsBehavior.Platform.ANY
-            && behavior.getPlatform() != KActorsBehavior.Platform.WEB))
+    return publish(urn, requestedLocale, resources, behavior, assets, null);
+  }
+
+  @Override
+  public Published resolveTwin(String twinId, String urn, String locale, EngineAuthorization user) {
+    var scope = (UserScope) user.getScope();
+    var source = twinSource(twinId, scope);
+    var target = source.webApplication();
+    if (!target.urn().equals(urn)) throw new ResponseStatusException(NOT_FOUND);
+    var resources = resources(scope, target.supplier());
+    requireRead(resources, target.project(), scope);
+    if (source.retained() != null && target.project().equals(source.project())
+        && target.supplier().equals(source.supplier())) {
+      var installed = resources.twinSource(new TwinDeployment.SourceRequest(
+          source.project(), true, TwinDeployment.SourceKind.PROJECT, null), scope);
+      if (installed == null || !source.revision().equals(installed.revision())
+          || installed.retained() == null || !source.retained().archive().equals(installed.retained().archive())) {
+        throw new ResponseStatusException(CONFLICT, "The installed application project differs from the twin revision");
+      }
+    }
+    var behavior = resources.retrieveProjectApplication(target.project(), urn, scope);
+    if (behavior == null || !urn.equals(behavior.getUrn()) || !target.project().equals(behavior.getProjectName()))
+      throw new ResponseStatusException(NOT_FOUND);
+    return publish(urn, locale, resources, behavior, materialAssets(resources, target.project(), scope), twinId);
+  }
+
+  private TwinDeployment.Source twinSource(String twinId, UserScope scope) {
+    if (!(instance.klabService() instanceof RuntimeService runtime))
+      throw new ResponseStatusException(NOT_FOUND);
+    try {
+      var source = runtime.twinWebSource(twinId, scope);
+      if (source == null || source.webApplication() == null) throw new ResponseStatusException(NOT_FOUND);
+      return source;
+    } catch (org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException denied) {
+      throw new ResponseStatusException(NOT_FOUND);
+    }
+  }
+
+  private static java.util.function.Function<String, InputStream> materialAssets(
+      ResourcesService resources, String project, UserScope scope) {
+    return path -> {
+      var material = resources.retrieve(project + "/ui/" + ProjectMaterial.canonicalPath(path), ProjectMaterial.class, scope);
+      if (material == null || material.getContent() == null) return null;
+      if (material.getContent().length > 131072)
+        throw new ResponseStatusException(PAYLOAD_TOO_LARGE, "UI asset too large");
+      return new ByteArrayInputStream(material.getContent());
+    };
+  }
+
+  private static Published publish(String urn, String requestedLocale, ResourcesService resources,
+      KActorsBehavior behavior, java.util.function.Function<String, InputStream> assets, String twinId) {
+    if (!UiApplicationLauncher.isWebApplication(behavior))
       throw new ResponseStatusException(BAD_REQUEST, "A web-compatible application is required");
     // Pin the semantic source independently of a local Resources service's mutable cache.
     var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
@@ -225,7 +282,8 @@ public final class ServiceUiApplicationLauncher implements UiApplicationLauncher
         resources.serviceId(),
         behavior,
         new UiPresentation(locale, theme, names, translations),
-        Map.copyOf(css));
+        Map.copyOf(css),
+        twinId);
   }
 
   private void requireRead(ResourcesService resources, String project, UserScope scope) {
@@ -238,6 +296,12 @@ public final class ServiceUiApplicationLauncher implements UiApplicationLauncher
 
   @Override
   public void authorize(Published application, EngineAuthorization user) {
+    if (application.twinId() != null) {
+      var target = twinSource(application.twinId(), (UserScope) user.getScope()).webApplication();
+      if (!target.urn().equals(application.urn()) || !target.project().equals(application.project())
+          || !target.supplier().equals(application.resourcesServiceId()))
+        throw new ResponseStatusException(NOT_FOUND);
+    }
     requireRead(
         resources((UserScope) user.getScope(), application.resourcesServiceId()),
         application.project(),
@@ -253,12 +317,14 @@ public final class ServiceUiApplicationLauncher implements UiApplicationLauncher
         application
             .presentation()
             .constructing(
-                () ->
-                    runtime.createAgent(
+                () -> application.twinId() == null
+                    ? runtime.createAgent(
                         application.behavior(),
                         application.urn(),
                         Set.of(RuntimeAgent.CompilationOptions.DO_NOT_START),
-                        (UserScope) user.getScope()));
+                        (UserScope) user.getScope())
+                    : runtime.createTwinApplication(
+                        application.twinId(), application.behavior(), (UserScope) user.getScope()));
     var peer = AgentRegistry.INSTANCE.getRuntimeAgent(agent.getUrn());
     if (!(peer instanceof ApplicationBase app)) {
       if (peer instanceof org.integratedmodelling.klab.runtime.kactors.RuntimeAgentBase runtimePeer)

@@ -359,7 +359,8 @@ public class RuntimeDashboardController {
   @PostMapping("/runtime-dashboard/twins/{id}/presence")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   @Secured(Role.USER)
-  public void presence(@PathVariable("id") String id, Principal principal) {
+  public void presence(@PathVariable("id") String segment, Principal principal) {
+    var id = TwinWebId.decode(segment);
     var user = requester(principal);
     twinFor(id, user);
     var now = System.currentTimeMillis();

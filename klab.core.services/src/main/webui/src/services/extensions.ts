@@ -7,9 +7,9 @@ const runtimeExtensions = new Map<string, Component>();
 /** Resolve a built-in component or lazily import a module declared by an installed component. */
 export function resolveExtension(
   componentId: string,
-  configuration: DashboardConfiguration,
+  configuration?: DashboardConfiguration,
 ): Component | undefined {
-  const moduleUrl = configuration.modules?.[componentId];
+  const moduleUrl = configuration?.modules?.[componentId];
   if (!moduleUrl) return compiledExtensions[componentId];
 
   const absoluteUrl = new URL(moduleUrl, document.baseURI).href;

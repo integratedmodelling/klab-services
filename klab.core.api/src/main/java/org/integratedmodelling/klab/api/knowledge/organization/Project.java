@@ -34,6 +34,8 @@ public interface Project extends KlabAsset {
    */
   interface Manifest extends Serializable {
 
+    default org.integratedmodelling.klab.api.settings.DigitalTwinDefinition getDigitalTwin() { return null; }
+
     /** Whether a Resources service should synchronize this project with Git origin before load. */
     default boolean isSnapshot() { return false; }
 

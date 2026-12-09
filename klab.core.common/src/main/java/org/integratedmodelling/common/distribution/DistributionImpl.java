@@ -1,6 +1,7 @@
 package org.integratedmodelling.common.distribution;
 
 import java.io.*;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +24,11 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
 
   static Map<Stack.Tag, DistributionImpl> distributions(
       String distributionName, Settings settings) {
+    return distributions(distributionName, settings, true);
+  }
+
+  static Map<Stack.Tag, DistributionImpl> distributions(
+      String distributionName, Settings settings, boolean includePublished) {
 
     var ret = new LinkedHashMap<Stack.Tag, DistributionImpl>();
 
@@ -36,16 +42,17 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
       }
     }
 
-    var remoteDistributions =
-        distributions(
-            distributionName,
-            Utils.URLs.newURL(settings.get(Setting.DISTRIBUTION_SOURCE_URL, String.class)));
-
-    for (var remoteDistribution : remoteDistributions) {
-      for (var tag : remoteDistribution.getTags()) {
-        ret.put(
-            Stack.Tag.of(tag.version(), tag.release(), tag.build(), false, false),
-            remoteDistribution);
+    if (includePublished) {
+      var remoteDistributions =
+          distributions(
+              distributionName,
+              Utils.URLs.newURL(settings.get(Setting.DISTRIBUTION_SOURCE_URL, String.class)));
+      for (var remoteDistribution : remoteDistributions) {
+        for (var tag : remoteDistribution.getTags()) {
+          ret.put(
+              Stack.Tag.of(tag.version(), tag.release(), tag.build(), false, false),
+              remoteDistribution);
+        }
       }
     }
 
@@ -265,7 +272,7 @@ public class DistributionImpl extends Utils.Properties.Container implements Dist
     if (versionProperties.isEmpty()
         && inferLocalCatalog
         && "file".equals(versionUrl.getProtocol())) {
-      var versionDirectory = new File(versionUrl.getFile());
+      var versionDirectory = new File(URI.create(versionUrl.toExternalForm()));
       var releaseDirectories = versionDirectory.listFiles(File::isDirectory);
       if (releaseDirectories != null) {
         Arrays.sort(releaseDirectories, Comparator.comparing(File::getName));

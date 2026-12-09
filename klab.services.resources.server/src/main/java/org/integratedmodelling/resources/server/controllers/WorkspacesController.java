@@ -97,6 +97,8 @@ public class WorkspacesController {
                             boolean administrator, Map<String, Object> metadata, String permissions,
                             String settingsRevision, Revision repository, List<DocumentItem> documents,
                             boolean communityReview,
+                            @JsonInclude(JsonInclude.Include.NON_NULL)
+                            org.integratedmodelling.klab.api.settings.DigitalTwinDefinition digitalTwin,
                             @JsonInclude(JsonInclude.Include.NON_NULL) List<NavigationNode> navigation,
                             @JsonInclude(JsonInclude.Include.NON_NULL) Activity activity) {}
 
@@ -194,6 +196,7 @@ public class WorkspacesController {
         canEdit ? current.getSettings().getPermissions() : null,
         settingsRevision(current, communityReview), revision(repository),
         current.allDocuments().stream().map(WorkspacesController::item).toList(), communityReview,
+        current.getSettings().getDigitalTwin(),
         comments == null ? null : navigationChildren(new NavigableProject(current, null), null, workflows, comments),
         comments == null ? null : activity(comments.project(), workflowIds(workflows, current)));
   }
@@ -450,6 +453,13 @@ public class WorkspacesController {
     });
   }
 
+  @GetMapping("/project/twin-initialization")
+  public org.integratedmodelling.klab.api.settings.DigitalTwinInitialization.Plan twinInitialization(
+      @RequestParam String workspace, @RequestParam String project, Principal principal) {
+    return org.integratedmodelling.klab.api.settings.DigitalTwinInitialization.plan(
+        project(workspace, project, user(principal)));
+  }
+
   @PutMapping("/project")
   public List<Diagnostic> saveSettings(@RequestParam String workspace, @RequestParam String project,
                                       @RequestBody SettingsEdit edit, Principal principal) {
@@ -499,7 +509,10 @@ public class WorkspacesController {
   private static UserScope user(Principal principal) {
     if (principal instanceof EngineAuthorization authorization
         && authorization.getScope() instanceof UserScope scope
-        && scope.getUser() != null && !scope.getUser().isAnonymous()) return scope;
+        && scope.getUser() != null
+        && (!scope.getUser().isAnonymous()
+            || authorization.isAuthenticated() && authorization.isLocal()
+                && authorization.getRoles().contains(Role.ROLE_ADMINISTRATOR))) return scope;
     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
   }
 

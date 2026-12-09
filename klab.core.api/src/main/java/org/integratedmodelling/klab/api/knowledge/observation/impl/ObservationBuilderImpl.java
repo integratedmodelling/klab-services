@@ -387,6 +387,18 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
   }
 
   private Geometry defineGeometry(Map<?, ?> definition) {
+    return defineGeometry(definition, notifications);
+  }
+
+  /** Parse an authored geometry without resolving the observation's semantics. */
+  public static Geometry declaredGeometry(KimSymbolDefinition symbol) {
+    if (!(symbol.getValue() instanceof Map<?, ?> definition)) return Geometry.EMPTY;
+    return defineGeometry(
+        definition.get("geometry") instanceof Map<?, ?> geometry ? geometry : definition,
+        new java.util.ArrayList<>());
+  }
+
+  private static Geometry defineGeometry(Map<?, ?> definition, List<Notification> notifications) {
     var geometryBuilder = Geometry.builder();
     if (definition.containsKey("space")) {
       var spaceBuilder = geometryBuilder.space();

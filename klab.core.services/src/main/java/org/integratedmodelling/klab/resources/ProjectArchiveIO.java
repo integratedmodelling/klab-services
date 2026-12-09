@@ -13,16 +13,7 @@ public final class ProjectArchiveIO {
     checkName(project);
     var archive = Files.createTempFile("klab-project-export-", ".zip");
     try {
-      try (var zip = new ZipOutputStream(Files.newOutputStream(archive)); var paths = Files.walk(root)) {
-        for (var path : paths.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
-          var relative = root.relativize(path);
-          if (java.util.stream.StreamSupport.stream(relative.spliterator(), false)
-              .anyMatch(segment -> segment.toString().equalsIgnoreCase(".git"))) continue;
-          zip.putNextEntry(new ZipEntry(project + "/" + relative.toString().replace('\\', '/')));
-          Files.copy(path, zip);
-          zip.closeEntry();
-        }
-      }
+      writeProject(root, project, Files.newOutputStream(archive));
       return new FilterInputStream(Files.newInputStream(archive)) {
         @Override public void close() throws IOException {
           try { super.close(); } finally { Files.deleteIfExists(archive); }
@@ -31,6 +22,23 @@ public final class ProjectArchiveIO {
     } catch (Throwable error) {
       Files.deleteIfExists(archive);
       throw error;
+    }
+  }
+
+  /** Write a deterministic archive and close the destination stream. */
+  public static void writeProject(Path root, String project, OutputStream destination) throws IOException {
+    try (var zip = new ZipOutputStream(destination); var paths = Files.walk(root)) {
+      checkName(project);
+      for (var path : paths.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).sorted().toList()) {
+        var relative = root.relativize(path);
+        if (java.util.stream.StreamSupport.stream(relative.spliterator(), false)
+            .anyMatch(segment -> segment.toString().equalsIgnoreCase(".git"))) continue;
+        var entry = new ZipEntry(project + "/" + relative.toString().replace('\\', '/'));
+        entry.setTime(0);
+        zip.putNextEntry(entry);
+        Files.copy(path, zip);
+        zip.closeEntry();
+      }
     }
   }
 

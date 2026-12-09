@@ -11,6 +11,16 @@ public class ProjectSettings implements Serializable {
   private String definedWorldview;
   private Boolean snapshot;
   private Boolean communityReview;
+  private DigitalTwinDefinition digitalTwin;
+  private Boolean removeDigitalTwin;
+
+  /** Null leaves a stored definition unchanged in a settings update. */
+  public DigitalTwinDefinition getDigitalTwin() { return digitalTwin; }
+  public void setDigitalTwin(DigitalTwinDefinition digitalTwin) { this.digitalTwin = digitalTwin; }
+
+  /** Explicit removal for settings updates. This flag is never stored in the manifest. */
+  public Boolean getRemoveDigitalTwin() { return removeDigitalTwin; }
+  public void setRemoveDigitalTwin(Boolean removeDigitalTwin) { this.removeDigitalTwin = removeDigitalTwin; }
 
   /** Administrator-controlled resource record setting. Null leaves the setting unchanged. */
   public Boolean getCommunityReview() { return communityReview; }

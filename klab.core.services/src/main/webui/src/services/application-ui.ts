@@ -27,7 +27,7 @@ export class ApplicationConnection {
   private queue: WidgetInput[] = [];
   constructor(private api: ServiceApi, private id: string,
     private snapshot: (snapshot: UiSnapshot, rebuild?: boolean) => void,
-    private status: (connected: boolean, error: string) => void) {}
+    private status: (connected: boolean, error: string, terminal?: boolean) => void) {}
 
   async connect(): Promise<void> {
     const generation = ++this.generation;
@@ -81,7 +81,7 @@ export class ApplicationConnection {
       }, 20000);
     } catch (error) {
       if (!this.stopped && generation === this.generation) {
-        this.status(false, error instanceof Error ? error.message : "Application attachment failed");
+        this.status(false, error instanceof Error ? error.message : "Application attachment failed", true);
         // HTTP authorization/expiry failures require an explicit retry or renewed authentication.
       }
     }

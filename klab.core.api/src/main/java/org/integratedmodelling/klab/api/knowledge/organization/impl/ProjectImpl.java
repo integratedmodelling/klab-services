@@ -28,6 +28,14 @@ public class ProjectImpl implements Project {
 
     private String description;
     private boolean snapshot;
+    private org.integratedmodelling.klab.api.settings.DigitalTwinDefinition digitalTwin;
+
+    @Override
+    public org.integratedmodelling.klab.api.settings.DigitalTwinDefinition getDigitalTwin() { return digitalTwin; }
+
+    public void setDigitalTwin(org.integratedmodelling.klab.api.settings.DigitalTwinDefinition digitalTwin) {
+      this.digitalTwin = digitalTwin;
+    }
 
     @Override
     public boolean isSnapshot() { return snapshot; }

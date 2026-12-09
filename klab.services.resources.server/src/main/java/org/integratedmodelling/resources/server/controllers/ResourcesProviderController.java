@@ -55,6 +55,35 @@ public class ResourcesProviderController {
 
   @Autowired private ServiceAuthorizationManager authenticationManager;
 
+  @GetMapping(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SOURCE_APPLICATION)
+  public org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior projectApplication(
+      @RequestParam("project") String project, @RequestParam("urn") String urn, java.security.Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization) || !authorization.isAuthenticated()
+        || !(authorization.getScope() instanceof UserScope user))
+      throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+    return resourcesServer.klabService().retrieveProjectApplication(project, urn, user);
+  }
+
+  @PostMapping(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LOCAL_SOURCE)
+  public org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource localTwinSource(
+      @RequestBody org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest request,
+      java.security.Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization)
+        || !authorization.isAuthenticated()
+        || !(authorization.getScope() instanceof UserScope scope)
+        || ((request.kind() == org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceKind.FOLDER
+              || scope.getUser().isAnonymous()) && !authorization.isLocal())) {
+      throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.FORBIDDEN);
+    }
+    try {
+      return resourcesServer.klabService().twinSource(request, scope);
+    } catch (IllegalArgumentException failure) {
+      throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.BAD_REQUEST, failure.getMessage());
+    }
+  }
+
   @PostMapping(ServicesAPI.RESOURCES.MODEL_CANDIDATES)
   public @ResponseBody org.integratedmodelling.klab.api.services.resources.ResourceSet queryModelCandidates(
       @RequestBody org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest request,

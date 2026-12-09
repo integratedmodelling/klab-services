@@ -10,6 +10,7 @@ import type { DashboardContext } from "../src/types";
 const params = new URLSearchParams(location.search);
 document.documentElement.dataset.theme = params.get("theme") ?? "light";
 const context = {
+  auth: { authenticated: params.has("signed-in") },
   api: { ...serviceApi, get: <T>(path: string) => serviceApi.get<T>("/" + path, false),
     request: <T>(path: string, init?: RequestInit) => serviceApi.request<T>("/" + path, init) },
 } as DashboardContext;

@@ -612,18 +612,6 @@ public class RuntimeServerController {
   }
 
   @Operation(
-      summary = "Open the digital twin explorer",
-      description = "Return the HTML explorer for a digital twin")
-  @GetMapping(value = ServicesAPI.RUNTIME.DIGITAL_TWIN, produces = MediaType.TEXT_HTML_VALUE)
-  public void getDigitalTwinExplorer(Principal principal, @PathVariable(name = "id") String id) {
-    if (principal instanceof EngineAuthorization authorization) {
-      var contextScope = authorization.getScope(UserScope.class);
-      // TODO launch a session with the scope's explorer
-    }
-    throw new KlabInternalErrorException("Unexpected implementation of request authorization");
-  }
-
-  @Operation(
       summary = "Visualize asset with default parameters",
       description = "Generates a visualization of an asset using default settings")
   @ApiResponses(
@@ -1037,6 +1025,7 @@ public class RuntimeServerController {
           if (request.getConfiguration()
               instanceof
               org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl configuration) {
+            configuration.deploymentSource(null);
             configuration.setOwner(userScope.getUser().getUsername());
             configuration.setSessionFederationId(
                 org.integratedmodelling.klab.services.scopes.ScopeManager.isSharedDefaultSession(

@@ -1,0 +1,97 @@
+package org.integratedmodelling.klab.api.services.runtime.objects;
+
+import java.util.List;
+import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
+import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition;
+import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization;
+
+/** Transport for deploying a direct twin from an admitted local project. */
+public interface TwinDeployment {
+  String PREPARE = "/api/v1/twin-deployments/prepare";
+  String CONFIRM = "/api/v1/twin-deployments/confirm";
+  String STATUS = "/api/v1/twin-deployments/{id}";
+  String LOCAL_SOURCE = "/api/v1/twin-deployment-source";
+  String SOURCE_APPLICATION = LOCAL_SOURCE + "/application";
+
+  enum SourceKind { FOLDER, PROJECT, GIT }
+
+  record Prepare(String folder, SourceKind kind, String credentialId) {
+    public Prepare(String folder) { this(folder, SourceKind.FOLDER, null); }
+    public Prepare {
+      if (kind == null) kind = SourceKind.FOLDER;
+    }
+  }
+
+  record SourceRequest(String folder, boolean revisionOnly, SourceKind kind, String credentialId) {
+    public SourceRequest(String folder, boolean revisionOnly) {
+      this(folder, revisionOnly, SourceKind.FOLDER, null);
+    }
+    public SourceRequest {
+      if (kind == null) kind = SourceKind.FOLDER;
+    }
+  }
+
+  /** Immutable source identity. The archive is addressed by its SHA-256 on the supplier. */
+  record Revision(String archive, String commit) {}
+
+  record LocalSource(String project, String revision, DigitalTwinDefinition definition,
+                     KimNamespace root, Revision retained) {
+    public LocalSource(String project, String revision, DigitalTwinDefinition definition, KimNamespace root) {
+      this(project, revision, definition, root, null);
+    }
+  }
+
+  record Preview(
+      String id, String project, String revision, String name,
+      String geometry, boolean needsExtent, DigitalTwinInitialization.Plan initialization,
+      org.integratedmodelling.klab.api.scope.Persistence persistence,
+      Integer idleTimeoutMinutes, String behaviorUrn) {}
+
+  record Confirm(String plan, String key, double[] bounds) {}
+
+  enum State { INITIALIZING, READY, FAILED }
+
+  record Status(String id, State state, List<String> completed, String url, String error,
+                Revision retained) {
+    public Status(String id, State state, List<String> completed, String url, String error) {
+      this(id, state, completed, url, error, null);
+    }
+  }
+
+  /** The admitted application and the Resources service that supplies it. */
+  record WebApplication(String urn, String project, String supplier) {}
+
+  /** Persisted on the context. Pending instances are inaccessible through ordinary reads. */
+  record Source(String project, String revision, String supplier, String namespace,
+                String geometry, Long observer, boolean pending, Revision retained,
+                WebApplication webApplication) {
+    public Source(String project, String revision, String supplier, String namespace,
+                  String geometry, Long observer, boolean pending, Revision retained) {
+      this(project, revision, supplier, namespace, geometry, observer, pending, retained, null);
+    }
+
+    public Source(String project, String revision, String supplier, String namespace,
+                  String geometry, Long observer, boolean pending) {
+      this(project, revision, supplier, namespace, geometry, observer, pending, null);
+    }
+    public Source ready(Long observerId) {
+      return ready(observerId, webApplication);
+    }
+
+    public Source ready(Long observerId, WebApplication application) {
+      return new Source(project, revision, supplier, namespace, geometry, observerId, false, retained, application);
+    }
+
+    public static Geometry extent(double[] bounds) {
+      if (bounds == null || bounds.length != 4
+          || !java.util.Arrays.stream(bounds).allMatch(Double::isFinite)
+          || bounds[0] < -180 || bounds[2] > 180 || bounds[1] < -90 || bounds[3] > 90
+          || bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) {
+        throw new IllegalArgumentException("Enter west,south,east,north in WGS84.");
+      }
+      return Geometry.builder().space().projection("EPSG:4326")
+          .boundingBox(bounds[0], bounds[2], bounds[1], bounds[3]).size(1).build().build();
+    }
+  }
+}

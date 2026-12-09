@@ -2140,10 +2140,18 @@ public class WorkspaceManager {
    * @param workspaceName
    * @return
    */
+  public static String localImportProjectName(String projectUrl) {
+    if (projectUrl.startsWith("file:")) {
+      var source = Utils.URLs.getFileForURL(projectUrl);
+      if (source != null && source.isDirectory()) return source.getName();
+    }
+    return Utils.URLs.getURLBaseName(projectUrl);
+  }
+
   public ProjectStorage importProject(String projectUrl, String workspaceName) {
 
     String projectName = Utils.Git.isRemoteGitURL(projectUrl)
-        ? Utils.Git.repositoryName(projectUrl) : Utils.URLs.getURLBaseName(projectUrl);
+        ? Utils.Git.repositoryName(projectUrl) : localImportProjectName(projectUrl);
     var configuration = this.configuration.getProjectConfiguration().get(projectName);
     if (configuration != null) throw new IllegalStateException("Project already exists: " + projectName);
 
@@ -3474,6 +3482,10 @@ public class WorkspaceManager {
     }
 
     return ret;
+  }
+
+  public synchronized KimNamespace validateTwinProjectNamespace(String name, String urn, String source) {
+    return readNamespace(source, 0, name, urn);
   }
 
   private KimNamespace readNamespace(

@@ -99,6 +99,15 @@ public class RuntimeService extends BaseService
   private String hardwareSignature = Utils.Strings.hash(Utils.OS.getMACAddress());
   private RuntimeConfiguration configuration;
   private KnowledgeGraphNeo4j knowledgeGraph;
+  private ProjectTwinDeployments projectTwinDeployments;
+
+  public synchronized ProjectTwinDeployments projectTwinDeployments() {
+    if (projectTwinDeployments == null) {
+      projectTwinDeployments = new ProjectTwinDeployments(
+          this, BaseService.getConfigurationSubdirectory(startupOptions, "twin-deployments").toPath());
+    }
+    return projectTwinDeployments;
+  }
   //  private SystemLauncher systemLauncher;
   private ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
   private ExecutorService executorService = Executors.newSingleThreadExecutor();
@@ -254,6 +263,7 @@ public class RuntimeService extends BaseService
 
   @Override
   public boolean operationalizeService() {
+    projectTwinDeployments().recover();
     // start the timed DT maintenance process
     Logging.INSTANCE.info("Starting scheduled DT maintenance thread");
     scheduler.scheduleAtFixedRate(
@@ -304,6 +314,12 @@ public class RuntimeService extends BaseService
       var maxIdleReinitTime =
           settings().get(Setting.DIGITAL_TWIN_REINITIALIZATION_TIMEOUT_MINUTES, Integer.class)
               * TimeUnit.MINUTES.toMillis(1);
+      if (context.getConfiguration() instanceof ConfigurationImpl implementation
+          && implementation.deploymentSource() != null
+          && implementation.getTimeout() > 0 && implementation.getTimeoutUnit() != null) {
+        maxIdleTime = maxIdleReinitTime =
+            implementation.getTimeoutUnit().toMillis(implementation.getTimeout());
+      }
       var existingScope =
           getScopeManager().getScope(context.getConfiguration().getId(), ServiceContextScope.class);
       var persistence = context.getConfiguration().getPersistence();
@@ -491,6 +507,9 @@ public class RuntimeService extends BaseService
               this, serviceContextScope, scopeId, userScope, getMainKnowledgeGraph(),
               isNew || (serviceContextScope.getConfiguration().getBehaviorUrn() != null
                   && getConfiguration(scopeId, userScope) == null)));
+      if (serviceContextScope.getConfiguration() instanceof ConfigurationImpl implementation
+          && implementation.deploymentSource() != null
+          && implementation.deploymentSource().pending()) return implementation;
       getScopeManager().registerScope(serviceContextScope);
 
       if (userScope instanceof ServiceUserScope requester)
@@ -579,6 +598,18 @@ public class RuntimeService extends BaseService
     // Read-only queries can validate semantic selection/reduction receipts and must retain the
     // same accepted actor as resolving submissions. Positive-ID perception needs no semantic pin.
     boolean semanticWork = !submitted.isEmpty() && submitted.getId() <= 0;
+    if (semanticWork && context.getTransactionId() == null && context.getResolutionCycle() == null
+        && context.getConfiguration() instanceof ConfigurationImpl implementation
+        && implementation.deploymentSource() != null
+        && !implementation.deploymentSource().pending()
+        && implementation.deploymentSource().retained() != null) {
+      try {
+        ProjectTwinDeployments.requireRetainedRevision(implementation.deploymentSource(), context);
+      } catch (RuntimeException unavailable) {
+        return CompletableFuture.failedFuture(unavailable);
+      }
+    }
+    context = context.withDeploymentResolutionScope();
     return twin.getResolutionCycles().submit(context, semanticWork, operation::apply);
   }
 
@@ -1197,6 +1228,14 @@ public class RuntimeService extends BaseService
               scope,
               serviceContextScope.getActivity(),
               observation + " submitted");
+      if (isRoot && scope.getConfiguration() instanceof ConfigurationImpl implementation
+          && implementation.deploymentSource() != null
+          && implementation.deploymentSource().pending()
+          && observation.getMetadata().get(ProjectTwinDeployments.DEPLOYMENT_ID) instanceof String id
+          && observation.getMetadata().get(ProjectTwinDeployments.STEP_ID) instanceof String step) {
+        submission.getMetadata().put(ProjectTwinDeployments.DEPLOYMENT_ID, id);
+        submission.getMetadata().put(ProjectTwinDeployments.STEP_ID, step);
+      }
       org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
           submission, scope.getObserver());
 
@@ -3224,6 +3263,19 @@ public class RuntimeService extends BaseService
       throw new IllegalArgumentException("Missing grid definition URN");
     if (!(scope instanceof ServiceContextScope context))
       throw new IllegalArgumentException("Grid configuration requires a runtime context");
+    return configureGrid(definitionUrn, context, () ->
+        org.integratedmodelling.klab.runtime.scale.space.GridAlignmentSupport.resolve(definitionUrn, context));
+  }
+
+  org.integratedmodelling.klab.api.digitaltwin.GridAlignment configureDeploymentGrid(
+      org.integratedmodelling.klab.api.digitaltwin.GridAlignment grid,
+      ServiceContextScope context) {
+    return configureGrid(grid.definitionUrn(), context, () -> grid);
+  }
+
+  private org.integratedmodelling.klab.api.digitaltwin.GridAlignment configureGrid(
+      String definitionUrn, ServiceContextScope context,
+      java.util.function.Supplier<org.integratedmodelling.klab.api.digitaltwin.GridAlignment> resolve) {
     synchronized (context.getData()) {
       var existing = context.getConfiguration().getGridAlignment();
       if (existing != null) {
@@ -3233,9 +3285,7 @@ public class RuntimeService extends BaseService
       }
       if (Boolean.TRUE.equals(context.getData().get("klab.grid.observationsStarted")))
         throw new IllegalStateException("Install a grid before making observations");
-      var grid =
-          org.integratedmodelling.klab.runtime.scale.space.GridAlignmentSupport.resolve(
-              definitionUrn, context);
+      var grid = resolve.get();
       grid = ((KnowledgeGraphNeo4j) context.getDigitalTwin().getKnowledgeGraph()).installGrid(grid);
       ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
               context.getConfiguration())
@@ -3375,6 +3425,38 @@ public class RuntimeService extends BaseService
     return compileAndRunAgent(behavior, suggestedAgentName, options, scope);
   }
 
+  @Override
+  public org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source twinWebSource(
+      String twinId, UserScope viewer) {
+    if (viewer == null || viewer.getUser() == null || viewer.getUser().isAnonymous())
+      throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Twin unavailable");
+    var configuration = getConfiguration(twinId, viewer);
+    if (configuration == null)
+      throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Twin unavailable");
+    var source = configuration instanceof ConfigurationImpl implementation
+        ? implementation.deploymentSource() : null;
+    if (source != null && source.pending())
+      throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Twin unavailable");
+    return source;
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.actors.Agent createTwinApplication(
+      String twinId, KActorsBehavior behavior, UserScope viewer) {
+    var configuration = DigitalTwin.Configuration.builder().id(twinId).build();
+    var connection = connectContext(configuration, viewer);
+    var source = connection != null && connection.getConfiguration() instanceof ConfigurationImpl impl
+        ? impl.deploymentSource() : null;
+    var app = source == null || source.pending() ? null : source.webApplication();
+    if (app == null || !app.urn().equals(behavior.getUrn())
+        || !app.project().equals(behavior.getProjectName())
+        || !org.integratedmodelling.klab.services.application.ui.UiApplicationLauncher.isWebApplication(behavior)) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Twin application unavailable");
+    }
+    return compileAndRunAgent(behavior, behavior.getUrn(),
+        Set.of(RuntimeAgent.CompilationOptions.DO_NOT_START), connection, true);
+  }
+
   /**
    * Util to ensure that the agent is a serializable AgentImpl.
    *
@@ -3420,13 +3502,21 @@ public class RuntimeService extends BaseService
       String suggestedAgentName,
       Collection<RuntimeAgent.CompilationOptions> options,
       UserScope scope) {
+    return compileAndRunAgent(behavior, suggestedAgentName, options, scope, false);
+  }
 
+  private org.integratedmodelling.klab.api.actors.Agent compileAndRunAgent(
+      KActorsBehavior behavior,
+      String suggestedAgentName,
+      Collection<RuntimeAgent.CompilationOptions> options,
+      UserScope scope,
+      boolean existingTwin) {
     var requestedOptions =
         options == null
             ? java.util.Set.<RuntimeAgent.CompilationOptions>of()
             : java.util.Set.copyOf(options);
     var creation =
-        selectAgentCreationScope(
+        existingTwin ? new AgentCreationScope(scope, null) : selectAgentCreationScope(
             behavior,
             suggestedAgentName,
             scope,
@@ -3442,7 +3532,8 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.ObservationBehavior.requireCompatible(behavior, observation);
 
     var environment =
-        agentCompilerEnvironments.computeIfAbsent(
+        existingTwin ? AgentCompiler.runtimeEnvironment(getComponentRegistry(), creationScope)
+            : agentCompilerEnvironments.computeIfAbsent(
             creationScope,
             ignored -> AgentCompiler.runtimeEnvironment(getComponentRegistry(), creationScope));
 
@@ -5188,11 +5279,15 @@ public class RuntimeService extends BaseService
 
   private ServiceContextScope observerConnection(ServiceContextScope shared, UserScope userScope) {
     // Opening a twin cannot honor per-submission opt-outs. Defer preparation until root submit.
+    var source = shared.getConfiguration() instanceof ConfigurationImpl implementation
+        ? implementation.deploymentSource() : null;
+    var observer = source == null || source.observer() == null
+        ? null : shared.getObservation(source.observer());
     return shared
         .within(null)
         .withObserver(null)
         .withIdentity(userScope.getUser())
-        .forObserverConnection(null);
+        .forObserverConnection(observer);
   }
 
   private ServiceContextScope prepareObserverConnection(

@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -471,7 +472,7 @@ public interface Distribution {
       this.executable = getProperty(PRODUCT_MAINCLASS_PROPERTY);
       this.url = Utils.URLs.newURL(url.toString().substring(0, url.toString().lastIndexOf("/")));
       if (this.url.getProtocol().equals("file")) {
-        this.localPath = new File(this.url.getFile());
+        this.localPath = new File(URI.create(this.url.toExternalForm()));
       }
 
       var fileListUrl = this.url + "/filelist.txt";
@@ -565,7 +566,7 @@ public interface Distribution {
       if ((buildsProperty == null || buildsProperty.isBlank())
           && inferLocalCatalog
           && "file".equals(url.getProtocol())) {
-        var releaseProperties = new File(url.getFile());
+        var releaseProperties = new File(URI.create(url.toExternalForm()));
         var releaseDirectory = releaseProperties.getParentFile();
         this.name = releaseDirectory == null ? null : releaseDirectory.getName();
         var buildDirectories =

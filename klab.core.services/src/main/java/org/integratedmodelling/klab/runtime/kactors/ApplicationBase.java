@@ -53,7 +53,8 @@ public abstract class ApplicationBase extends RuntimeAgentBase {
     @Override
     public void dispose() {
       model.close();
-      if (session != null) {
+      // An application launched in an existing twin borrows its context and parent session.
+      if (session != null && context == null) {
         session.close();
       }
       super.dispose();

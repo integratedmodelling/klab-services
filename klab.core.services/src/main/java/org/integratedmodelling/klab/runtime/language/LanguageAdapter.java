@@ -57,6 +57,9 @@ public class LanguageAdapter {
   private static final Pattern SINGLE_CONSTANT_ANNOTATION_PATTERN =
       Pattern.compile(
           "^\\s*@?[A-Za-z][A-Za-z0-9_]*\\s*\\(\\s*([A-Z][A-Z0-9_]*(?:\\.[A-Z][A-Z0-9_]*)*)\\s*\\)\\s*$");
+  private static final Pattern KIM_COMMENT = Pattern.compile("//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/");
+  private static final Pattern INIT_ANNOTATION =
+      Pattern.compile("\\s*@?init\\s*(?:\\(\\s*(?:order\\s*=\\s*[+-]?\\s*\\d+\\s*)?\\))?\\s*");
 
   Map<String, Instance> instanceAnnotations = new HashMap<>();
   Map<String, Class<?>> instanceImplementations = new HashMap<>();
@@ -151,7 +154,8 @@ public class LanguageAdapter {
         annotationName != null && annotationName.startsWith("@")
             ? annotationName.substring(1)
             : annotationName);
-    Matcher singleConstantMatcher = SINGLE_CONSTANT_ANNOTATION_PATTERN.matcher(annotation.encode());
+    String encoded = annotation.encode();
+    Matcher singleConstantMatcher = SINGLE_CONSTANT_ANNOTATION_PATTERN.matcher(encoded);
     String singleConstant = singleConstantMatcher.matches() ? singleConstantMatcher.group(1) : null;
     for (var argument : annotation.getArguments().entrySet()) {
       var value = adaptValue(argument.getValue(), namespace, projectName, documentClass);
@@ -177,6 +181,12 @@ public class LanguageAdapter {
         && annotation.getArguments().isEmpty()
         && singleConstant != null) {
       ret.putUnnamed(Constant.create(singleConstant));
+    }
+    // The parser exposes named arguments as a map and collapses repeated order keys. Preserve
+    // the invalid form for the deployment planner, leaving other annotations on the same path.
+    if (documentClass == KlabAsset.KnowledgeClass.NAMESPACE && "init".equals(ret.getName())
+        && !INIT_ANNOTATION.matcher(KIM_COMMENT.matcher(encoded).replaceAll(" ")).matches()) {
+      ret.put("order", encoded);
     }
     return ret;
   }

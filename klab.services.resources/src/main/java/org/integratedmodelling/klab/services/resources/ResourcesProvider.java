@@ -59,6 +59,7 @@ import org.integratedmodelling.klab.api.lang.kim.impl.KlabDocumentImpl;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.services.application.ui.UiApplicationLauncher;
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resources.ModelDiscoveryMode;
@@ -1191,6 +1192,183 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     return importProject(workspaceName, projectUrl, overwriteIfExisting, scope, null);
   }
 
+  @Override
+  public synchronized org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      localTwinSource(String folder, boolean revisionOnly, UserScope scope) {
+    try {
+      var path = java.nio.file.Path.of(folder).toRealPath();
+      if (!java.nio.file.Files.isDirectory(path) || path.getFileName() == null
+          || !java.nio.file.Files.isRegularFile(path.resolve("META-INF/manifest.json"))) {
+        throw new IllegalArgumentException("Select a local k.IM project folder.");
+      }
+      var entry = workspaceManager.getConfiguration().getProjectConfiguration().entrySet().stream()
+          .filter(candidate -> {
+            var local = candidate.getValue().getLocalPath();
+            try {
+              return local != null && java.nio.file.Files.isSameFile(local.toPath(), path);
+            } catch (java.io.IOException unavailable) {
+              return false;
+            }
+          }).findFirst().orElse(null);
+      var name = entry == null ? path.getFileName().toString() : entry.getKey();
+      if (entry == null) {
+        if (revisionOnly) throw new IllegalArgumentException("The prepared project is no longer installed.");
+        if (workspaceManager.getProject(name) != null)
+          throw new IllegalArgumentException("A different local project already uses this name.");
+        importProject("deployments", path.toUri().toString(), false, scope);
+      }
+      return admittedTwinSource(name, revisionOnly, scope, true);
+    } catch (java.io.IOException e) {
+      throw new IllegalArgumentException("Cannot read the local project from Resources.");
+    }
+  }
+
+  private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      admittedTwinSource(String name, boolean revisionOnly, UserScope scope) {
+    return admittedTwinSource(name, revisionOnly, scope, false);
+  }
+
+  private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      admittedTwinSource(String name, boolean revisionOnly, UserScope scope, boolean retainInternalApp) {
+    try {
+      var project = retrieve(name, Project.class, scope);
+      if (project == null) throw new IllegalArgumentException("Resources could not admit the project.");
+      var definition = project.getSettings().getDigitalTwin();
+      if (definition == null) throw new IllegalArgumentException("The project has no digital twin settings.");
+      if (project.getNotifications().stream().anyMatch(n -> n.getLevel() == Notification.Level.Error)
+          || project.allDocuments().stream().flatMap(doc -> doc.getNotifications().stream())
+              .anyMatch(n -> n.getLevel() == Notification.Level.Error))
+        throw new IllegalArgumentException("The project has source errors. Check the saved project in Resources.");
+      var revision = java.security.MessageDigest.getInstance("SHA-256");
+      var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper()
+          .enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+      var manifest = mapper.valueToTree(project.getManifest());
+      if (manifest instanceof com.fasterxml.jackson.databind.node.ObjectNode object)
+        // Legacy manifests can synthesize this value on load. The archive still retains the actual file.
+        object.remove("creationTimestamp");
+      revision.update(mapper.writeValueAsBytes(manifest));
+      revision.update(mapper.writeValueAsBytes(definition));
+      for (var document : project.allDocuments().stream()
+          .sorted(java.util.Comparator.comparing(doc -> doc.getClass().getName() + ":" + doc.getUrn())).toList()) {
+        revision.update(mapper.writeValueAsBytes(java.util.Arrays.asList(
+            document.getUrn(), document.getSourceCode())));
+      }
+      revision.update(mapper.writeValueAsBytes(project.getResourceUrns().stream().sorted().toList()));
+      var fingerprint = java.util.HexFormat.of().formatHex(revision.digest());
+      int separator = name.indexOf('.');
+      var root = revisionOnly || separator < 0 ? null : project.getNamespaces().stream()
+          .filter(namespace -> name.substring(separator + 1).equals(namespace.getUrn())
+              && name.equals(namespace.getProjectName())).findFirst().orElse(null);
+      var source = new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource(
+          name, fingerprint, revisionOnly ? null : definition, root);
+      if (retainInternalApp && definition.behaviorUrn() != null && project.getApps().stream()
+          .anyMatch(app -> definition.behaviorUrn().equals(app.getUrn()) && UiApplicationLauncher.isWebApplication(app))) {
+        return withRetainedSource(source, retainInstalledTwinProject(name, !revisionOnly), null);
+      }
+      return source;
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+      throw new IllegalArgumentException("Cannot read the admitted project from Resources.");
+    }
+  }
+
+  @Override
+  public synchronized org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      twinSource(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest request,
+                 UserScope scope) {
+    return switch (request.kind()) {
+      case FOLDER -> localTwinSource(request.folder(), request.revisionOnly(), scope);
+      case PROJECT -> {
+        var name = request.folder();
+        if (name.startsWith("project:")) name = name.substring("project:".length());
+        var source = admittedTwinSource(name, request.revisionOnly(), scope);
+        yield withRetainedSource(source, retainInstalledTwinProject(name, !request.revisionOnly()), null);
+      }
+      case GIT -> gitTwinSource(request, scope);
+    };
+  }
+
+  private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource gitTwinSource(
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest request,
+      UserScope scope) {
+    if (request.revisionOnly()) throw new IllegalArgumentException("Recheck a Git preview by its admitted project.");
+    if (!isAllowed(CRUDOperation.ADMINISTER, scope))
+      throw new KlabResourceAccessException("Git staging requires Resources administration privileges.");
+    try {
+      var staging = java.nio.file.Files.createTempDirectory(
+          getConfigurationSubdirectory(startupOptions(), "deployment-sources").toPath(), "git-");
+      try {
+        var checkout = Utils.Git.withCredentials(this, scope, request.credentialId(),
+            () -> Utils.Git.clonePinned(request.folder(), staging, scope));
+        var name = checkout.directory().getFileName().toString();
+        if (!java.nio.file.Files.isRegularFile(checkout.directory().resolve("META-INF/manifest.json")))
+          throw new IllegalArgumentException("The selected Git revision has no k.IM project manifest.");
+        var archive = retainTwinProject(checkout.directory(), name, true);
+        if (workspaceManager.getProject(name) == null)
+          importProject("deployments", archive.toUri().toString(), false, scope);
+        var source = admittedTwinSource(name, false, scope);
+        if (!archive.equals(retainInstalledTwinProject(name, false)))
+          throw new IllegalArgumentException("A different revision of this project is already installed in Resources.");
+        return withRetainedSource(source, archive, checkout.commit());
+      } finally {
+        try (var files = java.nio.file.Files.walk(staging)) {
+          for (var file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+            try {
+              java.nio.file.Files.deleteIfExists(file);
+            } catch (java.nio.file.AccessDeniedException denied) {
+              var attributes = java.nio.file.Files.getFileAttributeView(file,
+                  java.nio.file.attribute.DosFileAttributeView.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+              if (attributes == null || !attributes.readAttributes().isReadOnly()) throw denied;
+              attributes.setReadOnly(false);
+              java.nio.file.Files.deleteIfExists(file);
+            }
+          }
+        }
+      }
+    } catch (java.io.IOException failure) {
+      throw new IllegalArgumentException("Resources could not stage the Git project.", failure);
+    }
+  }
+
+  private java.nio.file.Path retainInstalledTwinProject(String project, boolean retain) {
+    var configuration = workspaceManager.getConfiguration().getProjectConfiguration().get(project);
+    if (configuration == null || configuration.getLocalPath() == null)
+      throw new IllegalArgumentException("The Resources supplier cannot retain this project's files.");
+    try {
+      return retainTwinProject(configuration.getLocalPath().toPath(), project, retain);
+    } catch (java.io.IOException failure) {
+      throw new IllegalArgumentException("Resources could not retain the admitted project.", failure);
+    }
+  }
+
+  private java.nio.file.Path retainTwinProject(java.nio.file.Path directory, String project, boolean retain)
+      throws java.io.IOException {
+    var destination = getConfigurationSubdirectory(startupOptions(), "deployment-sources").toPath();
+    var staging = retain ? java.nio.file.Files.createTempFile(destination, "snapshot-", ".tmp") : null;
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      var output = staging == null ? java.io.OutputStream.nullOutputStream() : java.nio.file.Files.newOutputStream(staging);
+      org.integratedmodelling.klab.resources.ProjectArchiveIO.writeProject(
+          directory, project, new java.security.DigestOutputStream(output, digest));
+      var retained = destination.resolve(java.util.HexFormat.of().formatHex(digest.digest()) + ".zip");
+      if (staging != null && !java.nio.file.Files.exists(retained))
+        java.nio.file.Files.move(staging, retained, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      return retained;
+    } catch (java.security.NoSuchAlgorithmException failure) {
+      throw new IllegalStateException(failure);
+    } finally {
+      if (staging != null) java.nio.file.Files.deleteIfExists(staging);
+    }
+  }
+
+  private static org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      withRetainedSource(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource source,
+                         java.nio.file.Path archive, String commit) {
+    var checksum = archive.getFileName().toString().replace(".zip", "");
+    return new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource(
+        source.project(), source.revision(), source.definition(), source.root(),
+        new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Revision(checksum, commit));
+  }
+
   public synchronized List<ResourceSet> importProject(
       String workspaceName,
       String projectUrl,
@@ -1204,7 +1382,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     if (workspaceManager.getProject(
             Utils.Git.isRemoteGitURL(projectUrl)
                 ? Utils.Git.repositoryName(projectUrl)
-                : Utils.URLs.getURLBaseName(projectUrl))
+                : WorkspaceManager.localImportProjectName(projectUrl))
         != null) throw new IllegalStateException("Project is already present locally");
     var storage =
         Utils.Git.withCredentials(
@@ -1273,6 +1451,67 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
     workspaceManager.notifyNewWorkspace(resourceInfo);
 
     return true;
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Preview previewTwinProject(
+      org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Request request, UserScope scope) {
+    requireTwinProjectAuthor(scope);
+    return new ResourcesTwinProjectBuilder(this).preview(request, scope);
+  }
+
+  @Override
+  public synchronized org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Created createTwinProject(
+      org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Create request, UserScope scope) {
+    requireTwinProjectAuthor(scope);
+    if (request == null || request.revision() == null || request.project() == null)
+      throw new IllegalArgumentException("Preview the project before creating it.");
+    var builder = new ResourcesTwinProjectBuilder(this);
+    var project = request.project();
+    var preview = builder.preview(project, scope);
+    if (!preview.errors().isEmpty()) throw new IllegalArgumentException(String.join("\n", preview.errors()));
+    if (!preview.revision().equals(request.revision()))
+      throw new IllegalArgumentException("The generated files changed. Preview the project again.");
+    if (resourcesKbox.getStatus(project.project(), null) != null || workspaceManager.getProject(project.project()) != null)
+      throw new IllegalArgumentException("A project or asset already uses this name.");
+    var workspace = resourcesKbox.getStatus(project.workspace(), null);
+    boolean administrator = isAllowed(CRUDOperation.ADMINISTER, scope);
+    if (workspace == null) {
+      if (scope.getUser().isAnonymous()) {
+        workspace = new ResourceInfo();
+        workspace.setUrn(project.workspace());
+        workspace.setKnowledgeClass(KnowledgeClass.WORKSPACE);
+        workspace.setType(ResourceInfo.Type.AVAILABLE);
+        workspace.setServiceId(serviceId());
+        workspace.setOwner(scope.getUser().getUsername());
+        workspace.setRights(ResourcePrivileges.empty());
+        if (!resourcesKbox.putStatus(workspace)) throw new IllegalStateException("Cannot create the selected workspace.");
+        workspaceManager.notifyNewWorkspace(workspace);
+      } else if (!createWorkspace(project.workspace(), Metadata.create(), scope)) {
+        throw new IllegalStateException("Cannot create the selected workspace.");
+      }
+    } else if (!allowsWorkspaceEdit(workspace, scope, administrator)
+        && !(workspace.getKnowledgeClass() == KnowledgeClass.WORKSPACE && administrator
+            && scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope local && local.isLocal())) {
+      throw new KlabResourceAccessException("Cannot create projects in the selected workspace.");
+    }
+    builder.install(project, preview, getConfigurationSubdirectory(startupOptions(), "project-builder").toPath(), scope);
+    var created = retrieve(project.project(), Project.class, scope);
+    if (created == null || created.getNamespaces().stream().noneMatch(
+        namespace -> preview.namespace().equals(namespace.getUrn())
+            && !Utils.Notifications.hasErrors(namespace.getNotifications())))
+      throw new IllegalStateException("Resources did not admit the generated namespace.");
+    return new org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Created(
+        project.workspace(), project.project(), preview.namespace());
+  }
+
+  private void requireTwinProjectAuthor(UserScope scope) {
+    if (!isLocal() || scope == null || scope.getUser() == null
+        || (!isAllowed(CRUDOperation.CREATE, scope) && !isAllowed(CRUDOperation.ADMINISTER, scope))
+        || (scope.getUser().isAnonymous()
+            && !(scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope local
+                && local.isLocal() && isAllowed(CRUDOperation.ADMINISTER, scope))))
+      throw new KlabResourceAccessException("Project generation requires an authorized local Resources service.");
   }
 
   public ResourceSet createProject(String workspaceName, String projectName, UserScope scope) {
@@ -3031,18 +3270,22 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   }
 
   public boolean canEditProject(String urn, UserScope scope) {
-    if (scope == null || scope.getUser() == null || scope.getUser().isAnonymous()) return false;
-    return allowsProjectEdit(
-        resourcesKbox.getStatus(urn, null),
-        scope,
-        isAllowed(CRUDOperation.UPDATE, scope),
-        isAllowed(CRUDOperation.ADMINISTER, scope));
+    return canProjectOperation(urn, CRUDOperation.UPDATE, scope);
   }
 
   /** Shared project grant for API and actor operations. */
   public boolean canProjectOperation(String project, CRUDOperation operation, UserScope user) {
+    var status = resourcesKbox.getStatus(project, null);
+    if (status != null
+        && status.getKnowledgeClass() == KnowledgeClass.PROJECT
+        && isLocalAnonymous(user)) {
+      return (operation == CRUDOperation.READ
+              || (operation == CRUDOperation.UPDATE || operation == CRUDOperation.UPDATE_METADATA)
+                  && Objects.equals(status.getOwner(), user.getUser().getUsername()))
+          && isAllowed(CRUDOperation.ADMINISTER, user);
+    }
     return allowsProjectEdit(
-        resourcesKbox.getStatus(project, null),
+        status,
         user,
         user != null && isAllowed(operation, user),
         user != null && isAllowed(CRUDOperation.ADMINISTER, user));
@@ -3236,10 +3479,17 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
         && info.getKnowledgeClass() == KnowledgeClass.WORKSPACE
         && scope != null
         && scope.getUser() != null
-        && !scope.getUser().isAnonymous()
         && scope.getUser().getUsername() != null
         && !scope.getUser().getUsername().isBlank()
-        && (administrator || Objects.equals(info.getOwner(), scope.getUser().getUsername()));
+        && (scope.getUser().isAnonymous()
+            ? administrator && isLocalAnonymous(scope)
+                && Objects.equals(info.getOwner(), scope.getUser().getUsername())
+            : administrator || Objects.equals(info.getOwner(), scope.getUser().getUsername()));
+  }
+
+  private static boolean isLocalAnonymous(UserScope scope) {
+    return scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope serviceUser
+        && serviceUser.isLocal() && scope.getUser() != null && scope.getUser().isAnonymous();
   }
 
   static boolean allowsWorkspaceRead(ResourceInfo info, UserScope scope, boolean administrator) {

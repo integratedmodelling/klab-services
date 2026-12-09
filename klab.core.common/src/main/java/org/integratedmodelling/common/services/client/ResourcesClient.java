@@ -558,6 +558,49 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
   }
 
   @Override
+  public org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      twinSource(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest request,
+          UserScope scope) {
+    return client.withScope(scope).post(
+        org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LOCAL_SOURCE, request,
+        org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource.class);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior retrieveProjectApplication(
+      String project, String urn, UserScope scope) {
+    return client.withScope(scope).get(
+        org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SOURCE_APPLICATION,
+        org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior.class, "project", project, "urn", urn);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Preview previewTwinProject(
+      org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Request request, UserScope scope) {
+    if (!isLocal()) throw new IllegalArgumentException("Select a local Resources service.");
+    return client.withScope(scope).post(
+        org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.PREVIEW, request,
+        org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Preview.class);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Created createTwinProject(
+      org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Create request, UserScope scope) {
+    if (!isLocal()) throw new IllegalArgumentException("Select a local Resources service.");
+    return client.withScope(scope).post(
+        org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.CREATE, request,
+        org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Created.class);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      localTwinSource(String folder, boolean revisionOnly, UserScope scope) {
+    if (!isLocal()) throw new IllegalArgumentException("Select a local Resources service.");
+    return twinSource(new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest(
+        folder, revisionOnly), scope);
+  }
+
+  @Override
   public <T extends KlabAsset> T retrieve(String urn, Class<T> assetClass, UserScope scope) {
 
     // ensure caches are used

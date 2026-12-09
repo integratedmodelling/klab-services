@@ -407,6 +407,17 @@ public interface RuntimeService extends KlabService {
       Collection<RuntimeAgent.CompilationOptions> options,
       UserScope scope);
 
+  /** Server-side preview of a twin's browser interface under the viewer's own authority. */
+  default org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source
+      twinWebSource(String twinId, UserScope viewer) {
+    throw new UnsupportedOperationException();
+  }
+
+  /** Instantiate the admitted web app against an existing twin without owning its lifecycle. */
+  default Agent createTwinApplication(String twinId, KActorsBehavior behavior, UserScope viewer) {
+    throw new UnsupportedOperationException();
+  }
+
   /**
    * Use the resources service and the plug-in system to handle a model proposal from the resolver.
    * The incoming request will propose to use resources, functions and the like; the runtime may

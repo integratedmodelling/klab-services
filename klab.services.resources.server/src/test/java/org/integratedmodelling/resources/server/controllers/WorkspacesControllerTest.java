@@ -88,6 +88,34 @@ class WorkspacesControllerTest {
   }
 
   @Test
+  void previewsTheSavedTwinPlanOnlyForAVisibleProject() throws Exception {
+    var visible = workspace();
+    var project = (ProjectImpl) visible.getProjects().iterator().next();
+    project.setUrn("example.water.basin");
+    var namespace = new KimNamespaceImpl();
+    namespace.setUrn("water.basin");
+    namespace.setProjectName(project.getUrn());
+    var definition = new org.integratedmodelling.klab.api.lang.kim.impl.KimSymbolDefinitionImpl();
+    definition.setUrn("water.basin.lattice");
+    definition.setDefineClass("grid");
+    definition.getAnnotations().add(org.integratedmodelling.klab.api.lang.Annotation.of("init", "order", 8));
+    namespace.getStatements().add(definition);
+    project.getNamespaces().add(namespace);
+    when(service.retrieveWorkspace("work", scope)).thenReturn(visible);
+    var endpoint = "/api/v1/workspaces/project/twin-initialization";
+
+    mvc.perform(get(endpoint).param("workspace", "work").param("project", project.getUrn()).principal(principal))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rootNamespace").value("water.basin"))
+        .andExpect(jsonPath("$.steps[0].urn").value("water.basin.lattice"))
+        .andExpect(jsonPath("$.steps[0].kind").value("GRID"))
+        .andExpect(jsonPath("$.steps[0].order").value(8));
+    verify(service).retrieveWorkspace("work", scope);
+    verify(service, never()).getWorkspaceManager();
+    mvc.perform(get(endpoint).param("workspace", "work").param("project", "other.private").principal(principal))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
   void startsAWorkflowOnlyForTheAuthorizedWorkspaceDocument() throws Exception {
     var visible = workspace();
     var ontology = visible.getProjects().iterator().next().getOntologies().getFirst();

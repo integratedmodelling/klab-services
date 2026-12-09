@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { copyToClipboard, useQuasar } from "quasar";
 import type { DashboardContext, DashboardPanel } from "@klab-dashboard/types";
+import { twinPagePath, twinWebKey } from "../twin/twin-links";
+import RuntimeDeploymentForm from "../twin/RuntimeDeploymentForm.vue";
 import { catalogEndpoint, endpoint, formatIdleTime, persistenceOptions, persistencePolicy } from "./twins";
 import type { Session, TwinPage, Workspace } from "./twins";
 
 defineOptions({ dashboardOwnsPreamble: true });
 const props = defineProps<{ context: DashboardContext; panel?: DashboardPanel }>();
+const quasar = useQuasar();
 const workspace = ref<Workspace>();
 const elapsedSinceLoad = ref(0);
 const loading = ref(false);
 const error = ref("");
 const dialog = ref<{ kind: "session" } | { kind: "twin"; session: Session }>();
+const deploymentProject = new URLSearchParams(location.search).get("deployProject") ?? undefined;
+const deploymentOpen = ref(!!deploymentProject);
 const removal = ref<{ kind: "session" | "twin"; id: string; name: string; twinIds?: string[] }>();
 const removalError = ref("");
 const deleting = ref(false);
@@ -27,6 +33,19 @@ let generation = 0;
 let catalogReceivedAt = 0;
 let idleTimer: number | undefined;
 let nextCatalogCheckAt = 0;
+
+function twinHref(id: string) {
+  return twinPagePath(twinWebKey(id));
+}
+
+async function copyTwinLink(id: string) {
+  try {
+    await copyToClipboard(new URL(twinHref(id), document.baseURI).href);
+    quasar.notify({ message: "Twin link copied." });
+  } catch {
+    quasar.notify({ message: "Could not copy the twin link." });
+  }
+}
 
 function resetIdleClock() {
   catalogReceivedAt = performance.now();
@@ -193,6 +212,8 @@ async function save() {
       <div class="preamble-row">
         <p v-if="panel?.description">{{ panel.description }}</p>
         <div class="toolbar">
+          <q-btn v-if="workspace?.canCreateSession" flat dense no-caps class="create-action" icon="publish"
+            label="Deploy project" :aria-expanded="deploymentOpen" @click="deploymentOpen = !deploymentOpen" />
           <q-btn v-if="workspace?.canCreateSession" flat dense no-caps class="create-action"
             icon="create_new_folder" label="New session" @click="openForm()" />
           <q-btn flat round dense size="sm" class="refresh-action" icon="refresh"
@@ -202,6 +223,8 @@ async function save() {
         </div>
       </div>
     </header>
+    <RuntimeDeploymentForm v-if="deploymentOpen && workspace?.canCreateSession" :api="context.api" :project="deploymentProject"
+      @close="deploymentOpen = false; load()" />
     <p v-if="error" class="load-error" role="alert">{{ error }}</p>
     <p v-else-if="loading && !workspace" class="muted" role="status">Loading sessions…</p>
     <p v-else-if="workspace && !workspace.sessions.length" class="muted">No sessions available.</p>
@@ -223,7 +246,7 @@ async function save() {
       <p v-if="!session.twins.length" class="muted empty">No digital twins yet.</p>
       <ul v-else class="twin-list">
         <li v-for="twin in session.twins" :key="twin.id">
-          <a class="twin-badge" :href="`ui/session-monitor?twin=${encodeURIComponent(twin.id)}`"
+          <a class="twin-badge" :href="twinHref(twin.id)"
             target="_blank" rel="noopener">
             <span class="twin-name" :title="twin.name || twin.id">{{ twin.name || twin.id }}</span>
             <span :title="persistencePolicy(twin.persistence)?.label ?? twin.persistence">
@@ -248,6 +271,10 @@ async function save() {
             <q-icon name="open_in_new" class="external" aria-hidden="true" />
             <span class="sr-only">opens in a new tab</span>
           </a>
+          <q-btn flat round dense class="copy-action" icon="link" :aria-label="`Copy link to ${twin.name || twin.id}`"
+            @click="copyTwinLink(twin.id)">
+            <q-tooltip>Copy twin link</q-tooltip>
+          </q-btn>
           <q-btn v-if="twin.canDelete" flat round dense class="remove-action"
             icon="delete_outline" :aria-label="`Delete digital twin ${twin.name || twin.id}`"
             @click="confirmRemoval('twin', twin)">
@@ -355,7 +382,8 @@ async function save() {
 .metric { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .metric .q-icon, .external { color: var(--klab-muted); }
 .idle-time { white-space: nowrap; }
-.remove-action { flex-shrink: 0; color: var(--klab-muted); font-size: 12px; }
+.copy-action, .remove-action { flex-shrink: 0; color: var(--klab-muted); font-size: 12px; }
+.copy-action:hover, .copy-action:focus-visible { color: var(--q-primary); }
 .remove-action:hover, .remove-action:focus-visible { color: var(--q-negative); }
 .create-dialog { width: min(460px, 100%); background: var(--klab-surface); color: var(--klab-ink); }
 .create-dialog h2 { font-size: 20px; line-height: 1.2; margin: 0 0 12px; }
@@ -367,6 +395,6 @@ async function save() {
   .twin-badge { min-height: 44px; gap: 7px; }
   .toolbar :deep(.q-btn), .session-heading :deep(.q-btn) { min-height: 44px; }
   .refresh-action { min-width: 44px; }
-  .remove-action { min-width: 44px; min-height: 44px; }
+  .copy-action, .remove-action { min-width: 44px; min-height: 44px; }
 }
 </style>

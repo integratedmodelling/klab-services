@@ -2043,6 +2043,46 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return contextualize(configuration, scope);
   }
 
+  public void installDeploymentBehavior(ObservationBindingStore.Binding binding) {
+    try (var session = driver.session(); var transaction = session.beginTransaction()) {
+      lockContext(transaction, rootContextId);
+      ObservationBindingStore.insertContext(transaction, rootContextId, binding);
+      ContextEventJournal.declare(transaction, rootContextId, ObservationBindingStore.CONTEXT,
+          binding.handlers(), 0);
+      transaction.commit();
+    }
+  }
+
+  public void publishDeployment(String id,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source) {
+    try (var session = driver.session(); var transaction = session.beginTransaction()) {
+      var result = transaction.run("""
+          MATCH (c:Context {id:$id}) WHERE c.deploymentPending = true
+          SET c.deploymentPending = false, c.deploymentSource = $source, c.deploymentGeometry = $geometry
+          RETURN c.id
+          """, Map.of("id", id, "source", Utils.Json.asString(source), "geometry", source.geometry()));
+      if (!result.hasNext()) throw new IllegalStateException("Provisional twin is unavailable.");
+      result.consume();
+      transaction.commit();
+    }
+  }
+
+  public boolean isPublishedDeployment(String id) {
+    return deploymentExists(id, false);
+  }
+
+  public boolean isProvisionalDeployment(String id) {
+    return deploymentExists(id, true);
+  }
+
+  private boolean deploymentExists(String id, boolean pending) {
+    try (var session = driver.session(); var transaction = session.beginTransaction()) {
+      return transaction.run("""
+          MATCH (c:Context {id:$id}) WHERE c.deploymentPending = $pending RETURN c.id
+          """, Map.of("id", id, "pending", pending)).hasNext();
+    }
+  }
+
   protected void initializeContext(DigitalTwin.Configuration configuration, UserScope scope,
       ObservationBindingStore.Binding contextBinding) {
 
@@ -2128,6 +2168,18 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ObservationBindingStore.insertContext(transaction, rootContextId, contextBinding);
         ContextEventJournal.declare(transaction, rootContextId, ObservationBindingStore.CONTEXT,
             contextBinding.handlers(), 0);
+      }
+      if (newContext && configuration instanceof
+          org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl implementation
+          && implementation.deploymentSource() != null) {
+        transaction.run("""
+            MATCH (c:Context {id:$id})
+            SET c.deploymentPending = true, c.deploymentSource = $source,
+                c.deploymentTimeoutMinutes = $timeout
+            """, Map.of("id", configuration.getId(),
+                "source", Utils.Json.asString(implementation.deploymentSource()),
+                "timeout", configuration.getTimeoutUnit() == null ? 0
+                    : configuration.getTimeoutUnit().toMinutes(configuration.getTimeout()))).consume();
       }
       if (newContext && configuration.getSessionFederationId() != null) {
         transaction
@@ -4437,6 +4489,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     List<ContextInfo> contextInfos = new ArrayList<>();
     for (var context : adapt(contexts, Map.class, scope)) {
 
+      if (Boolean.TRUE.equals(context.get("deploymentPending"))) continue;
       if (scope instanceof UserScope requester && !authorizesPersistedContext(context, requester))
         continue;
 
@@ -4451,8 +4504,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       //      contextInfo.setDescription(context.get(GraphModel.Fields.DESCRIPTION).toString());
       //      contextInfo.setServiceId(serviceId);
 
-      contextInfo.setConfiguration(
-          DigitalTwin.Configuration.builder()
+      var configuration = DigitalTwin.Configuration.builder()
               .url(
                   Utils.URLs.newURL(
                       scope.getService(RuntimeService.class).getUrl()
@@ -4488,7 +4540,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       .get(Setting.DIGITAL_TWIN_TIMEOUT_MINUTES, Integer.class),
                   TimeUnit.MINUTES)
               .build()
-              .validate(scope));
+              .validate(scope);
+      restoreDeployment(configuration, context);
+      contextInfo.setConfiguration(configuration);
 
       contextInfos.add(contextInfo);
     }
@@ -4521,7 +4575,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record DashboardTwin(
       String id, String name, String description, Persistence persistence, String owner,
-      String federationId, Long lastUpdate) {}
+      String federationId, Long lastUpdate, String deploymentGeometry) {
+    public DashboardTwin(String id, String name, String description, Persistence persistence,
+                         String owner, String federationId, Long lastUpdate) {
+      this(id, name, description, persistence, owner, federationId, lastUpdate, null);
+    }
+  }
 
   public record TwinTreeRow(String id, String parentId, String name, String kind) {}
 
@@ -4774,14 +4833,17 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   /** A small projection for the web catalog, with the same ACL check as reconnect. */
   public List<DashboardTwin> getDashboardTwins(String id, UserScope user) {
     var params = dashboardVisibilityParameters(user);
+    params.put("singleTwin", id != null);
     if (id != null) params.put("id", id);
     var result = executeStandaloneQuery(
         (id == null ? "MATCH (c:Context) " : "MATCH (c:Context {id: $id}) ")
             + """
-              WHERE c.user = $user OR any(grant IN $grants WHERE grant IN split(coalesce(c.rights, ''), ','))
+              WHERE coalesce(c.deploymentPending, false) = false AND
+                (c.user = $user OR any(grant IN $grants WHERE grant IN split(coalesce(c.rights, ''), ',')))
               RETURN c.id AS id, c.name AS name, c.description AS description,
                 c.expiration AS persistence, c.user AS user, c.rights AS rights,
-                c.sessionFederationId AS federationId, c.lastUpdate AS lastUpdate
+                c.sessionFederationId AS federationId, c.lastUpdate AS lastUpdate,
+                CASE WHEN $singleTwin THEN c.deploymentGeometry END AS deploymentGeometry
               ORDER BY name, id
               """, params, user);
     if (result == null) throw new KlabStorageException("Digital twin catalog is unavailable");
@@ -4793,7 +4855,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         twins.add(new DashboardTwin(row.get("id").asString(), row.get("name").asString(""),
             row.get("description").asString(""), Persistence.valueOf(row.get("persistence").asString()),
             row.get("user").asString(), row.get("federationId").asString(null),
-            lastUpdate.isNull() ? null : lastUpdate.asLong()));
+            lastUpdate.isNull() ? null : lastUpdate.asLong(),
+            row.get("deploymentGeometry").asString(null)));
       }
     }
     return twins;
@@ -4906,11 +4969,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             Map.class,
             requester);
     for (var row : rows) {
+      if (Boolean.TRUE.equals(row.get("deploymentPending"))) return null;
       if (!authorizesPersistedContext(row, requester)) {
         throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException(
             "Context is not accessible to the requesting user");
       }
-      return DigitalTwin.Configuration.builder()
+      var configuration = DigitalTwin.Configuration.builder()
           .id(contextId)
           .behaviorUrn(Objects.toString(row.get("behaviorUrn"), null))
           .name(Objects.toString(row.get(GraphModel.Fields.NAME), contextId))
@@ -4934,8 +4998,22 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       org.integratedmodelling.klab.api.digitaltwin.GridAlignment.class))
           .build()
           .validate(requester);
+      restoreDeployment(configuration, row);
+      return configuration;
     }
     return null;
+  }
+
+  private static void restoreDeployment(DigitalTwin.Configuration configuration, Map<?, ?> row) {
+    if (row.get("deploymentSource") instanceof String source
+          && configuration instanceof org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl impl) {
+      impl.deploymentSource(Utils.Json.parseObject(source,
+          org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source.class));
+      if (row.get("deploymentTimeoutMinutes") instanceof Number minutes && minutes.longValue() > 0) {
+        impl.setTimeout(minutes.longValue());
+        impl.setTimeoutUnit(TimeUnit.MINUTES);
+      }
+    }
   }
 
   @Override

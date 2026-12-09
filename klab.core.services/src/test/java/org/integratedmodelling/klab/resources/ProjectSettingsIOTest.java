@@ -12,6 +12,46 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class ProjectSettingsIOTest {
+  @Test void twinDefinitionsRoundTripAndLegacyUpdatesAndRollbackPreserveThem() throws Exception {
+    seed();
+    var settings = ProjectSettingsIO.read(storage());
+    assertNull(settings.getDigitalTwin());
+    var direct = new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition(
+        "Basin", "Direct twin", "water.basin.app", null, null, null);
+    settings.setDigitalTwin(direct);
+    ProjectSettingsIO.write(storage(), settings);
+    assertEquals(direct, ProjectSettingsIO.read(storage()).getDigitalTwin());
+    var template = new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition(
+        "Basin", null, null, null, null,
+        new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition.Template(
+            25, java.util.List.of("bob", "alice", "bob"), java.util.List.of("Researchers")));
+    settings.setDigitalTwin(template);
+    ProjectSettingsIO.write(storage(), settings);
+    var oldClient = new ProjectSettings();
+    oldClient.setMetadata(Map.of("legacy", true));
+    ProjectSettingsIO.write(storage(), oldClient);
+    assertEquals(template, ProjectSettingsIO.read(storage()).getDigitalTwin());
+    assertEquals(java.util.List.of("alice", "bob"), template.template().persistentUsers());
+    oldClient.setRemoveDigitalTwin(true);
+    byte[] before = Files.readAllBytes(manifest());
+    assertThrows(IllegalStateException.class, () -> ProjectSettingsIO.write(storage(), oldClient, () -> {
+      throw new IllegalStateException("Catalog rejected the update");
+    }));
+    assertArrayEquals(before, Files.readAllBytes(manifest()));
+    ProjectSettingsIO.write(storage(), oldClient);
+    assertNull(ProjectSettingsIO.read(storage()).getDigitalTwin());
+    assertFalse(Utils.Json.parseObject(Files.readString(manifest()), Map.class).containsKey("digitalTwin"));
+  }
+
+  @Test void malformedTwinSettingsAreRejectedInTransport() {
+    for (String invalid : java.util.List.of(
+        "{\"template\":{\"idleTimeoutMinutes\":0}}", "{\"persistence\":\"IDLE_TIMEOUT\"}",
+        "{\"template\":{\"idleTimeoutMinutes\":60,\"persistentGroups\":[\"*\"]}}",
+        "{\"persistence\":\"EXPLICIT_ACTION\",\"template\":{\"idleTimeoutMinutes\":60}}")) {
+      assertThrows(RuntimeException.class,
+          () -> Utils.Json.parseObject("{\"digitalTwin\":" + invalid + "}", ProjectSettings.class));
+    }
+  }
   @Test void snapshotRoundTripsAndOmittedUpdatesPreserveIt() throws Exception {
     seed();
     assertEquals(false, ProjectSettingsIO.read(storage()).getSnapshot());

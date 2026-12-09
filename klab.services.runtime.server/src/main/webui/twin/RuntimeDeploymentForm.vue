@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { onBeforeUnmount, ref } from "vue";
+import type { ServiceApi } from "@klab-dashboard/services/api";
+
+type Preview = {
+  id: string;
+  project: string;
+  revision: string;
+  name: string;
+  needsExtent: boolean;
+  initialization: { steps: { urn: string; kind: string }[]; diagnostics: { message: string; offset: number }[] };
+};
+type Status = { id: string; state: "INITIALIZING" | "READY" | "FAILED"; url: string | null; error: string | null };
+
+const props = defineProps<{ api: ServiceApi; project?: string }>();
+const emit = defineEmits<{ close: [] }>();
+const endpoint = "api/v1/twin-deployments";
+const kind = ref<"PROJECT" | "GIT">("PROJECT");
+const source = ref(props.project ?? "");
+const credential = ref("");
+const extent = ref("");
+const preview = ref<Preview>();
+const job = ref<Status>();
+const busy = ref(false);
+const error = ref("");
+const picker = new URL("deployment-extent", document.baseURI).href;
+const controller = new AbortController();
+let key: string | undefined;
+
+function reset() {
+  preview.value = undefined;
+  job.value = undefined;
+  key = undefined;
+  error.value = "";
+}
+
+async function prepare() {
+  reset();
+  busy.value = true;
+  try {
+    preview.value = await props.api.request<Preview>(endpoint + "/prepare", {
+      method: "POST",
+      body: JSON.stringify({ folder: source.value.trim(), kind: kind.value, credentialId: credential.value.trim() || null }),
+      signal: controller.signal,
+    });
+  } catch (failure) {
+    if (!controller.signal.aborted) error.value = (failure as Error).message;
+  } finally { busy.value = false; }
+}
+
+async function deploy() {
+  if (!preview.value) return;
+  const bounds = preview.value.needsExtent ? extent.value.split(",").map(value => Number(value.trim())) : null;
+  if (bounds && (!extent.value.trim() || bounds.length !== 4 || !bounds.every(Number.isFinite))) {
+    error.value = "Enter west, south, east and north in WGS84.";
+    return;
+  }
+  error.value = "";
+  busy.value = true;
+  try {
+    key ??= crypto.randomUUID();
+    job.value = await props.api.request<Status>(endpoint + "/confirm", {
+      method: "POST", body: JSON.stringify({ plan: preview.value.id, key, bounds }), signal: controller.signal,
+    });
+    while (job.value.state === "INITIALIZING" && !controller.signal.aborted) {
+      await new Promise(resolve => setTimeout(resolve, 750));
+      if (controller.signal.aborted) break;
+      job.value = await props.api.request<Status>(endpoint + "/" + encodeURIComponent(job.value.id), {
+        signal: controller.signal,
+      });
+    }
+    if (job.value.state === "FAILED") error.value = job.value.error ?? "Deployment failed.";
+  } catch (failure) {
+    if (!controller.signal.aborted) error.value = (failure as Error).message;
+  } finally { busy.value = false; }
+}
+
+onBeforeUnmount(() => controller.abort());
+</script>
+
+<template>
+  <section class="project-deployment" aria-label="Deploy project">
+    <div class="source-fields">
+      <q-select v-model="kind" :options="[{ label: 'Project URN', value: 'PROJECT' }, { label: 'Git URL', value: 'GIT' }]"
+        emit-value map-options dense outlined label="Source type" :disable="busy" @update:model-value="reset" />
+      <q-input v-model="source" dense outlined :label="kind === 'GIT' ? 'Git URL' : 'Project URN'"
+        :disable="busy" @update:model-value="reset" />
+      <q-input v-if="kind === 'GIT'" v-model="credential" dense outlined label="Saved credential ID (optional)"
+        :disable="busy" @update:model-value="reset" />
+    </div>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <div v-if="preview" class="deployment-review">
+      <strong>{{ preview.name }}</strong>
+      <small>Admitted revision {{ preview.revision.slice(0, 12) }}</small>
+      <ul v-if="preview.initialization.diagnostics.length">
+        <li v-for="issue in preview.initialization.diagnostics" :key="issue.offset">{{ issue.message }}</li>
+      </ul>
+      <ol v-else-if="preview.initialization.steps.length">
+        <li v-for="step in preview.initialization.steps" :key="step.urn">{{ step.urn }}</li>
+      </ol>
+      <template v-if="preview.needsExtent && !preview.initialization.diagnostics.length">
+        <a :href="picker" target="_blank" rel="noopener">Choose extent on the map</a>
+        <q-input v-model="extent" dense outlined label="West, south, east, north (WGS84)" :disable="busy" />
+      </template>
+    </div>
+    <p v-if="job?.state === 'INITIALIZING'" role="status">Initializing the twin…</p>
+    <div class="deployment-actions">
+      <q-btn flat no-caps label="Close" :disable="busy" @click="emit('close')" />
+      <q-btn v-if="job?.state === 'READY' && job.url" :href="job.url" color="primary" unelevated no-caps label="Open twin" />
+      <q-btn v-else-if="preview && !preview.initialization.diagnostics.length && job?.state !== 'FAILED'"
+        color="primary" unelevated no-caps label="Deploy twin" :loading="busy" @click="deploy" />
+      <q-btn v-else color="primary" unelevated no-caps label="Preview deployment" :loading="busy"
+        :disable="!source.trim()" @click="prepare" />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.project-deployment { padding: 1rem; border: 1px solid var(--klab-line); display: grid; gap: .75rem; }
+.source-fields { display: grid; gap: .75rem; grid-template-columns: minmax(9rem, 1fr) minmax(14rem, 3fr); }
+.deployment-review { display: grid; gap: .4rem; overflow-wrap: anywhere; }
+.deployment-review ol, .deployment-review ul { margin-block: .2rem; }
+.deployment-actions { display: flex; justify-content: flex-end; gap: .6rem; }
+.project-deployment p { margin: 0; }
+.project-deployment [role="alert"] { color: var(--q-negative); }
+@media (max-width: 38rem) { .source-fields { grid-template-columns: 1fr; } }
+</style>

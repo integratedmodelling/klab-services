@@ -77,6 +77,39 @@ import org.integratedmodelling.klab.api.utils.Utils;
  */
 public interface ResourcesService extends KlabService {
 
+  default org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Preview
+      previewTwinProject(org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Request request,
+                         UserScope scope) {
+    throw new UnsupportedOperationException("The selected Resources service has no twin project builder.");
+  }
+
+  default org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Created
+      createTwinProject(org.integratedmodelling.klab.api.services.resources.TwinProjectBuilder.Create request,
+                        UserScope scope) {
+    throw new UnsupportedOperationException("The selected Resources service has no twin project builder.");
+  }
+
+  default org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      twinSource(org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceRequest request,
+                 UserScope scope) {
+    if (request.kind() == org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceKind.FOLDER)
+      return localTwinSource(request.folder(), request.revisionOnly(), scope);
+    throw new UnsupportedOperationException("This Resources service cannot acquire network twin projects.");
+  }
+
+  /** Resolve one application from its owning project, including when another project uses its URN. */
+  default KActorsBehavior retrieveProjectApplication(String project, String urn, UserScope scope) {
+    var owner = retrieve(project, Project.class, scope);
+    if (owner == null) return null;
+    var apps = owner.getApps().stream().filter(app -> urn.equals(app.getUrn())).toList();
+    return apps.size() == 1 ? apps.getFirst() : null;
+  }
+
+  default org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      localTwinSource(String folder, boolean revisionOnly, UserScope scope) {
+    throw new UnsupportedOperationException("This Resources service cannot acquire local twin projects.");
+  }
+
   /**
    * Read a documentation catalog from this service. An empty set of kinds requests an empty
    * catalog. An empty set of targets selects all visible fixtures of the requested kinds.

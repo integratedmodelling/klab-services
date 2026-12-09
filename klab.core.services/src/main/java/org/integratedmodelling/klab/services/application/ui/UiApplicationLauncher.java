@@ -14,9 +14,25 @@ public interface UiApplicationLauncher {
       String resourcesServiceId,
       KActorsBehavior behavior,
       UiPresentation presentation,
-      Map<String, String> stylesheets) {}
+      Map<String, String> stylesheets,
+      String twinId) {
+    public Published(String urn, String project, String resourcesServiceId, KActorsBehavior behavior,
+                     UiPresentation presentation, Map<String, String> stylesheets) {
+      this(urn, project, resourcesServiceId, behavior, presentation, stylesheets, null);
+    }
+  }
+
+  static boolean isWebApplication(KActorsBehavior behavior) {
+    return behavior != null && behavior.getBehaviorType() == KActorsBehavior.Type.APP
+        && (behavior.getPlatform() == KActorsBehavior.Platform.WEB
+            || behavior.getPlatform() == KActorsBehavior.Platform.ANY);
+  }
 
   Published resolve(String urn, String locale, EngineAuthorization user);
+
+  default Published resolveTwin(String twinId, String urn, String locale, EngineAuthorization user) {
+    throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+  }
 
   void authorize(Published application, EngineAuthorization user);
 

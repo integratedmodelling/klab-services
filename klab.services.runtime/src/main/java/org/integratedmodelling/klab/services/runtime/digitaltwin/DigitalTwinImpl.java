@@ -3941,7 +3941,10 @@ public class DigitalTwinImpl implements DigitalTwin {
                     var prepared = preparedBehaviors.get(observation);
                     if (prepared != null) {
                       var binding = prepared.persist(kgTransaction, observation, commitId);
-                      afterCommitActions.add(() -> observationBehaviors.launch(binding, prepared, observation));
+                      var source = ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+                          configuration).deploymentSource();
+                      if (source == null || !source.pending())
+                        afterCommitActions.add(() -> observationBehaviors.launch(binding, prepared, observation));
                     }
                   }
                   stored.add(asset);
@@ -4741,6 +4744,9 @@ public class DigitalTwinImpl implements DigitalTwin {
             .id(scopeId)
             .serviceId(service.serviceId())
             .build();
+    ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
+        .deploymentSource(((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+            scope.getConfiguration()).deploymentSource());
     var localRuntime = service instanceof org.integratedmodelling.klab.services.runtime.RuntimeService local ? local : null;
     ObservationBindingStore.Binding contextBinding = null;
     if (configuration.getBehaviorUrn() != null && creating) {
@@ -4796,6 +4802,20 @@ public class DigitalTwinImpl implements DigitalTwin {
       observationBehaviors.launch(prepared.intent(ObservationBindingStore.CONTEXT), prepared, null);
     } else if (newTwin) observationBehaviors.markNew();
     else observationBehaviors.connect(requester, configuration.getBehaviorUrn() != null);
+  }
+
+  public void activateDeploymentBehavior(ServiceContextScope requester, String urn) {
+    if (urn == null) return;
+    var runtime = (org.integratedmodelling.klab.services.runtime.RuntimeService)
+        requester.getService(org.integratedmodelling.klab.api.services.RuntimeService.class);
+    var prepared = ObservationBehaviors.prepareContext(requester, runtime.getComponentRegistry(), urn);
+    var binding = prepared.intent(ObservationBindingStore.CONTEXT);
+    knowledgeGraph.installDeploymentBehavior(binding);
+    observationBehaviors.startDeploymentBehavior(binding, prepared);
+    ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
+        .setBehaviorUrn(binding.urn());
+    ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) requester.getConfiguration())
+        .setBehaviorUrn(binding.urn());
   }
 
   public void releaseContextAlarms(long through) {

@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext } from "@playwright/test";
+import { readFileSync } from "node:fs";
 
 const twin = {
   id: "public.estuary", name: "Estuary habitat monitoring and restoration", description: "Public twin",
@@ -30,11 +31,35 @@ async function dashboard(context: BrowserContext, authenticated: boolean) {
   await context.route("**/public/capabilities", route => route.fulfill({ json: {} }));
   await context.route("**/ui/session-monitor?*", route =>
     route.fulfill({ path: "tests/theme.html", contentType: "text/html" }));
+  await context.route("**/dt/*", route => {
+    const base = new URL(route.request().url()).pathname.split("/dt/")[0] + "/";
+    const body = readFileSync("tests/theme.html", "utf8").replace('<base href="/">', `<base href="${base}">`);
+    return route.fulfill({ body, contentType: "text/html" });
+  });
   await context.route("https://tile.openstreetmap.org/**", route => route.fulfill({
     contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
   }));
 }
+
+test("the deployment extent picker works independently of a twin", async ({ page, context }) => {
+  await dashboard(context, false);
+  await context.route("**/runtime/deployment-extent", route => {
+    const body = readFileSync("tests/theme.html", "utf8").replace('<base href="/">', '<base href="/runtime/">');
+    return route.fulfill({ body, contentType: "text/html" });
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/runtime/deployment-extent");
+  await expect(page.getByRole("heading", { name: "Select the twin’s spatial extent" })).toBeVisible();
+  const field = page.getByLabel("West, south, east, north (WGS84)");
+  await expect(field).toHaveValue(/^[-.\d]+(,[-.\d]+){3}$/);
+  const initial = await field.inputValue();
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await expect(field).not.toHaveValue(initial);
+  await page.getByRole("button", { name: "Copy extent" }).click();
+  await expect(page.getByRole("status")).toHaveText("Extent copied. Paste it into the CLI.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await field.inputValue());
+});
 
 test("guests can open a public twin from a compact badge in a separate tab", async ({ page, context }) => {
   await dashboard(context, false);
@@ -82,9 +107,173 @@ test("guests can open a public twin from a compact badge in a separate tab", asy
   const opened = page.waitForEvent("popup");
   await badge.click();
   const detail = await opened;
-  await expect(detail.getByText(twin.name, { exact: true })).toBeVisible();
+  await expect(detail).toHaveURL(/\/dt\/public\.estuary$/);
+  await expect(detail.getByText(twin.name, { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(detail.getByLabel("Observed geometry map")).toBeVisible();
   await expect(detail.getByText("No observed geometry yet")).toBeVisible();
+});
+
+test("a public twin opens and refreshes directly under a Runtime path prefix", async ({ page, context }) => {
+  await dashboard(context, false);
+  const requests: string[] = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (request.resourceType() === "fetch" && url.hostname === "127.0.0.1") requests.push(url.pathname);
+  });
+  const responseSizes = new Map<string, number>();
+  page.on("requestfinished", async request => {
+    if (request.resourceType() !== "fetch") return;
+    const response = await request.response();
+    if (response?.ok()) responseSizes.set(new URL(request.url()).pathname, (await response.body()).length);
+  });
+  await context.route("**/public/runtime-twin/public.estuary", route => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    return route.fulfill({ json: {
+      name: twin.name, observers: [], observerId: null, observedGeoJson: null, canObserve: false,
+    } });
+  });
+  await page.goto("/ui/session-monitor?twin=public.estuary");
+  await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  const legacyPaths = ["/public/ui/config", "/public/status", "/public/capabilities", "/public/runtime-twin/public.estuary"];
+  expect([...requests].sort()).toEqual([...legacyPaths].sort());
+  await expect.poll(() => responseSizes.size).toBe(4);
+  requests.length = 0;
+  await page.goto("/runtime/dt/public.estuary");
+  await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  expect(requests).toEqual([
+    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary",
+    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary",
+  ]);
+  await expect.poll(() => responseSizes.size).toBe(6);
+  const legacyBytes = legacyPaths.reduce((sum, path) => sum + responseSizes.get(path)!, 0);
+  const directBytes = responseSizes.get(requests[0])! + responseSizes.get(requests[1])!;
+  expect(directBytes).toBeLessThan(legacyBytes);
+  console.log(`Twin view JSON (legacy/direct): ${legacyPaths.length}/2 requests, ${legacyBytes}/${directBytes} bytes.`);
+});
+
+test("private federated twin sign-in returns to the same URL and checks the signed-in identity", async ({ page, context }) => {
+  await dashboard(context, false);
+  await context.unroute(/\/src\/services\/auth\.ts(?:\?.*)?$/);
+  await context.route(/\/keycloak-js\.js(?:\?.*)?$/, route => route.fulfill({
+    contentType: "text/javascript",
+    body: `export default class Keycloak {
+      async init() {
+        const returned = new URL(location.href);
+        const identity = returned.searchParams.get('identity');
+        if (identity) {
+          sessionStorage.setItem('test-identity', identity);
+          returned.searchParams.delete('identity');
+          history.replaceState(null, '', returned);
+        }
+        this.token = sessionStorage.getItem('test-identity');
+        return this.authenticated = !!this.token;
+      }
+      async updateToken() {}
+      async login({ redirectUri }) {
+        const callback = new URL(redirectUri);
+        callback.searchParams.set('identity', 'alice');
+        location.assign(callback);
+      }
+    }`,
+  }));
+  await context.route("**/public/ui/config", route => route.fulfill({ json: {
+    authentication: { enabled: true, url: "https://identity.test", realm: "test", clientId: "runtime" },
+  } }));
+  await context.route("**/public/ui/authentication", route => {
+    const identity = route.request().headers().authorization?.split(" ").at(-1);
+    expect(["alice", "bob"]).toContain(identity);
+    return route.fulfill({ json: { token: `webui_${identity}`, username: identity, expiresAt: Date.now() + 300_000 } });
+  });
+  const key = "~" + Buffer.from("federation/private").toString("base64url");
+  const twinPath = `/runtime/dt/${key}`;
+  const dataPath = `/runtime/runtime-twin/${key}`;
+  const reads: (string | undefined)[] = [];
+  const visibleName = "Private watershed";
+  await context.route(`**/public/runtime-twin/${key}`, route => route.fulfill({ status: 404 }));
+  await context.route(`**${dataPath}`, route => {
+    const token = route.request().headers().authorization;
+    reads.push(token);
+    return token === "Bearer webui_alice" ? route.fulfill({ json: {
+      name: visibleName, observers: [], observerId: null, observedGeoJson: null, canObserve: true,
+    } }) : route.fulfill({ status: 404 });
+  });
+  await context.route(`**/runtime-dashboard/twins/${key}/presence`, route => route.fulfill({ status: 204 }));
+  const catalogReads: string[] = [];
+  page.on("request", request => {
+    if (/\/runtime-dashboard\/?$/.test(new URL(request.url()).pathname)) catalogReads.push(request.url());
+  });
+  await page.goto(twinPath);
+  await expect(page.getByRole("alert").filter({ hasText: "Digital twin unavailable." })).toBeVisible();
+  await expect(page.getByText(visibleName)).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("region", { name: visibleName })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${twinPath}$`));
+  await page.reload();
+  await expect(page.getByRole("region", { name: visibleName })).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem("test-identity", "bob"));
+  await page.reload();
+  await expect(page.getByRole("alert").filter({ hasText: "Digital twin unavailable." })).toBeVisible();
+  await expect(page.getByText(visibleName)).toHaveCount(0);
+  expect(reads).toEqual(["Bearer webui_alice", "Bearer webui_alice", "Bearer webui_bob"]);
+  expect(catalogReads).toEqual([]);
+});
+
+test("direct twin apps isolate viewers and keep the standard explorer available", async ({ page, context }) => {
+  await dashboard(context, true);
+  const internal = "project.internal";
+  const external = "project.external";
+  const failing = "project.unavailable";
+  const launches: { twinId: string; urn: string; idempotencyKey: string }[] = [];
+  await context.route("**/runtime/dt/*", route => {
+    const body = readFileSync("tests/theme.html", "utf8").replace('<base href="/">', '<base href="/runtime/">');
+    return route.fulfill({ body, contentType: "text/html" });
+  });
+  await context.route("**/runtime/runtime-twin/*", route => route.fulfill({ json: {
+    name: twin.name, observers: [], observerId: null, observedGeoJson: null, canObserve: false,
+  } }));
+  await context.route("**/runtime/runtime-twin/*/interface", route => {
+    const twinId = new URL(route.request().url()).pathname.split("/").at(-2);
+    expect(route.request().headers().authorization).toBe("Bearer webui_fixture");
+    return route.fulfill({ json: { twinId, urn: twinId === internal ? "internal.app" : "external.app" } });
+  });
+  await context.route("**/runtime/api/v1/ui/instances", route => {
+    const request = route.request().postDataJSON();
+    launches.push(request);
+    if (request.twinId === failing) return route.fulfill({ status: 404 });
+    const label = request.urn === "internal.app" ? "Internal twin interface" : "External twin interface";
+    return route.fulfill({ json: { id: request.idempotencyKey, urn: request.urn, stylesheets: {},
+      state: { lastAcceptedSequence: 0, snapshot: { protocolVersion: 1, revision: 1,
+        root: { id: "root", type: "container", properties: {}, events: [], children: [
+          { id: "title", type: "text", properties: { label }, events: [], children: [] },
+        ] },
+      } },
+    } });
+  });
+  await context.route("**/runtime/api/v1/ui/instances/*/ticket", route => route.fulfill({ json: { ticket: "fixture" } }));
+  await context.routeWebSocket("**/runtime/ui-bus", socket => {
+    socket.onMessage(() => socket.send(JSON.stringify({ type: "ready", value: { lastAcceptedSequence: 0 } })));
+  });
+  const other = await context.newPage();
+  await Promise.all([page.goto("/runtime/dt/" + internal), other.goto("/runtime/dt/" + internal)]);
+  await expect(page.getByText("Internal twin interface")).toBeVisible();
+  await expect(other.getByText("Internal twin interface")).toBeVisible();
+  expect(new Set(launches.map(launch => launch.idempotencyKey)).size).toBe(2);
+  expect(launches.every(launch => launch.twinId === internal)).toBe(true);
+
+  await page.getByRole("button", { name: "Open standard explorer" }).click();
+  await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp("/dt/" + internal + "$"));
+
+  await page.goto("/runtime/dt/" + external);
+  await expect(page.getByText("External twin interface")).toBeVisible();
+  expect(launches.at(-1)).toMatchObject({ twinId: external, urn: "external.app" });
+
+  await page.goto("/runtime/dt/" + failing);
+  await expect(page.getByText("The twin application is unavailable. The standard explorer is open.")).toBeVisible();
+  await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp("/dt/" + failing + "$"));
 });
 
 test("the twin map browses observations, switches observers and retains map controls", async ({ page, context }) => {
@@ -260,6 +449,7 @@ test("the embedded twin URL renders the public map without dashboard chrome", as
   const frame = page.frameLocator('iframe[title="Twin"]');
   await expect(frame.getByLabel("Observed geometry map")).toBeVisible();
   await expect(frame.getByRole("link", { name: "Open in Runtime" })).toHaveAttribute("target", "_blank");
+  await expect(frame.getByRole("link", { name: "Open in Runtime" })).toHaveAttribute("href", "dt/public.estuary");
   await expect(frame.getByRole("link", { name: "Service dashboard" })).toHaveCount(0);
   await expect(frame.getByRole("button", { name: "Compose an observation" })).toBeDisabled();
   await frame.getByRole("button", { name: "Twin tools" }).click();
@@ -417,4 +607,30 @@ test("signed-in users can create a session and configure a twin in it", async ({
   await page.getByRole("textbox", { name: "Access permissions" }).fill("*");
   await page.getByRole("button", { name: "Create twin", exact: true }).click();
   await expect(page.getByRole("link", { name: /Estuary habitat/ })).toBeVisible();
+});
+
+test("the project deployment form previews and opens a twin on the Runtime", async ({ page, context }) => {
+  await dashboard(context, true);
+  await context.route("**/runtime-dashboard", route => route.fulfill({ json: { canCreateSession: true, sessions: [] } }));
+  await context.route("**/api/v1/twin-deployments/prepare", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ folder: "stage4.basin", kind: "PROJECT" });
+    return route.fulfill({ json: {
+      id: "plan", project: "stage4.basin", revision: "0123456789abcdef", name: "Basin",
+      needsExtent: true, initialization: { steps: [{ urn: "basin:grid", kind: "GRID" }], diagnostics: [] },
+    } });
+  });
+  await context.route("**/api/v1/twin-deployments/confirm", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ plan: "plan", bounds: [-3, 43, -2, 44] });
+    return route.fulfill({ json: { id: "job", state: "INITIALIZING", url: null, error: null } });
+  });
+  await context.route("**/api/v1/twin-deployments/job", route => route.fulfill({ json: {
+    id: "job", state: "READY", url: "http://localhost/runtime/dt/field.basin", error: null,
+  } }));
+  await page.goto("/tests/theme.html?deployProject=stage4.basin");
+  await expect(page.getByRole("textbox", { name: "Project URN" })).toHaveValue("stage4.basin");
+  await page.getByRole("button", { name: "Preview deployment" }).click();
+  await expect(page.getByText("basin:grid", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "West, south, east, north (WGS84)" }).fill("-3,43,-2,44");
+  await page.getByRole("button", { name: "Deploy twin" }).click();
+  await expect(page.getByRole("link", { name: "Open twin" })).toHaveAttribute("href", "http://localhost/runtime/dt/field.basin");
 });

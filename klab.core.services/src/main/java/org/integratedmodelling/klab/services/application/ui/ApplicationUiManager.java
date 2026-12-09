@@ -19,7 +19,11 @@ import org.springframework.web.server.ResponseStatusException;
 /** User-isolated running instances, bounded attachment tickets and independent renderer leases. */
 @Component
 public final class ApplicationUiManager implements AutoCloseable {
-  public record Request(String urn, String locale, String idempotencyKey, String resume) {}
+  public record Request(String urn, String locale, String idempotencyKey, String resume, String twinId) {
+    public Request(String urn, String locale, String idempotencyKey, String resume) {
+      this(urn, locale, idempotencyKey, resume, null);
+    }
+  }
 
   public record InstanceState(
       String id,
@@ -83,12 +87,14 @@ public final class ApplicationUiManager implements AutoCloseable {
     if (request.urn() == null
         || request.urn().isBlank()
         || request.urn().length() > 1024
+        || request.twinId() != null
+            && (request.twinId().isBlank() || request.twinId().length() > 1024)
         || request.idempotencyKey() == null
         || !request.idempotencyKey().matches("[a-zA-Z0-9-]{1,100}"))
       throw new ResponseStatusException(BAD_REQUEST);
     if (request.resume() != null && !request.resume().isBlank()) {
       var existing = owned(request.resume(), user);
-      if (!existing.published.urn().equals(request.urn()))
+      if (!matches(existing.published, request))
         throw new ResponseStatusException(CONFLICT);
       return state(existing);
     }
@@ -96,7 +102,7 @@ public final class ApplicationUiManager implements AutoCloseable {
     String previous = creations.get(key);
     if (previous != null) {
       var existing = owned(previous, user);
-      if (!existing.published.urn().equals(request.urn()))
+      if (!matches(existing.published, request))
         throw new ResponseStatusException(CONFLICT);
       return state(existing);
     }
@@ -106,7 +112,9 @@ public final class ApplicationUiManager implements AutoCloseable {
                 .count()
             >= 8)
       throw new ResponseStatusException(TOO_MANY_REQUESTS, "Application instance limit reached");
-    var published = launcher.resolve(request.urn(), request.locale(), user);
+    var published = request.twinId() == null
+        ? launcher.resolve(request.urn(), request.locale(), user)
+        : launcher.resolveTwin(request.twinId(), request.urn(), request.locale(), user);
     launcher.authorize(published, user);
     var toolkit = Objects.requireNonNull(launcher.selectToolkit(), "Missing UI toolkit");
     ApplicationBase agent;
@@ -136,6 +144,10 @@ public final class ApplicationUiManager implements AutoCloseable {
 
   public synchronized InstanceState state(String id, EngineAuthorization user) {
     return state(owned(id, user));
+  }
+
+  private static boolean matches(UiApplicationLauncher.Published published, Request request) {
+    return published.urn().equals(request.urn()) && Objects.equals(published.twinId(), request.twinId());
   }
 
   private InstanceState state(Instance instance) {

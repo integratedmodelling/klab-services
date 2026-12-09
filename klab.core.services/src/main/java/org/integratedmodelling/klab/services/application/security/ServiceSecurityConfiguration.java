@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.application.security;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -31,7 +32,11 @@ public class ServiceSecurityConfiguration {
     return http.csrf(csrf -> csrf.disable())
         .authorizeHttpRequests(
             auth ->
-                auth.requestMatchers(
+                auth.requestMatchers(HttpMethod.GET, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent")
+                    .permitAll()
+                    .requestMatchers(HttpMethod.HEAD, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent")
+                    .permitAll()
+                    .requestMatchers(
                         "/public/**",
                         "/dt",
                         "/graphiql",

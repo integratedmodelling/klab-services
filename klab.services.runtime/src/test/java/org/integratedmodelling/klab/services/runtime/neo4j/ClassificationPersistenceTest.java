@@ -332,6 +332,11 @@ class ClassificationPersistenceTest {
           when(record.get(anyInt())).thenAnswer(key -> new ArrayList<>(detached.values()).get(key.getArgument(0,Integer.class)));
           when(record.keys()).thenReturn(new ArrayList<>(detached.keySet()));
           when(record.values()).thenReturn(new ArrayList<>(detached.values()));
+          when(record.asMap()).thenAnswer(ignored -> {
+            var projection = new LinkedHashMap<String, Object>();
+            detached.forEach((key, value) -> projection.put(key, value.asObject()));
+            return projection;
+          });
           records.add(record);
         }
       }

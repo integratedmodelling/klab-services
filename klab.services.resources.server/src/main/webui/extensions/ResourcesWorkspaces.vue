@@ -7,6 +7,8 @@ import type { LanguageStatus } from "@klab-dashboard/workspaces/language-session
 import WorkspaceTree from "@klab-dashboard/workspaces/WorkspaceTree.vue";
 import type { Metadata } from "@klab-dashboard/components/metadata-card";
 import ProjectMetadataCard from "../ProjectMetadataCard.vue";
+import ProjectTwinSettings from "../ProjectTwinSettings.vue";
+import ResourcesTwinProjectBuilder from "../ResourcesTwinProjectBuilder.vue";
 import ProjectReviewPane from "../ProjectReviewPane.vue";
 import CommentPane from "../CommentPane.vue";
 import StartWorkflowDialog from "../StartWorkflowDialog.vue";
@@ -15,7 +17,8 @@ import type { AppliedComparison, ReviewAnchor, ReviewInput } from "@klab-dashboa
 import { maxCandidateBytes, type CandidateComparison } from "@klab-dashboard/workspaces/proposal-candidate";
 import {
   documentGitStatus, expandedTreeKeys, filterTree, gitDecoration, projectTree,
-  type Diagnostic, type DocumentItem, type EditorExtension, type Project, type ProjectLock, type ProjectNavigation,
+  type Diagnostic, type DigitalTwinDefinition, type DocumentItem, type EditorExtension, type Project, type ProjectLock, type ProjectNavigation,
+  type TwinInitializationPlan,
   type ReviewGlyph, type Source, type Workspace, type WorkspaceTreeNode,
 } from "@klab-dashboard/workspaces/model";
 
@@ -33,6 +36,7 @@ const editor = ref<{ find(): void; format(): void; jump(offset: number, normaliz
   commentCursor(): { revision: string; offset: number } | undefined }>();
 const catalog = ref<Workspace[]>([]);
 const workspace = ref("");
+const builderOpen = ref(false);
 const projects = ref<Record<string, Project>>({});
 const navigationProjects = ref(new Map<string, WorkspaceTreeNode>());
 interface SemanticCheck {
@@ -317,8 +321,28 @@ const languageDiagnostics = ref<Diagnostic[]>([]);
 const visible = ref(true);
 const languageEndpoint = computed(() => visible.value && source.value && project.value?.lock.editable
   ? { api: props.context.api, url: url("/source/lsp", { document: source.value.document.id }) } : undefined);
-const settings = ref({ metadata: {} as Metadata, permissions: "", definedWorldview: "", snapshot: false, communityReview: false });
+const settings = ref({ metadata: {} as Metadata, permissions: "", definedWorldview: "", snapshot: false,
+  communityReview: false, digitalTwin: null as DigitalTwinDefinition | null });
 const baselineSettings = ref<typeof settings.value>();
+const twinSettingsChanged = computed(() => settings.value.digitalTwin !== baselineSettings.value?.digitalTwin);
+const twinPlan = ref<TwinInitializationPlan>();
+const twinPlanError = ref("");
+const checkingTwin = ref(false);
+let twinPlanRequest = 0;
+async function checkTwinInitialization() {
+  const request = ++twinPlanRequest;
+  twinPlan.value = undefined;
+  twinPlanError.value = "";
+  checkingTwin.value = true;
+  try {
+    const plan = await props.context.api.get<TwinInitializationPlan>(url("/project/twin-initialization"));
+    if (request === twinPlanRequest) twinPlan.value = plan;
+  } catch (reason) {
+    if (request === twinPlanRequest) twinPlanError.value = message(reason);
+  } finally {
+    if (request === twinPlanRequest) checkingTwin.value = false;
+  }
+}
 const metadataChanged = computed(() => {
   const baseline = baselineSettings.value?.metadata;
   const draft = settings.value.metadata;
@@ -340,7 +364,8 @@ const dirty = computed(() => {
   if (!project.value || !baseline) return false;
   const draft = settings.value;
   return draft.permissions !== baseline.permissions || draft.definedWorldview !== baseline.definedWorldview
-    || draft.snapshot !== baseline.snapshot || draft.communityReview !== baseline.communityReview || metadataChanged.value;
+    || draft.snapshot !== baseline.snapshot || draft.communityReview !== baseline.communityReview
+    || metadataChanged.value || twinSettingsChanged.value;
 });
 watch(dirty, changed => { if (changed) cancelSemanticCheck(); });
 const semanticStatus = computed(() => {
@@ -469,9 +494,14 @@ function changeLock(acquire: boolean) {
   else void change();
 }
 function resetSettings(value: Project) {
+  twinPlanRequest++;
+  twinPlan.value = undefined;
+  twinPlanError.value = "";
+  checkingTwin.value = false;
   settings.value = {
     metadata: value.metadata ?? {}, permissions: value.permissions ?? "",
     definedWorldview: value.definedWorldview ?? "", snapshot: value.snapshot, communityReview: Boolean(value.communityReview),
+    digitalTwin: value.digitalTwin ?? null,
   };
   baselineSettings.value = { ...settings.value };
 }
@@ -781,6 +811,16 @@ async function applyCandidate() {
 }
 async function save() {
   if (!dirty.value || saving.value || !project.value?.lock.editable) return false;
+  if (!source.value && twinSettingsChanged.value && settings.value.digitalTwin) {
+    const twin = settings.value.digitalTwin;
+    if (twin.template || twin.persistence === "IDLE_TIMEOUT" || twin.persistence === "REINITIALIZED_ON_TIMEOUT") {
+      const minutes = twin.template ? twin.template.idleTimeoutMinutes : twin.idleTimeoutMinutes;
+      if (minutes == null || !Number.isInteger(minutes) || minutes < 1 || minutes > 2147483647) {
+        error.value = "Enter a positive idle timeout in whole minutes.";
+        return false;
+      }
+    }
+  }
   saving.value = true;
   error.value = feedback.value = "";
   try {
@@ -798,6 +838,8 @@ async function save() {
           definedWorldview: current.administrator && settings.value.definedWorldview !== (current.definedWorldview ?? "")
             ? settings.value.definedWorldview : null,
           snapshot: settings.value.snapshot === current.snapshot ? null : settings.value.snapshot,
+          ...(twinSettingsChanged.value ? settings.value.digitalTwin
+            ? { digitalTwin: settings.value.digitalTwin } : { removeDigitalTwin: true } : {}),
           ...(current.administrator && settings.value.communityReview !== Boolean(current.communityReview)
             ? { communityReview: settings.value.communityReview } : {}),
         },
@@ -955,6 +997,12 @@ async function initialize() {
     workspace.value = catalog.value[0]?.urn ?? "";
   });
 }
+async function projectBuilt(created: { workspace: string; project: string }) {
+  builderOpen.value = false;
+  await load(async () => { catalog.value = await props.context.api.get<Workspace[]>("api/v1/workspaces"); });
+  chooseWorkspace(created.workspace);
+  feedback.value = `Created ${created.project}.`;
+}
 const unregister = props.context.registerNavigationGuard?.({
   isDirty: () => dirty.value || saving.value || Boolean(reviewDirty()),
   isBusy: () => saving.value || Boolean(reviewBusy()),
@@ -1015,12 +1063,16 @@ onBeforeUnmount(() => {
               aria-label="Available workspaces" @update:model-value="chooseWorkspace">
         <q-tab v-for="entry in catalog" :key="entry.urn" :name="entry.urn" :label="entry.urn"/>
       </q-tabs>
+      <q-btn v-if="context.auth.authenticated" flat dense no-caps label="Build twin project"
+             :aria-expanded="builderOpen" @click="builderOpen = !builderOpen"/>
       <button type="button" class="workspace-icon-button" :aria-pressed="fullscreen"
               :aria-label="fullscreen ? 'Exit full screen' : 'Full screen'"
               :title="fullscreen ? 'Exit full screen' : 'Full screen'" @click="toggleFullscreen">
         <q-icon :name="fullscreen ? 'fullscreen_exit' : 'fullscreen'" size="18px"/>
       </button>
     </div>
+    <ResourcesTwinProjectBuilder v-if="builderOpen && context.auth.authenticated" :api="context.api" :workspace="workspace"
+                                  @close="builderOpen = false" @created="projectBuilt"/>
     <div v-if="pending" class="workspace-feedback" role="alert">
       <span>Save your changes before continuing?</span>
       <button type="button" :disabled="saving || !dirty || !project?.lock.editable || reviewPane?.isDirty()" @click="saveThenProceed">Save and continue</button>
@@ -1238,6 +1290,9 @@ onBeforeUnmount(() => {
           </dl>
           <ProjectMetadataCard :key="project.urn" v-model="settings.metadata"
                                :editable="project.lock.editable && !saving && !loading"/>
+          <ProjectTwinSettings v-model="settings.digitalTwin" :editable="project.lock.editable && !saving && !loading"
+                               :behaviors="project.documents.flatMap(document => document.urn && (document.type === 'BEHAVIOR' || document.type === 'APPLICATION') ? [document.urn] : [])"
+                               :plan="twinPlan" :checking="checkingTwin" :preview-error="twinPlanError" @preview="checkTwinInitialization"/>
           <label v-if="project.lock.editable" class="workspace-field">Project permissions
             <input v-model="settings.permissions" :disabled="saving || loading"/>
             <small>Use the service’s project permissions expression. An empty value grants owner-only access.</small>

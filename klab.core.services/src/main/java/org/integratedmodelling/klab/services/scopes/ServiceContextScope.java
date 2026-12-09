@@ -443,6 +443,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     ret.configuration =
         Utils.Json.parseObject(Utils.Json.asString(configuration), ConfigurationImpl.class);
     ((ConfigurationImpl) ret.configuration).setObserver(Observation.forTransport(observer));
+    if (configuration instanceof ConfigurationImpl implementation)
+      ((ConfigurationImpl) ret.configuration).deploymentSource(implementation.deploymentSource());
     return ret;
   }
 
@@ -648,7 +650,23 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     }
     var session = getParentScope(Type.SESSION, ServiceSessionScope.class);
     ret.setParentScope(session == null ? requester : session.forRequest(requester));
-    return ret;
+    return ret.withDeploymentResolutionScope();
+  }
+
+  public ServiceContextScope withDeploymentResolutionScope() {
+    if (!(configuration instanceof ConfigurationImpl implementation)
+        || implementation.deploymentSource() == null) return this;
+    var source = implementation.deploymentSource();
+    boolean needsProject = !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionProject);
+    boolean needsNamespace = source.namespace() != null
+        && !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionNamespace);
+    if (!needsProject && !needsNamespace) return this;
+    var constraints = new ArrayList<ResolutionConstraint>(2);
+    if (needsProject)
+      constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, source.project()));
+    if (needsNamespace)
+      constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, source.namespace()));
+    return withResolutionConstraints(constraints.toArray(ResolutionConstraint[]::new));
   }
 
   void setLocalOrigin(RuntimeService runtime) {

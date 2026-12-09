@@ -22,8 +22,10 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import org.apache.commons.exec.CommandLine;
+import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.configuration.Setting;
@@ -49,6 +51,7 @@ class StackImplTest {
   private HttpServer server;
   private Path remoteDirectory;
   private String remoteUrl;
+  private final AtomicInteger catalogRequests = new AtomicInteger();
 
   @BeforeEach
   void startDistributionServer() throws IOException {
@@ -57,6 +60,9 @@ class StackImplTest {
     server.createContext(
         "/",
         exchange -> {
+          if ("/klab/distribution.properties".equals(exchange.getRequestURI().getPath())) {
+            catalogRequests.incrementAndGet();
+          }
           var requested =
               remoteDirectory.resolve(exchange.getRequestURI().getPath().substring(1)).normalize();
           if (!requested.startsWith(remoteDirectory) || !Files.isRegularFile(requested)) {
@@ -77,6 +83,28 @@ class StackImplTest {
   @AfterEach
   void stopDistributionServer() {
     server.stop(0);
+  }
+
+  @Test
+  void installedDevelopBuildIsUsableWithoutAStableBuildOrPublishedCatalogLookup() throws Exception {
+    var local = temporaryDirectory.resolve("local # installations");
+    createDistribution(local, true);
+    var stackRoot = local.resolve("klab").resolve(VERSION);
+    Files.move(stackRoot.resolve(RELEASE), stackRoot.resolve("develop"));
+    var versionProperties = stackRoot.resolve(Distribution.VERSION_PROPERTIES_FILE);
+    Files.writeString(versionProperties, Files.readString(versionProperties).replace(RELEASE, "develop"));
+    var releaseProperties = stackRoot.resolve("develop").resolve(Distribution.RELEASE_PROPERTIES_FILE);
+    Files.writeString(releaseProperties, Files.readString(releaseProperties).replace(RELEASE, "develop"));
+    var settings = settings(local);
+
+    new StackImpl("klab", settings);
+    assertEquals(2, catalogRequests.getAndSet(0));
+    var stack = StackImpl.installed("klab", settings);
+    var selected = EngineImpl.selectInstalledDistributionTag(stack, settings, null, () -> false);
+
+    assertEquals("develop", selected.release());
+    assertTrue(stack.verify(selected));
+    assertEquals(0, catalogRequests.get());
   }
 
   @Test

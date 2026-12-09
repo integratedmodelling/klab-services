@@ -2728,6 +2728,38 @@ public class Utils extends org.integratedmodelling.common.utils.Utils {
      * @param branch the branch (without refs/heads/)
      * @return true if branch exists
      */
+    public record PinnedCheckout(java.nio.file.Path directory, String commit) {}
+
+    /** Stage a detached checkout using the repository endpoint's authorized credential. */
+    public static PinnedCheckout clonePinned(String specification, java.nio.file.Path staging, Scope scope) {
+      var source = java.net.URI.create(specification);
+      var ref = source.getFragment();
+      if (source.getHost() == null || source.getUserInfo() != null || source.getQuery() != null
+          || !java.util.Set.of("https", "http", "ssh", "git").contains(
+              java.util.Objects.toString(source.getScheme(), ""))) {
+        throw new IllegalArgumentException("Enter a Git URL without embedded credentials or query parameters.");
+      }
+      String endpoint = specification.split("#", 2)[0];
+      var credentials = resolveCredentials(endpoint, scope, null);
+      var provider = getCredentialsProvider(credentials);
+      var directory = staging.resolve(repositoryName(endpoint));
+      try (var git = org.eclipse.jgit.api.Git.cloneRepository().setURI(endpoint)
+          .setDirectory(directory.toFile()).setCredentialsProvider(provider)
+          .setTransportConfigCallback(transport -> secureTransport(transport, provider))
+          .setTimeout(45).call()) {
+        var repository = git.getRepository();
+        var target = ref == null || ref.isBlank() ? "HEAD" : ref;
+        var commit = repository.resolve(target + "^{commit}");
+        if (commit == null && !target.startsWith("refs/"))
+          commit = repository.resolve("refs/remotes/origin/" + target + "^{commit}");
+        if (commit == null) throw new IllegalArgumentException("The selected Git ref is unavailable.");
+        git.checkout().setName(commit.name()).call();
+        return new PinnedCheckout(directory, commit.name());
+      } catch (org.eclipse.jgit.api.errors.GitAPIException | java.io.IOException failure) {
+        throw new IllegalArgumentException("Resources could not acquire the requested Git revision.", failure);
+      }
+    }
+
     public static boolean branchExists(String gitUrl, String branch) {
       final LsRemoteCommand lsCmd = new LsRemoteCommand(null);
       lsCmd.setRemote(gitUrl);

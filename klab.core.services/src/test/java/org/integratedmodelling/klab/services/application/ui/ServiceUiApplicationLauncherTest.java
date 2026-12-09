@@ -21,6 +21,51 @@ import org.springframework.web.server.ResponseStatusException;
 
 class ServiceUiApplicationLauncherTest {
   @Test
+  void twinApplicationsUseTheirPersistedSourceAndRecheckAccessWithoutReloadingTheSource() throws Exception {
+    var instance = mock(ServiceNetworkedInstance.class);
+    var host = mock(BaseService.class, withSettings().extraInterfaces(
+        org.integratedmodelling.klab.api.services.RuntimeService.class));
+    when(instance.klabService()).thenReturn(host);
+    var runtime = (org.integratedmodelling.klab.api.services.RuntimeService) host;
+    var scope = mock(UserScope.class);
+    var authorization = mock(EngineAuthorization.class);
+    when(authorization.getScope()).thenReturn(scope);
+    var resources = mock(ResourcesService.class);
+    when(scope.getService(ResourcesService.class)).thenReturn(resources);
+    when(resources.serviceId()).thenReturn("supplier");
+    var info = new ResourceInfo();
+    info.setPermissions(Set.of(CRUDOperation.READ));
+    var launcher = new ServiceUiApplicationLauncher(instance);
+    String urn = "tests.ui.workflow";
+    for (String project : List.of("bootstrap", "external")) {
+      var app = ApplicationUiRuntimeTest.parse(
+          "web app tests.ui.workflow \"Demo\" version 1.0 using core.ui as ui action main: ui.text(\"Demo\")");
+      ((org.integratedmodelling.klab.api.lang.kactors.impl.KActorsBehaviorImpl) app).setProjectName(project);
+      var retained = new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Revision("archive", "git");
+      var source = new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source(
+          "bootstrap", "revision", "supplier", null, null, null, false, retained,
+          new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.WebApplication(urn, project, "supplier"));
+      when(runtime.twinWebSource("session.twin", scope)).thenReturn(source);
+      when(resources.info(project, KnowledgeClass.PROJECT, ResourceInfo.class, scope)).thenReturn(info);
+      when(resources.retrieveProjectApplication(project, urn, scope)).thenReturn(app);
+      when(resources.twinSource(any(), same(scope))).thenReturn(
+          new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource(
+              "bootstrap", "revision", null, null,
+              new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Revision("archive", null)));
+      var published = launcher.resolveTwin("session.twin", urn, "en", authorization);
+      assertEquals(project, published.project());
+      assertEquals("session.twin", published.twinId());
+      launcher.authorize(published, authorization);
+    }
+    verify(resources, times(1)).twinSource(any(), same(scope));
+    assertThrows(ResponseStatusException.class, () -> launcher.resolveTwin("session.twin", "another.app", "en", authorization));
+    when(runtime.twinWebSource("session.twin", scope)).thenThrow(
+        new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException("Twin inaccessible"));
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> launcher.resolveTwin("session.twin", urn, "en", authorization)).getStatusCode().value());
+  }
+
+  @Test
   void sameUrnBehaviorCannotShadowTheSavedProjectApplication() throws Exception {
     var instance = mock(ServiceNetworkedInstance.class);
     var service = mock(BaseService.class);

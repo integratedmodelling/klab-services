@@ -26,6 +26,7 @@ public class StackImpl implements Stack {
 
   private final String name;
   private final Settings settings;
+  private final boolean includePublished;
   private final Map<Tag, DistributionImpl> tags = new TreeMap<>();
   private final Map<Tag, DistributionImpl> synchronizationSources = new HashMap<>();
 
@@ -36,15 +37,28 @@ public class StackImpl implements Stack {
    * @param settings
    */
   public StackImpl(String name, Settings settings) {
+    this(name, settings, true);
+  }
+
+  /** Load the installed binary and configured source builds without consulting the publisher. */
+  public static Stack installed(String name, Settings settings) {
+    return new StackImpl(name, settings, false);
+  }
+
+  private StackImpl(String name, Settings settings, boolean includePublished) {
     this.name = name;
     this.settings = settings;
+    this.includePublished = includePublished;
     refreshTags();
   }
 
   private synchronized void refreshTags() {
     tags.clear();
     synchronizationSources.clear();
-    tags.putAll(DistributionImpl.distributions(name, settings));
+    tags.putAll(DistributionImpl.distributions(name, settings, includePublished));
+    if (!includePublished) {
+      return;
+    }
 
     var remoteDistributions =
         DistributionImpl.distributions(

@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
 import org.integratedmodelling.common.configuration.CommonConfiguration;
 import org.integratedmodelling.common.distribution.LocalInstanceImpl;
+import org.integratedmodelling.common.distribution.StackImpl;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.common.services.client.BaseServiceClient;
 import org.integratedmodelling.common.services.client.RuntimeClient;
@@ -190,13 +191,10 @@ final class TerminalSession implements AutoCloseable {
   private TerminalStackStatus stackStatus(EngineImpl client) {
     try {
       var settings = stackSettings();
-      if (stackCatalog == null || (stackCatalog.isDone()
-          && System.nanoTime() - stackCatalogLoadedAt >= STACK_CATALOG_MAX_AGE)) {
-        stackCatalog = CompletableFuture.supplyAsync(
-            () -> Stack.of("klab", settings), Thread::startVirtualThread);
-        stackCatalogLoadedAt = System.nanoTime();
-      }
-      var catalog = stackCatalog.get(5, TimeUnit.SECONDS);
+      var user = client == null ? null : client.getUser();
+      var catalog = user == null || user.getUser().isAnonymous()
+          ? StackImpl.installed("klab", settings)
+          : stackCatalogWithUpdates(settings);
       var monitor = client == null ? null : client.getServiceMonitor();
       var running = monitor == null ? null : ServiceMonitor.PRIMARY_TYPES.stream()
           .map(monitor::getServiceInstance)
@@ -204,16 +202,30 @@ final class TerminalSession implements AutoCloseable {
           .map(LocalInstance::getTag)
           .filter(tag -> tag != null)
           .findFirst().orElse(null);
-      var selected = catalog.resolve(EngineImpl.selectDistributionTag(catalog, settings,
+      var selected = EngineImpl.selectInstalledDistributionTag(catalog, settings,
           settings.get(Setting.CURRENT_DISTRIBUTION_TAG, String.class),
-          () -> client != null && client.getUser() != null && client.hasDeveloperGroup()));
+          () -> user != null && client.hasDeveloperGroup());
       return TerminalStackStatus.inspect(catalog, selected, running);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       return TerminalStackStatus.unavailable();
-    } catch (ExecutionException | RuntimeException | TimeoutException failure) {
+    } catch (RuntimeException failure) {
       Logging.INSTANCE.warn("Could not check the local k.LAB stack", failure);
       return TerminalStackStatus.unavailable();
+    }
+  }
+
+  private Stack stackCatalogWithUpdates(Settings settings) throws InterruptedException {
+    if (stackCatalog == null || (stackCatalog.isDone()
+        && System.nanoTime() - stackCatalogLoadedAt >= STACK_CATALOG_MAX_AGE)) {
+      stackCatalog = CompletableFuture.supplyAsync(
+          () -> Stack.of("klab", settings), Thread::startVirtualThread);
+      stackCatalogLoadedAt = System.nanoTime();
+    }
+    try {
+      return stackCatalog.get(5, TimeUnit.SECONDS);
+    } catch (ExecutionException | TimeoutException failure) {
+      return StackImpl.installed("klab", settings);
     }
   }
 
@@ -283,6 +295,31 @@ final class TerminalSession implements AutoCloseable {
 
   void register(KlabCommandLine cli) {
     new TerminalServiceCommands(this::serviceClients, TerminalServiceCommands::openBrowser).register(cli);
+    cli.command("project", "Projects", "Create a project in Resources")
+        .subCommand("create", "Create project", "Generate a standard digital twin project")
+        .option("digital-twin", null, "Run the digital twin project builder", "Digital twin project")
+        .option("service", null, "Select a local Resources service by name", "Resources name", String.class, null)
+        .handler(line -> {
+          arguments(line, 0, "project create --digital-twin [--service NAME]");
+          if (!line.getOptions().containsKey("digital-twin") || !line.isInteractive())
+            throw usage(line, "Use project create --digital-twin in an interactive terminal.");
+          var engine = engine();
+          var user = engine.getUser();
+          var suppliers = TerminalServiceDirectory.available(serviceClients(),
+              service -> service instanceof ResourcesService && service.isLocal());
+          var name = line.getOptions().get("service", String.class);
+          if (name == null && suppliers.size() != 1)
+            throw usage(line, "Select a local Resources service with --service. Available: "
+                + suppliers.stream().map(TerminalServiceDirectory.Entry::name).toList());
+          var resources = (BaseServiceClient) (name == null ? suppliers.getFirst().client()
+              : TerminalServiceCommands.named(suppliers, name, line).client());
+          var topology = BaseServiceClient.scopeNotification(user,
+              engine.getServiceMonitor().getAllServices(KlabService.class));
+          if (!resources.notifyScope(topology, user))
+            throw new IllegalStateException("Resources could not establish service routing.");
+          return TerminalTwinProjectBuilder.create((ResourcesService) resources, user, line::ask, out::println);
+        }).parent()
+        .build();
     new TerminalStackCommands(this::stackSettings, this::changeStack,
         () -> engine().hasDeveloperGroup(), out::println).register(cli);
     cli.command("?", "Current status", "Show authentication, scopes, observation focus and services")
@@ -392,6 +429,38 @@ final class TerminalSession implements AutoCloseable {
               .persistence(Persistence.IDLE_TIMEOUT)
               .build();
           return select(user.getUserSession(runtime).createContext(configuration));
+        }).parent()
+        .subCommand("deploy", "Deploy a twin", "Initialize a twin from a project folder, project URN, or Git URL")
+        .option("service", null, "Select a Runtime by its advertised name", "Runtime name", String.class, null)
+        .option("credential", null, "Use a credential saved by the Resources supplier for Git", "Credential ID",
+            String.class, null)
+        .option("extent", null, "Select west,south,east,north in WGS84 when the observer has no extent",
+            "Spatial extent", String.class, null)
+        .option("no-open", null, "Print the twin URL without opening the browser", "Print only")
+        .handler(line -> {
+          arguments(line, 1, "scope deploy [--service NAME] [--extent W,S,E,N] [--no-open] SOURCE");
+          var engine = engine();
+          var user = engine.getUser();
+          var clients = serviceClients();
+          var source = line.getParameters().getFirst();
+          boolean localOnly = TerminalTwinDeployment.sourceKind(source)
+              == org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.SourceKind.FOLDER;
+          var runtimes = TerminalServiceDirectory.available(clients,
+              service -> service instanceof RuntimeClient && (!localOnly || service.isLocal()));
+          var name = line.getOptions().get("service", String.class);
+          if (name == null && runtimes.size() != 1)
+            throw usage(line, "Select a Runtime with --service. Available: "
+                + runtimes.stream().map(TerminalServiceDirectory.Entry::name).toList());
+          var runtime = (RuntimeClient) (name == null ? runtimes.getFirst().client()
+              : TerminalServiceCommands.named(runtimes, name, line).client());
+          var topology = BaseServiceClient.scopeNotification(user,
+              engine.getServiceMonitor().getAllServices(KlabService.class));
+          if (!runtime.notifyScope(topology, user))
+            throw new IllegalStateException("The selected Runtime could not establish service routing.");
+          return TerminalTwinDeployment.deploy(runtime, user, source,
+              line.getOptions().get("extent", String.class), line.getOptions().containsKey("no-open"),
+              TerminalServiceCommands::openBrowser, terminal == null ? null : line::ask,
+              line.getOptions().get("credential", String.class));
         }).parent()
         .subCommand("focus", "Focus an observation", "Select an observation by ID within the current twin")
         .handler(line -> {

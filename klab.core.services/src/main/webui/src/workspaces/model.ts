@@ -59,6 +59,26 @@ interface Activity {
   workflowIds?: string[];
 }
 
+export interface DigitalTwinDefinition {
+  name?: string | null;
+  description?: string | null;
+  behaviorUrn?: string | null;
+  persistence?: string | null;
+  idleTimeoutMinutes?: number | null;
+  template?: {
+    idleTimeoutMinutes: number | null;
+    persistentUsers: string[];
+    persistentGroups: string[];
+  } | null;
+}
+
+export interface TwinInitializationPlan {
+  rootNamespace?: string | null;
+  rootPresent: boolean;
+  steps: { kind: string; urn: string; order: number; offset: number }[];
+  diagnostics: { message: string; offset: number; length: number }[];
+}
+
 export interface Project {
   urn: string;
   description?: string;
@@ -73,6 +93,7 @@ export interface Project {
   permissions?: string;
   settingsRevision: string;
   communityReview?: boolean;
+  digitalTwin?: DigitalTwinDefinition | null;
   repository?: Repository;
   documents: DocumentItem[];
   navigation?: NavigationNode[];

@@ -4,7 +4,10 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
 import type { SemanticResponse } from "@klab-dashboard/knowledge/model";
-import type { DashboardContext } from "@klab-dashboard/types";
+import type { ServiceApi } from "@klab-dashboard/services/api";
+import type { AuthState } from "@klab-dashboard/services/auth";
+import { twinPagePath } from "./twin-links";
+import { runtimeMapCenter, runtimeMapTiles, runtimeMapZoom } from "./runtime-map-defaults";
 import TwinObservationTree from "./TwinObservationTree.vue";
 
 const TwinGraphView = defineAsyncComponent(() => import("./TwinGraphView.vue"));
@@ -30,10 +33,14 @@ interface ObservationLayer {
   image?: { png: string; bounds: [number, number, number, number] };
 }
 
-const props = defineProps<{ twinId: string; context: DashboardContext; embedded?: boolean }>();
+const props = defineProps<{
+  twinKey: string;
+  context: { api: ServiceApi; auth: AuthState };
+  embedded?: boolean;
+  standalone?: boolean;
+}>();
 const authenticated = computed(() => !props.embedded && props.context.auth.authenticated);
-const path = computed(() => `${authenticated.value ? "" : "public/"}runtime-twin/${encodeURIComponent(props.twinId)}`);
-const standaloneUrl = computed(() => `ui/session-monitor?twin=${encodeURIComponent(props.twinId)}`);
+const path = computed(() => `${authenticated.value ? "" : "public/"}runtime-twin/${props.twinKey}`);
 const view = ref<MapView>();
 const error = ref("");
 const mapError = ref("");
@@ -56,7 +63,6 @@ const showScenarios = computed(() => scenariosOpen.value || hoveredCorner.value 
 const showOptions = computed(() => optionsOpen.value || hoveredCorner.value === "options");
 const submissionStatus = ref("");
 const busy = ref(false);
-const bilbao: L.LatLngTuple = [43.263, -2.935];
 const groupedObservers = computed(() => {
   const groups = new Map<string, Observer[]>();
   for (const observer of view.value?.observers ?? []) {
@@ -126,7 +132,7 @@ function drawGeometry(geoJson: string | null) {
       mapError.value = "The observer’s geometry could not be displayed.";
     }
   }
-  map.setView(bilbao, 11);
+  map.setView(runtimeMapCenter, runtimeMapZoom);
   if (!geoJson) locate(false);
 }
 
@@ -144,7 +150,7 @@ async function loadView() {
   } catch {
     if (!request.signal.aborted) error.value = view.value
       ? "Could not switch observers. Try again."
-      : "This digital twin is unavailable. Public twins can be viewed without signing in.";
+      : "Digital twin unavailable.";
   }
 }
 
@@ -315,7 +321,7 @@ async function observe(expression: SemanticResponse) {
   }
 }
 
-const composerApi: DashboardContext["api"] = {
+const composerApi: ServiceApi = {
   get: (...args) => props.context.api.get(...args),
   request: (route, options) => props.context.api.request(
     `${path.value}/${route.replace(/^api\/v1\//, "")}`, options,
@@ -329,7 +335,7 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   view.value = undefined;
   observed?.remove();
   observed = undefined;
-  map?.setView(bilbao, 11);
+  map?.setView(runtimeMapCenter, runtimeMapZoom);
   lastGeometry = undefined;
   locationRequest++;
   focus.value = null;
@@ -343,7 +349,7 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   const request = new AbortController();
   const pulse = () => {
     if (document.hidden || !view.value) return;
-    void props.context.api.request(`runtime-dashboard/twins/${encodeURIComponent(props.twinId)}/presence`,
+    void props.context.api.request(`runtime-dashboard/twins/${props.twinKey}/presence`,
       { method: "POST", signal: request.signal }).catch(() => {});
   };
   const timer = window.setInterval(pulse, 30_000);
@@ -367,11 +373,12 @@ watch(graphView, async (next) => {
 
 onMounted(() => {
   if (!canvas.value) return;
-  map = L.map(canvas.value, { zoomControl: false, worldCopyJump: true }).setView(bilbao, 11);
+  map = L.map(canvas.value, { zoomControl: false, worldCopyJump: true })
+    .setView(runtimeMapCenter, runtimeMapZoom);
   map.createPane(observationPane).style.zIndex = "410";
   map.attributionControl.setPrefix(false);
   L.control.zoom({ position: "bottomleft" }).addTo(map);
-  street = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  street = L.tileLayer(runtimeMapTiles, {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   });
@@ -393,7 +400,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="twin-map" :class="{ embedded }" :aria-label="view?.name || 'Digital twin'">
+  <section class="twin-map" :class="{ embedded, standalone }" :aria-label="view?.name || 'Digital twin'">
     <div v-show="!graphView" ref="canvas" class="map-canvas" aria-label="Observed geometry map" />
 
     <TwinGraphView v-if="graphView" :key="graphView" :api="context.api"
@@ -475,7 +482,7 @@ onBeforeUnmount(() => {
       <div class="map-caption overlay">
         <strong>{{ view?.name || "Digital twin" }}</strong>
         <span v-if="view?.observerId">{{ view.observers.find(observer => observer.id === view?.observerId)?.name }}</span>
-        <a v-if="embedded" :href="standaloneUrl" target="_blank" rel="noopener">Open in Runtime</a>
+        <a v-if="embedded" :href="twinPagePath(twinKey)" target="_blank" rel="noopener">Open in Runtime</a>
         <p v-if="error || mapError" role="alert">{{ error || mapError }}</p>
         <p v-else-if="!view" role="status">Loading digital twin…</p>
         <p v-else-if="submissionStatus" role="status">{{ submissionStatus }}</p>
@@ -489,6 +496,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .twin-map { position: relative; isolation: isolate; min-height: 440px; height: min(74vh, 850px); color: var(--klab-ink); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); overflow: hidden; background: var(--klab-surface); }
 .twin-map.embedded { margin: 0; width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
+.twin-map.standalone { flex: 1; height: auto; min-height: 320px; border: 0; border-radius: 0; }
 .map-canvas { position: absolute; inset: 0; background: var(--klab-ground, #e6ebe8); }
 .overlay { background: color-mix(in srgb, var(--klab-surface) 90%, transparent); border: 1px solid var(--klab-border); border-radius: 8px; backdrop-filter: blur(12px); }
 .map-tools, .composer-overlay, .scenarios-overlay, .options-overlay, .map-caption { position: absolute; z-index: 600; }

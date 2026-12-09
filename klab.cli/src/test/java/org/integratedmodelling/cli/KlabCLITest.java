@@ -12,7 +12,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.integratedmodelling.common.authentication.AnonymousUser;
 import org.integratedmodelling.common.commandline.KlabCommandLine;
+import org.integratedmodelling.common.distribution.StackImpl;
 import org.integratedmodelling.common.services.client.RuntimeClient;
 import org.integratedmodelling.common.services.client.engine.EngineImpl;
 import org.integratedmodelling.common.services.client.engine.ServiceMonitor;
@@ -20,6 +22,8 @@ import org.integratedmodelling.common.services.client.engine.SettingsImpl;
 import org.integratedmodelling.klab.api.cli.FormattedString;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.engine.distribution.Stack;
 import org.integratedmodelling.klab.api.exceptions.KlabCommandLineError;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
@@ -102,6 +106,32 @@ class KlabCLITest {
     assertEquals(1, KlabCLI.run(
         new String[] {"stack", "delete", "--remote", "1.0.0/master/202608051200"}, out, err));
     assertTrue(stderr.toString().contains("published distribution catalog is read-only"));
+  }
+
+  @Test
+  void anonymousStatusReportsTheInstalledBuild(@TempDir Path temp) {
+    var settings = mock(Settings.class);
+    when(settings.get(Setting.RUN_DIRECTORY, File.class)).thenReturn(temp.toFile());
+    when(settings.get(Setting.USE_DEVELOPMENT_DISTRIBUTION_IF_AVAILABLE, Boolean.class))
+        .thenReturn(false);
+    var user = mock(UserScope.class);
+    when(user.getUser()).thenReturn(new AnonymousUser());
+    var stack = mock(Stack.class);
+    var tag = Stack.Tag.of(Version.create("1.2.3"), "develop", "installed", true, true);
+    when(stack.tags()).thenReturn(List.of(tag));
+    var stdout = new StringWriter();
+    var stderr = new StringWriter();
+    try (var settingsFactory = mockStatic(SettingsImpl.class);
+        var stacks = mockStatic(StackImpl.class);
+        var engines = mockConstruction(EngineImpl.class, (engine, context) ->
+            when(engine.getUser()).thenReturn(null, user))) {
+      settingsFactory.when(SettingsImpl::forEngine).thenReturn(settings);
+      stacks.when(() -> StackImpl.installed("klab", settings)).thenReturn(stack);
+      assertEquals(0, KlabCLI.run(new String[] {"?"},
+          new PrintWriter(stdout, true), new PrintWriter(stderr, true)), stderr.toString());
+      assertTrue(stdout.toString().contains("1.2.3/develop/installed (selected)"), stdout.toString());
+      verify(engines.constructed().getFirst()).bootCli(false);
+    }
   }
 
   @Test

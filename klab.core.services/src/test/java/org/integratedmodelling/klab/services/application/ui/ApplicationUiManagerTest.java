@@ -80,6 +80,36 @@ class ApplicationUiManagerTest {
   }
 
   @Test
+  void twinInstancesHaveExecutableAuthorityOnlyForTheirOwnTwinAndViewer() {
+    var launcher = mock(UiApplicationLauncher.class);
+    when(launcher.selectToolkit()).thenAnswer(call -> UiToolkitLease.quasar());
+    var alice = user("alice");
+    var bob = user("bob");
+    var application = new UiApplicationLauncher.Published(
+        "examples.workflow", "project", "resources", null, UiPresentation.defaults(), Map.of(), "session.twin");
+    when(launcher.resolveTwin("session.twin", application.urn(), "en", alice)).thenReturn(application);
+    try (var model = new ApplicationUiModel();
+        var manager = manager(launcher, mock(ServiceAuthorizationManager.class), model)) {
+      var first = manager.launch(new ApplicationUiManager.Request(application.urn(), "en", "one", null,
+          "session.twin"), alice);
+      var second = manager.launch(new ApplicationUiManager.Request(application.urn(), "en", "two", null,
+          "session.twin"), alice);
+      assertNotEquals(first.id(), second.id());
+      assertEquals(404, assertThrows(ResponseStatusException.class, () -> manager.state(first.id(), bob))
+          .getStatusCode().value());
+      assertEquals(409, assertThrows(ResponseStatusException.class, () -> manager.launch(
+          new ApplicationUiManager.Request(application.urn(), "en", "one", null, "session.other"), alice))
+          .getStatusCode().value());
+      assertEquals(409, assertThrows(ResponseStatusException.class, () -> manager.launch(
+          new ApplicationUiManager.Request(application.urn(), "en", "three", first.id()), alice))
+          .getStatusCode().value());
+      doThrow(new ResponseStatusException(HttpStatus.NOT_FOUND)).when(launcher).authorize(application, alice);
+      assertEquals(404, assertThrows(ResponseStatusException.class, () -> manager.state(first.id(), alice))
+          .getStatusCode().value());
+    }
+  }
+
+  @Test
   void isolatesUsersAndMakesLaunchRetriesIdempotent() {
     var launcher = mock(UiApplicationLauncher.class);
     var releases = new AtomicInteger();

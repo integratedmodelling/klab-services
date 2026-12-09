@@ -48,16 +48,35 @@ public class RuntimeTwinViewController {
 
   public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {}
 
+  public record TwinInterface(String twinId, String urn) {}
+
+  @GetMapping("/runtime-twin/{id}/interface")
+  @Secured(Role.USER)
+  public org.springframework.http.ResponseEntity<TwinInterface> twinInterface(
+      @PathVariable("id") String key, Principal principal) {
+    var user = RuntimeDashboardController.requester(principal);
+    String id = TwinWebId.decode(key);
+    try {
+      var source = server.klabService().twinWebSource(id, user);
+      var app = source == null ? null : source.webApplication();
+      return org.springframework.http.ResponseEntity.ok()
+          .cacheControl(org.springframework.http.CacheControl.noStore())
+          .body(new TwinInterface(id, app == null ? null : app.urn()));
+    } catch (org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException denied) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+  }
+
   @GetMapping("/public/runtime-twin/{id}")
   public MapView publicMap(@PathVariable("id") String id, @RequestParam(name = "observer", required = false) Long observer) {
-    return map(id, observer, null);
+    return map(TwinWebId.decode(id), observer, null);
   }
 
   @GetMapping("/runtime-twin/{id}")
   @Secured(Role.USER)
   public MapView userMap(@PathVariable("id") String id, @RequestParam(name = "observer", required = false) Long observer,
       Principal principal) {
-    return map(id, observer, RuntimeDashboardController.requester(principal));
+    return map(TwinWebId.decode(id), observer, RuntimeDashboardController.requester(principal));
   }
 
   private MapView map(String id, Long observer, ServiceUserScope user) {
@@ -70,6 +89,7 @@ public class RuntimeTwinViewController {
         : observers.stream().filter(candidate -> candidate.id().equals(observer.toString())).findFirst()
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Observer unavailable."));
     String definition = selected == null ? null : graph.getTwinObservedGeometry(id, Long.parseLong(selected.id()), user);
+    if (definition == null && (selected == null || observer == null)) definition = twin.deploymentGeometry();
     var geometry = definition == null ? null : RuntimeService.observerGeoJson(Geometry.create(definition));
     return new MapView(twin.name(), observers, selected == null ? null : selected.id(), geometry, owns(twin, user));
   }
@@ -78,7 +98,7 @@ public class RuntimeTwinViewController {
   public List<TwinTreeRow> publicTree(@PathVariable("id") String id,
       @RequestParam(name = "parent", required = false) Long parent,
       @RequestParam(name = "q", required = false) String query) {
-    return tree(id, parent, query, null);
+    return tree(TwinWebId.decode(id), parent, query, null);
   }
 
   @GetMapping("/runtime-twin/{id}/observations")
@@ -86,7 +106,7 @@ public class RuntimeTwinViewController {
   public List<TwinTreeRow> userTree(@PathVariable("id") String id,
       @RequestParam(name = "parent", required = false) Long parent,
       @RequestParam(name = "q", required = false) String query, Principal principal) {
-    return tree(id, parent, query, RuntimeDashboardController.requester(principal));
+    return tree(TwinWebId.decode(id), parent, query, RuntimeDashboardController.requester(principal));
   }
 
   private List<TwinTreeRow> tree(String id, Long parent, String query, ServiceUserScope user) {
@@ -99,14 +119,14 @@ public class RuntimeTwinViewController {
 
   @GetMapping("/public/runtime-twin/{id}/graphs/{kind:dataflow|provenance}")
   public TwinGraph publicGraph(@PathVariable("id") String id, @PathVariable("kind") String kind) {
-    return twinGraph(id, kind, null);
+    return twinGraph(TwinWebId.decode(id), kind, null);
   }
 
   @GetMapping("/runtime-twin/{id}/graphs/{kind:dataflow|provenance}")
   @Secured(Role.USER)
   public TwinGraph userGraph(@PathVariable("id") String id, @PathVariable("kind") String kind,
       Principal principal) {
-    return twinGraph(id, kind, RuntimeDashboardController.requester(principal));
+    return twinGraph(TwinWebId.decode(id), kind, RuntimeDashboardController.requester(principal));
   }
 
   private TwinGraph twinGraph(String id, String kind, ServiceUserScope user) {
@@ -118,14 +138,14 @@ public class RuntimeTwinViewController {
   @GetMapping("/public/runtime-twin/{id}/observations/{observation}/geometry")
   public ObservationLayer publicObservationGeometry(@PathVariable("id") String id,
       @PathVariable("observation") long observation) {
-    return observationGeometry(id, observation, null);
+    return observationGeometry(TwinWebId.decode(id), observation, null);
   }
 
   @GetMapping("/runtime-twin/{id}/observations/{observation}/geometry")
   @Secured(Role.USER)
   public ObservationLayer userObservationGeometry(@PathVariable("id") String id,
       @PathVariable("observation") long observation, Principal principal) {
-    return observationGeometry(id, observation, RuntimeDashboardController.requester(principal));
+    return observationGeometry(TwinWebId.decode(id), observation, RuntimeDashboardController.requester(principal));
   }
 
   private ObservationLayer observationGeometry(String id, long observation, ServiceUserScope user) {
@@ -151,16 +171,18 @@ public class RuntimeTwinViewController {
   public SemanticSearchResponse semanticSearch(@PathVariable("id") String id,
       @RequestBody SemanticSearchRequest request, Principal principal) {
     var user = RuntimeDashboardController.requester(principal);
-    requireOwner(visible(graph(), id, user), user);
+    requireOwner(visible(graph(), TwinWebId.decode(id), user), user);
     return reasoner().semanticSearch(request, user);
   }
 
   @PostMapping("/runtime-twin/{id}/observe")
   @Secured(Role.USER)
-  public long observe(@PathVariable("id") String id, @RequestBody ObservationRequest request, Principal principal) {
+  public long observe(@PathVariable("id") String segment, @RequestBody ObservationRequest request, Principal principal) {
+    var id = TwinWebId.decode(segment);
     var user = RuntimeDashboardController.requester(principal);
     var graph = graph();
-    requireOwner(visible(graph, id, user), user);
+    var twin = visible(graph, id, user);
+    requireOwner(twin, user);
     if (request.expression() == null || request.expression().isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose an observable.");
     }
@@ -178,7 +200,7 @@ public class RuntimeTwinViewController {
     runtime.serviceScope().getServices(Resolver.class).forEach(scope::addService);
     runtime.serviceScope().getServices(ResourcesService.class).forEach(scope::addService);
     var focus = selectedObservation(scope, request.focus());
-    var observer = selectedObservation(scope, request.observer());
+    var observer = request.observer() == null ? scope.getObserver() : selectedObservation(scope, request.observer());
     if (observer != null && (!observer.getObservable().is(SemanticType.AGENT)
         || observer.getObservable().getSemantics().isCollective())) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose an individual observer.");
@@ -187,6 +209,8 @@ public class RuntimeTwinViewController {
     if (geometry == null || geometry.isEmpty() || geometry.isUniversal()) {
       geometry = focus == null ? null : focus.getGeometry();
     }
+    if ((geometry == null || geometry.isEmpty() || geometry.isUniversal())
+        && twin.deploymentGeometry() != null) geometry = Geometry.create(twin.deploymentGeometry());
     if (geometry == null || geometry.isEmpty() || geometry.isUniversal()) geometry = viewport(request.bounds());
     var observation = new ObservationImpl();
     observation.setObservable(observable);

@@ -16,6 +16,18 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 
 public class ConfigurationImpl implements DigitalTwin.Configuration {
 
+  private transient org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source deploymentSource;
+
+  /** Internal Runtime state, deliberately outside the client configuration properties. */
+  public org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source deploymentSource() {
+    return deploymentSource;
+  }
+
+  public void deploymentSource(
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source) {
+    deploymentSource = source;
+  }
+
   private ResourcePrivileges accessRights;
   private Persistence persistence;
   private String name;

@@ -11,6 +11,7 @@ const metadata = {
 
 async function openProject(page: Page, editable = true, theme = "light") {
   let savedMetadata = metadata;
+  let savedTwin: unknown = null;
   const updateRequests: { body: string; path: string }[] = [];
   const requests: string[] = [];
   const lock = { editable, canLock: true, locked: editable, owned: editable };
@@ -22,14 +23,22 @@ async function openProject(page: Page, editable = true, theme = "light") {
     switch (path.split("/").at(-1)) {
       case "lock": return route.fulfill({ json: lock });
       case "navigation": return route.fulfill({ json: [{ urn: "sample.project", children: [] }] });
+      case "twin-initialization": return route.fulfill({ json: {
+        rootNamespace: "project", rootPresent: true, diagnostics: [],
+        steps: [{ kind: "GRID", urn: "project.lattice", order: 20, offset: 45 },
+          { kind: "OBSERVER", urn: "project.observer", order: 1, offset: 80 }],
+      } });
       case "project":
         if (method === "PUT") {
           updateRequests.push({ body: request.postData()!, path });
-          savedMetadata = request.postDataJSON().settings.metadata;
+          const settings = request.postDataJSON().settings;
+          savedMetadata = settings.metadata;
+          if (settings.removeDigitalTwin) savedTwin = null;
+          else if (settings.digitalTwin) savedTwin = settings.digitalTwin;
           return route.fulfill({ json: [] });
         }
         return route.fulfill({ json: { urn: "sample.project", description: "Example project", version: "1.0",
-          metadata: savedMetadata, documents: [], lock, administrator: false, snapshot: false,
+          metadata: savedMetadata, digitalTwin: savedTwin, documents: [], lock, administrator: false, snapshot: false,
           canManageRepository: false, settingsRevision: "revision-1" } });
       default: return route.fulfill({ json: [{ urn: "sample", projects: ["sample.project"] }] });
     }
@@ -39,6 +48,82 @@ async function openProject(page: Page, editable = true, theme = "light") {
   await expect(page.getByRole("heading", { name: "Project settings" })).toBeVisible();
   return { requests, updateRequests };
 }
+
+test("edits both deployment modes, checks initialization on demand, and explicitly removes the definition", async ({ page }, info) => {
+  const { requests, updateRequests } = await openProject(page);
+  const settings = page.getByRole("region", { name: "Digital twin deployment" });
+  const mode = settings.getByLabel("Deployment mode");
+  const save = page.getByRole("button", { name: "Save settings" });
+  const timeout = settings.getByLabel("Idle timeout (minutes)");
+  await expect(mode).toHaveValue("none");
+  await mode.selectOption("direct");
+  await settings.getByLabel("Display name").fill("Basin twin");
+  await settings.getByLabel("Behavior URN").fill("water.basin.explorer");
+  await settings.getByLabel("Persistence", { exact: true }).selectOption("IDLE_TIMEOUT");
+  await timeout.fill("0");
+  await save.click();
+  await expect(page.getByText("Enter a positive idle timeout in whole minutes.")).toBeVisible();
+  expect(updateRequests).toHaveLength(0);
+  await timeout.fill("45");
+  await save.click();
+  await expect.poll(() => updateRequests.length).toBe(1);
+  expect(JSON.parse(updateRequests[0].body).settings.digitalTwin).toEqual({ name: "Basin twin",
+    behaviorUrn: "water.basin.explorer", persistence: "IDLE_TIMEOUT", idleTimeoutMinutes: 45 });
+  await expect(save).toBeDisabled();
+
+  await mode.selectOption("template");
+  await timeout.fill("120");
+  await settings.getByLabel("Users allowed to keep their twins").fill("bob, alice, bob");
+  await settings.getByLabel("Groups allowed to keep their twins").fill("Researchers\nReviewers");
+  await save.click();
+  await expect.poll(() => updateRequests.length).toBe(2);
+  expect(JSON.parse(updateRequests[1].body).settings.digitalTwin).toEqual({ name: "Basin twin",
+    behaviorUrn: "water.basin.explorer", template: { idleTimeoutMinutes: 120,
+      persistentUsers: ["alice", "bob"], persistentGroups: ["Researchers", "Reviewers"] } });
+  await expect(save).toBeDisabled();
+  await expect(mode).toHaveValue("template");
+  expect(requests.filter(path => path.includes("twin-initialization"))).toHaveLength(0);
+  await settings.getByRole("button", { name: "Check saved initialization" }).click();
+  await expect(settings.getByRole("listitem")).toHaveText(["project.lattice grid · order 20", "project.observer observer · order 1"]);
+  expect(requests.filter(path => path.includes("twin-initialization"))).toHaveLength(1);
+  await settings.screenshot({ path: info.outputPath("template-project-settings.png") });
+
+  await mode.selectOption("none");
+  await save.click();
+  await expect.poll(() => updateRequests.length).toBe(3);
+  expect(JSON.parse(updateRequests[2].body).settings.removeDigitalTwin).toBe(true);
+  expect(JSON.parse(updateRequests[2].body).settings.digitalTwin).toBeUndefined();
+  await expect(save).toBeDisabled();
+});
+
+test("previews the twin project before creating the reviewed source", async ({ page }) => {
+  const requests: { operation: string; input: Record<string, unknown> }[] = [];
+  await page.route("**/api/v1/workspaces**", route => route.fulfill({
+    json: [{ urn: "sample", projects: [] }],
+  }));
+  await page.route("**/api/v1/twin-project-builder/*", route => {
+    const operation = route.request().url().split("/").at(-1)!;
+    requests.push({ operation, input: route.request().postDataJSON() });
+    return route.fulfill({ json: operation === "preview"
+      ? { revision: "preview", namespace: "water.basin", files: { "src/water.basin.kim": "namespace water.basin;" },
+        errors: [], warnings: ["Select a deployment extent."] }
+      : { workspace: "sample", project: "example.water.basin", namespace: "water.basin" } });
+  });
+  await page.goto("/tests/project-settings.html?signed-in");
+  await page.getByRole("button", { name: "Build twin project" }).click();
+  const builder = page.getByRole("region", { name: "Build twin project" });
+  await builder.getByLabel("Project name").fill("example.water.basin");
+  await builder.getByRole("button", { name: "Preview project" }).click();
+  await expect(builder.getByText("namespace water.basin;")).toBeVisible();
+  expect(requests.map(item => item.operation)).toEqual(["preview"]);
+  await builder.getByLabel("Grid span in metres (optional)").fill("1000");
+  await expect(builder.getByRole("button", { name: "Create project" })).toHaveCount(0);
+  await builder.getByRole("button", { name: "Preview project" }).click();
+  await builder.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByText("Created example.water.basin.")).toBeVisible();
+  expect(requests.map(item => item.operation)).toEqual(["preview", "preview", "create"]);
+  expect(requests[2].input).toEqual({ revision: "preview", project: requests[1].input });
+});
 
 test("shows review activity on the right of each associated workspace tree item", async ({ page }) => {
   await page.route("**/api/v1/workspaces", route => route.fulfill({

@@ -97,6 +97,16 @@ public final class KlabCLI extends KlabCommandLine implements AutoCloseable {
         out.println("  --skip-auth  Start with an anonymous identity");
         return cli.print(cli.executeArguments("help"));
       }
+      if (args.length >= 2 && "project".equals(args[0]) && "create".equals(args[1])) {
+        var input = new java.io.BufferedReader(
+            new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
+        cli.setInput(prompt -> {
+          out.print(prompt);
+          out.flush();
+          try { return input.readLine(); }
+          catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        });
+      }
       return cli.print(cli.executeArguments(args));
     } catch (Exception failure) {
       err.println(failure.getMessage());
