@@ -292,7 +292,7 @@ terrain.print()
 contents <- terrain.csv()
 ```
 
-With `using core.file as file` an agent can save the text using `file.write("terrain.csv", contents)`. [Executable table definition and supported snapshot operations](OBSERVATION_TABLE_IMPLEMENTATION.md#using-the-first-increment)
+With `using core.file as file` an agent can save the text using `file.write("terrain.csv", contents)`. [Observation tables and export](TABLES.md#request-and-export-a-table)
 
 ## core.email
 
