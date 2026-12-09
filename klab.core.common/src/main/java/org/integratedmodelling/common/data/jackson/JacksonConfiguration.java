@@ -415,6 +415,11 @@ public class JacksonConfiguration {
 
     private Object deserializeObject(JsonNode node, JsonParser parser, Class<?> cls,
         JavaType declaredType) throws Exception {
+      if (cls == org.integratedmodelling.klab.api.digitaltwin.GridAlignment.class) {
+        var grid = ((com.fasterxml.jackson.databind.node.ObjectNode) node).deepCopy();
+        grid.remove(CLASS_FIELD);
+        return parser.getCodec().treeToValue(grid, cls);
+      }
       Iterator<String> fields = node.fieldNames();
       var constructor = cls.getDeclaredConstructor();
       constructor.setAccessible(true);

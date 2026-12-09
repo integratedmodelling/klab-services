@@ -13,6 +13,7 @@ public class ProjectSettings implements Serializable {
   private Boolean communityReview;
   private DigitalTwinDefinition digitalTwin;
   private Boolean removeDigitalTwin;
+  private Boolean removeTwinPublicationDraft;
 
   /** Null leaves a stored definition unchanged in a settings update. */
   public DigitalTwinDefinition getDigitalTwin() { return digitalTwin; }
@@ -21,6 +22,9 @@ public class ProjectSettings implements Serializable {
   /** Explicit removal for settings updates. This flag is never stored in the manifest. */
   public Boolean getRemoveDigitalTwin() { return removeDigitalTwin; }
   public void setRemoveDigitalTwin(Boolean removeDigitalTwin) { this.removeDigitalTwin = removeDigitalTwin; }
+
+  public Boolean getRemoveTwinPublicationDraft() { return removeTwinPublicationDraft; }
+  public void setRemoveTwinPublicationDraft(Boolean value) { removeTwinPublicationDraft = value; }
 
   /** Administrator-controlled resource record setting. Null leaves the setting unchanged. */
   public Boolean getCommunityReview() { return communityReview; }

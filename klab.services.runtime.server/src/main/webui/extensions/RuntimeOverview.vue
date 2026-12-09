@@ -16,6 +16,7 @@ const loading = ref(false);
 const error = ref("");
 const dialog = ref<{ kind: "session" } | { kind: "twin"; session: Session }>();
 const deploymentProject = new URLSearchParams(location.search).get("deployProject") ?? undefined;
+const templateId = new URLSearchParams(location.search).get("updateTemplate") ?? undefined;
 const deploymentOpen = ref(!!deploymentProject);
 const removal = ref<{ kind: "session" | "twin"; id: string; name: string; twinIds?: string[] }>();
 const removalError = ref("");
@@ -224,6 +225,7 @@ async function save() {
       </div>
     </header>
     <RuntimeDeploymentForm v-if="deploymentOpen && workspace?.canCreateSession" :api="context.api" :project="deploymentProject"
+      :template-id="templateId"
       @close="deploymentOpen = false; load()" />
     <p v-if="error" class="load-error" role="alert">{{ error }}</p>
     <p v-else-if="loading && !workspace" class="muted" role="status">Loading sessions…</p>

@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.runtime.server.controllers;
 import java.security.Principal;
 import java.util.List;
 import java.util.Locale;
+import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.DefaultObserver;
@@ -14,6 +15,7 @@ import org.integratedmodelling.klab.api.services.Resolver;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchResponse;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.runtime.storage.StoragePreview;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
@@ -27,6 +29,8 @@ import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.annotation.Secured;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -42,13 +46,39 @@ public class RuntimeTwinViewController {
 
   public record MapView(
       String name, List<TwinObserver> observers, String observerId, String observedGeoJson,
-      boolean canObserve) {}
+      boolean canObserve,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Boolean temporaryTemplate) {}
 
   public record ObservationRequest(String expression, Long observer, Long focus, double[] bounds) {}
 
   public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {}
 
-  public record TwinInterface(String twinId, String urn) {}
+  public record TwinInterface(String twinId, String urn,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Boolean templateInstance) {}
+
+  @GetMapping(TwinDeployment.PROMOTION)
+  @Secured(Role.USER)
+  public ResponseEntity<TwinDeployment.Promotion> promotion(@PathVariable("id") String id, Principal principal) {
+    return promotion(id, principal, false);
+  }
+
+  @PostMapping(TwinDeployment.PROMOTION)
+  @Secured(Role.USER)
+  public ResponseEntity<TwinDeployment.Promotion> keepTwin(@PathVariable("id") String id, Principal principal) {
+    return promotion(id, principal, true);
+  }
+
+  private ResponseEntity<TwinDeployment.Promotion> promotion(String id, Principal principal, boolean apply) {
+    var user = RuntimeDashboardController.requester(principal);
+    var groups = ((EngineAuthorization) principal).authenticatedGroupNames();
+    var result = server.klabService().projectTwinDeployments().promotion(TwinWebId.decode(id), user, groups, apply);
+    if (result == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    if (apply && !result.permanent()) throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+        "The current template policy does not allow this owner to keep the twin.");
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+  }
 
   @GetMapping("/runtime-twin/{id}/interface")
   @Secured(Role.USER)
@@ -61,7 +91,8 @@ public class RuntimeTwinViewController {
       var app = source == null ? null : source.webApplication();
       return org.springframework.http.ResponseEntity.ok()
           .cacheControl(org.springframework.http.CacheControl.noStore())
-          .body(new TwinInterface(id, app == null ? null : app.urn()));
+          .body(new TwinInterface(id, app == null ? null : app.urn(),
+              source != null && source.templateId() != null ? Boolean.TRUE : null));
     } catch (org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException denied) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
@@ -91,7 +122,10 @@ public class RuntimeTwinViewController {
     String definition = selected == null ? null : graph.getTwinObservedGeometry(id, Long.parseLong(selected.id()), user);
     if (definition == null && (selected == null || observer == null)) definition = twin.deploymentGeometry();
     var geometry = definition == null ? null : RuntimeService.observerGeoJson(Geometry.create(definition));
-    return new MapView(twin.name(), observers, selected == null ? null : selected.id(), geometry, owns(twin, user));
+    boolean owner = owns(twin, user);
+    return new MapView(twin.name(), observers, selected == null ? null : selected.id(), geometry, owner,
+        owner && twin.templateId() != null
+            && twin.persistence() == org.integratedmodelling.klab.api.scope.Persistence.IDLE_TIMEOUT ? Boolean.TRUE : null);
   }
 
   @GetMapping("/public/runtime-twin/{id}/observations")

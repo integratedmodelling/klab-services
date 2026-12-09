@@ -42,6 +42,35 @@ async function dashboard(context: BrowserContext, authenticated: boolean) {
   }));
 }
 
+test("template launch retries rejoin their visit and new visits use another launch key", async ({ page, context }) => {
+  await dashboard(context, true);
+  const template = "/runtime/dt-templates/demo";
+  await context.route(url => url.pathname === template, route => {
+    const body = readFileSync("tests/theme.html", "utf8").replace('<base href="/">', '<base href="/runtime/">');
+    return route.fulfill({ body, contentType: "text/html" });
+  });
+  await context.route("**/api/v1/twin-templates/demo", route => route.fulfill({
+    json: { name: "Template basin", owner: true, needsExtent: false, idleTimeoutMinutes: 1 },
+  }));
+  const keys: string[] = [];
+  await context.route("**/api/v1/twin-templates/demo/launch", route => {
+    keys.push(route.request().postDataJSON().key);
+    const twin = keys.length < 3 ? "instance.first" : "instance.second";
+    return route.fulfill({ json: keys.length === 1 ? { id: "job", state: "INITIALIZING" } :
+      { id: "job", state: "READY", url: "http://runtime.test/runtime/dt/" + twin } });
+  });
+  await context.route("**/api/v1/twin-deployments/job", route =>
+    route.fulfill({ json: { id: "job", state: "INITIALIZING" } }));
+  await page.goto(template);
+  await expect.poll(() => keys.length).toBe(1);
+  await page.reload();
+  await expect(page).toHaveURL(/\/runtime\/dt\/instance\.first$/);
+  await page.goto(template);
+  await expect(page).toHaveURL(/\/runtime\/dt\/instance\.second$/);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
 test("the deployment extent picker works independently of a twin", async ({ page, context }) => {
   await dashboard(context, false);
   await context.route("**/runtime/deployment-extent", route => {
@@ -151,6 +180,36 @@ test("a public twin opens and refreshes directly under a Runtime path prefix", a
   const directBytes = responseSizes.get(requests[0])! + responseSizes.get(requests[1])!;
   expect(directBytes).toBeLessThan(legacyBytes);
   console.log(`Twin view JSON (legacy/direct): ${legacyPaths.length}/2 requests, ${legacyBytes}/${directBytes} bytes.`);
+});
+
+test("a read-only publication uses only its guest projection and rechecks on refresh", async ({ page, context }) => {
+  await dashboard(context, true);
+  const key = "published-0123456789abcdef0123456789abcdef";
+  const projection = "/runtime/public/twin-publications/" + key;
+  const requests: string[] = [];
+  let revoked = false;
+  page.on("request", request => {
+    if (request.resourceType() === "fetch") requests.push(new URL(request.url()).pathname);
+  });
+  await context.route("**" + projection, route => {
+    expect(route.request().method()).toBe("GET");
+    expect(route.request().headers().authorization).toBeUndefined();
+    return revoked ? route.fulfill({ status: 404 }) : route.fulfill({
+      json: { title: "Public marsh", summary: "Approved public note", bounds: [-3, 43, -2, 44],
+        facts: [{ label: "Survey season", value: "Summer" }] },
+    });
+  });
+  await page.goto("/runtime/dt/" + key);
+  await expect(page.getByRole("region", { name: "Public marsh" })).toBeVisible();
+  await expect(page.getByText("Approved public note")).toBeVisible();
+  await expect(page.getByText("Summer")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Compose an observation" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Provenance" })).toHaveCount(0);
+  revoked = true;
+  await page.reload();
+  await expect(page.getByRole("alert")).toHaveText("Digital twin unavailable.");
+  await expect(page.getByText("Approved public note")).toHaveCount(0);
+  expect(requests).toEqual([projection, projection]);
 });
 
 test("private federated twin sign-in returns to the same URL and checks the signed-in identity", async ({ page, context }) => {
@@ -613,6 +672,7 @@ test("the project deployment form previews and opens a twin on the Runtime", asy
   await dashboard(context, true);
   await context.route("**/runtime-dashboard", route => route.fulfill({ json: { canCreateSession: true, sessions: [] } }));
   await context.route("**/api/v1/twin-deployments/prepare", route => {
+    expect(route.request().headers()["content-type"]).toBe("application/json");
     expect(route.request().postDataJSON()).toMatchObject({ folder: "stage4.basin", kind: "PROJECT" });
     return route.fulfill({ json: {
       id: "plan", project: "stage4.basin", revision: "0123456789abcdef", name: "Basin",
@@ -620,6 +680,7 @@ test("the project deployment form previews and opens a twin on the Runtime", asy
     } });
   });
   await context.route("**/api/v1/twin-deployments/confirm", route => {
+    expect(route.request().headers()["content-type"]).toBe("application/json");
     expect(route.request().postDataJSON()).toMatchObject({ plan: "plan", bounds: [-3, 43, -2, 44] });
     return route.fulfill({ json: { id: "job", state: "INITIALIZING", url: null, error: null } });
   });

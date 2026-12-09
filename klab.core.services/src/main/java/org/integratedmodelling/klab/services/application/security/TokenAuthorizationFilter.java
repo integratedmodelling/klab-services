@@ -28,6 +28,7 @@ public class TokenAuthorizationFilter extends BasicAuthenticationFilter {
     ServicesAPI.KLAB_VERSION_HEADER,
     ServicesAPI.CONTEXT_OBSERVATION_ID_HEADER,
     ServicesAPI.TRANSACTION_ID_HEADER,
+    ServicesAPI.DEPLOYMENT_ACCESS_HEADER,
     ServicesAPI.CONSEQUENCE_HEADER,
     ServicesAPI.RESOLUTION_CYCLE_HEADER,
     ServicesAPI.SOURCE_OBSERVATION_ID_HEADER,

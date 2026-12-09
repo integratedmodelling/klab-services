@@ -112,6 +112,29 @@ public class ScopeManager {
    * managed externally by recreating the scopes and their content upon request.
    */
   private final Map<String, ServiceUserScope> scopes = new ConcurrentHashMap<>();
+  private final Map<String, ServiceContextScope> initializingTwins = new ConcurrentHashMap<>();
+
+  public void registerInitializingTwin(ServiceContextScope context) {
+    initializingTwins.put(context.getId(), context);
+  }
+
+  public void releaseInitializingTwin(String contextId) {
+    initializingTwins.remove(contextId);
+  }
+
+  /** Pending twins are available only to deployment service calls acting on behalf of the owner. */
+  public ServiceContextScope initializingTwin(String contextId, UserScope requester, String access) {
+    if (access == null) return null;
+    var context = initializingTwins.get(contextId);
+    return matchesDeploymentAccess(context, requester, access) ? context : null;
+  }
+
+  private static boolean matchesDeploymentAccess(
+      ServiceContextScope context, UserScope requester, String access) {
+    return access != null && context != null && requester != null && requester.getUser() != null
+        && access.equals(context.getDeploymentAccess())
+        && Objects.equals(context.getConfiguration().getOwner(), requester.getUser().getUsername());
+  }
 
   private Map<String, Long> idleScopeTime = new ConcurrentHashMap<>();
   private final ScheduledExecutorService executor =
@@ -649,7 +672,11 @@ public class ScopeManager {
    */
   public <T extends Scope> T getScope(
       EngineAuthorization authorization, Class<T> scopeClass, String scopeId, String runtimeId) {
+    return getScope(authorization, scopeClass, scopeId, runtimeId, null);
+  }
 
+  public <T extends Scope> T getScope(EngineAuthorization authorization, Class<T> scopeClass,
+      String scopeId, String runtimeId, String deploymentAccess) {
     var userScope = getOrCreateUserScope(authorization);
     if (scopeId == null && userScope != null && scopeClass.isAssignableFrom(userScope.getClass())) {
       return (T) userScope;
@@ -676,6 +703,9 @@ public class ScopeManager {
       }
 
       var ret = scopes.get(scopeId);
+      if (ret instanceof ServiceContextScope context && context.getDeploymentAccess() != null
+          && !matchesDeploymentAccess(context, userScope, deploymentAccess)) ret = null;
+      if (ret == null) ret = initializingTwin(scopeId, userScope, deploymentAccess);
       if (ret != null && scopeClass.isAssignableFrom(ret.getClass())) {
         if (!allowsManagedScope(ret, userScope)) {
           throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException(
@@ -756,7 +786,9 @@ public class ScopeManager {
                   + runtimeId
                   + " in service "
                   + serviceId());
-          var configuration = originalService.getConfiguration(scopeId, userScope);
+          var configuration = deploymentAccess != null && originalService instanceof RuntimeClient client
+              ? client.getConfiguration(scopeId, userScope, deploymentAccess)
+              : originalService.getConfiguration(scopeId, userScope);
           if (configuration != null && scopeId.equals(configuration.getId())) {
             boolean localRuntime = (localOrigin != null || originalService.isLocal())
                 && !Objects.equals(runtimeId, serviceId());
@@ -794,6 +826,7 @@ public class ScopeManager {
                 new ServiceContextScope(
                     sessionScope.forRequest(userScope), configuration, userScope.getUser());
             context.setId(scopeId);
+            context.setDeploymentAccess(deploymentAccess);
             context.setHostServiceId(runtimeId);
             context.setLocalRuntime(localRuntime);
             if (localOrigin != null) {

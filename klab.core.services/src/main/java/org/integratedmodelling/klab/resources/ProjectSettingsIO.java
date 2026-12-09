@@ -65,7 +65,18 @@ public final class ProjectSettingsIO {
       }
       fields.remove("digitalTwin");
     } else if (settings.getDigitalTwin() != null) {
-      fields.put("digitalTwin", settings.getDigitalTwin());
+      var definition = settings.getDigitalTwin();
+      if (Boolean.TRUE.equals(settings.getRemoveTwinPublicationDraft())) {
+        definition = definition.withPublicationDraft(null);
+      } else if (definition.publicationDraft() == null
+          && fields.get("digitalTwin") instanceof Map<?, ?> previous
+          && previous.get("publicationDraft") != null) {
+        // Settings clients predating publication still update deployment fields.
+        var draft = Utils.Json.parseObject(Utils.Json.asString(previous.get("publicationDraft")),
+            org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication.Content.class);
+        definition = definition.withPublicationDraft(draft);
+      }
+      fields.put("digitalTwin", definition);
     }
     if (settings.getDefinedWorldview() != null) {
       if (settings.getDefinedWorldview().isBlank()) fields.remove("definedWorldview");

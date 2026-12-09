@@ -8,11 +8,12 @@ type Preview = {
   revision: string;
   name: string;
   needsExtent: boolean;
+  template: boolean;
   initialization: { steps: { urn: string; kind: string }[]; diagnostics: { message: string; offset: number }[] };
 };
 type Status = { id: string; state: "INITIALIZING" | "READY" | "FAILED"; url: string | null; error: string | null };
 
-const props = defineProps<{ api: ServiceApi; project?: string }>();
+const props = defineProps<{ api: ServiceApi; project?: string; templateId?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const endpoint = "api/v1/twin-deployments";
 const kind = ref<"PROJECT" | "GIT">("PROJECT");
@@ -40,6 +41,7 @@ async function prepare() {
   try {
     preview.value = await props.api.request<Preview>(endpoint + "/prepare", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folder: source.value.trim(), kind: kind.value, credentialId: credential.value.trim() || null }),
       signal: controller.signal,
     });
@@ -50,7 +52,8 @@ async function prepare() {
 
 async function deploy() {
   if (!preview.value) return;
-  const bounds = preview.value.needsExtent ? extent.value.split(",").map(value => Number(value.trim())) : null;
+  const bounds = preview.value.needsExtent && !preview.value.template
+    ? extent.value.split(",").map(value => Number(value.trim())) : null;
   if (bounds && (!extent.value.trim() || bounds.length !== 4 || !bounds.every(Number.isFinite))) {
     error.value = "Enter west, south, east and north in WGS84.";
     return;
@@ -60,7 +63,10 @@ async function deploy() {
   try {
     key ??= crypto.randomUUID();
     job.value = await props.api.request<Status>(endpoint + "/confirm", {
-      method: "POST", body: JSON.stringify({ plan: preview.value.id, key, bounds }), signal: controller.signal,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ plan: preview.value.id, key, bounds, templateId: props.templateId }),
+      signal: controller.signal,
     });
     while (job.value.state === "INITIALIZING" && !controller.signal.aborted) {
       await new Promise(resolve => setTimeout(resolve, 750));
@@ -98,7 +104,7 @@ onBeforeUnmount(() => controller.abort());
       <ol v-else-if="preview.initialization.steps.length">
         <li v-for="step in preview.initialization.steps" :key="step.urn">{{ step.urn }}</li>
       </ol>
-      <template v-if="preview.needsExtent && !preview.initialization.diagnostics.length">
+      <template v-if="preview.needsExtent && !preview.template && !preview.initialization.diagnostics.length">
         <a :href="picker" target="_blank" rel="noopener">Choose extent on the map</a>
         <q-input v-model="extent" dense outlined label="West, south, east, north (WGS84)" :disable="busy" />
       </template>
@@ -106,11 +112,16 @@ onBeforeUnmount(() => controller.abort());
     <p v-if="job?.state === 'INITIALIZING'" role="status">Initializing the twin…</p>
     <div class="deployment-actions">
       <q-btn flat no-caps label="Close" :disable="busy" @click="emit('close')" />
-      <q-btn v-if="job?.state === 'READY' && job.url" :href="job.url" color="primary" unelevated no-caps label="Open twin" />
+      <q-btn v-if="job?.state === 'READY' && job.url" :href="job.url" color="primary" unelevated no-caps
+        :label="preview?.template ? 'Open template' : 'Open twin'" />
       <q-btn v-else-if="preview && !preview.initialization.diagnostics.length && job?.state !== 'FAILED'"
-        color="primary" unelevated no-caps label="Deploy twin" :loading="busy" @click="deploy" />
+        color="primary" unelevated no-caps
+        :label="preview.template ? (templateId ? 'Update template' : 'Reserve template link') : 'Deploy twin'"
+        :loading="busy" @click="deploy" />
       <q-btn v-else color="primary" unelevated no-caps label="Preview deployment" :loading="busy"
         :disable="!source.trim()" @click="prepare" />
+      <q-btn v-if="preview?.template && job?.state === 'READY' && job.url" flat no-caps
+        label="Manage template" :href="job.url + '?manage=1'" />
     </div>
   </section>
 </template>

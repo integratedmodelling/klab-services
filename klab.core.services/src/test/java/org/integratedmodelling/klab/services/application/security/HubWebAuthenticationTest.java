@@ -96,6 +96,7 @@ class HubWebAuthenticationTest {
     assertTrue(auth.isAdministrator());
     assertEquals(jwt, auth.getToken());
     assertEquals("researchers", auth.getGroups().iterator().next().getName());
+    assertEquals(List.of("researchers"), auth.authenticatedGroupNames());
     var scope = (ServiceUserScope) auth.getScope();
     assertFalse(scope.isLocal());
     assertEquals(EnumSet.allOf(CRUDOperation.class), scope.getPermissions());

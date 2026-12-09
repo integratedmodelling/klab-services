@@ -2,6 +2,8 @@
 
 A standard k.IM project can define a digital twin (DT) or a template that creates new twins on demand. The project carries the desired configuration and the definitions used to initialize each twin. The chosen Runtime owns the deployed instance, including its access policy, knowledge graph, lifecycle and browser URL. A user can open a twin's URL directly, including for a twin created without a project.
 
+See the [provider guide](DIGITAL_TWIN_DEPLOYMENT.md) for authoring and deployment options and the [implementation reference](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md) for APIs, conventions and Java entry points.
+
 ## Existing implementation
 
 | Area | Starting point |
@@ -106,6 +108,28 @@ Expose **Keep this twin** in the instance's explorer options when the signed-in 
 
 Promote the existing instance in place to `EXPLICIT_ACTION`. Preserve its ID, URL, observations, behavior state and access policy. Persist the transition before reporting success and ensure that session shutdown or the idle sweep cannot remove a promoted twin. Review parent-session lifetime when creating the instance so the Runtime can keep or reconnect it independently of the visitor's browser session. Serialize expiry, deletion and promotion against the same authoritative state. If expiry has already claimed the instance, show it as unavailable. If promotion wins, an expiry decision based on the old lease must leave it in place. Record the change in the audit trail. The same URL remains usable subject to access policy until the owner or a Runtime administrator explicitly deletes the twin.
 
+### Stage 8 launch and lease policy
+
+The CLI and Runtime deployment form reserve a template URL from the admitted project. The CLI opens management for a template reservation unless `--no-open` is set. Management can update or withdraw the same URL. Launches require a signed-in visitor with current access to the project. Each launch checks that the installed source still matches the pinned revision and uses the stored initialization plan. Opening the clean template URL starts a new visit. Refreshing an in-progress visit reuses its launch identifier and deployment journal.
+
+When initialization commits, the Runtime stores the template ID, last activity, and idle deadline on that instance. Owner connections, visible browser presence, and foreground observation submissions renew the lease. Launch polling and background work leave it unchanged. Runtime startup recovers the earliest deadline from an index. The expiry task reads due IDs when that deadline arrives and uses the normal twin deletion path. Existing non-template twins keep their previous maintenance policy. A launch interrupted before publication is recovered as a failed job and can be attempted again from a fresh visit.
+
+The local release fixture `stage8.basin` used a one-minute lease, an authored observer, a lattice, and two initial observations. CLI reservation created zero instances. Two signed-in Edge visits redirected to distinct twin URLs. Reloading the first visit during initialization returned the same job. Each distinct instance committed three observations using the same retained project archive. The launches set deadlines 28.9 seconds apart.
+
+The Runtime stopped before the first deadline. It removed the first twin as it came back up, and the second remained available with the same deadline and observation IDs until its later expiry. Both retired URLs became unavailable. A third visit to the original template URL created a new twin with a fresh one-minute lease and the same three initialization observations.
+
+A separate fixture verified the required extent, concurrent retries for the same visit, and withdrawal while its existing instance stayed available. Folder and project URN admission returned the same retained archive. Each new visit performs one revision check and one owner capacity lookup. Refresh and retry reuse the journal. Ordinary twin opens still use two projection requests in the fixed comparison workload. Their combined warm median was 32.1 ms after Stage 8, following 30.2 ms in the Stage 7 run.
+
+### Stage 9 promotion verification
+
+The loopback Runtime launched two instances with a one-minute lease and four initialization steps each. A named-user grant kept the first and a group-only grant kept the second. An unlisted owner, a signed-out caller and an allowlisted non-owner were denied. Replacing the policy between reading eligibility and submitting promotion took effect on submission. The policy override survived restart.
+
+Both twins retained their original Runtime URLs, observed geometry, observation IDs and trees, exact source revision and archive reference, and completed initialization records after their former idle deadlines and a Runtime restart. Repeated promotion requests left one audit event per twin. A third twin that reached its deadline could no longer be promoted. The browser test saved the publisher policy and kept a twin through the explorer controls. Closing that twin's parent session preserved it, and explicit owner deletion removed it.
+
+On disposable instances, concurrent deletion won and the promotion request returned 404. A promotion submitted at the idle boundary also returned 404 after the lease elapsed. Neither request recreated a twin. The second account was denied on the dashboard's owner deletion route and removed a verified instance through the administrator endpoint.
+
+The direct projection workload still uses two requests per pair. Its warm median over seven pairs was 29.9 ms, following 32.1 ms in Stage 8. Ordinary reopen adds zero promotion checks, source acquisitions or initialization submissions. An eligibility request performs one targeted graph read and one template record read for an owned temporary twin. A successful promotion adds one graph transaction containing the state change and audit event. The lease sweep uses its existing deadline index. Startup adds one indexed check for missing template owners and writes a batch only when legacy records need recovery.
+
 ## Standalone Runtime URL and behavior
 
 Use the Runtime's advertised, browser-facing base URL plus `/dt/{id}` as the canonical browser link. Preserve proxy path prefixes and round-trip opaque twin IDs, including federated IDs with a hierarchy separator. Verify the encoding across Spring Security, routing and the reverse proxy before fixing the format. Keep the Runtime service address available separately for clients. The dashboard's Open and Copy Link actions should emit the same URL that deployment returns.
@@ -132,6 +156,18 @@ Add an explicit publishing control for twins that should be visible without a k.
 - **Runtime behavior.** Serve anonymous requests through read-only projections of committed state. Enforce that boundary in the Runtime for every endpoint, including graph, export and tile requests. Anonymous visits must create no Runtime session, observer or context connection, submit no observations, invoke no agent actions and gain no messaging or write authority. Use the standard explorer initially. A custom web app needs an explicit anonymous read-only contract and a separately verified projection before it can serve this audience.
 - **Lifecycle and traffic.** Show the publisher what will be exposed. Audit publishing and revocation, persist the policy across restart, and invalidate cached data and any issued asset links when access is revoked or the twin is deleted. Explain the effect of downloading published data. Define bounds for anonymous queries and downloads, cache rules that keep identities and policy revisions isolated, and traffic limits for maps and exports. Decide whether a view follows committed updates or snapshots a selected revision and expose that choice in its metadata.
 - **Release checks.** From a fresh browser, verify access to a published twin and indistinguishable unavailable responses for an unpublished or unknown twin. Check that unauthenticated requests cannot read excluded assets or mutate state, even when the caller uses the endpoints directly. Exercise policy changes, deletion, restart, cached links, unlisted visibility and concurrent authorized and anonymous traffic. Count targeted reads and confirm zero context creation and observation submissions during anonymous opens.
+
+### Stage 7 publication policy
+
+The twin owner opens **Options → Read-only publication** in the standalone explorer. The owner can preview, publish, update, and revoke an unlisted link. A project can propose a title and summary in its Resources settings. Deployment copies that draft to the twin without granting guest access. Existing settings clients preserve the draft when saving other fields.
+
+An explicit publication uses a separate opaque `/dt/published-{key}` URL. Its read-only explorer displays a publisher-authored snapshot of the public title, summary, optional WGS84 bounds, and up to twelve label/value facts. There is no automatic export from the twin. Live observations, observer geometry, computation results, tiles, app behaviors, graph data, and provenance stay behind their own access rules. Existing legacy public twins retain their current visibility on their original URLs.
+
+The guest payload uses one indexed lookup and has no authentication, session, or application dependency. Public payloads and their browser shell send `Cache-Control: no-store`. The Runtime stores the snapshot, its revision, and its audit events in the graph. Changes use an expected revision. Revocation removes the lookup key and republishing issues a new one. Deleting the twin also removes its publication. A previously delivered snapshot can still be copied.
+
+The local release check covered an ordinary private twin and a private project-deployed twin with a proposed publication. The owner previewed and explicitly published each snapshot. Both links opened in a fresh Edge context using the built Runtime assets. Each open issued one anonymous data request and started no Runtime messaging connection. Requests for private observations, provenance, exports, and mutations were denied. The audit recorded one publish and one revoke per twin, and the graph remained at 16 contexts and nine observations across the checks. After restart the retired links matched an unknown guest URL, and both owner twins remained available.
+
+Over seven warm samples, the guest payloads were 155 and 147 bytes with median round trips of 6.1 and 5.6 ms. The two existing-twin projection requests from Stage 6 measured 30.2 ms together after the Stage 7 restart, compared with 26.1 ms in the Stage 6 restart run. Both used two projection requests per sample. The project draft is copied in the existing deployment commit. Opening or resolving a live twin requires no publication lookup.
 
 ## Client entry points and project builder
 
@@ -188,3 +224,13 @@ Record before and after counters and any intentional added cost with the impleme
 For Stage 1, the public browser fixture opened the same twin through the legacy detail page and the standalone page. API requests fell from four to two and fixture JSON dropped from 602 to 580 bytes. The standalone page reads UI authentication configuration and the selected twin projection once each per open, with zero dashboard-list requests. Tile and static asset requests are outside these counts. The projection still performs the existing ID-targeted visibility and observer queries without connecting or initializing a context.
 
 For Stage 2, the metadata-only browser save still sends the same 325-byte body in one settings write followed by one read. No initialization preview runs on that path. The Resources settings fixture observes zero catalog writes and zero namespace scans for both a settings-only save and a save that adds a twin definition. The separate initialization check runs on demand and walks the parsed root declarations once.
+
+## Stage 6 release verification
+
+The local `stage.utland` project was created with the interactive CLI and edited with the native IDE project settings editor against a live Resources server. The first revision was deployed with `klab scope deploy --service runtime.stage5b-owner project:stage.utland`. The second revision moved both initial spatial observations and was previewed and deployed through the Runtime web UI. The two revisions used the same lattice, authored observer with a yearly time grid, and external web app behavior.
+
+Both deployment journals recorded the same four steps in order, from `utland.lattice` and `utland.initial_observer` through `utland.initial_1` and `utland.initial_2`. Initialization made one configuration recovery per twin in the Reasoner and one in the Resolver. The original implementation stopped at the first recovery with a 404. The Runtime now authorizes peer access to the initializing context with a per-deployment credential tied to the owner and stops accepting it when initialization ends. Configuration body decoding also preserves the resolved grid.
+
+After restarting the Runtime, both direct URLs reopened the web app and allowed switching to the standard explorer. Comparing persisted state before the edit, after the second deployment, and after restart confirmed that the first twin kept its URL, observer and observation IDs, geometries, completed-step journal, and source revision `dd4e5e1896a8`. The second twin retained its distinct observations and revision `c5094fea73fc`. Each retained archive matched its recorded SHA-256. The restart opened two saved contexts and executed zero initialization steps.
+
+The warm median for a pair of direct projection reads was 20.4 ms before restart and 26.1 ms after restart, over seven measured pairs at each point. Both runs issued two projection requests per pair. This fixture exercised directly defined spatial observations. A model-backed quality without a contextual observation was rejected during fixture setup.

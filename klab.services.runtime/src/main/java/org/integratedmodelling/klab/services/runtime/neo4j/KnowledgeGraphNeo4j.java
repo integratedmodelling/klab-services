@@ -2055,12 +2055,33 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public void publishDeployment(String id,
       org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source) {
+    publishDeployment(id, source, null);
+  }
+
+  public void publishDeployment(String id,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication.Content draft) {
+    publishDeployment(id, source, draft, null);
+  }
+
+  public void publishDeployment(String id,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication.Content draft,
+      String templateOwner) {
     try (var session = driver.session(); var transaction = session.beginTransaction()) {
       var result = transaction.run("""
           MATCH (c:Context {id:$id}) WHERE c.deploymentPending = true
           SET c.deploymentPending = false, c.deploymentSource = $source, c.deploymentGeometry = $geometry
+          FOREACH (_ IN CASE WHEN $draft = '' THEN [] ELSE [1] END | SET c.publicationDraft = $draft)
+          FOREACH (_ IN CASE WHEN $template = '' THEN [] ELSE [1] END |
+            SET c.templateId = $template, c.templateLastActivity = timestamp(),
+              c.templateDeadline = timestamp() + c.deploymentTimeoutMinutes * 60000)
+          FOREACH (_ IN CASE WHEN $owner = '' THEN [] ELSE [1] END | SET c.templateOwner = $owner)
           RETURN c.id
-          """, Map.of("id", id, "source", Utils.Json.asString(source), "geometry", source.geometry()));
+          """, Map.of("id", id, "source", Utils.Json.asString(source), "geometry", source.geometry(),
+              "draft", draft == null ? "" : Utils.Json.asString(draft),
+              "template", source.templateId() == null ? "" : source.templateId(),
+              "owner", templateOwner == null ? "" : templateOwner));
       if (!result.hasNext()) throw new IllegalStateException("Provisional twin is unavailable.");
       result.consume();
       transaction.commit();
@@ -2078,8 +2099,109 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private boolean deploymentExists(String id, boolean pending) {
     try (var session = driver.session(); var transaction = session.beginTransaction()) {
       return transaction.run("""
-          MATCH (c:Context {id:$id}) WHERE c.deploymentPending = $pending RETURN c.id
+          MATCH (c:Context {id:$id}) WHERE c.deploymentPending = $pending
+            AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp())
+          RETURN c.id
           """, Map.of("id", id, "pending", pending)).hasNext();
+    }
+  }
+
+  public long countTemplateInstances(String owner) {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> tx.run("""
+          MATCH (c:Context)
+          WHERE c.templateDeadline > timestamp() AND c.user = $owner
+          RETURN count(c) AS total
+          """, Map.of("owner", owner)).single().get("total").asLong());
+    }
+  }
+
+  public long nextTemplateDeadline() {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> {
+        var result = tx.run("""
+            MATCH (c:Context) WHERE c.templateDeadline IS NOT NULL
+            RETURN c.templateDeadline AS deadline ORDER BY deadline LIMIT 1
+            """);
+        return result.hasNext() ? result.single().get("deadline").asLong() : Long.MAX_VALUE;
+      });
+    }
+  }
+
+  public List<String> expiredTemplateInstances() {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> tx.run("""
+          MATCH (c:Context) WHERE c.templateDeadline <= timestamp()
+          RETURN c.id AS id ORDER BY c.templateDeadline LIMIT 32
+          """).list(row -> row.get("id").asString()));
+    }
+  }
+
+  public boolean renewTemplateInstance(String id, UserScope user) {
+    try (var session = driver.session()) {
+      return session.executeWrite(tx -> tx.run("""
+          MATCH (c:Context {id:$id, user:$owner})
+          WHERE c.templateDeadline > timestamp()
+          SET c.templateLastActivity = timestamp(),
+            c.templateDeadline = timestamp() + c.deploymentTimeoutMinutes * 60000
+          RETURN c.id
+          """, Map.of("id", id, "owner", user.getUser().getUsername())).hasNext());
+    }
+  }
+
+  public record TemplateInstance(String templateId, String owner, Persistence persistence) {}
+
+  public TemplateInstance templateInstance(String id) {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> {
+        var result = tx.run("""
+            MATCH (c:Context {id:$id}) WHERE c.templateId IS NOT NULL
+              AND NOT coalesce(c.deploymentPending, false)
+              AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp())
+            RETURN c.templateId AS template, c.templateOwner AS owner, c.expiration AS persistence
+            """, Map.of("id", id));
+        if (!result.hasNext()) return null;
+        var row = result.single();
+        return new TemplateInstance(row.get("template").asString(), row.get("owner").asString(null),
+            Persistence.valueOf(row.get("persistence").asString()));
+      });
+    }
+  }
+
+  public boolean promoteTemplateInstance(String id, String template, String owner) {
+    try (var session = driver.session()) {
+      return session.executeWrite(tx -> tx.run("""
+          MATCH (c:Context {id:$id, templateId:$template, templateOwner:$owner})
+          WHERE c.expiration = 'IDLE_TIMEOUT' AND NOT coalesce(c.deploymentPending, false)
+            AND c.templateDeadline > timestamp()
+          WITH c, c.templateDeadline AS previousDeadline
+          SET c.expiration = 'EXPLICIT_ACTION'
+          REMOVE c.templateDeadline, c.deploymentTimeoutMinutes
+          CREATE (:TwinPromotionEvent {twinId:$id, templateId:$template, actor:$owner,
+             previousDeadline:previousDeadline, time:timestamp()})
+          RETURN c.id
+          """, Map.of("id", id, "template", template, "owner", owner)).hasNext());
+    }
+  }
+
+  public Set<String> templateOwnersMissing() {
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> new HashSet<>(tx.run("""
+          MATCH (c:Context) WHERE c.templateDeadline IS NOT NULL AND c.templateOwner IS NULL
+          RETURN c.id AS id
+          """).list(row -> row.get("id").asString())));
+    }
+  }
+
+  public void restoreTemplateOwners(List<Map<String, String>> owners) {
+    if (owners.isEmpty()) return;
+    try (var session = driver.session()) {
+      session.executeWriteWithoutResult(tx -> tx.run("""
+          UNWIND $owners AS entry
+          MATCH (c:Context {id:entry.id, templateId:entry.template})
+          WHERE c.templateDeadline IS NOT NULL AND c.templateOwner IS NULL
+          SET c.templateOwner = entry.owner
+          """, Map.of("owners", owners)).consume());
     }
   }
 
@@ -2343,6 +2465,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private void ensureRuntimeIndexes(Scope scope) {
     for (var statement :
         List.of(
+            "CREATE CONSTRAINT twin_publication_key IF NOT EXISTS FOR (c:Context) REQUIRE c.publicationKey IS UNIQUE",
+            "CREATE INDEX template_instance_deadline IF NOT EXISTS FOR (c:Context) ON (c.templateDeadline)",
             "CREATE CONSTRAINT observation_behavior_identity IF NOT EXISTS FOR (b:ObservationBehavior) REQUIRE (b.ownerContextId,b.observationId) IS UNIQUE",
             "CREATE CONSTRAINT context_behavior_identity IF NOT EXISTS FOR (b:ContextBehavior) REQUIRE b.ownerContextId IS UNIQUE",
             "CREATE CONSTRAINT context_event_identity IF NOT EXISTS FOR (e:ContextEvent) REQUIRE (e.ownerContextId,e.eventId) IS UNIQUE",
@@ -4575,7 +4699,11 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record DashboardTwin(
       String id, String name, String description, Persistence persistence, String owner,
-      String federationId, Long lastUpdate, String deploymentGeometry) {
+      String federationId, Long lastUpdate, String deploymentGeometry, String templateId) {
+    public DashboardTwin(String id, String name, String description, Persistence persistence,
+                         String owner, String federationId, Long lastUpdate, String deploymentGeometry) {
+      this(id, name, description, persistence, owner, federationId, lastUpdate, deploymentGeometry, null);
+    }
     public DashboardTwin(String id, String name, String description, Persistence persistence,
                          String owner, String federationId, Long lastUpdate) {
       this(id, name, description, persistence, owner, federationId, lastUpdate, null);
@@ -4587,6 +4715,60 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   public record TwinObservationFootprint(String name, String definition, boolean quality) {}
 
   public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
+
+  public record TwinPublicationRecord(long revision, String key, String content, String draft) {}
+
+  public TwinPublicationRecord ownedTwinPublication(String id, UserScope owner) {
+    var result = executeStandaloneQuery("""
+        MATCH (c:Context {id:$id, user:$owner})
+        WHERE NOT coalesce(c.deploymentPending, false)
+          AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp())
+        RETURN coalesce(c.publicationRevision, 0) AS revision,
+          c.publicationKey AS key, c.publicationContent AS content, c.publicationDraft AS draft
+        """, Map.of("id", id, "owner", owner.getUser().getUsername()), owner);
+    return publicationRecord(result);
+  }
+
+  /** One indexed read against the committed context. Deletion or revocation removes the key. */
+  public String guestTwinPublication(String key) {
+    var result = executeStandaloneQuery("""
+        MATCH (c:Context {publicationKey:$key})
+        WHERE NOT coalesce(c.deploymentPending, false)
+          AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp())
+        RETURN c.publicationContent AS content
+        """, Map.of("key", key), null);
+    if (result == null) throw new KlabStorageException("Publication storage unavailable");
+    return result.records().isEmpty() ? null : result.records().getFirst().get("content").asString(null);
+  }
+
+  public TwinPublicationRecord updateTwinPublication(
+      String id, UserScope owner, long revision, String content) {
+    var result = executeStandaloneQuery("""
+        MATCH (c:Context {id:$id, user:$owner})
+        WHERE NOT coalesce(c.deploymentPending, false)
+          AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp())
+        SET c.publicationRevision = coalesce(c.publicationRevision, 0)
+        WITH c WHERE c.publicationRevision = $revision
+        SET c.publicationRevision = c.publicationRevision + 1,
+          c.publicationKey = CASE WHEN $active THEN coalesce(c.publicationKey, $key) END,
+          c.publicationContent = CASE WHEN $active THEN $content END
+        CREATE (:TwinPublicationEvent {twinId:$id, actor:$owner, time:timestamp(),
+          revision:c.publicationRevision, action:CASE WHEN $active THEN 'PUBLISHED' ELSE 'REVOKED' END})
+        RETURN c.publicationRevision AS revision,
+          c.publicationKey AS key, c.publicationContent AS content, c.publicationDraft AS draft
+        """, Map.of("id", id, "owner", owner.getUser().getUsername(), "revision", revision,
+            "active", content != null, "content", content == null ? "" : content,
+            "key", "published-" + UUID.randomUUID().toString().replace("-", "")), owner);
+    return publicationRecord(result);
+  }
+
+  private static TwinPublicationRecord publicationRecord(EagerResult result) {
+    if (result == null) throw new KlabStorageException("Publication storage unavailable");
+    if (result.records().isEmpty()) return null;
+    var row = result.records().getFirst();
+    return new TwinPublicationRecord(row.get("revision").asLong(), row.get("key").asString(null),
+        row.get("content").asString(null), row.get("draft").asString(null));
+  }
 
   public enum TwinGraphKind {
     DATAFLOW("Dataflow", "HAS_DATAFLOW", "HAS_CHILD",
@@ -4838,12 +5020,14 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var result = executeStandaloneQuery(
         (id == null ? "MATCH (c:Context) " : "MATCH (c:Context {id: $id}) ")
             + """
-              WHERE coalesce(c.deploymentPending, false) = false AND
+              WHERE coalesce(c.deploymentPending, false) = false
+                AND (c.templateDeadline IS NULL OR c.templateDeadline > timestamp()) AND
                 (c.user = $user OR any(grant IN $grants WHERE grant IN split(coalesce(c.rights, ''), ',')))
               RETURN c.id AS id, c.name AS name, c.description AS description,
                 c.expiration AS persistence, c.user AS user, c.rights AS rights,
                 c.sessionFederationId AS federationId, c.lastUpdate AS lastUpdate,
-                CASE WHEN $singleTwin THEN c.deploymentGeometry END AS deploymentGeometry
+                CASE WHEN $singleTwin THEN c.deploymentGeometry END AS deploymentGeometry,
+                CASE WHEN $singleTwin THEN c.templateId END AS templateId
               ORDER BY name, id
               """, params, user);
     if (result == null) throw new KlabStorageException("Digital twin catalog is unavailable");
@@ -4856,7 +5040,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             row.get("description").asString(""), Persistence.valueOf(row.get("persistence").asString()),
             row.get("user").asString(), row.get("federationId").asString(null),
             lastUpdate.isNull() ? null : lastUpdate.asLong(),
-            row.get("deploymentGeometry").asString(null)));
+            row.get("deploymentGeometry").asString(null), row.get("templateId").asString(null)));
       }
     }
     return twins;
@@ -4969,7 +5153,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             Map.class,
             requester);
     for (var row : rows) {
-      if (Boolean.TRUE.equals(row.get("deploymentPending"))) return null;
+      if (Boolean.TRUE.equals(row.get("deploymentPending"))
+          || row.get("templateDeadline") instanceof Number deadline
+              && deadline.longValue() <= System.currentTimeMillis()) return null;
       if (!authorizesPersistedContext(row, requester)) {
         throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException(
             "Context is not accessible to the requesting user");

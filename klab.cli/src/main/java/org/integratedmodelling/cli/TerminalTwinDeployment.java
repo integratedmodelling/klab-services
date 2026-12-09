@@ -46,7 +46,9 @@ final class TerminalTwinDeployment {
           preview.initialization().diagnostics().stream()
               .map(issue -> issue.message() + " (source offset " + issue.offset() + ")")
               .collect(Collectors.joining("\n")));
-      if (preview.needsExtent() && extent == null) {
+      if (preview.template() && extent != null)
+        throw new IllegalArgumentException("Choose the extent when launching the template.");
+      if (!preview.template() && preview.needsExtent() && extent == null) {
         var picker = URI.create(runtime.getUrl() + "/deployment-extent");
         if (!printOnly) open(browser, picker);
         if (prompt != null && !printOnly)
@@ -72,7 +74,7 @@ final class TerminalTwinDeployment {
         throw new IllegalStateException("Deployment is still initializing. Status ID: " + id);
       if (status.state() == TwinDeployment.State.FAILED)
         throw new IllegalStateException("Deployment failed at " + status.error());
-      if (!printOnly) open(browser, URI.create(status.url()));
+      if (!printOnly) open(browser, URI.create(status.url() + (preview.template() ? "?manage=1" : "")));
       return status.url();
     } catch (IOException failure) {
       throw new IllegalArgumentException("Cannot read the local project folder.", failure);

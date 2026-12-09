@@ -59,12 +59,20 @@ interface Activity {
   workflowIds?: string[];
 }
 
+export interface TwinPublicationContent {
+  title: string;
+  summary?: string;
+  bounds?: number[];
+  facts?: { label: string; value: string }[];
+}
+
 export interface DigitalTwinDefinition {
   name?: string | null;
   description?: string | null;
   behaviorUrn?: string | null;
   persistence?: string | null;
   idleTimeoutMinutes?: number | null;
+  publicationDraft?: TwinPublicationContent | null;
   template?: {
     idleTimeoutMinutes: number | null;
     persistentUsers: string[];

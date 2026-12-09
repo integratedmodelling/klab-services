@@ -14,9 +14,12 @@ const basePath = new URL(document.baseURI).pathname;
 const relativePath = location.pathname.startsWith(basePath) ? location.pathname.slice(basePath.length) : "";
 const twinKey = /^(?:api\/v1\/)?dt\/([^/]+)\/?$/.exec(relativePath)?.[1];
 const twinPage = twinKey && resolveExtension("runtime-twin-page");
+const templateId = /^dt-templates\/([^/]+)\/?$/.exec(relativePath)?.[1];
+const templatePage = templateId && resolveExtension("runtime-twin-template");
 const extentPicker = /^deployment-extent\/?$/.test(relativePath) && resolveExtension("runtime-deployment-extent");
 
-const app = (twinPage ? createApp(twinPage, { twinKey }) : createApp(extentPicker || App))
+const app = (twinPage ? createApp(twinPage, { twinKey })
+  : templatePage ? createApp(templatePage, { templateId }) : createApp(extentPicker || App))
   .use(Quasar, {
     plugins: { Notify, Dark },
   });

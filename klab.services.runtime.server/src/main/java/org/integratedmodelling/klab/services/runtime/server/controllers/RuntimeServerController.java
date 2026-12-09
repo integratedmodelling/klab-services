@@ -266,6 +266,10 @@ public class RuntimeServerController {
               serviceContextScope.withResolutionConstraints(
                   ResolutionConstraint.of(ResolutionConstraint.Type.Provenance, agent));
         }
+        if (!runtimeService.klabService().renewTemplateLease(scope)) {
+          throw new org.springframework.web.server.ResponseStatusException(
+              org.springframework.http.HttpStatus.NOT_FOUND);
+        }
         var submission =
             runtimeService.klabService().submit(resolutionRequest.getObservation(), scope);
         var ret = submission.thenApply(Observation::forTransport);
@@ -561,10 +565,15 @@ public class RuntimeServerController {
       description = "Return the configuration of a digital twin or scope by identifier")
   @GetMapping(ServicesAPI.RUNTIME.GET_DIGITAL_TWIN_CONFIGURATION)
   public @ResponseBody DigitalTwin.Configuration getDigitalTwinConfiguration(
-      @PathVariable(name = "id") String scopeId, Principal principal) {
+      @PathVariable(name = "id") String scopeId, Principal principal,
+      @RequestHeader(value = ServicesAPI.DEPLOYMENT_ACCESS_HEADER, required = false)
+          String deploymentAccess) {
     if (principal instanceof EngineAuthorization authorization) {
       var userScope = authorization.getScope(UserScope.class);
-      return runtimeService.klabService().getConfiguration(scopeId, userScope);
+      var runtime = runtimeService.klabService();
+      if (deploymentAccess == null) return runtime.getConfiguration(scopeId, userScope);
+      var initializing = runtime.getScopeManager().initializingTwin(scopeId, userScope, deploymentAccess);
+      return initializing == null ? null : initializing.getConfiguration();
     }
     throw new KlabInternalErrorException("Unexpected implementation of request authorization");
   }
@@ -1123,8 +1132,17 @@ public class RuntimeServerController {
     if (principal instanceof EngineAuthorization authorization) {
       var contextScope = authorization.getScope(ContextScope.class);
       if (contextScope != null) {
-        contextScope.close();
-        return true;
+        if (!RuntimeService.isTemplateTwin(contextScope.getConfiguration())) {
+          contextScope.close();
+          return true;
+        }
+        var runtime = runtimeService.klabService();
+        if (!authorization.isAdministrator()
+            && !runtime.projectTwinDeployments().ownsTemplateInstance(
+                contextScope.getId(), runtime.getScopeManager().getOrCreateUserScope(authorization))) {
+          throw new KlabAuthorizationException("Only the owner or an administrator can delete this twin");
+        }
+        return runtime.releaseContext(contextScope);
       }
     }
     return false;

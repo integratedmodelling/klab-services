@@ -12,6 +12,23 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class ProjectSettingsIOTest {
+  @Test void olderTwinSettingsClientsPreserveThePublicationDraft() throws Exception {
+    seed();
+    var settings = ProjectSettingsIO.read(storage());
+    var draft = new org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication.Content(
+        "Public basin", "Approved summary", java.util.List.of(1.0, 2.0, 3.0, 4.0), java.util.List.of());
+    var twin = new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition(
+        "Basin", null, null, null, null, null);
+    settings.setDigitalTwin(twin.withPublicationDraft(draft));
+    ProjectSettingsIO.write(storage(), settings);
+    settings.setDigitalTwin(twin);
+    ProjectSettingsIO.write(storage(), settings);
+    assertEquals(draft, ProjectSettingsIO.read(storage()).getDigitalTwin().publicationDraft());
+    settings.setRemoveTwinPublicationDraft(true);
+    ProjectSettingsIO.write(storage(), settings);
+    assertEquals(twin, ProjectSettingsIO.read(storage()).getDigitalTwin());
+  }
+
   @Test void twinDefinitionsRoundTripAndLegacyUpdatesAndRollbackPreserveThem() throws Exception {
     seed();
     var settings = ProjectSettingsIO.read(storage());

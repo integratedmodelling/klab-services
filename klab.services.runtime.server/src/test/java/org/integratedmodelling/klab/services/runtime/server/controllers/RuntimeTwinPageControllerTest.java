@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import jakarta.servlet.Filter;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +50,8 @@ class RuntimeTwinPageControllerTest {
   @EnableWebMvc
   @EnableMethodSecurity(securedEnabled = true)
   @Import({ServiceSecurityConfiguration.class, RuntimeTwinPageController.class,
-      RuntimeTwinViewController.class, RuntimeServerController.class, KlabWebUiController.class})
+      RuntimeTwinViewController.class, RuntimeTwinPublicationController.class,
+      RuntimeTwinDeploymentController.class, RuntimeServerController.class, KlabWebUiController.class})
   static class Config {
     @Bean static BeanFactoryPostProcessor serviceFixtures() {
       return factory -> {
@@ -59,6 +62,77 @@ class RuntimeTwinPageControllerTest {
 
     @Bean AuthenticationProvider authenticationProvider() {
       return mock(AuthenticationProvider.class);
+    }
+  }
+
+  @Test
+  void templateShellIsPublicButLaunchingRequiresAuthentication() throws Exception {
+    try (var context = new AnnotationConfigWebApplicationContext()) {
+      context.setServletContext(new MockServletContext());
+      context.register(Config.class);
+      context.refresh();
+      var mvc = MockMvcBuilders.webAppContextSetup(context)
+          .addFilters(context.getBean("springSecurityFilterChain", Filter.class)).build();
+      var shell = mvc.perform(get("/dt-templates/example").accept(MediaType.TEXT_HTML))
+          .andReturn().getResponse();
+      assertEquals(200, shell.getStatus());
+      assertEquals("no-store", shell.getHeader(HttpHeaders.CACHE_CONTROL));
+      assertEquals(403, mvc.perform(post("/api/v1/twin-templates/example/launch")
+          .contentType(MediaType.APPLICATION_JSON).content("{\"key\":\"example\"}"))
+          .andReturn().getResponse().getStatus());
+      assertEquals(403, mvc.perform(get("/runtime-twin/example.twin/promotion"))
+          .andReturn().getResponse().getStatus());
+      assertEquals(403, mvc.perform(post("/runtime-twin/example.twin/promotion"))
+          .andReturn().getResponse().getStatus());
+      assertEquals(403, mvc.perform(put("/api/v1/twin-templates/example/promotion-policy")
+          .contentType(MediaType.APPLICATION_JSON).content("{\"users\":[],\"groups\":[]}"))
+          .andReturn().getResponse().getStatus());
+      verify(context.getBean(RuntimeServer.class), never()).klabService();
+    }
+  }
+
+  @Test
+  void publicationUsesAnOpaqueReadOnlyProjection() throws Exception {
+    try (var context = new AnnotationConfigWebApplicationContext()) {
+      context.setServletContext(new MockServletContext());
+      context.register(Config.class);
+      context.refresh();
+      var runtime = mock(RuntimeService.class);
+      var graph = mock(KnowledgeGraphNeo4j.class);
+      when(context.getBean(RuntimeServer.class).klabService()).thenReturn(runtime);
+      when(runtime.getMainKnowledgeGraph()).thenReturn(graph);
+      when(graph.isOnline()).thenReturn(true);
+      var key = "published-0123456789abcdef0123456789abcdef";
+      when(graph.guestTwinPublication(key)).thenReturn("{\"title\":\"Public marsh\"}", (String) null);
+      var mvc = MockMvcBuilders.webAppContextSetup(context)
+          .addFilters(context.getBean("springSecurityFilterChain", Filter.class)).build();
+
+      var page = mvc.perform(get("/dt/{id}", key)).andReturn().getResponse();
+      assertEquals(200, page.getStatus());
+      assertEquals("noindex, nofollow", page.getHeader("X-Robots-Tag"));
+      var guest = mvc.perform(get("/public/twin-publications/{key}", key)).andReturn().getResponse();
+      assertEquals(200, guest.getStatus());
+      assertEquals("no-store", guest.getHeader(HttpHeaders.CACHE_CONTROL));
+      var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(guest.getContentAsString());
+      assertEquals("Public marsh", payload.get("title").asText());
+      assertEquals(4, payload.size());
+      assertEquals(403, mvc.perform(put("/runtime-twin/alice.private/publication")
+          .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0}"))
+          .andReturn().getResponse().getStatus());
+      assertEquals(403, mvc.perform(put("/public/twin-publications/{key}", key))
+          .andReturn().getResponse().getStatus());
+      var revoked = mvc.perform(get("/public/twin-publications/{key}", key)).andReturn().getResponse();
+      var unknown = mvc.perform(get("/public/twin-publications/{key}", "published-" + "0".repeat(32)))
+          .andReturn().getResponse();
+      assertEquals(404, revoked.getStatus());
+      assertEquals(unknown.getStatus(), revoked.getStatus());
+      assertEquals(unknown.getContentAsString(), revoked.getContentAsString());
+      assertEquals("no-store", revoked.getHeader(HttpHeaders.CACHE_CONTROL));
+      verify(graph, times(2)).guestTwinPublication(key);
+      verify(graph).guestTwinPublication("published-" + "0".repeat(32));
+      verify(graph, times(3)).isOnline();
+      verifyNoMoreInteractions(graph);
+      verify(runtime, never()).connectContext(any(), any());
     }
   }
 

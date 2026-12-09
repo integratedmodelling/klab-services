@@ -100,6 +100,7 @@ public class RuntimeService extends BaseService
   private RuntimeConfiguration configuration;
   private KnowledgeGraphNeo4j knowledgeGraph;
   private ProjectTwinDeployments projectTwinDeployments;
+  private long nextTemplateDeadline = Long.MAX_VALUE;
 
   public synchronized ProjectTwinDeployments projectTwinDeployments() {
     if (projectTwinDeployments == null) {
@@ -264,6 +265,8 @@ public class RuntimeService extends BaseService
   @Override
   public boolean operationalizeService() {
     projectTwinDeployments().recover();
+    nextTemplateDeadline = knowledgeGraph.nextTemplateDeadline();
+    scheduler.scheduleWithFixedDelay(this::expireTemplateInstances, 0, 1, TimeUnit.SECONDS);
     // start the timed DT maintenance process
     Logging.INSTANCE.info("Starting scheduled DT maintenance thread");
     scheduler.scheduleAtFixedRate(
@@ -292,6 +295,7 @@ public class RuntimeService extends BaseService
   }
 
   private void checkForOrphanContext(ContextInfo context) {
+    if (templateInstance(context.getConfiguration())) return;
     Logging.INSTANCE.info(
         "Checking for orphan context "
             + context.getConfiguration().getName()
@@ -367,6 +371,72 @@ public class RuntimeService extends BaseService
                 + " due to inactivity");
         existingScope.reinitialize();
       }
+    }
+  }
+
+  private static boolean templateInstance(DigitalTwin.Configuration configuration) {
+    return isTemplateTwin(configuration) && configuration.getPersistence() == Persistence.IDLE_TIMEOUT;
+  }
+
+  public static boolean isTemplateTwin(DigitalTwin.Configuration configuration) {
+    return configuration instanceof ConfigurationImpl implementation
+        && implementation.deploymentSource() != null
+        && implementation.deploymentSource().templateId() != null;
+  }
+
+  /** The caller holds the template policy lock. This monitor serializes the graph change with expiry. */
+  synchronized boolean promoteTemplateInstance(String id, String template, String owner) {
+    if (!knowledgeGraph.promoteTemplateInstance(id, template, owner)) return false;
+    var live = getScopeManager().getScope(id, ServiceContextScope.class);
+    if (live != null) {
+      makePermanent(live.getConfiguration());
+      makePermanent(live.getDigitalTwin().getOptions());
+    }
+    return true;
+  }
+
+  private static void makePermanent(DigitalTwin.Configuration configuration) {
+    if (configuration instanceof ConfigurationImpl implementation) {
+      implementation.setPersistence(Persistence.EXPLICIT_ACTION);
+      implementation.setTimeout(0);
+      implementation.setTimeoutUnit(null);
+    }
+  }
+
+  synchronized void templateInstancePublished() {
+    nextTemplateDeadline = 0L;
+  }
+
+  /** Presence and foreground submissions only. Ordinary twins do not perform a lease lookup. */
+  public synchronized boolean renewTemplateLease(String id, UserScope user) {
+    return user != null && user.getUser() != null && !user.getUser().isAnonymous()
+        && knowledgeGraph.renewTemplateInstance(id, user);
+  }
+
+  public boolean renewTemplateLease(ContextScope scope) {
+    var configuration = scope.getConfiguration();
+    return !templateInstance(configuration) || renewTemplateLease(configuration.getId(), scope);
+  }
+
+  private synchronized void expireTemplateInstances() {
+    if (System.currentTimeMillis() < nextTemplateDeadline) return;
+    try {
+      var expired = knowledgeGraph.expiredTemplateInstances();
+      for (var id : expired) {
+        try {
+          var scope = getScopeManager().getScope(id, ServiceContextScope.class);
+          if (scope == null) {
+            deleteInactiveTwin(DigitalTwin.Configuration.builder().id(id).persistence(Persistence.IDLE_TIMEOUT).build());
+          } else {
+            scope.close();
+          }
+        } catch (RuntimeException failure) {
+          Logging.INSTANCE.error("Could not expire template twin " + id, failure);
+        }
+      }
+      nextTemplateDeadline = knowledgeGraph.nextTemplateDeadline();
+    } catch (RuntimeException failure) {
+      Logging.INSTANCE.error("Could not check template expiry", failure);
     }
   }
 
@@ -5265,6 +5335,8 @@ public class RuntimeService extends BaseService
     if (configuration == null || configuration.getId() == null || userScope == null) return null;
     configuration = getConfiguration(configuration.getId(), userScope);
     if (configuration == null) return null;
+    if (templateInstance(configuration) && configuration.getOwner().equals(userScope.getUser().getUsername())
+        && !renewTemplateLease(configuration.getId(), userScope)) return null;
     var scope = getScopeManager().getScope(configuration.getId(), ContextScope.class);
     if (scope == null) {
       scope = reconstructContext(configuration, userScope);
@@ -5353,6 +5425,7 @@ public class RuntimeService extends BaseService
     }
 
     var configuration = contextScope.getConfiguration();
+    if (templateInstance(configuration) && !knowledgeGraph.isPublishedDeployment(scopeId)) return null;
     var requestingUser = scope.getUser();
     var owner = configuration.getOwner();
     var accessRights = configuration.getAccessRights();
@@ -5469,7 +5542,7 @@ public class RuntimeService extends BaseService
     return releaseSession(scope, false);
   }
 
-  private boolean releaseSession(SessionScope scope, boolean agentTerminated) {
+  private synchronized boolean releaseSession(SessionScope scope, boolean agentTerminated) {
     if (!(scope instanceof ServiceSessionScope requester)) return false;
     var registered = getScopeManager().getScope(scope.getId(), ServiceSessionScope.class);
     if (registered == null
@@ -5496,7 +5569,7 @@ public class RuntimeService extends BaseService
   }
 
   @Override
-  public boolean releaseContext(ContextScope scope) {
+  public synchronized boolean releaseContext(ContextScope scope) {
     try {
       scope.close();
       return true;

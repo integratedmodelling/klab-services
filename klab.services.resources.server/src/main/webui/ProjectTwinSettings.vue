@@ -20,10 +20,14 @@ function patch(change: Partial<DigitalTwinDefinition>) {
 }
 function changeMode(event: Event) {
   const choice = field(event);
-  const { name, description, behaviorUrn } = definition.value ?? {};
+  const { name, description, behaviorUrn, publicationDraft } = definition.value ?? {};
   definition.value = choice === "none" ? null : choice === "template"
-    ? { name, description, behaviorUrn, template: { idleTimeoutMinutes: 60, persistentUsers: [], persistentGroups: [] } }
-    : { name, description, behaviorUrn, persistence: "EXPLICIT_ACTION" };
+    ? { name, description, behaviorUrn, publicationDraft,
+      template: { idleTimeoutMinutes: 60, persistentUsers: [], persistentGroups: [] } }
+    : { name, description, behaviorUrn, publicationDraft, persistence: "EXPLICIT_ACTION" };
+}
+function patchPublication(change: { title?: string; summary?: string }) {
+  patch({ publicationDraft: { title: "", ...definition.value?.publicationDraft, ...change } });
 }
 function changePersistence(event: Event) {
   const persistence = field(event);
@@ -60,6 +64,25 @@ function changePrincipals(key: "persistentUsers" | "persistentGroups", event: Ev
                @input="patch({ behaviorUrn: field($event) })"/>
         <datalist :id="`${id}-behaviors`"><option v-for="urn in behaviors" :key="urn" :value="urn"/></datalist>
       </label>
+      <label v-if="!definition.publicationDraft">
+        <button type="button" class="twin-preview" :disabled="!editable" @click="patchPublication({ title: '' })">
+          Add public view draft
+        </button>
+      </label>
+      <template v-else>
+        <label>Suggested public title
+          <input :value="definition.publicationDraft.title" :disabled="!editable" maxlength="120"
+                 @input="patchPublication({ title: field($event) })" />
+        </label>
+        <label>Suggested public summary
+          <textarea :value="definition.publicationDraft.summary ?? ''" :disabled="!editable" maxlength="2000"
+                    rows="2" @input="patchPublication({ summary: field($event) })" />
+        </label>
+        <small>The Runtime owner can review and publish this draft after deployment.</small>
+        <button type="button" class="twin-preview" :disabled="!editable" @click="patch({ publicationDraft: null })">
+          Remove public view draft
+        </button>
+      </template>
       <div v-if="!definition.template" class="twin-field">
         <label :for="`${id}-persistence`">Persistence</label>
         <select :id="`${id}-persistence`" :value="definition.persistence ?? 'EXPLICIT_ACTION'" :disabled="!editable" @change="changePersistence">

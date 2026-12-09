@@ -460,6 +460,12 @@ public interface ContextScope extends SessionScope {
    */
   String getTransactionId();
 
+  /** Internal access for service calls made while a twin is being initialized. */
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  default String getDeploymentAccess() {
+    return null;
+  }
+
   /** Background decision responsible for this request, or null for ordinary user work. */
   default org.integratedmodelling.klab.api.digitaltwin.Consequence.Cause getConsequenceCause() {
     return null;

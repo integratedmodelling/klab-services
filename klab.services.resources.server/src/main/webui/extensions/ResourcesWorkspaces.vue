@@ -813,6 +813,10 @@ async function save() {
   if (!dirty.value || saving.value || !project.value?.lock.editable) return false;
   if (!source.value && twinSettingsChanged.value && settings.value.digitalTwin) {
     const twin = settings.value.digitalTwin;
+    if (twin.publicationDraft && !twin.publicationDraft.title.trim()) {
+      error.value = "Enter a suggested public title.";
+      return false;
+    }
     if (twin.template || twin.persistence === "IDLE_TIMEOUT" || twin.persistence === "REINITIALIZED_ON_TIMEOUT") {
       const minutes = twin.template ? twin.template.idleTimeoutMinutes : twin.idleTimeoutMinutes;
       if (minutes == null || !Number.isInteger(minutes) || minutes < 1 || minutes > 2147483647) {
@@ -839,7 +843,9 @@ async function save() {
             ? settings.value.definedWorldview : null,
           snapshot: settings.value.snapshot === current.snapshot ? null : settings.value.snapshot,
           ...(twinSettingsChanged.value ? settings.value.digitalTwin
-            ? { digitalTwin: settings.value.digitalTwin } : { removeDigitalTwin: true } : {}),
+            ? { digitalTwin: settings.value.digitalTwin,
+              ...(baselineSettings.value?.digitalTwin?.publicationDraft && !settings.value.digitalTwin.publicationDraft
+                ? { removeTwinPublicationDraft: true } : {}) } : { removeDigitalTwin: true } : {}),
           ...(current.administrator && settings.value.communityReview !== Boolean(current.communityReview)
             ? { communityReview: settings.value.communityReview } : {}),
         },

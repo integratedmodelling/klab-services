@@ -55,6 +55,7 @@ public class EngineAuthorization extends AbstractAuthenticationToken
 
   /** The groups associated with the token. These come from the authenticating hub. */
   private Collection<Group> groups = new ArrayList<>();
+  private List<String> verifiedGroupClaims;
 
   /**
    * The ID of the Integrated Modelling partner which owns the directory containing the user being
@@ -220,6 +221,16 @@ public class EngineAuthorization extends AbstractAuthenticationToken
 
   public Collection<Group> getGroups() {
     return groups;
+  }
+
+  void setVerifiedGroupClaims(List<String> groupClaims) {
+    verifiedGroupClaims = groupClaims == null ? List.of() : List.copyOf(groupClaims);
+  }
+
+  /** Group names from the current verified credential, independent of any cached user scope. */
+  public List<String> authenticatedGroupNames() {
+    if (!isAuthenticated()) return List.of();
+    return verifiedGroupClaims == null ? groups.stream().map(Group::getName).toList() : verifiedGroupClaims;
   }
 
   @Override

@@ -6,11 +6,13 @@ import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
 import type { SemanticResponse } from "@klab-dashboard/knowledge/model";
 import type { ServiceApi } from "@klab-dashboard/services/api";
 import type { AuthState } from "@klab-dashboard/services/auth";
+import type { TwinPublicationContent } from "@klab-dashboard/workspaces/model";
 import { twinPagePath } from "./twin-links";
 import { runtimeMapCenter, runtimeMapTiles, runtimeMapZoom } from "./runtime-map-defaults";
 import TwinObservationTree from "./TwinObservationTree.vue";
 
 const TwinGraphView = defineAsyncComponent(() => import("./TwinGraphView.vue"));
+const PublicationSettings = defineAsyncComponent(() => import("./TwinPublicationSettings.vue"));
 
 interface Observer {
   id: string;
@@ -24,6 +26,7 @@ interface MapView {
   observerId: string | null;
   observedGeoJson: string | null;
   canObserve: boolean;
+  temporaryTemplate?: boolean;
 }
 
 interface ObservationLayer {
@@ -38,10 +41,14 @@ const props = defineProps<{
   context: { api: ServiceApi; auth: AuthState };
   embedded?: boolean;
   standalone?: boolean;
+  publication?: boolean;
 }>();
-const authenticated = computed(() => !props.embedded && props.context.auth.authenticated);
-const path = computed(() => `${authenticated.value ? "" : "public/"}runtime-twin/${props.twinKey}`);
+const authenticated = computed(() => !props.publication && !props.embedded && props.context.auth.authenticated);
+const path = computed(() => props.publication ? `public/twin-publications/${props.twinKey}`
+  : `${authenticated.value ? "" : "public/"}runtime-twin/${props.twinKey}`);
 const view = ref<MapView>();
+const publicationData = ref<TwinPublicationContent>();
+const publicationSettingsOpen = ref(false);
 const error = ref("");
 const mapError = ref("");
 const layerStatus = ref("");
@@ -50,7 +57,7 @@ const focus = ref<string | null>(null);
 const displayed = ref(new Set<string>());
 const revision = ref(0);
 const canvas = ref<HTMLElement>();
-const basemap = ref("street");
+const basemap = ref(props.publication ? "none" : "street");
 const panel = ref<"tree" | "observers" | null>(null);
 const graphView = ref<"dataflow" | "provenance" | null>(null);
 const pinned = ref(false);
@@ -61,6 +68,51 @@ const optionsOpen = ref(false);
 const hoveredCorner = ref<"scenarios" | "options" | null>(null);
 const showScenarios = computed(() => scenariosOpen.value || hoveredCorner.value === "scenarios");
 const showOptions = computed(() => optionsOpen.value || hoveredCorner.value === "options");
+const promotionEligible = ref(false);
+const promotionBusy = ref(false);
+const promotionFeedback = ref("");
+const promotionPath = computed(() => showOptions.value && view.value?.temporaryTemplate
+  && props.context.auth.authenticated && !props.publication ? path.value + "/promotion" : null);
+
+watch(promotionPath, async (endpoint, _, onCleanup) => {
+  promotionEligible.value = false;
+  if (!endpoint) return;
+  const request = new AbortController();
+  onCleanup(() => request.abort());
+  try {
+    const result = await props.context.api.get<{ eligible: boolean }>(endpoint, true,
+      { signal: request.signal, cache: "no-store" });
+    if (!request.signal.aborted) {
+      promotionEligible.value = result.eligible;
+      promotionFeedback.value = "";
+    }
+  } catch {
+    if (!request.signal.aborted) promotionFeedback.value = "Could not check whether you can keep this twin.";
+  }
+});
+
+watch([path, () => props.context.auth.username], () => { promotionFeedback.value = ""; });
+
+async function keepTwin() {
+  const endpoint = promotionPath.value;
+  const twinPath = path.value;
+  const username = props.context.auth.username;
+  if (!endpoint || promotionBusy.value) return;
+  promotionBusy.value = true;
+  promotionFeedback.value = "";
+  try {
+    await props.context.api.request(endpoint, { method: "POST", cache: "no-store" });
+    if (path.value !== twinPath || props.context.auth.username !== username) return;
+    if (view.value) view.value = { ...view.value, temporaryTemplate: false };
+    promotionFeedback.value = "This twin is permanent.";
+  } catch {
+    if (path.value !== twinPath || props.context.auth.username !== username) return;
+    promotionEligible.value = false;
+    promotionFeedback.value = "Could not keep this twin. Reopen Options to check whether it is still eligible.";
+  } finally {
+    promotionBusy.value = false;
+  }
+}
 const submissionStatus = ref("");
 const busy = ref(false);
 const groupedObservers = computed(() => {
@@ -133,7 +185,7 @@ function drawGeometry(geoJson: string | null) {
     }
   }
   map.setView(runtimeMapCenter, runtimeMapZoom);
-  if (!geoJson) locate(false);
+  if (!geoJson && !props.publication) locate(false);
 }
 
 async function loadView() {
@@ -141,6 +193,19 @@ async function loadView() {
   const request = viewRequest = new AbortController();
   error.value = "";
   try {
+    if (props.publication) {
+      const content = await props.context.api.get<TwinPublicationContent>(path.value, false,
+        { signal: request.signal, cache: "no-store" });
+      if (request.signal.aborted) return;
+      publicationData.value = content;
+      const [west, south, east, north] = content.bounds ?? [];
+      const observedGeoJson = west === undefined ? null : JSON.stringify({
+        type: "Polygon", coordinates: [[[west, south], [east, south], [east, north], [west, north], [west, south]]],
+      });
+      view.value = { name: content.title, observers: [], observerId: null, observedGeoJson, canObserve: false };
+      drawGeometry(observedGeoJson);
+      return;
+    }
     const query = observerChoice.value === null ? "" : `?observer=${encodeURIComponent(observerChoice.value)}`;
     const result = await props.context.api.request<MapView>(path.value + query, { signal: request.signal });
     if (!request.signal.aborted) {
@@ -333,6 +398,8 @@ watch(observerChoice, () => void loadView());
 watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   viewRequest?.abort();
   view.value = undefined;
+  publicationData.value = undefined;
+  publicationSettingsOpen.value = false;
   observed?.remove();
   observed = undefined;
   map?.setView(runtimeMapCenter, runtimeMapZoom);
@@ -348,7 +415,7 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   if (!authenticated.value) return;
   const request = new AbortController();
   const pulse = () => {
-    if (document.hidden || !view.value) return;
+    if (document.hidden || !view.value?.temporaryTemplate) return;
     void props.context.api.request(`runtime-dashboard/twins/${props.twinKey}/presence`,
       { method: "POST", signal: request.signal }).catch(() => {});
   };
@@ -407,7 +474,7 @@ onBeforeUnmount(() => {
       :kind="graphView" :url="`${path}/graphs/${graphView}`" @back="graphView = null" />
 
     <template v-else>
-      <div class="map-tools" :class="{ 'tools-open': toolsOpen }" @pointerleave="dismissTools">
+      <div v-if="!publication" class="map-tools" :class="{ 'tools-open': toolsOpen }" @pointerleave="dismissTools">
         <div class="map-actions overlay">
           <q-btn flat round dense icon="widgets" aria-label="Twin tools" :aria-expanded="toolsOpen"
             @click="toggleTools" />
@@ -445,7 +512,7 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
-      <div class="composer-overlay overlay" @mouseenter="showComposer">
+      <div v-if="!publication" class="composer-overlay overlay" @mouseenter="showComposer">
         <q-btn v-if="!composerOpen" flat dense no-caps icon="search" label="Compose an observation"
           :disable="!view?.canObserve" @click="composerOpen = true" />
         <template v-else>
@@ -457,7 +524,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div class="scenarios-overlay" @pointerenter="hoverCorner('scenarios', $event)"
+      <div v-if="!publication" class="scenarios-overlay" @pointerenter="hoverCorner('scenarios', $event)"
         @pointerleave="hoveredCorner = null">
         <q-btn flat dense no-caps class="overlay" icon="alt_route" label="Scenarios" :aria-expanded="showScenarios"
           @click="scenariosOpen = !scenariosOpen" />
@@ -467,29 +534,43 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
-      <div class="options-overlay" @pointerenter="hoverCorner('options', $event)"
+      <div v-if="!publication" class="options-overlay" @pointerenter="hoverCorner('options', $event)"
         @pointerleave="hoveredCorner = null">
         <section v-if="showOptions" class="tool-panel overlay" aria-label="Map options">
           <h2>Base layer</h2>
           <label><input v-model="basemap" type="radio" value="street" /> OpenStreetMap</label>
           <label><input v-model="basemap" type="radio" value="none" /> No base map</label>
           <q-btn v-if="!view?.observedGeoJson" flat dense no-caps icon="my_location" label="Use my location" @click="locate(true)" />
+          <q-btn v-if="view?.canObserve && standalone" flat dense no-caps icon="share" label="Read-only publication"
+            @click="publicationSettingsOpen = true" />
+          <q-btn v-if="promotionEligible" flat dense no-caps icon="bookmark_add" label="Keep this twin"
+            :loading="promotionBusy" @click="keepTwin" />
+          <p v-if="promotionFeedback" role="status">{{ promotionFeedback }}</p>
         </section>
         <q-btn flat dense no-caps class="overlay" icon="tune" label="Options" :aria-expanded="showOptions"
           @click="optionsOpen = !optionsOpen" />
       </div>
 
-      <div class="map-caption overlay">
+      <div class="map-caption overlay" :class="{ 'publication-caption': publication }">
         <strong>{{ view?.name || "Digital twin" }}</strong>
+        <p v-if="publicationData?.summary">{{ publicationData.summary }}</p>
+        <dl v-if="publicationData?.facts?.length">
+          <template v-for="(fact, index) in publicationData.facts" :key="index">
+            <dt>{{ fact.label }}</dt>
+            <dd>{{ fact.value }}</dd>
+          </template>
+        </dl>
         <span v-if="view?.observerId">{{ view.observers.find(observer => observer.id === view?.observerId)?.name }}</span>
         <a v-if="embedded" :href="twinPagePath(twinKey)" target="_blank" rel="noopener">Open in Runtime</a>
         <p v-if="error || mapError" role="alert">{{ error || mapError }}</p>
         <p v-else-if="!view" role="status">Loading digital twin…</p>
         <p v-else-if="submissionStatus" role="status">{{ submissionStatus }}</p>
-        <p v-else>{{ view.observedGeoJson ? "Observed geometry" : "No observed geometry yet" }}</p>
+        <p v-else-if="!publication">{{ view.observedGeoJson ? "Observed geometry" : "No observed geometry yet" }}</p>
         <p v-if="layerStatus" role="status">{{ layerStatus }}</p>
       </div>
     </template>
+    <PublicationSettings v-if="publicationSettingsOpen" :api="context.api" :path="path + '/publication'"
+      @close="publicationSettingsOpen = false" />
   </section>
 </template>
 
@@ -497,6 +578,8 @@ onBeforeUnmount(() => {
 .twin-map { position: relative; isolation: isolate; min-height: 440px; height: min(74vh, 850px); color: var(--klab-ink); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); overflow: hidden; background: var(--klab-surface); }
 .twin-map.embedded { margin: 0; width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
 .twin-map.standalone { flex: 1; height: auto; min-height: 320px; border: 0; border-radius: 0; }
+.publication-caption { max-height: 65%; max-width: min(440px, 85%); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.publication-caption dd { margin: 0 0 6px; }
 .map-canvas { position: absolute; inset: 0; background: var(--klab-ground, #e6ebe8); }
 .overlay { background: color-mix(in srgb, var(--klab-surface) 90%, transparent); border: 1px solid var(--klab-border); border-radius: 8px; backdrop-filter: blur(12px); }
 .map-tools, .composer-overlay, .scenarios-overlay, .options-overlay, .map-caption { position: absolute; z-index: 600; }

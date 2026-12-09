@@ -456,9 +456,13 @@ public class RuntimeClient extends BaseServiceClient
 
   @Override
   public DigitalTwin.Configuration getConfiguration(String scopeId, UserScope scope) {
-    return client
-        .withScope(scope)
-        .get(
+    return getConfiguration(scopeId, scope, null);
+  }
+
+  public DigitalTwin.Configuration getConfiguration(String scopeId, UserScope scope, String deploymentAccess) {
+    var request = client.withScope(scope);
+    if (deploymentAccess != null) request = request.withHeader(ServicesAPI.DEPLOYMENT_ACCESS_HEADER, deploymentAccess);
+    return request.get(
             ServicesAPI.RUNTIME.GET_DIGITAL_TWIN_CONFIGURATION,
             DigitalTwin.Configuration.class,
             "id",

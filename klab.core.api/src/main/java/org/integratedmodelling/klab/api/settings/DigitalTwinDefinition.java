@@ -4,11 +4,24 @@ import java.io.Serializable;
 import java.util.List;
 import java.util.TreeSet;
 import org.integratedmodelling.klab.api.scope.Persistence;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication;
 
 /** Project-authored deployment settings. Runtime identity and access policy are assigned at deployment. */
 public record DigitalTwinDefinition(
     String name, String description, String behaviorUrn, Persistence persistence,
-    Integer idleTimeoutMinutes, Template template) implements Serializable {
+    Integer idleTimeoutMinutes, Template template,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    TwinPublication.Content publicationDraft)
+    implements Serializable {
+
+  public DigitalTwinDefinition(String name, String description, String behaviorUrn,
+      Persistence persistence, Integer idleTimeoutMinutes, Template template) {
+    this(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template, null);
+  }
+
+  public DigitalTwinDefinition withPublicationDraft(TwinPublication.Content draft) {
+    return new DigitalTwinDefinition(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template, draft);
+  }
 
   public DigitalTwinDefinition {
     name = optionalText(name);
@@ -38,6 +51,17 @@ public record DigitalTwinDefinition(
       requireTimeout(idleTimeoutMinutes);
       persistentUsers = principals(persistentUsers);
       persistentGroups = principals(persistentGroups);
+    }
+
+    public PromotionPolicy promotionPolicy() {
+      return new PromotionPolicy(persistentUsers, persistentGroups);
+    }
+  }
+
+  public record PromotionPolicy(List<String> users, List<String> groups) implements Serializable {
+    public PromotionPolicy {
+      users = principals(users);
+      groups = principals(groups);
     }
   }
 

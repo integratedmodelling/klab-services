@@ -1229,7 +1229,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
   }
 
   private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
-      admittedTwinSource(String name, boolean revisionOnly, UserScope scope, boolean retainInternalApp) {
+      admittedTwinSource(String name, boolean revisionOnly, UserScope scope, boolean retainLocalArchive) {
     try {
       var project = retrieve(name, Project.class, scope);
       if (project == null) throw new IllegalArgumentException("Resources could not admit the project.");
@@ -1261,8 +1261,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService {
               && name.equals(namespace.getProjectName())).findFirst().orElse(null);
       var source = new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource(
           name, fingerprint, revisionOnly ? null : definition, root);
-      if (retainInternalApp && definition.behaviorUrn() != null && project.getApps().stream()
-          .anyMatch(app -> definition.behaviorUrn().equals(app.getUrn()) && UiApplicationLauncher.isWebApplication(app))) {
+      if (retainLocalArchive && (definition.template() != null
+          || definition.behaviorUrn() != null && project.getApps().stream()
+              .anyMatch(app -> definition.behaviorUrn().equals(app.getUrn()) && UiApplicationLauncher.isWebApplication(app)))) {
         return withRetainedSource(source, retainInstalledTwinProject(name, !revisionOnly), null);
       }
       return source;

@@ -1,0 +1,131 @@
+# Deploying digital twins from k.LAB projects
+
+A standard k.IM project can create one digital twin on a chosen Runtime or provide a template that creates a new twin for each deliberate visit. The Runtime assigns each twin its own URL and stores its state. Keep the **twin URL** to revisit that instance, the **template URL** to create another instance, or the **read-only publication URL** to share selected information with guests.
+
+## Set up the project
+
+Open the project's settings in the IDE workspace editor or in Resources **Workspaces**. Enable **Digital twin** and choose a direct twin or a template. Save the settings and use **Check saved initialization** to review the root namespace, step order and source diagnostics. Save source edits before checking. You can edit or remove the deployment definition later. Existing instances keep their deployed configuration and source revision.
+
+The settings live in the `digitalTwin` section of `META-INF/manifest.json`. Its presence makes a project deployable.
+
+| Setting | Options |
+| --- | --- |
+| `name` | Optional display name. The Runtime uses the project name when omitted. |
+| `description` | Optional description. |
+| `behaviorUrn` | Optional URN of a behavior in this project or another project visible to the caller. Use a URN without spaces. A web app behavior opens at the twin URL. A context behavior runs in the twin while the standard explorer provides the interface. |
+| `persistence` | Direct-twin lifetime. The default is `EXPLICIT_ACTION`. See the table below. |
+| `idleTimeoutMinutes` | Positive whole minutes for a direct twin using `IDLE_TIMEOUT` or `REINITIALIZED_ON_TIMEOUT`. Required for those two policies. |
+| `template` | Selects template mode. It requires its own `idleTimeoutMinutes` and accepts the optional `persistentUsers` and `persistentGroups` lists. Omit the direct-twin persistence and timeout fields in this mode. |
+| `publicationDraft` | Optional starter content for the owner's read-only publication. Publication requires an explicit action on each twin. |
+
+| Direct-twin persistence | Lifetime |
+| --- | --- |
+| `EXPLICIT_ACTION` | Retains state across Runtime restart. The twin remains until explicitly deleted. |
+| `IDLE_TIMEOUT` | Deletes the twin after the configured inactivity interval. |
+| `REINITIALIZED_ON_TIMEOUT` | Resets the twin to an empty state after the configured inactivity interval. Its URL remains available. |
+| `SERVICE_SHUTDOWN` | The twin's lifetime ends when its host Runtime shuts down. |
+| `ONE_OFF` | The twin's lifetime is bound to its containing scope and ends on Runtime shutdown. |
+
+### Build a starter project
+
+Choose **Build twin project** in Resources Workspaces, or run the interactive command below. Use the local Resources service name. The wizard asks for a workspace, dot-separated project name, deployment mode, name, description, behavior and the relevant persistence fields. You can add a grid with a WGS84 anchor and cell span in metres, an observer with semantics, bounds and an optional time range and step, and initial observables. Semantic inputs require a Reasoner. Choose the Runtime's default observer to defer the spatial extent to deployment or launch.
+
+```text
+klab project create --digital-twin --service LOCAL_RESOURCES
+```
+
+Review the generated manifest, namespace and diagnostics, then confirm creation. Resources can create the workspace as part of this action. Open the workspace from the same Resources service in the IDE to edit the generated settings and k.IM source. Deployment is a separate action.
+
+The CLI choices `durable`, `idle`, `session`, `shutdown` and `reset` map to `EXPLICIT_ACTION`, `IDLE_TIMEOUT`, `ONE_OFF`, `SERVICE_SHUTDOWN` and `REINITIALIZED_ON_TIMEOUT`. The default choice is `durable` for direct twins. The wizard defaults to 60 minutes where it asks for a timeout and to a longitude/latitude anchor of `0,0` when you supply a grid span. Enter the observer's end year as an exclusive bound.
+
+### Initialize the twin
+
+Drop the first dot-separated element of the project name to get its root namespace. The project `example.water.basin` uses `water.basin`. The declared namespace name determines the match. A single-element project name or a project with no matching namespace can deploy with an empty initialization plan.
+
+In the root namespace, put `@init` or `@init(order=n)` on declarations to run at creation. Use at most one grid and one observer. The Runtime processes the grid first, the observer second, and observations, models, tables and resources last. Within each phase, it sorts by ascending integer order. An omitted order uses the declaration's one-based source position, and ties follow source order. Unsupported, duplicate or invalid declarations appear in the check with source locations. A required step that fails to resolve fails deployment.
+
+```text
+namespace water.basin;
+
+@init
+define grid lattice as { anchor: "POINT (1 2)", span: "1000 m" };
+
+@init
+define observer initial_observer as {
+  semantics: "imod:FieldObserver",
+  space: {
+    projection: "EPSG:4326",
+    shape: "POLYGON ((1 2, 1.02 2, 1.02 2.02, 1 2.02, 1 2))"
+  },
+  time: { start: 2020, end: 2022, step: "1 year" }
+};
+
+@init(order=1)
+define observation initial_1 as {
+  semantics: "imod:FieldObserver",
+  space: { projection: "EPSG:4326", shape: "POINT (1.006 2.006)" }
+};
+```
+
+Use semantics from the project's worldview. A grid uses a point `anchor`, a positive `span` in CRS units or as a length or angular quantity, and an optional `projection` that defaults to `EPSG:4326`. The optional booleans `strict` and `snap` both default to true. False `strict` allows normalization of grid spacing. `snap` controls snapping the anchor for a global grid. Optional `resolutions` lists supported spans, including the base span, with equal scale factors on both axes. With no list, the lattice has power-of-two resolution levels.
+
+The observer uses a concrete singular agent and sets the default observed geometry and temporal settings. If it has no space or the root has no observer, choose a spatial extent on the Runtime map. The Runtime applies that extent while preserving authored time settings. Use a bounded start, end and step for simulated time. Real-time execution depends on the Runtime scheduler. A resource initialized with `@init` needs observation `semantics` and a `contextualization` with an `adapter`. Tagged models and tables follow the ordinary admission and observation paths.
+
+Put `space` and `time` directly in the observer or under a `geometry` object. In `space`, use a WKT `shape`, a `projection` or `crs`, and an optional `grid` resolution such as `"100 m"`. In `time`, use numeric `start` and `end` as years or epoch milliseconds, or specify a single `year` such as `2026` or `default` for the current year. Set the optional `step` to a time quantity.
+
+Initialization, later observations and behaviors all use the project's resolution scope. Project-private definitions, imports, dependencies, and worldview rules still apply. The selected Runtime and its routed services need access to those inputs.
+
+## Deploy and open
+
+| Source | Example or selection |
+| --- | --- |
+| Local project folder | `./example.water.basin` or an absolute path. Use a host-local client, a local Runtime, and local Resources that can open the folder. Resources can import an unregistered folder into its `deployments` workspace with your import permissions. |
+| Project URN | `project:example.water.basin`. The Runtime resolves an admitted project through the Resources services available to your account. The CLI also accepts the bare project name when it does not name a local folder. |
+| Git URL | `https://git.example.org/example.water.basin.git#develop`. Omit the fragment for the default branch. The ref resolves to an exact commit. Git staging requires administration permission on the supplying Resources service. For private Git, use the ID of an authorized Resources credential. |
+
+Use **Deploy project** on the Runtime dashboard for a project URN or Git URL. For private Git, fill in **Saved credential ID**. In the IDE, select a local Runtime and drag the deployable project from the workspace editor to the twin panel. This opens the Runtime preview for the project's URN. Review the source revision, initialization plan and requested extent before confirming.
+
+```text
+klab runtime list
+klab scope deploy --service LOCAL_RUNTIME ./example.water.basin
+klab scope deploy --service LOCAL_RUNTIME --extent=-3.2,43.0,-2.5,43.5 --no-open project:example.water.basin
+klab scope deploy --service MY_RUNTIME --credential MY_GIT_CREDENTIAL https://git.example.org/example.water.basin.git#develop
+```
+
+Omit `--service` when exactly one eligible Runtime is available. If a direct twin requires space, the interactive CLI opens the Runtime extent picker and asks you to paste the selected coordinates. Use `--extent=west,south,east,north` for unattended deployment. Use WGS84 degrees with increasing west/east and south/north values within longitude and latitude limits. The CLI prints the resulting URL and opens it unless you use `--no-open`. For a template it opens the management page and prints the separate launch URL. Each visitor chooses their own extent when the template needs one.
+
+The Runtime URL is `<runtime-base>/dt/<twin-id>`. It opens directly and also works for existing twins created without a project. Copy it from the dashboard or browser. A private twin requires an account with access. If the behavior URN resolves to an admitted web app, the Runtime opens it for the authorized viewer. Use **Open standard explorer** to switch, or **Open application** to return. The explorer also opens when the configured app is unavailable.
+
+Resources retains a ZIP of the admitted source. Each deployment records its exact project revision and archive digest, plus the full commit ID for Git. A moving branch or saved project edit affects future deployments. Deploy a new revision explicitly to get a new twin. An installed project with conflicting files can block Git acquisition. After the catalog moves away from a twin's revision, its existing state can still open, while new semantic submissions require the matching revision. Reopening stored state does not run `@init` again.
+
+## Offer a template
+
+In project settings choose template mode and enter a positive idle timeout in whole minutes. Set **Persistent users** and **Persistent groups** to exact, case-sensitive names. Either list can grant permission. Empty lists mean no owner can make a twin permanent. Use explicit names, without wildcards or exclusions.
+
+Deploy the project and share the reserved `<runtime-base>/dt-templates/<template-id>` link. Signed-in visitors launch under their own permissions. Opening the link in an active tab starts initialization when the required inputs are available and redirects to a new twin URL. Refreshing a launch in progress returns to the same job. A fresh visit creates a separate twin. The Runtime allows up to five pending or unexpired temporary instances per owner and up to 32 simultaneous template initializations.
+
+Each instance has its own idle deadline. Active owner use can refresh it. The Runtime tracks the deadline across restarts and removes expired state. Use the publisher's management page, at the same template link with `?manage=1`, for these actions.
+
+| Action | Effect |
+| --- | --- |
+| **Open template** | Start a new instance as a visitor. |
+| **Save keeping policy** | Replace the effective lists on this Runtime immediately. Enter one username or group per line, or separate names with commas. The policy applies when owners try to keep any still-temporary instance of the template. |
+| **Update template** | Deploy an admitted revision at the same template URL for future launches. Its authored lists replace any Runtime policy override. Existing twins retain the revision they used. |
+| **Withdraw template** | Stop new launches while existing instances follow their current lifecycles. The publisher can still manage the policy or update the registration. |
+
+To keep a template twin, sign in as its owner and choose **Options → Keep this twin** in the standard explorer. The option appears when the current template policy grants the owner permission through their username or through a verified group membership. The Runtime checks the policy again on submission. A successful action keeps the same URL, state and revision and removes the idle deadline. Later policy edits apply to future keep requests. The owner can delete a kept twin from the Runtime dashboard. An administrator can delete it through Runtime administration. [Administrator API](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md#template-and-promotion-api)
+
+## Publish a read-only guest view
+
+Open the twin's standard explorer as its owner and choose **Options → Read-only publication**. Enter the content, choose **Preview public view**, and select **Publish view**. Copy the generated URL. Anyone with that link can see the published content without signing in. The guest view shows the authored snapshot and cannot browse the twin's internal assets, run observations, start behaviors, or modify the twin. Existing twin permissions still govern the regular URL.
+
+| Field | Limits |
+| --- | --- |
+| Public title | Required. Up to 120 characters. |
+| Summary | Optional. Up to 2,000 characters. |
+| Bounds | Optional `west,south,east,north` in WGS84. Use finite, increasing coordinates within the world bounds. The guest map shows the resulting rectangle. |
+| Facts | Optional. Up to 12 label and value pairs. Enter `label \| value` on each line. Labels are limited to 80 characters and values to 300. |
+
+In a project manifest, `publicationDraft` uses `title`, `summary`, `bounds` as a four-number array, and `facts` as an array of objects with `label` and `value`. A draft seeds the deployed twin's publication editor. Publishing edits while a view is active updates the existing guest link. Choose **Revoke link** to disable guest access. Revocation survives Runtime restart. Publishing again creates a fresh link.
+
+For service integration and lifecycle details, see the [implementation reference](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md).

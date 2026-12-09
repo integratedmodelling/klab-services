@@ -72,6 +72,17 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
   private DigitalTwin digitalTwin;
   private Data.ShardingStrategy shardingStrategy;
   private String remoteTransactionId;
+  private String deploymentAccess;
+
+  @Override
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public String getDeploymentAccess() {
+    return deploymentAccess;
+  }
+
+  public void setDeploymentAccess(String deploymentAccess) {
+    this.deploymentAccess = deploymentAccess;
+  }
 
   // FIXME there's also parentScope (generic) and I'm not sure these should be duplicated
   protected ServiceContextScope parent;
@@ -126,6 +137,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     this.transactions = parent.transactions;
     this.provisionalObservations = parent.provisionalObservations;
     this.remoteTransactionId = parent.remoteTransactionId;
+    this.deploymentAccess = parent.deploymentAccess;
     this.requestCancelled = parent.requestCancelled;
     this.consequenceCancelled = parent.consequenceCancelled;
     this.consequenceCause = parent.consequenceCause;

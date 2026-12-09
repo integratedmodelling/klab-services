@@ -56,6 +56,7 @@ public interface ServicesAPI {
   String SERVICE_ID_HEADER = "klab-service";
 
   String TRANSACTION_ID_HEADER = "klab-transaction";
+  String DEPLOYMENT_ACCESS_HEADER = "klab-deployment-access";
 
   /** Base64-encoded UTF-8 consequence cause, scoped to this request's authorized context. */
   String CONSEQUENCE_HEADER = "klab-consequence";

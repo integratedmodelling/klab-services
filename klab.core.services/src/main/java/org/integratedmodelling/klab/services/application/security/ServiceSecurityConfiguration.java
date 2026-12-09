@@ -32,9 +32,14 @@ public class ServiceSecurityConfiguration {
     return http.csrf(csrf -> csrf.disable())
         .authorizeHttpRequests(
             auth ->
-                auth.requestMatchers(HttpMethod.GET, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent")
+                auth.requestMatchers(HttpMethod.GET, "/public/twin-publications/{key}").permitAll()
+                    .requestMatchers(HttpMethod.HEAD, "/public/twin-publications/{key}").permitAll()
+                    .requestMatchers("/public/twin-publications/**").denyAll()
+                    .requestMatchers(HttpMethod.GET, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent",
+                        "/dt-templates/{id}", "/dt-templates/{id}/")
                     .permitAll()
-                    .requestMatchers(HttpMethod.HEAD, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent")
+                    .requestMatchers(HttpMethod.HEAD, "/dt/{id}", "/dt/{id}/", "/dt/{federation}/{id}", "/deployment-extent",
+                        "/dt-templates/{id}", "/dt-templates/{id}/")
                     .permitAll()
                     .requestMatchers(
                         "/public/**",

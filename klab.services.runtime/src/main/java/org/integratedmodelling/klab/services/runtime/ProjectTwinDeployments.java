@@ -34,10 +34,12 @@ import org.integratedmodelling.klab.api.lang.kim.KimModel;
 import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
 import org.integratedmodelling.klab.api.lang.kim.KlabStatement;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization;
+import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition.PromotionPolicy;
 import org.integratedmodelling.klab.runtime.DefaultObserverPreparation;
 import org.integratedmodelling.klab.runtime.scale.space.GridAlignmentSupport;
 import org.integratedmodelling.klab.services.application.ui.UiApplicationLauncher;
@@ -51,6 +53,8 @@ public final class ProjectTwinDeployments {
   static final String DEPLOYMENT_ID = "im:deployment";
   static final String STEP_ID = "im:deployment-step";
   private static final Duration PLAN_LIFETIME = Duration.ofMinutes(15);
+  private static final int MAX_OWNER_INSTANCES = 5;
+  private static final int MAX_INITIALIZING_INSTANCES = 32;
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
       JacksonConfiguration.newObjectMapper();
 
@@ -63,7 +67,15 @@ public final class ProjectTwinDeployments {
                           TwinDeployment.LocalSource source, List<KlabStatement> declarations,
                           Geometry geometry, GridAlignment grid, TwinDeployment.Preview preview) {}
 
-  record Journal(String owner, String plan, String twin, TwinDeployment.Status status) {}
+  record Journal(String owner, String plan, String twin, TwinDeployment.Status status, String templateId) {
+    Journal(String owner, String plan, String twin, TwinDeployment.Status status) {
+      this(owner, plan, twin, status, null);
+    }
+  }
+
+  record Template(String id, String owner, String supplier, TwinDeployment.LocalSource source,
+                  TwinDeployment.Preview preview, boolean withdrawn, String confirmation,
+                  PromotionPolicy promotionPolicy) {}
 
   ProjectTwinDeployments(RuntimeService runtime, Path directory) {
     this.runtime = runtime;
@@ -102,8 +114,7 @@ public final class ProjectTwinDeployments {
         : supplier.twinSource(new TwinDeployment.SourceRequest(request.folder(), false, request.kind(),
             request.credentialId()), user);
     if (source == null) throw new IllegalArgumentException("Resources could not acquire the project.");
-    if (source.definition().template() != null)
-      throw new IllegalArgumentException("This project is configured as a twin template.");
+    var template = source.definition().template();
     var project = new ProjectImpl();
     project.setUrn(source.project());
     if (source.root() != null) project.setNamespaces(List.of(source.root()));
@@ -139,7 +150,9 @@ public final class ProjectTwinDeployments {
         id, source.project(), source.revision(),
         source.definition().name() == null ? source.project() : source.definition().name(),
         geometry.isEmpty() ? null : geometry.encode(), !hasExtent(geometry), plan,
-        source.definition().persistence(), source.definition().idleTimeoutMinutes(), source.definition().behaviorUrn());
+        template == null ? source.definition().persistence() : Persistence.IDLE_TIMEOUT,
+        template == null ? source.definition().idleTimeoutMinutes() : template.idleTimeoutMinutes(),
+        source.definition().behaviorUrn(), template != null);
     var now = Instant.now();
     plans.values().removeIf(candidate -> now.isAfter(candidate.expires()));
     plans.put(id, new Prepared(owner(user), request, supplier.serviceId(),
@@ -153,7 +166,8 @@ public final class ProjectTwinDeployments {
       throw new IllegalArgumentException("A deployment retry key is required.");
     var owner = owner(user);
     var id = UUID.nameUUIDFromBytes((owner + "\n" + request.key()).getBytes(StandardCharsets.UTF_8)).toString();
-    var planIdentity = request.plan() + ":" + Arrays.toString(request.bounds());
+    var planIdentity = request.plan() + ":" + Arrays.toString(request.bounds())
+        + (request.templateId() == null ? "" : ":" + request.templateId());
     var prior = find(id);
     if (prior != null) {
       if (!prior.owner().equals(owner) || !prior.plan().equals(planIdentity))
@@ -165,33 +179,184 @@ public final class ProjectTwinDeployments {
       throw new IllegalArgumentException("The deployment preview expired. Prepare the project again.");
     if (!prepared.preview().initialization().diagnostics().isEmpty())
       throw new IllegalArgumentException("Fix the initialization diagnostics before deploying.");
-    var geometry = prepared.geometry();
-    if (prepared.preview().needsExtent()) {
-      var space = TwinDeployment.Source.extent(request.bounds());
-      var time = geometry.dimension(Geometry.Dimension.Type.TIME);
-      geometry = time == null ? space : Geometry.create(time.encode() + space.encode());
-    } else if (request.bounds() != null) {
-      throw new IllegalArgumentException("The observer already defines its spatial extent.");
-    }
-    var supplier = user.getServices(ResourcesService.class).stream()
-        .filter(service -> service.serviceId().equals(prepared.supplier()))
-        .findFirst().orElseThrow(() -> new IllegalArgumentException("The Resources supplier is unavailable."));
+    var supplier = supplier(prepared.supplier(), user);
     var current = prepared.request().kind() == TwinDeployment.SourceKind.FOLDER
         ? supplier.localTwinSource(prepared.request().folder(), true, user)
         : supplier.twinSource(new TwinDeployment.SourceRequest(prepared.source().project(), true,
             TwinDeployment.SourceKind.PROJECT, null), user);
-    if (current == null || !prepared.source().project().equals(current.project())
-        || !prepared.source().revision().equals(current.revision())
-        || (prepared.source().retained() != null && (current.retained() == null
-            || !prepared.source().retained().archive().equals(current.retained().archive()))))
-      throw new IllegalArgumentException("The project changed. Prepare it again.");
+    requireRevision(prepared.source(), current);
+    if (prepared.preview().template()) {
+      if (request.bounds() != null) throw new IllegalArgumentException("Choose the extent when launching the template.");
+      return reserveTemplate(id, planIdentity, request.templateId(), prepared, user);
+    }
+    if (request.templateId() != null) throw new IllegalArgumentException("Choose a template project.");
+    return start(id, planIdentity, null, prepared, geometry(prepared, request.bounds()), user);
+  }
+
+  private static void requireRevision(TwinDeployment.LocalSource expected, TwinDeployment.LocalSource current) {
+    if (current == null || !expected.project().equals(current.project())
+        || !expected.revision().equals(current.revision())
+        || (expected.retained() != null && (current.retained() == null
+            || !expected.retained().archive().equals(current.retained().archive())))) {
+      throw new IllegalArgumentException("The installed project differs from the admitted revision.");
+    }
+  }
+
+  private static ResourcesService supplier(String id, ServiceUserScope user) {
+    return user.getServices(ResourcesService.class).stream().filter(service -> service.serviceId().equals(id))
+        .findFirst().orElseThrow(() -> new IllegalArgumentException("The Resources supplier is unavailable."));
+  }
+
+  private static Geometry geometry(Prepared prepared, double[] bounds) {
+    var geometry = prepared.geometry();
+    if (!prepared.preview().needsExtent()) {
+      if (bounds != null) throw new IllegalArgumentException("The observer already defines its spatial extent.");
+      return geometry;
+    }
+    var space = TwinDeployment.Source.extent(bounds);
+    var time = geometry.dimension(Geometry.Dimension.Type.TIME);
+    return time == null ? space : Geometry.create(time.encode() + space.encode());
+  }
+
+  private TwinDeployment.Status reserveTemplate(String confirmation, String planIdentity, String target,
+      Prepared prepared, ServiceUserScope user) {
+    if (user.getUser().isAnonymous()) throw new IllegalArgumentException("Sign in to reserve a twin template.");
+    String id = target == null ? confirmation : target;
+    var previous = readTemplate(id);
+    if (target != null && (previous == null || !previous.owner().equals(owner(user)))) {
+      throw new IllegalArgumentException("The template is unavailable.");
+    }
+    if (previous == null || !confirmation.equals(previous.confirmation())) {
+      webApplication(prepared.preview().behaviorUrn(), prepared.source().project(), prepared.supplier(), user);
+      writeRecord(templatePath(id), new Template(id, owner(user), prepared.supplier(),
+          prepared.source(), prepared.preview(), false, confirmation, null));
+    }
+    var status = new TwinDeployment.Status(confirmation, TwinDeployment.State.READY, List.of(),
+        runtime.getUrl() + "/dt-templates/" + id, null, prepared.source().retained());
+    write(new Journal(owner(user), planIdentity, id, status, null));
+    return status;
+  }
+
+  public synchronized TwinDeployment.TemplateView template(String id, boolean management, ServiceUserScope user) {
+    var registration = readTemplate(id);
+    boolean owner = registration != null && registration.owner().equals(owner(user));
+    if (registration == null || registration.withdrawn() && !(management && owner))
+      throw new IllegalArgumentException("The template is unavailable.");
+    if (supplier(registration.supplier(), user).retrieveProjectManifest(registration.source().project(), user) == null)
+      throw new IllegalArgumentException("The template is unavailable.");
+    return new TwinDeployment.TemplateView(registration.preview().name(), owner ? registration.source().project() : null,
+        registration.preview().needsExtent(), registration.source().definition().template().idleTimeoutMinutes(), owner,
+        registration.withdrawn(), management && owner ? effectivePromotionPolicy(registration) : null);
+  }
+
+  public synchronized void withdraw(String id, ServiceUserScope user) {
+    var template = ownedTemplate(id, user);
+    writeRecord(templatePath(id), new Template(template.id(), template.owner(), template.supplier(),
+        template.source(), template.preview(), true, template.confirmation(), template.promotionPolicy()));
+  }
+
+  public synchronized PromotionPolicy setPromotionPolicy(String id, PromotionPolicy policy, ServiceUserScope user) {
+    var template = ownedTemplate(id, user);
+    writeRecord(templatePath(id), new Template(template.id(), template.owner(), template.supplier(),
+        template.source(), template.preview(), template.withdrawn(), template.confirmation(), policy));
+    return policy;
+  }
+
+  private Template ownedTemplate(String id, ServiceUserScope user) {
+    var template = readTemplate(id);
+    if (template == null || !template.owner().equals(owner(user)))
+      throw new IllegalArgumentException("The template is unavailable.");
+    return template;
+  }
+
+  private static PromotionPolicy effectivePromotionPolicy(Template template) {
+    return template.promotionPolicy() == null
+        ? template.source().definition().template().promotionPolicy() : template.promotionPolicy();
+  }
+
+  /** Group membership comes from the authenticated request, not the deployment journal. */
+  static boolean allowsPromotion(PromotionPolicy policy, String username, List<String> groups) {
+    return policy.users().contains(username) || groups.stream().anyMatch(policy.groups()::contains);
+  }
+
+  public boolean ownsTemplateInstance(String id, ServiceUserScope user) {
+    var instance = runtime.getMainKnowledgeGraph().templateInstance(id);
+    return instance != null && owner(user).equals(instance.owner());
+  }
+
+  public synchronized TwinDeployment.Promotion promotion(
+      String id, ServiceUserScope user, List<String> authenticatedGroups, boolean apply) {
+    var instance = runtime.getMainKnowledgeGraph().templateInstance(id);
+    var owner = owner(user);
+    if (instance == null || !owner.equals(instance.owner())) return null;
+    if (instance.persistence() == Persistence.EXPLICIT_ACTION) return new TwinDeployment.Promotion(false, true);
+    var template = readTemplate(instance.templateId());
+    boolean eligible = instance.persistence() == Persistence.IDLE_TIMEOUT && template != null
+        && allowsPromotion(effectivePromotionPolicy(template), user.getUser().getUsername(), authenticatedGroups);
+    if (!apply || !eligible) return new TwinDeployment.Promotion(eligible, false);
+    return runtime.promoteTemplateInstance(id, instance.templateId(), owner)
+        ? new TwinDeployment.Promotion(false, true) : null;
+  }
+
+  public synchronized TwinDeployment.Status launch(String templateId, TwinDeployment.Launch request,
+      ServiceUserScope user) {
+    if (user.getUser().isAnonymous() || request.key() == null
+        || !request.key().matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+      throw new IllegalArgumentException("Sign in and open the template with a valid launch identifier.");
+    }
+    String owner = owner(user);
+    var id = UUID.nameUUIDFromBytes((owner + "\n" + templateId + "\n" + request.key())
+        .getBytes(StandardCharsets.UTF_8)).toString();
+    var identity = templateId + ":" + Arrays.toString(request.bounds());
+    var prior = find(id);
+    if (prior != null) {
+      if (!owner.equals(prior.owner()) || !identity.equals(prior.plan()))
+        throw new IllegalArgumentException("The launch identifier belongs to a different request.");
+      return launchStatus(reconcile(prior));
+    }
+    var template = availableTemplate(templateId);
+    var source = template.source();
+    var preview = template.preview();
+    var supplier = supplier(template.supplier(), user);
+    requireRevision(source, supplier.twinSource(new TwinDeployment.SourceRequest(
+        source.project(), true, TwinDeployment.SourceKind.PROJECT, null), user));
+    long initializing = active.values().stream().filter(job -> job.templateId() != null).count();
+    long pendingOwner = active.values().stream().filter(job ->
+        job.templateId() != null && owner.equals(job.owner())).count();
+    if (initializing >= MAX_INITIALIZING_INSTANCES ||
+        pendingOwner + runtime.getMainKnowledgeGraph().countTemplateInstances(user.getUser().getUsername())
+            >= MAX_OWNER_INSTANCES) {
+      throw new IllegalArgumentException("The Runtime has reached the twin template launch limit.");
+    }
+    var declarations = source.root() == null ? List.<KlabStatement>of() : List.copyOf(source.root().getStatements());
+    GridAlignment grid = null;
+    for (var step : preview.initialization().steps()) {
+      if (step.kind() == DigitalTwinInitialization.Kind.GRID) {
+        grid = GridAlignmentSupport.decode((KimSymbolDefinition) declarations.get(step.declaration() - 1),
+            template.supplier());
+        break;
+      }
+    }
+    var prepared = new Prepared(owner, null, template.supplier(), null, source, declarations,
+        preview.geometry() == null ? Geometry.EMPTY : Geometry.create(preview.geometry()), grid, preview);
+    return start(id, identity, templateId, prepared, geometry(prepared, request.bounds()), user);
+  }
+
+  private Template availableTemplate(String id) {
+    var template = readTemplate(id);
+    if (template == null || template.withdrawn()) throw new IllegalArgumentException("The template is unavailable.");
+    return template;
+  }
+
+  private TwinDeployment.Status start(String id, String planIdentity, String templateId, Prepared prepared,
+      Geometry geometry, ServiceUserScope user) {
     var session = deploymentSession(user);
     if (runtime.getScopeManager().getScope(session.getId(), ServiceSessionScope.class) == null)
       runtime.declareSessionScope(session, user, null);
     var twin = session.getId() + "." + UUID.randomUUID();
-    var journal = new Journal(owner, planIdentity, twin,
+    var journal = new Journal(owner(user), planIdentity, twin,
         new TwinDeployment.Status(id, TwinDeployment.State.INITIALIZING, List.of(), null, null,
-            prepared.source().retained()));
+            prepared.source().retained()), templateId);
     write(journal);
     active.put(id, journal);
     var extent = geometry;
@@ -220,7 +385,17 @@ public final class ProjectTwinDeployments {
   public synchronized TwinDeployment.Status status(String id, ServiceUserScope user) {
     var journal = find(id);
     if (journal == null || !owner(user).equals(journal.owner())) return null;
-    return reconcile(journal).status();
+    return launchStatus(reconcile(journal));
+  }
+
+  private TwinDeployment.Status launchStatus(Journal journal) {
+    var status = journal.status();
+    if (journal.templateId() != null && status.state() == TwinDeployment.State.READY
+        && !runtime.getMainKnowledgeGraph().isPublishedDeployment(journal.twin())) {
+      return new TwinDeployment.Status(status.id(), TwinDeployment.State.FAILED, status.completed(), null,
+          "This twin expired. Open the template again to create a new twin.", status.retained());
+    }
+    return status;
   }
 
   private void initialize(Journal journal, Prepared prepared, Geometry geometry, ServiceSessionScope session,
@@ -229,13 +404,13 @@ public final class ProjectTwinDeployments {
     var plan = prepared.preview().initialization();
     var source = new TwinDeployment.Source(prepared.source().project(), prepared.source().revision(),
         prepared.supplier(), plan.rootPresent() ? plan.rootNamespace() : null, geometry.encode(), null, true,
-        prepared.source().retained());
+        prepared.source().retained(), null, journal.templateId());
     var builder = DigitalTwin.Configuration.builder().id(journal.twin()).name(prepared.preview().name())
         .owner(user.getUser().getUsername()).description(definition.description())
-        .serviceId(runtime.serviceId()).persistence(definition.persistence())
+        .serviceId(runtime.serviceId()).persistence(prepared.preview().persistence())
         .accessRights(ResourcePrivileges.create(user));
-    if (definition.idleTimeoutMinutes() != null)
-      builder.timeout(definition.idleTimeoutMinutes(), TimeUnit.MINUTES);
+    if (prepared.preview().idleTimeoutMinutes() != null)
+      builder.timeout(prepared.preview().idleTimeoutMinutes(), TimeUnit.MINUTES);
     var configuration = (ConfigurationImpl) builder.build();
     configuration.deploymentSource(source);
     ServiceContextScope context = null;
@@ -245,6 +420,8 @@ public final class ProjectTwinDeployments {
       context = new ServiceContextScope(session, configuration, user.getUser());
       context.setHostServiceId(runtime.serviceId());
       runtime.declareContextScope(context, session, user);
+      context.setDeploymentAccess(UUID.randomUUID().toString());
+      runtime.getScopeManager().registerInitializingTwin(context);
       var execution = context.forRequest(user).withResolutionConstraints(ResolutionConstraint.of(
           ResolutionConstraint.Type.DoNotCreateDefaultObserver, true));
       Observation observer = null;
@@ -281,9 +458,13 @@ public final class ProjectTwinDeployments {
             execution.withObserver(observer), definition.behaviorUrn());
       step = "publication";
       var ready = source.ready(observer == null ? null : observer.getId(), application);
-      runtime.getMainKnowledgeGraph().publishDeployment(journal.twin(), ready);
+      runtime.getMainKnowledgeGraph().publishDeployment(journal.twin(), ready, definition.publicationDraft(),
+          journal.templateId() == null ? null : journal.owner());
+      if (journal.templateId() != null) runtime.templateInstancePublished();
       configuration.deploymentSource(ready);
       ((ConfigurationImpl) context.getDigitalTwin().getOptions()).deploymentSource(ready);
+      context.setDeploymentAccess(null);
+      execution.setDeploymentAccess(null);
       runtime.getScopeManager().registerScope(context);
       ((DigitalTwinImpl) context.getDigitalTwin()).connectObservationBehaviors(execution, false);
       finish(journal, TwinDeployment.State.READY, completed, null);
@@ -299,6 +480,8 @@ public final class ProjectTwinDeployments {
       } finally {
         synchronized (this) { active.remove(journal.status().id()); }
       }
+    } finally {
+      runtime.getScopeManager().releaseInitializingTwin(journal.twin());
     }
   }
 
@@ -417,12 +600,21 @@ public final class ProjectTwinDeployments {
 
   synchronized void recover() {
     if (!Files.isDirectory(directory)) return;
+    var graph = runtime.getMainKnowledgeGraph();
+    var missingOwners = graph.templateOwnersMissing();
+    var owners = new ArrayList<Map<String, String>>();
     try (var journals = Files.list(directory)) {
       for (var path : journals.filter(file -> file.getFileName().toString().endsWith(".json")).toList()) {
         var name = path.getFileName().toString();
         try {
           var journal = find(name.substring(0, name.length() - 5));
-          if (journal != null) reconcile(journal);
+          if (journal != null) {
+            var recovered = reconcile(journal);
+            if (recovered.templateId() != null && recovered.status().state() == TwinDeployment.State.READY
+                && missingOwners.contains(recovered.twin())) {
+              owners.add(Map.of("id", recovered.twin(), "template", recovered.templateId(), "owner", recovered.owner()));
+            }
+          }
         } catch (RuntimeException failure) {
           org.integratedmodelling.common.logging.Logging.INSTANCE.error(
               "Could not reconcile digital twin deployment " + name, failure);
@@ -431,6 +623,7 @@ public final class ProjectTwinDeployments {
     } catch (IOException failure) {
       throw new UncheckedIOException("Cannot recover deployment journals.", failure);
     }
+    graph.restoreTemplateOwners(owners);
   }
 
   private static String owner(ServiceUserScope user) {
@@ -452,7 +645,7 @@ public final class ProjectTwinDeployments {
     return new Journal(journal.owner(), journal.plan(), journal.twin(), new TwinDeployment.Status(
         journal.status().id(), state, List.copyOf(completed),
         state == TwinDeployment.State.READY ? runtime.getUrl() + "/dt/" + journal.twin() : null, error,
-        journal.status().retained()));
+        journal.status().retained()), journal.templateId());
   }
 
   private Journal reconcile(Journal journal) {
@@ -485,12 +678,29 @@ public final class ProjectTwinDeployments {
   }
 
   private void write(Journal journal) {
+    writeRecord(directory.resolve(journal.status().id() + ".json"), journal);
+  }
+
+  private Path templatePath(String id) {
+    return directory.resolve("templates").resolve(id + ".json");
+  }
+
+  private Template readTemplate(String id) {
+    if (id == null || !id.matches("[0-9a-f-]{36}")) return null;
+    var path = templatePath(id);
     try {
-      Files.createDirectories(directory);
-      var path = directory.resolve(journal.status().id() + ".json");
-      var temporary = Files.createTempFile(directory, "deployment-", ".tmp");
+      return Files.exists(path) ? JSON.readValue(path.toFile(), Template.class) : null;
+    } catch (IOException failure) {
+      throw new UncheckedIOException("Cannot read the template registration.", failure);
+    }
+  }
+
+  private void writeRecord(Path path, Object record) {
+    try {
+      Files.createDirectories(path.getParent());
+      var temporary = Files.createTempFile(path.getParent(), "deployment-", ".tmp");
       try {
-        JSON.writeValue(temporary.toFile(), journal);
+        JSON.writeValue(temporary.toFile(), record);
         try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
           channel.force(true);
         }

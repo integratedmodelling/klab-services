@@ -267,7 +267,8 @@ public class RuntimeDashboardController {
     synchronized (runtime) {
       var config = runtime.getConfiguration(id, user);
       if (config == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-      if (!ownsTwin(config.getOwner(), user)) {
+      if (!ownsTwin(config.getOwner(), user)
+          || RuntimeService.isTemplateTwin(config) && !runtime.projectTwinDeployments().ownsTemplateInstance(id, user)) {
         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the owner can delete this digital twin.");
       }
       deleteOwnedTwin(runtime, id);
@@ -327,7 +328,7 @@ public class RuntimeDashboardController {
     }
   }
 
-  private static void requireTwinIdentifier(String id) {
+  static void requireTwinIdentifier(String id) {
     if (parentId(id) == null || id.endsWith(".") || !id.equals(id.strip())
         || id.indexOf('/') >= 0 || id.indexOf('\\') >= 0 || id.indexOf(':') >= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid digital twin identifier.");
@@ -341,7 +342,7 @@ public class RuntimeDashboardController {
     }
   }
 
-  private static void deleteOwnedTwin(RuntimeService runtime, String id) {
+  static void deleteOwnedTwin(RuntimeService runtime, String id) {
     var scope = runtime.getScopeManager().getScope(id, ServiceContextScope.class);
     if (scope == null) {
       runtime.deleteInactiveTwin(DigitalTwin.Configuration.builder().id(id).build());
@@ -362,7 +363,12 @@ public class RuntimeDashboardController {
   public void presence(@PathVariable("id") String segment, Principal principal) {
     var id = TwinWebId.decode(segment);
     var user = requester(principal);
-    twinFor(id, user);
+    var twin = visibleTwin(id, user);
+    if (twin.templateId() != null && twin.persistence() == Persistence.IDLE_TIMEOUT
+        && twin.owner().equals(user.getUser().getUsername())
+        && !server.klabService().renewTemplateLease(id, user)) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
     var now = System.currentTimeMillis();
     viewers.entrySet().removeIf(entry -> entry.getValue() <= now);
     viewers.put(new Viewer(id, user.getUser().getUsername()), now + PRESENCE_MILLIS);
@@ -383,11 +389,16 @@ public class RuntimeDashboardController {
   }
 
   private TwinPage twinFor(String id, ServiceUserScope user) {
+    var twin = visibleTwin(id, user);
+    return new TwinPage(twin.id(), twin.name(), twin.description(), twin.persistence());
+  }
+
+  private org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.DashboardTwin
+      visibleTwin(String id, ServiceUserScope user) {
     var graph = server.klabService().getMainKnowledgeGraph();
     if (graph == null || !graph.isOnline()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
     return graph.getDashboardTwins(id, user).stream()
         .findFirst()
-        .map(twin -> new TwinPage(twin.id(), twin.name(), twin.description(), twin.persistence()))
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
   }
 

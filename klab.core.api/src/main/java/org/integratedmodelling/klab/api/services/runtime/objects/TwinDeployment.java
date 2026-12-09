@@ -6,11 +6,14 @@ import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
 import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition;
 import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization;
 
-/** Transport for deploying a direct twin from an admitted local project. */
+/** Transport for deploying direct twins and templates from admitted projects. */
 public interface TwinDeployment {
   String PREPARE = "/api/v1/twin-deployments/prepare";
   String CONFIRM = "/api/v1/twin-deployments/confirm";
   String STATUS = "/api/v1/twin-deployments/{id}";
+  String TEMPLATE = "/api/v1/twin-templates/{id}";
+  String PROMOTION_POLICY = TEMPLATE + "/promotion-policy";
+  String PROMOTION = "/runtime-twin/{id}/promotion";
   String LOCAL_SOURCE = "/api/v1/twin-deployment-source";
   String SOURCE_APPLICATION = LOCAL_SOURCE + "/application";
 
@@ -46,9 +49,27 @@ public interface TwinDeployment {
       String id, String project, String revision, String name,
       String geometry, boolean needsExtent, DigitalTwinInitialization.Plan initialization,
       org.integratedmodelling.klab.api.scope.Persistence persistence,
-      Integer idleTimeoutMinutes, String behaviorUrn) {}
+      Integer idleTimeoutMinutes, String behaviorUrn, boolean template) {
+    public Preview(String id, String project, String revision, String name, String geometry,
+        boolean needsExtent, DigitalTwinInitialization.Plan initialization,
+        org.integratedmodelling.klab.api.scope.Persistence persistence,
+        Integer idleTimeoutMinutes, String behaviorUrn) {
+      this(id, project, revision, name, geometry, needsExtent, initialization, persistence,
+          idleTimeoutMinutes, behaviorUrn, false);
+    }
+  }
 
-  record Confirm(String plan, String key, double[] bounds) {}
+  record Confirm(String plan, String key, double[] bounds, String templateId) {
+    public Confirm(String plan, String key, double[] bounds) { this(plan, key, bounds, null); }
+  }
+
+  record TemplateView(String name, String project, boolean needsExtent, int idleTimeoutMinutes,
+                      boolean owner, boolean withdrawn,
+                      DigitalTwinDefinition.PromotionPolicy promotionPolicy) {}
+
+  record Promotion(boolean eligible, boolean permanent) {}
+
+  record Launch(String key, double[] bounds) {}
 
   enum State { INITIALIZING, READY, FAILED }
 
@@ -65,7 +86,13 @@ public interface TwinDeployment {
   /** Persisted on the context. Pending instances are inaccessible through ordinary reads. */
   record Source(String project, String revision, String supplier, String namespace,
                 String geometry, Long observer, boolean pending, Revision retained,
-                WebApplication webApplication) {
+                WebApplication webApplication, String templateId) {
+    public Source(String project, String revision, String supplier, String namespace,
+                  String geometry, Long observer, boolean pending, Revision retained,
+                  WebApplication webApplication) {
+      this(project, revision, supplier, namespace, geometry, observer, pending, retained,
+          webApplication, null);
+    }
     public Source(String project, String revision, String supplier, String namespace,
                   String geometry, Long observer, boolean pending, Revision retained) {
       this(project, revision, supplier, namespace, geometry, observer, pending, retained, null);
@@ -80,7 +107,8 @@ public interface TwinDeployment {
     }
 
     public Source ready(Long observerId, WebApplication application) {
-      return new Source(project, revision, supplier, namespace, geometry, observerId, false, retained, application);
+      return new Source(project, revision, supplier, namespace, geometry, observerId, false,
+          retained, application, templateId);
     }
 
     public static Geometry extent(double[] bounds) {

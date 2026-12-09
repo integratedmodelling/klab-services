@@ -8,3 +8,7 @@ export function twinWebKey(id: string) {
 export function twinPagePath(key: string) {
   return `dt/${key}`;
 }
+
+export function isTwinPublicationKey(key: string) {
+  return /^published-[a-f0-9]{32}$/.test(key);
+}

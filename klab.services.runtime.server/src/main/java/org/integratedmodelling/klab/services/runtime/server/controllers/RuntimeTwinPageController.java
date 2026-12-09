@@ -22,13 +22,29 @@ public class RuntimeTwinPageController {
 
   @GetMapping(value = {"/dt/{id}", "/dt/{id}/", ServicesAPI.RUNTIME.DIGITAL_TWIN},
       produces = MediaType.TEXT_HTML_VALUE)
-  public ResponseEntity<String> explorer(HttpServletRequest request) {
-    return webUi.dashboard(request);
+  public ResponseEntity<String> explorer(HttpServletRequest request,
+      @PathVariable(value = "id", required = false) String id) {
+    var shell = webUi.dashboard(request);
+    if (!RuntimeTwinPublicationController.isPublicationKey(id)) return shell;
+    return ResponseEntity.status(shell.getStatusCode()).headers(shell.getHeaders())
+        .header("X-Robots-Tag", "noindex, nofollow")
+        .header("Referrer-Policy", "no-referrer")
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(shell.getBody());
   }
 
   @GetMapping(value = "/deployment-extent", produces = MediaType.TEXT_HTML_VALUE)
   public ResponseEntity<String> deploymentExtent(HttpServletRequest request) {
     return webUi.dashboard(request);
+  }
+
+  @GetMapping(value = {"/dt-templates/{id}", "/dt-templates/{id}/"}, produces = MediaType.TEXT_HTML_VALUE)
+  public ResponseEntity<String> template(HttpServletRequest request) {
+    var shell = webUi.dashboard(request);
+    return ResponseEntity.status(shell.getStatusCode()).headers(shell.getHeaders())
+        .header("X-Robots-Tag", "noindex, nofollow")
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(shell.getBody());
   }
 
   /** Older Runtime configurations append a federated ID directly to the URL path. */

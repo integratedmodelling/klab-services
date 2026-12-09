@@ -54,6 +54,23 @@ class TerminalTwinDeploymentTest {
     assertEquals(URI.create(url), opened.get());
   }
 
+  @Test void reservesTemplateWithoutSelectingTheExtentAndOpensManagement() {
+    var selected = mock(RuntimeClient.class);
+    var user = mock(UserScope.class);
+    var source = "project:example.basin";
+    var url = "http://localhost:8094/runtime/dt-templates/template";
+    when(selected.prepareDeployment(new TwinDeployment.Prepare(source, TwinDeployment.SourceKind.PROJECT, null), user))
+        .thenReturn(new TwinDeployment.Preview("plan", "example.basin", "revision", "Basin", null, true,
+            new DigitalTwinInitialization.Plan("basin", true, List.of(), List.of()),
+            org.integratedmodelling.klab.api.scope.Persistence.IDLE_TIMEOUT, 1, null, true));
+    when(selected.confirmDeployment(argThat(confirmation -> "plan".equals(confirmation.plan())
+        && confirmation.bounds() == null), eq(user))).thenReturn(
+        new TwinDeployment.Status("job", TwinDeployment.State.READY, List.of(), url, null));
+    var opened = new CopyOnWriteArrayList<URI>();
+    assertEquals(url, TerminalTwinDeployment.deploy(selected, user, source, null, false, opened::add, null));
+    assertEquals(List.of(URI.create(url + "?manage=1")), opened);
+  }
+
   @Test void sendsPrepareAndConfirmToTheRuntimeHttpEndpoint() throws Exception {
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     var mapper = JacksonConfiguration.newObjectMapper();

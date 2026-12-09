@@ -1515,6 +1515,9 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
         if (scope instanceof ContextScope contextScope) {
           ret.headers.put(ServicesAPI.SCOPE_HEADER, ContextScope.getScopeId(contextScope));
           ret.headers.put(ServicesAPI.SERVICE_ID_HEADER, contextScope.getHostServiceId());
+          if (contextScope.getDeploymentAccess() != null) {
+            ret.headers.put(ServicesAPI.DEPLOYMENT_ACCESS_HEADER, contextScope.getDeploymentAccess());
+          }
           if (contextScope.getTransactionId() != null) {
             ret.headers.put(ServicesAPI.TRANSACTION_ID_HEADER, contextScope.getTransactionId());
           }

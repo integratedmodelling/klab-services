@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime.server.controllers;
 
 import java.security.Principal;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
+import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition.PromotionPolicy;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
@@ -9,9 +10,13 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.annotation.Secured;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -43,6 +48,40 @@ public class RuntimeTwinDeploymentController {
     var status = server.klabService().projectTwinDeployments().status(id, user);
     if (status == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     return status;
+  }
+
+  @GetMapping(TwinDeployment.TEMPLATE)
+  public org.springframework.http.ResponseEntity<TwinDeployment.TemplateView> template(
+      @PathVariable("id") String id, @RequestParam(name = "manage", defaultValue = "false") boolean manage,
+      Principal principal) {
+    var user = RuntimeDashboardController.requester(principal);
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(server.klabService().projectTwinDeployments().template(id, manage, user));
+  }
+
+  @PostMapping(value = TwinDeployment.TEMPLATE + "/launch", consumes = "application/json")
+  public org.springframework.http.ResponseEntity<TwinDeployment.Status> launch(
+      @PathVariable("id") String id, @RequestBody TwinDeployment.Launch request, Principal principal) {
+    var user = RuntimeDashboardController.requester(principal);
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(server.klabService().projectTwinDeployments().launch(id, request, user));
+  }
+
+  @DeleteMapping(TwinDeployment.TEMPLATE)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void withdraw(@PathVariable("id") String id, Principal principal) {
+    server.klabService().projectTwinDeployments().withdraw(id, RuntimeDashboardController.requester(principal));
+  }
+
+  @PutMapping(value = TwinDeployment.PROMOTION_POLICY, consumes = "application/json")
+  public org.springframework.http.ResponseEntity<PromotionPolicy> promotionPolicy(@PathVariable("id") String id,
+      @RequestBody PromotionPolicy policy, Principal principal) {
+    var user = RuntimeDashboardController.requester(principal);
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(server.klabService().projectTwinDeployments().setPromotionPolicy(id, policy, user));
   }
 
   @ExceptionHandler(IllegalArgumentException.class)

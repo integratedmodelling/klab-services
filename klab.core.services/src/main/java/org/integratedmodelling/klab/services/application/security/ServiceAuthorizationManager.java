@@ -365,7 +365,7 @@ public class ServiceAuthorizationManager {
           long issuedAtUtcMs = claims.getIssuedAt().getValueInMillis();
           Instant issuedAt = Instant.ofEpochMilli(issuedAtUtcMs);
           ret.setIssuedAt(issuedAt);
-          //            result.getGroups().addAll(filterGroups(groupStrings));
+          ret.setVerifiedGroupClaims(groupStrings);
           ret.setAuthenticated(true);
         }
 
@@ -477,7 +477,8 @@ public class ServiceAuthorizationManager {
               .get()
               .klabService()
               .getScopeManager()
-              .getScope(ret, scopeData.type().classify(), scopeData.scopeId(), runtimeId);
+              .getScope(ret, scopeData.type().classify(), scopeData.scopeId(), runtimeId,
+                  requestHeaders.get(ServicesAPI.DEPLOYMENT_ACCESS_HEADER));
 
       if (resolvedScope instanceof ServiceContextScope serviceContextScope) {
 

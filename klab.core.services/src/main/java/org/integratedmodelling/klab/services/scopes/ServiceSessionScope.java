@@ -12,6 +12,7 @@ import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
@@ -148,7 +149,13 @@ public class ServiceSessionScope extends ServiceUserScope implements SessionScop
 
   @Override
   public void close() {
-    close(context -> true);
+    close(context -> {
+      var configuration = context.getConfiguration();
+      return !(configuration instanceof ConfigurationImpl implementation
+          && implementation.getPersistence() == Persistence.EXPLICIT_ACTION
+          && implementation.deploymentSource() != null
+          && implementation.deploymentSource().templateId() != null);
+    });
   }
 
   /** End an agent-owned session. Only ONE_OFF twins have the lifetime of their creator. */
