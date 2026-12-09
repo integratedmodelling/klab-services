@@ -27,6 +27,7 @@ import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.T
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphNode;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObserver;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObservationDetails;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObservationFootprint;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -35,6 +36,49 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 
 class RuntimeTwinViewControllerTest {
+  @Test
+  void detailReadsCheckTwinVisibilityAndOnlyProjectMetadataForTheOwner() {
+    ServiceConfiguration.injectInstantiators();
+    var runtime = mock(RuntimeService.class);
+    var server = mock(RuntimeServer.class);
+    var graph = mock(KnowledgeGraphNeo4j.class);
+    var owner = mock(ServiceUserScope.class);
+    var identity = mock(UserIdentity.class);
+    var auth = mock(EngineAuthorization.class);
+    when(auth.isAuthenticated()).thenReturn(true);
+    when(auth.getRoles()).thenReturn(List.of(Role.ROLE_USER));
+    when(auth.getScope()).thenReturn(owner);
+    when(owner.getType()).thenReturn(Scope.Type.USER);
+    when(owner.getUser()).thenReturn(identity);
+    when(identity.getUsername()).thenReturn("owner");
+    when(server.klabService()).thenReturn(runtime);
+    when(runtime.getMainKnowledgeGraph()).thenReturn(graph);
+    when(graph.isOnline()).thenReturn(true);
+    var twin = new DashboardTwin("field.open", "Estuary", "", Persistence.EXPLICIT_ACTION, "owner", null, null);
+    when(graph.getDashboardTwins("field.open", null)).thenReturn(List.of(twin));
+    when(graph.getDashboardTwins("field.open", owner)).thenReturn(List.of(twin));
+    var space = "S2(2,2){bbox=[-3 -2 43 44],proj=EPSG:4326}";
+    when(graph.getTwinObservationDetails("field.open", 31L, null, false)).thenReturn(
+        new TwinObservationDetails("field.open.31", "w:Surveyor", "AGENT", true, false, null, space, Map.of()));
+    when(graph.getTwinObservationDetails("field.open", 31L, owner, true)).thenReturn(
+        new TwinObservationDetails("field.open.31", "w:Surveyor", "AGENT", true, false, null, space,
+            Map.of("source", "Survey")));
+
+    var controller = new RuntimeTwinViewController(server);
+    var guestDetails = controller.publicObservationDetails("field.open", 31L);
+    assertEquals("w:Surveyor", guestDetails.observable());
+    assertEquals(List.of("SPACE"), guestDetails.perceivedDimensions());
+    assertTrue(guestDetails.metadata().isEmpty());
+    assertEquals(Map.of("source", "Survey"), controller.userObservationDetails("field.open", 31L, auth).metadata());
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> controller.publicObservationDetails("field.open", 32L)).getStatusCode().value());
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> controller.publicObservationDetails("field.private", 31L)).getStatusCode().value());
+    verify(graph, never()).getTwinObservationDetails(eq("field.private"), anyLong(), any(), anyBoolean());
+    verify(runtime, never()).connectContext(any(), any());
+    verify(runtime, never()).getTwinQualityImage(any(), anyLong(), any());
+  }
+
   @Test
   void guestMapReadsTheSoleObserverWithoutOpeningAContext() {
     var runtime = mock(RuntimeService.class);

@@ -14,7 +14,12 @@ const props = withDefaults(defineProps<{
   terms?: AuthorityTerms;
   disabled?: boolean;
   submitLabel?: string;
-}>(), { authorities: () => [], submitLabel: "Explore confirmed expression" });
+  placeholder?: string;
+}>(), {
+  authorities: () => [],
+  submitLabel: "Explore confirmed expression",
+  placeholder: "Find a concept or compose an expression…",
+});
 const emit = defineEmits<{ select: [SemanticResponse]; change: [SemanticResponse]; error: [Error] }>();
 const id = useId(), root = ref<HTMLElement>(), input = ref<HTMLInputElement>();
 const query = ref(""), opened = ref(false), busy = ref(false), uncertain = ref(false), error = ref("");
@@ -198,7 +203,7 @@ defineExpose({ focus: () => input.value?.focus(), submit });
             fontStyle: token.font?.includes('ITALIC') ? 'italic' : undefined }">{{ tokenText(token, index) }}</span>
         <input :id="id" ref="input" v-model="query" role="combobox" aria-label="Compose a concept"
           :aria-expanded="opened" :aria-controls="`${id}-results`" :aria-activedescendant="opened && current ? `${id}-option-${selected}` : undefined"
-          aria-autocomplete="list" autocomplete="off" :disabled="disabled" placeholder="Find a concept or compose an expression…"
+          aria-autocomplete="list" autocomplete="off" :disabled="disabled" :placeholder="placeholder"
           @focus="openComposer" @click="openComposer" @input="schedule" @keydown="key" />
       </div>
       <button v-if="error" type="button" :disabled="busy || disabled" @click="retry">{{ restartNeeded ? 'Restart' : 'Retry' }}</button>

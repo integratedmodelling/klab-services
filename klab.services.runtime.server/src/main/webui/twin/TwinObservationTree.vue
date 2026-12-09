@@ -4,6 +4,7 @@ import type { DashboardContext } from "@klab-dashboard/types";
 
 interface ObservationRow {
   id: string;
+  parentId?: string | null;
   name: string;
   kind: "cohort" | "observation";
 }
@@ -15,7 +16,7 @@ const props = defineProps<{
   displayed: ReadonlySet<string>;
   revision: number;
 }>();
-const emit = defineEmits<{ focus: [string | null]; display: [string, boolean] }>();
+const emit = defineEmits<{ focus: [string | null]; display: [string, boolean]; inspect: [ObservationRow] }>();
 const branches = ref<Record<string, ObservationRow[]>>({});
 const expanded = ref(new Set<string>());
 const query = ref("");
@@ -139,8 +140,10 @@ onBeforeUnmount(() => {
       <input v-if="row.kind === 'observation'" type="checkbox" :checked="displayed.has(row.id)"
         :aria-label="`Show ${row.name} on the map`" @change="emit('display', row.id, ($event.target as HTMLInputElement).checked)" />
       <button v-if="row.kind === 'observation'" class="tree-focus" type="button" :aria-pressed="focus === row.id"
-        :title="row.name" @click="emit('focus', row.id)">{{ row.name }}</button>
-      <span v-else class="cohort-label" :title="row.name"><q-icon name="folder_open" /> {{ row.name }}</span>
+        :title="row.name" @click="emit('focus', row.id)" @dblclick="emit('inspect', row)">{{ row.name }}</button>
+      <span v-else class="cohort-label" :title="row.name" @dblclick="emit('inspect', row)"><q-icon name="folder_open" /> {{ row.name }}</span>
+      <q-btn class="row-inspect" flat round dense size="sm" icon="info_outline" :aria-label="`Details for ${row.name}`"
+        @click="emit('inspect', row)" />
     </li>
   </ul>
 </template>
@@ -154,4 +157,9 @@ onBeforeUnmount(() => {
 .tree-focus, .cohort-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-focus:hover, .disclosure:hover, .tree-focus[aria-pressed="true"] { background: color-mix(in srgb, var(--q-primary) 13%, transparent); }
 .disclosure { flex: none; width: 26px; }
+.row-inspect { flex: none; margin-inline-start: auto; }
+.observations input { accent-color: var(--klab-action); }
+.tree-search:focus-visible, .observations button:focus-visible, .tree-focus:focus-visible {
+  outline: 2px solid var(--klab-action); outline-offset: -2px;
+}
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
@@ -12,6 +12,7 @@ import { runtimeMapCenter, runtimeMapTiles, runtimeMapZoom } from "./runtime-map
 import TwinObservationTree from "./TwinObservationTree.vue";
 
 const TwinGraphView = defineAsyncComponent(() => import("./TwinGraphView.vue"));
+const TwinObservationCard = defineAsyncComponent(() => import("./TwinObservationCard.vue"));
 const PublicationSettings = defineAsyncComponent(() => import("./TwinPublicationSettings.vue"));
 
 interface Observer {
@@ -57,21 +58,26 @@ const focus = ref<string | null>(null);
 const displayed = ref(new Set<string>());
 const revision = ref(0);
 const canvas = ref<HTMLElement>();
+const surface = ref<HTMLElement>();
 const basemap = ref(props.publication ? "none" : "street");
-const panel = ref<"tree" | "observers" | null>(null);
+const panelOpen = ref(false);
+const panelId = useId();
+const notificationTitleId = useId();
 const graphView = ref<"dataflow" | "provenance" | null>(null);
-const pinned = ref(false);
-const toolsOpen = ref(false);
 const composerOpen = ref(false);
-const scenariosOpen = ref(false);
+const composerField = ref<HTMLElement>();
+const composerOptionsOpen = ref(false);
 const optionsOpen = ref(false);
-const hoveredCorner = ref<"scenarios" | "options" | null>(null);
-const showScenarios = computed(() => scenariosOpen.value || hoveredCorner.value === "scenarios");
-const showOptions = computed(() => optionsOpen.value || hoveredCorner.value === "options");
+const observerOpen = ref(false);
+const inspected = ref<{ id: string; name: string; kind: "observation" | "cohort"; parentId?: string | null }>();
+const position = ref({ x: 12, y: 62 });
+const proximity = ref(new Set<string>());
+const controls = new Map<string, Element>();
+let drag: { id: number; x: number; y: number; left: number; top: number; maxX: number; maxY: number } | undefined;
 const promotionEligible = ref(false);
 const promotionBusy = ref(false);
 const promotionFeedback = ref("");
-const promotionPath = computed(() => showOptions.value && view.value?.temporaryTemplate
+const promotionPath = computed(() => optionsOpen.value && view.value?.temporaryTemplate
   && props.context.auth.authenticated && !props.publication ? path.value + "/promotion" : null);
 
 watch(promotionPath, async (endpoint, _, onCleanup) => {
@@ -115,6 +121,33 @@ async function keepTwin() {
 }
 const submissionStatus = ref("");
 const busy = ref(false);
+const activeObserver = computed(() => view.value?.observers.find(({ id }) => id === view.value?.observerId));
+const observerLabel = computed(() => activeObserver.value?.name || "Observer");
+const controlPanelStyle = computed(() => ({
+  "--panel-x": `${position.value.x}px`,
+  "--panel-y": `${position.value.y}px`,
+}));
+const notices = ref<{ id: number; message: string; time: Date }[]>([]);
+const currentNotice = ref<typeof notices.value[number]>();
+const historyOpen = ref(false);
+let noticeTimer: number | undefined;
+let nextNotice = 0;
+
+function dismissNotice() {
+  window.clearTimeout(noticeTimer);
+  currentNotice.value = undefined;
+}
+
+for (const status of [error, mapError, layerStatus, submissionStatus, promotionFeedback]) {
+  watch(status, message => {
+    if (!message || props.publication) return;
+    const notice = { id: ++nextNotice, message, time: new Date() };
+    notices.value = [notice, ...notices.value].slice(0, 100);
+    dismissNotice();
+    currentNotice.value = notice;
+    noticeTimer = window.setTimeout(dismissNotice, 6000);
+  }, { flush: "sync" });
+}
 const groupedObservers = computed(() => {
   const groups = new Map<string, Observer[]>();
   for (const observer of view.value?.observers ?? []) {
@@ -219,32 +252,67 @@ async function loadView() {
   }
 }
 
-function showPanel(next: "tree" | "observers") {
-  if (panel.value === next) {
-    panel.value = null;
-    pinned.value = false;
-  } else {
-    panel.value = next;
+function trackProximity(event: PointerEvent) {
+  if (event.pointerType !== "mouse" || drag || !controls.size || !surface.value) return;
+  const nearby = new Set<string>();
+  const area = surface.value.getBoundingClientRect();
+  for (const [name, element] of controls) {
+    const isTop = name !== "options";
+    if (isTop ? event.clientY > area.top + 100 : event.clientY < area.bottom - 110) continue;
+    const rect = element.getBoundingClientRect();
+    if (event.clientX >= rect.left - 32 && event.clientX <= rect.right + 32 &&
+        event.clientY >= rect.top - 32 && event.clientY <= rect.bottom + 32) nearby.add(name);
+  }
+  if (nearby.size !== proximity.value.size || [...nearby].some(name => !proximity.value.has(name))) {
+    proximity.value = nearby;
   }
 }
 
-function toggleTools() {
-  toolsOpen.value = !toolsOpen.value;
-  if (!toolsOpen.value && !pinned.value) panel.value = null;
+function bindControl(name: string, element: unknown) {
+  if (element instanceof Element) controls.set(name, element);
+  else controls.delete(name);
 }
 
-function showComposer() {
-  if (view.value?.canObserve) composerOpen.value = true;
+async function openComposer() {
+  composerOpen.value = true;
+  await nextTick();
+  composerField.value?.querySelector("input")?.focus();
 }
 
-function hoverCorner(corner: "scenarios" | "options", event: PointerEvent) {
-  if (event.pointerType === "mouse") hoveredCorner.value = corner;
+function startDrag(event: PointerEvent) {
+  if (event.button !== 0 || !event.isPrimary || !surface.value) return;
+  const handle = event.currentTarget as HTMLElement;
+  const panel = handle.closest(".control-panel")!.getBoundingClientRect();
+  const area = surface.value.getBoundingClientRect();
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY,
+    left: panel.left - area.left, top: panel.top - area.top,
+    maxX: area.width - panel.width - 12, maxY: area.height - panel.height - 74 };
+  handle.setPointerCapture(event.pointerId);
+  event.preventDefault();
 }
 
-function dismissTools(event: PointerEvent) {
-  const dock = event.currentTarget as HTMLElement;
-  if (event.pointerType === "mouse" && !pinned.value && !toolsOpen.value &&
-      !dock.contains(document.activeElement)) panel.value = null;
+function movePanel(event: PointerEvent) {
+  if (!drag || drag.id !== event.pointerId) return;
+  position.value = {
+    x: Math.max(12, Math.min(drag.maxX, drag.left + event.clientX - drag.x)),
+    y: Math.max(12, Math.min(drag.maxY, drag.top + event.clientY - drag.y)),
+  };
+}
+
+function movePanelWithKey(event: KeyboardEvent) {
+  const directions: Record<string, [number, number]> = {
+    ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16],
+  };
+  if (!Object.hasOwn(directions, event.key) || !surface.value) return;
+  const handle = event.currentTarget as HTMLElement;
+  const panel = handle.closest(".control-panel")!.getBoundingClientRect();
+  const area = surface.value.getBoundingClientRect();
+  const [dx, dy] = directions[event.key];
+  position.value = {
+    x: Math.max(12, Math.min(area.width - panel.width - 12, panel.left - area.left + dx)),
+    y: Math.max(12, Math.min(area.height - panel.height - 74, panel.top - area.top + dy)),
+  };
+  event.preventDefault();
 }
 
 function selectObserver(observer: string | null) {
@@ -406,7 +474,15 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   lastGeometry = undefined;
   locationRequest++;
   focus.value = null;
+  panelOpen.value = false;
   graphView.value = null;
+  inspected.value = undefined;
+  observerOpen.value = false;
+  composerOptionsOpen.value = false;
+  optionsOpen.value = false;
+  historyOpen.value = false;
+  notices.value = [];
+  dismissNotice();
   clearObservationLayers();
   submissionStatus.value = "";
   composerOpen.value = false;
@@ -459,6 +535,7 @@ onBeforeUnmount(() => {
   viewRequest?.abort();
   clearObservationLayers();
   stopJob();
+  dismissNotice();
   locationRequest++;
   resize?.disconnect();
   map?.remove();
@@ -467,91 +544,102 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="twin-map" :class="{ embedded, standalone }" :aria-label="view?.name || 'Digital twin'">
+  <section ref="surface" class="twin-map" :class="{ embedded, standalone }" :aria-label="view?.name || 'Digital twin'"
+    @pointermove="trackProximity" @pointerleave="proximity = new Set()">
     <div v-show="!graphView" ref="canvas" class="map-canvas" aria-label="Observed geometry map" />
-
     <TwinGraphView v-if="graphView" :key="graphView" :api="context.api"
       :kind="graphView" :url="`${path}/graphs/${graphView}`" @back="graphView = null" />
 
-    <template v-else>
-      <div v-if="!publication" class="map-tools" :class="{ 'tools-open': toolsOpen }" @pointerleave="dismissTools">
-        <div class="map-actions overlay">
-          <q-btn flat round dense icon="widgets" aria-label="Twin tools" :aria-expanded="toolsOpen"
-            @click="toggleTools" />
-          <div class="tool-buttons">
-            <q-btn flat round dense icon="account_tree" aria-label="Observation tree" :aria-pressed="panel === 'tree'"
-              :disable="!view" @click="showPanel('tree')"><q-tooltip>Observation tree</q-tooltip></q-btn>
-            <q-btn flat round dense icon="schema" aria-label="Dataflow" :disable="!view"
-              @click="graphView = 'dataflow'"><q-tooltip>Dataflow</q-tooltip></q-btn>
-            <q-btn flat round dense icon="history" aria-label="Provenance" :disable="!view"
-              @click="graphView = 'provenance'"><q-tooltip>Provenance</q-tooltip></q-btn>
-            <q-btn flat round dense icon="people_outline" aria-label="Observers" :aria-pressed="panel === 'observers'"
-              :disable="!view" @click="showPanel('observers')"><q-tooltip>Observers</q-tooltip></q-btn>
+    <section v-if="panelOpen && view && !publication" v-show="!graphView" :id="panelId"
+      class="control-panel overlay" aria-label="Digital twin control panel" :style="controlPanelStyle">
+      <header class="tool-heading">
+        <div class="panel-handle" @pointerdown="startDrag" @pointermove="movePanel" @lostpointercapture="drag = undefined"
+          @dblclick="position = { x: 12, y: 62 }">
+          <button type="button" class="move-handle" aria-label="Move control panel with arrow keys"
+            @keydown="movePanelWithKey" @click="position = { x: 12, y: 62 }" title="Drag or use arrow keys to move. Click to reset.">
+            <q-icon name="drag_indicator" aria-hidden="true" />
+          </button>
+          <h2>Observations</h2>
+        </div>
+        <q-btn flat round dense size="sm" icon="schema" aria-label="Dataflow" @click="graphView = 'dataflow'">
+          <q-tooltip>Dataflow</q-tooltip>
+        </q-btn>
+        <q-btn flat round dense size="sm" icon="history" aria-label="Provenance" @click="graphView = 'provenance'">
+          <q-tooltip>Provenance</q-tooltip>
+        </q-btn>
+        <q-btn flat round dense size="sm" icon="close" aria-label="Close control panel" @click="panelOpen = false" />
+      </header>
+      <div class="panel-body">
+        <TwinObservationTree :api="context.api" :path="`${path}/observations`" :focus="focus"
+          :displayed="displayed" :revision="revision" @focus="focus = $event" @display="setDisplayed" @inspect="inspected = $event" />
+      </div>
+    </section>
+
+    <template v-if="!graphView">
+      <template v-if="!publication">
+        <div :ref="(el: unknown) => bindControl('panel', el)" class="map-tools map-control"
+          :class="{ near: proximity.has('panel') }">
+          <q-btn flat dense icon="account_tree" aria-label="Digital twin control panel" :aria-controls="panelId"
+            :aria-expanded="panelOpen" :disable="!view" @click="panelOpen = !panelOpen">
+            <q-tooltip>Digital twin control panel</q-tooltip>
+          </q-btn>
+        </div>
+
+        <div :ref="(el: unknown) => bindControl('composer', el)" class="composer-overlay"
+          :class="{ near: proximity.has('composer'), revealed: composerOptionsOpen }">
+          <div class="composer-bar map-control">
+            <q-btn flat dense class="composer-brand" aria-label="Search options" :aria-expanded="composerOptionsOpen"
+              @click="composerOptionsOpen = !composerOptionsOpen">
+              <img src="klab-logo.svg" alt="" width="24" height="24" />
+              <q-icon name="expand_more" size="14px" />
+            </q-btn>
+            <q-btn v-if="!composerOpen" flat dense no-caps class="compose-trigger" label="Search knowledge" aria-label="Compose an observation"
+              :disable="!view?.canObserve" @click="openComposer" />
+            <div v-else ref="composerField" class="composer-field">
+              <SemanticComposer :api="composerApi" :disabled="busy || !view?.canObserve"
+                placeholder="Search knowledge" submit-label="Observe confirmed expression" @select="observe" />
+            </div>
+            <q-btn v-if="composerOpen" flat dense icon="close" aria-label="Close composer" @click="composerOpen = false" />
+          </div>
+          <section v-if="composerOptionsOpen" class="search-options tool-panel overlay" aria-label="Search options">
+            <h2>Search mode</h2>
+            <label><input type="radio" name="twin-search-mode" checked /> Semantics</label>
+          </section>
+        </div>
+
+        <div :ref="(el: unknown) => bindControl('observer', el)" class="observer-overlay map-control"
+          :class="{ near: proximity.has('observer'), 'active-observer': view?.observerId }">
+          <q-btn flat dense :icon="view?.observerId ? 'person' : 'person_outline'" :aria-label="observerLabel"
+            aria-haspopup="dialog" :disable="!view" @click="observerOpen = true">
+            <q-tooltip>{{ view?.observerId ? observerLabel : 'Choose an observer' }}</q-tooltip>
+          </q-btn>
+        </div>
+
+        <div class="options-overlay" @keydown.esc.stop="optionsOpen = false">
+          <section v-if="optionsOpen" class="tool-panel overlay" aria-label="Map options">
+            <h2>Base layer</h2>
+            <label><input v-model="basemap" type="radio" value="street" /> OpenStreetMap</label>
+            <label><input v-model="basemap" type="radio" value="none" /> No base map</label>
+            <div class="options-actions">
+              <q-btn v-if="!view?.observedGeoJson" flat dense no-caps icon="my_location" label="Use my location" @click="locate(true)" />
+              <q-btn flat dense no-caps icon="notifications_none" label="Notification history"
+                @click="historyOpen = true; optionsOpen = false" />
+              <q-btn v-if="view?.canObserve && standalone" flat dense no-caps icon="share" label="Read-only publication"
+                @click="publicationSettingsOpen = true" />
+              <q-btn v-if="promotionEligible" flat dense no-caps icon="bookmark_add" label="Keep this twin"
+                :loading="promotionBusy" @click="keepTwin" />
+            </div>
+          </section>
+          <div :ref="(el: unknown) => bindControl('options', el)" class="map-control"
+            :class="{ near: proximity.has('options'), revealed: optionsOpen }">
+            <q-btn flat dense icon="tune" aria-label="Options" :aria-expanded="optionsOpen" @click="optionsOpen = !optionsOpen">
+              <q-tooltip>Options</q-tooltip>
+            </q-btn>
           </div>
         </div>
-        <section v-if="panel && view" class="tool-panel overlay" :aria-label="panel === 'tree' ? 'Observations' : 'Observer selection'">
-          <header class="tool-heading">
-            <h2>{{ panel === "tree" ? "Observations" : "Observers" }}</h2>
-            <q-btn flat round dense :icon="pinned ? 'push_pin' : 'o_push_pin'" :aria-pressed="pinned"
-              aria-label="Pin overlay" @click="pinned = !pinned" />
-            <q-btn flat round dense icon="close" aria-label="Close overlay" @click="panel = null; pinned = false" />
-          </header>
-          <TwinObservationTree v-if="panel === 'tree'" :api="context.api" :path="`${path}/observations`"
-            :focus="focus" :displayed="displayed" :revision="revision" @focus="focus = $event" @display="setDisplayed" />
-          <template v-else>
-            <p v-if="!groupedObservers.length">No observers yet.</p>
-            <section v-for="[cohort, observers] in groupedObservers" :key="cohort" class="observer-group">
-              <h3>{{ cohort }}</h3>
-              <button v-for="observer in observers" :key="observer.id" class="observer-row" type="button"
-                :aria-pressed="view.observerId === observer.id" @click="selectObserver(observer.id)">
-                <q-icon :name="view.observerId === observer.id ? 'person' : 'person_outline'" />
-                {{ observer.name }}
-              </button>
-            </section>
-          </template>
-        </section>
-      </div>
+      </template>
 
-      <div v-if="!publication" class="composer-overlay overlay" @mouseenter="showComposer">
-        <q-btn v-if="!composerOpen" flat dense no-caps icon="search" label="Compose an observation"
-          :disable="!view?.canObserve" @click="composerOpen = true" />
-        <template v-else>
-          <div class="composer-heading">
-            <span>Observe</span>
-            <q-btn flat round dense icon="close" aria-label="Close composer" @click="composerOpen = false" />
-          </div>
-          <SemanticComposer :api="composerApi" :disabled="busy" submit-label="Observe confirmed expression" @select="observe" />
-        </template>
-      </div>
-
-      <div v-if="!publication" class="scenarios-overlay" @pointerenter="hoverCorner('scenarios', $event)"
-        @pointerleave="hoveredCorner = null">
-        <q-btn flat dense no-caps class="overlay" icon="alt_route" label="Scenarios" :aria-expanded="showScenarios"
-          @click="scenariosOpen = !scenariosOpen" />
-        <section v-if="showScenarios" class="tool-panel overlay" aria-label="Scenarios">
-          <h2>Scenarios</h2>
-          <p>Scenario selection is under development.</p>
-        </section>
-      </div>
-
-      <div v-if="!publication" class="options-overlay" @pointerenter="hoverCorner('options', $event)"
-        @pointerleave="hoveredCorner = null">
-        <section v-if="showOptions" class="tool-panel overlay" aria-label="Map options">
-          <h2>Base layer</h2>
-          <label><input v-model="basemap" type="radio" value="street" /> OpenStreetMap</label>
-          <label><input v-model="basemap" type="radio" value="none" /> No base map</label>
-          <q-btn v-if="!view?.observedGeoJson" flat dense no-caps icon="my_location" label="Use my location" @click="locate(true)" />
-          <q-btn v-if="view?.canObserve && standalone" flat dense no-caps icon="share" label="Read-only publication"
-            @click="publicationSettingsOpen = true" />
-          <q-btn v-if="promotionEligible" flat dense no-caps icon="bookmark_add" label="Keep this twin"
-            :loading="promotionBusy" @click="keepTwin" />
-          <p v-if="promotionFeedback" role="status">{{ promotionFeedback }}</p>
-        </section>
-        <q-btn flat dense no-caps class="overlay" icon="tune" label="Options" :aria-expanded="showOptions"
-          @click="optionsOpen = !optionsOpen" />
-      </div>
-
-      <div class="map-caption overlay" :class="{ 'publication-caption': publication }">
+      <div v-if="publication || embedded || standalone || !view" class="map-caption overlay" :class="{ 'publication-caption': publication }">
         <strong>{{ view?.name || "Digital twin" }}</strong>
         <p v-if="publicationData?.summary">{{ publicationData.summary }}</p>
         <dl v-if="publicationData?.facts?.length">
@@ -560,15 +648,63 @@ onBeforeUnmount(() => {
             <dd>{{ fact.value }}</dd>
           </template>
         </dl>
-        <span v-if="view?.observerId">{{ view.observers.find(observer => observer.id === view?.observerId)?.name }}</span>
         <a v-if="embedded" :href="twinPagePath(twinKey)" target="_blank" rel="noopener">Open in Runtime</a>
-        <p v-if="error || mapError" role="alert">{{ error || mapError }}</p>
+        <p v-if="error || (publication && mapError)" role="alert">{{ error || mapError }}</p>
         <p v-else-if="!view" role="status">Loading digital twin…</p>
-        <p v-else-if="submissionStatus" role="status">{{ submissionStatus }}</p>
-        <p v-else-if="!publication">{{ view.observedGeoJson ? "Observed geometry" : "No observed geometry yet" }}</p>
-        <p v-if="layerStatus" role="status">{{ layerStatus }}</p>
+        <p v-else-if="standalone && !publication && !view.observedGeoJson">No observed geometry yet</p>
       </div>
     </template>
+
+    <div v-if="!publication" class="notification-area" role="status" aria-atomic="true">
+      <div v-if="currentNotice" class="notification overlay">
+        <span>{{ currentNotice.message }}</span>
+        <q-btn flat round dense size="sm" icon="close" aria-label="Dismiss notification" @click="dismissNotice" />
+      </div>
+    </div>
+
+    <TwinObservationCard v-if="inspected" v-bind="inspected" :api="context.api"
+      :endpoint="inspected.kind === 'observation' ? `${path}/observations/${encodeURIComponent(inspected.id)}/details` : undefined"
+      @close="inspected = undefined">
+      <dl v-if="inspected.parentId"><dt>Parent ID</dt><dd>{{ inspected.parentId }}</dd></dl>
+      <q-btn v-if="inspected.kind === 'observation'" flat dense no-caps
+        :label="displayed.has(inspected.id) ? 'Hide on map' : 'Show on map'"
+        @click="setDisplayed(inspected.id, !displayed.has(inspected.id))" />
+    </TwinObservationCard>
+    <TwinObservationCard v-if="observerOpen && view" :name="view.observerId ? observerLabel : 'Observers'" kind="observer"
+      :api="context.api" :id="view.observerId ?? undefined" :cohort="activeObserver?.cohort"
+      :endpoint="view.observerId ? `${path}/observations/${encodeURIComponent(view.observerId)}/details` : undefined"
+      @close="observerOpen = false">
+      <p v-if="!groupedObservers.length">No observers are available.</p>
+      <template v-else>
+        <h3 class="observer-picker-heading">Choose an observer</h3>
+        <section v-for="[cohort, observers] in groupedObservers" :key="cohort" class="observer-group">
+          <h4>{{ cohort }}</h4>
+          <button v-for="observer in observers" :key="observer.id" class="observer-row" type="button"
+            :aria-pressed="view.observerId === observer.id" @click="selectObserver(observer.id)">
+            <q-icon :name="view.observerId === observer.id ? 'person' : 'person_outline'" />
+            {{ observer.name }}
+          </button>
+        </section>
+      </template>
+    </TwinObservationCard>
+
+    <q-dialog v-model="historyOpen" :aria-labelledby="notificationTitleId">
+      <q-card class="history-card">
+        <q-card-section class="tool-heading">
+          <h2 :id="notificationTitleId">Notification history</h2>
+          <q-btn flat round dense icon="close" aria-label="Close notification history" @click="historyOpen = false" />
+        </q-card-section>
+        <q-card-section>
+          <p v-if="!notices.length">No notifications yet.</p>
+          <ol v-else>
+            <li v-for="notice in notices" :key="notice.id">
+              <time :datetime="notice.time.toISOString()">{{ notice.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }}</time>
+              <span>{{ notice.message }}</span>
+            </li>
+          </ol>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
     <PublicationSettings v-if="publicationSettingsOpen" :api="context.api" :path="path + '/publication'"
       @close="publicationSettingsOpen = false" />
   </section>
@@ -581,36 +717,98 @@ onBeforeUnmount(() => {
 .publication-caption { max-height: 65%; max-width: min(440px, 85%); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .publication-caption dd { margin: 0 0 6px; }
 .map-canvas { position: absolute; inset: 0; background: var(--klab-ground, #e6ebe8); }
-.overlay { background: color-mix(in srgb, var(--klab-surface) 90%, transparent); border: 1px solid var(--klab-border); border-radius: 8px; backdrop-filter: blur(12px); }
-.map-tools, .composer-overlay, .scenarios-overlay, .options-overlay, .map-caption { position: absolute; z-index: 600; }
-.map-tools { top: 12px; left: 12px; max-width: calc(100% - 24px); }
-.map-actions, .tool-buttons { display: flex; gap: 2px; }
-.map-actions { width: max-content; padding: 3px; }
-.tool-buttons { display: none; }
-.map-tools:is(:hover, :focus-within, .tools-open) .tool-buttons { display: flex; }
-.tool-panel { width: min(320px, 80vw); max-height: min(380px, 55vh); overflow: auto; box-sizing: border-box; padding: 10px 12px; margin-top: 6px; font-size: 13px; }
-.tool-panel h2, .tool-panel h3 { font-size: 14px; font-weight: 650; line-height: 1.4; margin: 0; }
-.tool-panel h3 { font-size: 12px; margin: 8px 0 4px; }
-.tool-panel p { margin: 6px 0; }
-.tool-heading, .composer-heading { display: flex; align-items: center; gap: 3px; margin-bottom: 5px; }
-.tool-heading h2, .composer-heading span { flex: 1; }
-.observer-row { text-align: left; width: 100%; border: 0; border-radius: 5px; padding: 5px 7px; background: transparent; color: inherit; cursor: pointer; }
-.observer-row:hover, .observer-row[aria-pressed="true"] { background: color-mix(in srgb, var(--q-primary) 13%, transparent); }
-.composer-overlay { top: 12px; left: 50%; transform: translateX(-50%); padding: 3px; z-index: 610; }
-.composer-overlay:has(.composer-heading) { width: min(430px, 64%); padding: 7px; }
-.composer-heading { font-size: 13px; font-weight: 650; padding-inline-start: 5px; }
-.scenarios-overlay { top: 12px; right: 12px; text-align: right; }
-.scenarios-overlay .tool-panel { text-align: left; }
-.options-overlay { bottom: 26px; right: 12px; display: grid; justify-items: end; gap: 6px; }
-.options-overlay .tool-panel { width: 178px; }
-.options-overlay label { display: block; margin: 4px 0; }
-.map-caption { bottom: 30px; left: 54px; max-width: min(290px, 62%); padding: 5px 9px; font-size: 12px; overflow-wrap: anywhere; }
-.map-caption :is(strong, span, a) { display: block; }
+ .overlay { background: var(--klab-surface); border: 1px solid var(--klab-border); border-radius: 10px; }
+.map-tools, .composer-overlay, .observer-overlay, .options-overlay, .map-caption, .control-panel {
+  position: absolute;
+  z-index: 600;
+}
+.map-control {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 2px;
+  background: var(--klab-surface);
+  border: 1px solid var(--klab-border);
+  border-radius: 9px;
+  opacity: .31;
+  transition: opacity 180ms ease-out;
+}
+.map-control > .q-btn { min-width: 32px; min-height: 32px; }
+.map-control.near, .composer-overlay.near .map-control { opacity: .72; }
+.map-control:is(:hover, .revealed, :has(:focus-visible)), .composer-overlay:is(:focus-within, .revealed) .map-control { opacity: 1; }
+.map-tools { top: 12px; left: 12px; z-index: 640; }
+.composer-overlay {
+  top: 12px;
+  left: 50%;
+  z-index: 640;
+  width: min(460px, calc(100% - 130px));
+  transform: translateX(-50%);
+}
+.composer-bar { gap: 2px; padding-inline: 5px; }
+.composer-brand { flex: none; gap: 2px; }
+.compose-trigger { flex: 1; min-width: 0; color: var(--klab-ink); }
+.compose-trigger :deep(.q-btn__content) { justify-content: flex-start; text-align: left; }
+.composer-field { flex: 1; min-width: 0; }
+.composer-field :deep(.semantic-field) { padding: 1px; border: 0; border-radius: 5px; }
+.composer-field :deep(.semantic-expression input) { min-width: 90px; }
+.composer-field :deep(.semantic-expression input::placeholder) { font-family: var(--klab-sans, system-ui); }
+.composer-field :deep(.semantic-overlay) { max-height: min(55vh, 360px); }
+.search-options { position: absolute; top: calc(100% + 6px); left: 0; }
+.control-panel {
+  --panel-top: clamp(12px, var(--panel-y), max(62px, calc(100% - 154px)));
+  left: clamp(12px, var(--panel-x), calc(100% - min(320px, 100% - 24px) - 12px));
+  top: var(--panel-top);
+  width: min(320px, calc(100% - 24px));
+  max-height: min(390px, calc(100% - var(--panel-top) - 74px));
+  display: flex;
+  flex-direction: column;
+  z-index: 620;
+  box-shadow: 0 5px 20px rgb(22 46 47 / .11);
+}
+.tool-heading { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--klab-border); }
+.tool-heading h2, .tool-panel h2 { margin: 0; font-size: .875rem; line-height: 1.4; font-weight: 650; }
+.tool-heading .q-btn { min-width: 29px; min-height: 29px; }
+.panel-handle { display: flex; align-items: center; gap: 4px; flex: 1; align-self: stretch; cursor: grab; touch-action: none; user-select: none; }
+.panel-handle:active { cursor: grabbing; }
+.panel-handle .q-icon { color: var(--klab-muted); font-size: 17px; }
+.move-handle { border: 0; border-radius: 4px; background: transparent; padding: 3px 0; cursor: inherit; }
+.move-handle:focus-visible { outline: 2px solid var(--klab-action); }
+.panel-body { padding: 8px; overflow: auto; overscroll-behavior: contain; font-size: .8125rem; }
+.tool-panel { width: min(220px, 75vw); max-height: min(320px, 55vh); overflow: auto; padding: 10px 12px; font-size: .8125rem; }
+.tool-panel label { display: block; margin-block: 5px; }
+.tool-panel input { accent-color: var(--klab-action); }
+.options-overlay { bottom: 26px; right: 12px; display: grid; justify-items: end; gap: 6px; z-index: 630; }
+.options-actions { display: grid; align-items: start; justify-items: start; }
+.options-actions .q-btn { text-align: left; }
+.observer-overlay { top: 12px; right: 12px; z-index: 640; }
+.active-observer { color: var(--klab-action); opacity: .63; }
+.observer-picker-heading { margin: 12px 0 6px; font-size: .875rem; font-weight: 650; }
+.observer-group h4 { margin: 8px 0 3px; color: var(--klab-muted); font-size: .75rem; font-weight: 600; }
+.observer-row { display: flex; align-items: center; gap: 8px; min-height: 32px; text-align: left; width: 100%; border: 0; border-radius: 5px; padding: 5px 7px; background: transparent; color: inherit; cursor: pointer; }
+.observer-row:is(:hover, [aria-pressed="true"]) { background: color-mix(in srgb, var(--klab-action) 13%, transparent); }
+.observer-row[aria-pressed="true"] .q-icon { color: var(--klab-action); }
+.map-caption { bottom: 74px; left: 12px; max-width: min(290px, 62%); padding: 5px 9px; font-size: .75rem; overflow-wrap: anywhere; }
+.map-caption :is(strong, a) { display: block; }
 .map-caption p { margin: 2px 0 0; }
-@media (max-width: 650px) {
-  .composer-overlay { top: 57px; }
-  .composer-overlay:has(.composer-heading) { width: calc(100% - 24px); }
-  .map-tools:has(.tool-panel), .map-tools:has(.tool-buttons:hover) { z-index: 620; }
-  .map-caption { bottom: 76px; left: 12px; max-width: 64%; }
+.publication-caption { bottom: 26px; left: 54px; max-width: min(440px, calc(100% - 66px)); }
+.notification-area { position: absolute; z-index: 650; bottom: 26px; left: 50%; width: min(460px, calc(100% - 194px)); transform: translateX(-50%); pointer-events: none; }
+.notification { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 12px; font-size: .8125rem; pointer-events: auto; overflow-wrap: anywhere; }
+.notification span { min-width: 0; }
+.history-card { width: min(460px, 100%); background: var(--klab-surface); color: var(--klab-ink); }
+.history-card h2 { flex: 1; }
+.history-card ol { margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow: auto; }
+.history-card li { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--klab-border); }
+.history-card li:last-child { border-bottom: 0; }
+.history-card time { color: var(--klab-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 520px) {
+  .composer-overlay { left: 60px; right: 60px; transform: none; width: auto; }
+  .notification-area { width: calc(100% - 24px); bottom: 74px; }
+  .embedded .map-caption { bottom: 130px; }
+}
+@media (hover: none) {
+  .map-control { opacity: .88; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-control { transition: none; }
 }
 </style>

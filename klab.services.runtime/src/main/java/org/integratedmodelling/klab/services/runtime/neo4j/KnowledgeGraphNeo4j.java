@@ -4637,6 +4637,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record TwinObservationFootprint(String name, String definition, boolean quality) {}
 
+  public record TwinObservationDetails(
+      String urn, String observable, String semanticType, boolean resolved, boolean hasValues,
+      String geometry, String perceivedGeometry, Map<String, Object> metadata) {}
+
   public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
 
   public record TwinPublicationRecord(long revision, String key, String content, String draft) {}
@@ -4832,6 +4836,33 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           AND coalesce(observation.ownerContextId,observation.`im:context-id`,$id)=$id
           AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(observation) }
         """;
+
+  /** Inspect one committed observation without restoring its semantics or reading its values. */
+  @SuppressWarnings("unchecked")
+  public TwinObservationDetails getTwinObservationDetails(
+      String twinId, long observationId, Scope scope, boolean includeMetadata) {
+    var result = executeStandaloneQuery(
+        TWIN_CURRENT_OBSERVATION + """
+        OPTIONAL MATCH (observation)-[:HAS_GEOMETRY]->(geometry:Geometry)
+        OPTIONAL MATCH (observation)-[:PERCEIVES_GEOMETRY]->(perceived:Geometry)
+        RETURN DISTINCT observation.urn AS urn, observation.observable AS observable,
+          observation.semantictype AS type, coalesce(observation.resolved,false) AS resolved,
+          EXISTS { MATCH (observation)-[:HAS_DATA]->() } AS hasValues,
+          geometry.definition AS geometry, perceived.definition AS perceived,
+          CASE WHEN $includeMetadata THEN observation.metadata ELSE null END AS metadata
+        """, Map.of("id", twinId, "observation", observationId, "includeMetadata", includeMetadata), scope);
+    if (result == null || result.records().size() > 1) {
+      throw new KlabStorageException("The observation details are unavailable");
+    }
+    if (result.records().isEmpty()) return null;
+    var row = result.records().getFirst();
+    var metadata = row.get("metadata").asString(null);
+    return new TwinObservationDetails(row.get("urn").asString(null),
+        row.get("observable").asString(null), row.get("type").asString(null),
+        row.get("resolved").asBoolean(), row.get("hasValues").asBoolean(),
+        row.get("geometry").asString(null), row.get("perceived").asString(null),
+        metadata == null ? Map.of() : Utils.Json.parseObject(metadata, Map.class));
+  }
 
   /** Read the current observation's own support without loading observation state or values. */
   public TwinObservationFootprint getTwinObservationFootprint(String twinId, long observationId, Scope scope) {

@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.runtime.server.controllers;
 import java.security.Principal;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.geometry.Geometry;
@@ -53,6 +54,9 @@ public class RuntimeTwinViewController {
   public record ObservationRequest(String expression, Long observer, Long focus, double[] bounds) {}
 
   public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {}
+
+  public record ObservationDetails(String urn, String observable, String semanticType, boolean resolved,
+      boolean hasValues, List<String> dimensions, List<String> perceivedDimensions, Map<String, Object> metadata) {}
 
   public record TwinInterface(String twinId, String urn,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
@@ -173,6 +177,34 @@ public class RuntimeTwinViewController {
   public ObservationLayer publicObservationGeometry(@PathVariable("id") String id,
       @PathVariable("observation") long observation) {
     return observationGeometry(TwinWebId.decode(id), observation, null);
+  }
+
+  @GetMapping("/public/runtime-twin/{id}/observations/{observation}/details")
+  public ObservationDetails publicObservationDetails(@PathVariable("id") String id,
+      @PathVariable("observation") long observation) {
+    return observationDetails(TwinWebId.decode(id), observation, null);
+  }
+
+  @GetMapping("/runtime-twin/{id}/observations/{observation}/details")
+  @Secured(Role.USER)
+  public ObservationDetails userObservationDetails(@PathVariable("id") String id,
+      @PathVariable("observation") long observation, Principal principal) {
+    return observationDetails(TwinWebId.decode(id), observation, RuntimeDashboardController.requester(principal));
+  }
+
+  private ObservationDetails observationDetails(String id, long observation, ServiceUserScope user) {
+    var graph = graph();
+    var twin = visible(graph, id, user);
+    var details = graph.getTwinObservationDetails(id, observation, user, owns(twin, user));
+    if (details == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Observation unavailable.");
+    return new ObservationDetails(details.urn(), details.observable(), details.semanticType(), details.resolved(),
+        details.hasValues(), dimensionNames(details.geometry()), dimensionNames(details.perceivedGeometry()),
+        details.metadata());
+  }
+
+  private static List<String> dimensionNames(String definition) {
+    return definition == null ? List.of() : Geometry.create(definition).getDimensions().stream()
+        .map(dimension -> dimension.getType().name()).toList();
   }
 
   @GetMapping("/runtime-twin/{id}/observations/{observation}/geometry")

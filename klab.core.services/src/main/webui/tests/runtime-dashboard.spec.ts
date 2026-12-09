@@ -347,8 +347,10 @@ test("the twin map browses observations, switches observers and retains map cont
       observedGeoJson: JSON.stringify({ type: "Point", coordinates: observerId === "11" ? [-2.93, 43.26] : [-2.87, 43.24] }),
     } });
   });
+  const treeRequests: string[] = [];
   await context.route(/\/runtime-twin\/public\.estuary\/observations(?:\?.*)?$/, route => {
     const params = new URL(route.request().url()).searchParams;
+    treeRequests.push(params.toString());
     const meadow = { id: "31", name: "River meadow", kind: "observation" };
     return route.fulfill({ json: params.has("q") ? [meadow] : params.has("parent") ? [
       meadow, { id: "32", name: "Elevation", kind: "observation" },
@@ -356,6 +358,16 @@ test("the twin map browses observations, switches observers and retains map cont
     ] : [{ id: "21", name: "Habitats", kind: "cohort" }] });
   });
   const footprintRequests: string[] = [];
+  const detailRequests: string[] = [];
+  await context.route(/\/runtime-twin\/public\.estuary\/observations\/\d+\/details$/, route => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+    detailRequests.push(id);
+    return route.fulfill({ json: {
+      observable: id === "31" ? "w:Meadow" : "w:Surveyor", semanticType: id === "31" ? "SUBJECT" : "AGENT",
+      resolved: true, hasValues: false, dimensions: ["SPACE"], perceivedDimensions: ["SPACE"],
+      metadata: id === "31" ? { source: "Field survey" } : {},
+    } });
+  });
   await context.route(/\/runtime-twin\/public\.estuary\/observations\/\d+\/geometry$/, route => {
     const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
     footprintRequests.push(id);
@@ -402,14 +414,30 @@ test("the twin map browses observations, switches observers and retains map cont
   });
   await page.goto(twinPath);
   await expect(page.locator(".leaflet-overlay-pane svg path")).toHaveCount(1);
-  await expect(page.getByText("Field observer", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Twin tools" }).click();
-  await page.getByRole("button", { name: "Observation tree" }).click();
+  const observerButton = page.getByRole("button", { name: "Field observer", exact: true });
+  await expect(observerButton).toBeVisible();
+  expect(detailRequests).toEqual([]);
+  expect(treeRequests).toEqual([]);
+  await page.getByRole("button", { name: "Digital twin control panel" }).click();
+  const panel = page.getByRole("region", { name: "Digital twin control panel" });
+  const handle = (await panel.locator(".panel-handle").boundingBox())!;
+  await page.mouse.move(handle.x + 20, handle.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 100, handle.y + 50, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())!.x).toBeGreaterThan(handle.x + 50);
   await page.getByRole("button", { name: "Children of Habitats" }).click();
   const meadow = page.getByRole("button", { name: "River meadow", exact: true });
   await meadow.click();
   await expect(meadow).toHaveAttribute("aria-pressed", "true");
   expect(footprintRequests).toEqual([]);
+  expect(detailRequests).toEqual([]);
+  await meadow.dblclick();
+  const meadowCard = page.getByRole("dialog", { name: "River meadow" });
+  await expect(meadowCard.getByText("w:Meadow")).toBeVisible();
+  await expect(meadowCard.getByText("Field survey")).toBeVisible();
+  await meadowCard.getByRole("button", { name: "Close details" }).click();
+  expect(detailRequests).toEqual(["31"]);
   const meadowLayer = page.getByRole("checkbox", { name: "Show River meadow on the map" });
   const elevationLayer = page.getByRole("checkbox", { name: "Show Elevation on the map" });
   const surveyLayer = page.getByRole("checkbox", { name: "Show Survey time on the map" });
@@ -433,11 +461,14 @@ test("the twin map browses observations, switches observers and retains map cont
   await page.getByRole("searchbox", { name: "Search observations" }).fill("meadow");
   await expect(meadowLayer).toBeChecked();
   await expect(paths).toHaveCount(1);
-  await page.getByRole("button", { name: "Pin overlay" }).click();
-  await expect(page.getByRole("button", { name: "Pin overlay" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Observers", exact: true }).click();
-  await page.getByRole("button", { name: "River observer" }).click();
-  await expect(page.getByRole("button", { name: "River observer" })).toHaveAttribute("aria-pressed", "true");
+  await observerButton.click();
+  await expect(page.getByRole("dialog").getByText("Perceived geometry")).toBeVisible();
+  const riverObserver = page.getByRole("dialog").getByRole("button", { name: "River observer" });
+  await riverObserver.click();
+  await expect(riverObserver).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("dialog", { name: "River observer" }).getByText("w:Surveyor")).toBeVisible();
+  await page.getByRole("button", { name: "Close details" }).click();
+  expect(detailRequests).toEqual(["31", "11", "12"]);
   expect(graphRequests).toEqual([]);
   await page.getByRole("button", { name: "Dataflow" }).click();
   const flow = page.getByRole("region", { name: "Dataflow explorer" });
@@ -457,19 +488,37 @@ test("the twin map browses observations, switches observers and retains map cont
   await expect.poll(() => graphRequests).toEqual(["dataflow", "dataflow"]);
   await expect(flow.locator(".sprotty-edge .arrow")).toBeVisible();
   await page.getByRole("button", { name: "Back to map" }).click();
-  await page.getByRole("button", { name: "Options" }).click();
+  await expect(panel.getByRole("searchbox")).toHaveValue("meadow");
+  expect(treeRequests).toEqual(["", "parent=21", "q=meadow"]);
+  await page.getByRole("button", { name: "Options", exact: true }).click();
   await page.getByRole("radio", { name: "No base map" }).check();
   await expect(page.locator(".leaflet-tile")).toHaveCount(0);
   await expect(page.locator(".leaflet-overlay-pane svg path")).toHaveCount(1);
   await expect(paths).toHaveCount(1);
-  await page.getByRole("button", { name: "Close overlay" }).click();
-  await page.getByRole("button", { name: "Compose an observation" }).hover();
+  await page.getByRole("button", { name: "Close control panel" }).click();
+  await page.getByRole("button", { name: "Options", exact: true }).click();
+  await page.getByRole("button", { name: "Search options" }).click();
+  await expect(page.getByRole("radio", { name: "Semantics" })).toBeChecked();
+  await page.getByRole("button", { name: "Search options" }).click();
+  await page.getByRole("button", { name: "Compose an observation" }).click();
   await page.getByRole("combobox", { name: "Compose a concept" }).fill("Meadow");
   await page.getByRole("option", { name: /Meadow/ }).click();
   await page.getByRole("button", { name: "Observe confirmed expression" }).click();
   await expect(page.getByText("Observation completed.")).toBeVisible();
+  await expect(page.getByText("Observation completed.")).toBeHidden({ timeout: 8000 });
+  await page.getByRole("button", { name: "Options", exact: true }).click();
+  await page.getByRole("button", { name: "Notification history" }).click();
+  await expect(page.getByRole("dialog", { name: "Notification history" }).getByText("Observation completed.")).toBeVisible();
+  await page.getByRole("button", { name: "Close notification history" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByLabel("Observed geometry map")).toBeVisible();
+  const map = page.getByLabel("Observed geometry map");
+  await expect(map).toBeVisible();
+  const mapBounds = (await map.boundingBox())!;
+  const observerBounds = (await page.getByRole("button", { name: "River observer", exact: true }).boundingBox())!;
+  const composerBounds = (await page.locator(".composer-bar").boundingBox())!;
+  expect(observerBounds.y - mapBounds.y).toBeLessThan(20);
+  expect(mapBounds.x + mapBounds.width - observerBounds.x - observerBounds.width).toBeLessThan(20);
+  expect(composerBounds.x + composerBounds.width).toBeLessThan(observerBounds.x);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -511,8 +560,7 @@ test("the embedded twin URL renders the public map without dashboard chrome", as
   await expect(frame.getByRole("link", { name: "Open in Runtime" })).toHaveAttribute("href", "dt/public.estuary");
   await expect(frame.getByRole("link", { name: "Service dashboard" })).toHaveCount(0);
   await expect(frame.getByRole("button", { name: "Compose an observation" })).toBeDisabled();
-  await frame.getByRole("button", { name: "Twin tools" }).click();
-  await frame.getByRole("button", { name: "Observation tree" }).click();
+  await frame.getByRole("button", { name: "Digital twin control panel" }).click();
   const showMeadow = frame.getByRole("checkbox", { name: "Show River meadow on the map" });
   const paths = frame.locator(".leaflet-twin-observations-pane svg path");
   await showMeadow.check();
