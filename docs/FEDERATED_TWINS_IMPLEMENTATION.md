@@ -1,5 +1,8 @@
 # Federated twins implementation contract
 
+For build commands, service configuration, monitoring and recovery, use the
+[deployment and operations guide](FEDERATED_TWINS_OPERATIONS.md).
+
 ## HTTP and Java entry points
 
 All paths below are relative to `/api/v1/twin-compositions`. Authenticate with the requesting

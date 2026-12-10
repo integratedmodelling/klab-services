@@ -7,6 +7,9 @@ heads. A source may also allow access to numeric values and their producing acti
 On a host with scientific execution enabled, C can own a numeric result computed from both
 sources and update it while the Engine is disconnected.
 
+Administrators can use the [deployment and operations guide](FEDERATED_TWINS_OPERATIONS.md)
+to prepare the hosts and verify a connection.
+
 ## Connect and browse
 
 Both source Runtimes must support the managed Neo4j source journal. Make the right Runtime

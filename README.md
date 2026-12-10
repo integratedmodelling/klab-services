@@ -111,6 +111,7 @@ No release is available yet, but the artifacts are deployed as SNAPSHOTs in the 
 - [Semantic context pack](llm/README.md): human and MCP reading paths, semantic contracts, and domain-ontology proposal reference and schema
 - [k.LAB technical note](docs/KLAB.md): the semantic commons, service architecture, federated network and composable digital twins
 - [Architecture](docs/ARCHITECTURE.md): service ownership and end-to-end observation lifecycle
+- [Operating federated twins](docs/FEDERATED_TWINS_OPERATIONS.md) covers installation, ZooKeeper and CDS, monitoring, and recovery.
 - [Observable expressions](docs/OBSERVABLES.md), [worldview ontologies](docs/ONTOLOGY_LANGUAGE.md), [k.IM](docs/KIM.md) and [k.Actors](docs/AGENTS.md): the user-facing language guides
 - [Semantic modeling](docs/SEMANTIC_MODELING.md) and [ODO-IM](docs/ODO_IM.md): the conceptual knowledge model
 - [Resources](docs/RESOURCES.md): resource service contract

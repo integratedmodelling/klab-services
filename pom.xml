@@ -111,6 +111,10 @@
     </properties>
 
     <build>
+        <!-- Keep resource and compiler destinations module-relative for IDE Maven importers. -->
+        <directory>target</directory>
+        <outputDirectory>target/classes</outputDirectory>
+        <testOutputDirectory>target/test-classes</testOutputDirectory>
         <pluginManagement>
             <plugins>
                 <plugin>

@@ -21,7 +21,7 @@ calculation run on disk-backed Neo4j. Deployment qualification and extensions ar
 | 5. Discovery | Certificate-scoped service leases, snapshot, watch and fixed placement on a ZooKeeper quorum | Deployment with the installed Hub and live service certificates |
 | 6. Nesting and relocation | Whole local read-only roots can share a leaf. The opt-in shared-store profile has a quorum ticket and a Neo4j writer fence | Qualify additional executors and their effect sinks before extending relocation to scientific work |
 
-[Provider guide](FEDERATED_TWINS.md) · [Implementation contract](FEDERATED_TWINS_IMPLEMENTATION.md)
+[Provider guide](FEDERATED_TWINS.md) · [Implementation contract](FEDERATED_TWINS_IMPLEMENTATION.md) · [Deployment and operations guide](FEDERATED_TWINS_OPERATIONS.md)
 
 Use the following two-cell fixture throughout delivery. A hydrology twin supplies daily rainfall
 depths of `[10, 20]` mm. A land-use twin supplies impervious fractions of `[0.2, 0.5]` on the same
