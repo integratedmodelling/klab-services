@@ -65,7 +65,10 @@ import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
 import org.integratedmodelling.klab.api.services.runtime.objects.SessionInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -122,6 +125,82 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           GraphModel.Fields.LONGITUDE);
 
   protected Driver driver;
+  private FixedHostCompositions compositions;
+
+  public synchronized FixedHostCompositions compositions() {
+    if (compositions == null) compositions = new FixedHostCompositions(driver, 128);
+    return compositions;
+  }
+
+  public ProjectionGraph projection(String id, java.util.function.ToLongFunction<UserScope> authorize,
+                                    java.util.function.BiConsumer<UserScope,RetainedCalculations.Stored> authorizeResult) {
+    return new ProjectionGraph(driver, id, authorize, authorizeResult);
+  }
+
+  public String authorizeWindow(org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Request request,UserScope caller) {
+    return Neo4jSourceExport.authorizeWindow(driver,request,caller);
+  }
+
+  public void setSourcePolicy(String context,UUID grant,org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy policy,
+                              UserScope owner) {
+    SourceExportPolicies.set(driver,context,grant,policy,owner);
+  }
+
+  public SourceExport.Reply delegatedExport(SourceExport.Request request,org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision) {
+    return Neo4jSourceExport.exchange(driver,request,null,decision);
+  }
+
+  public String delegatedWindow(org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Request request,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision) {
+    return Neo4jSourceExport.authorizeWindow(driver,request,null,decision);
+  }
+
+  public String delegatedWindow(SourceValues.Request request,TwinDelegation.Decision decision,long sequence) {
+    return Neo4jSourceExport.authorizeWindow(driver,request,null,decision,sequence);
+  }
+
+  public void checkSourcePolicy(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision) {
+    String context = decision.selection().source().contextId();
+    try (var session = driver.session();var tx = session.beginTransaction()) {
+      var guard = tx.run("CALL klab.federation.guard($context,false) YIELD value RETURN value",Map.of("context",context))
+          .single().get("value").asMap();
+      SourceExportPolicies.authorize(tx,context,guard,decision);
+      tx.commit();
+    }
+  }
+
+  public org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Evidence productionEvidence(
+      org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Revision revision,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision) {
+    return Neo4jSourceExport.evidence(driver,revision,decision);
+  }
+
+  public SourceValues.Evidence productionEvidence(SourceValues.Revision revision,TwinDelegation.Decision decision,
+                                                 SourceValues.AuthorityIdentity expectedBearer) {
+    return Neo4jSourceExport.evidence(driver,revision,decision,expectedBearer);
+  }
+
+  public SourceValues.Evidence productionEvidence(TwinDelegation.Provenance read,TwinDelegation.Decision decision) {
+    return Neo4jSourceExport.evidence(driver,read.revision(),decision,read.bearer(),read.sequence());
+  }
+
+  /** Listing reads the creator index without initializing the optional coordinator on a native-only host. */
+  public List<ContextInfo> activeProjections(String principal, Scope scope) {
+    var filter = scope instanceof ContextScope ? " AND c.context=$id"
+        : scope instanceof SessionScope ? " AND c.context STARTS WITH ($id+'.')" : "";
+    var args = new HashMap<String,Object>();
+    args.put("principal",principal);
+    if (scope instanceof SessionScope selected) args.put("id",selected.getId());
+    try (var session = driver.session()) {
+      return session.executeRead(tx -> tx.run("MATCH (c:KlabComposition {principal:$principal}) WHERE c.state='ACTIVE'"
+          + filter + " RETURN c.context AS id,c.created AS created ORDER BY id",args).list(row -> {
+            var info = new ContextInfo();
+            info.setConfiguration(DigitalTwin.Configuration.builder().id(row.get("id").asString()).build());
+            info.setCreationTime(row.get("created").asLong());
+            return info;
+          }));
+    }
+  }
 
   protected Agent user;
   protected Agent klab;
@@ -338,12 +417,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                   + GraphModel.Fields.USER
                   + "),\n")
               + ("\t(ctx)<-[:" + GraphModel.Relationship.CREATED.name() + "]-(creation),\n")
-              + ("(prov)-[:" + GraphModel.Relationship.HAS_CHILD.name() + "]->(creation)")
+              + ("(prov)-[:" + GraphModel.Relationship.HAS_CHILD.name() + "]->(creation) SET ctx.ownerAccount=$ownerAccount")
         };
   }
 
   public ObservationBindingStore observationBindings() {
     return new ObservationBindingStore(driver, rootContextId);
+  }
+
+  public SourceExport.Reply exportSource(SourceExport.Request request, UserScope caller) {
+    return Neo4jSourceExport.exchange(driver, request, caller);
   }
 
   class TransactionImpl implements Transaction {
@@ -421,6 +504,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     private final Map<Long, RuntimeAsset> idCache = new HashMap<>();
     private final Set<Long> semanticUpdates = new HashSet<>();
     private final RevisionPublication revisions = new RevisionPublication();
+    private final boolean exportProvenance = System.getProperty("klab.federation.delegations.hub") != null;
     private final List<Pair<Long, Long>> links = new ArrayList<>();
     private boolean closed;
     private boolean sessionClosed;
@@ -1769,6 +1853,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         if (relationship == GraphModel.Relationship.HAS_DATA && destination instanceof ShardImpl shard
             && (shard.getStorageRevision() != null || shard.publication() != null))
           revisions.include(rootContextId, source.getId(), shard);
+        if (exportProvenance && source instanceof Activity producer && destination instanceof Observation output
+            && GraphModel.Relationship.CONTEXTUALIZATION_EFFECTS.contains(relationship) && stored.contains(producer))
+          revisions.produced(producer,output,relationship);
         KnowledgeGraphNeo4j.this.link(
             transaction, source, destination, relationship, userScope, additionalProperties);
         if (relationship == GraphModel.Relationship.HAS_CHILD
@@ -2235,35 +2322,25 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           rights = ResourcePrivileges.create(scope);
         }
 
-        for (var query : Queries.INITIALIZATION_QUERIES) {
-          transaction
-              .run(
-                  query,
-                  Map.of(
-                      GraphModel.Fields.CONTEXT_ID,
-                      configuration.getId(),
-                      GraphModel.Fields.NAME,
-                      configuration.getName(),
-                      GraphModel.Fields.RIGHTS,
-                      rights.toString(),
-                      GraphModel.Fields.TIMESTAMP,
-                      timestamp,
-                      GraphModel.Fields.FEDERATION,
-                      (federation == null ? "" : federation.getId()),
-                      GraphModel.Fields.DESCRIPTION,
-                      (configuration.getDescription() == null
-                          ? "No description given"
-                          : configuration.getDescription()),
-                      GraphModel.Fields.LAST_UPDATE,
-                      System.currentTimeMillis(),
-                      GraphModel.Fields.USERNAME,
-                      scope.getUser().getUsername(),
-                      GraphModel.Fields.EXPIRATION_TYPE,
-                      configuration.getPersistence().name(),
-                      GraphModel.Fields.ACTIVITY_ID,
-                      activityId))
-              .consume();
+        var properties = new HashMap<String,Object>();
+        properties.put(GraphModel.Fields.CONTEXT_ID,configuration.getId());
+        properties.put(GraphModel.Fields.NAME,configuration.getName());
+        properties.put(GraphModel.Fields.RIGHTS,rights.toString());
+        properties.put(GraphModel.Fields.TIMESTAMP,timestamp);
+        properties.put(GraphModel.Fields.FEDERATION,federation == null ? "" : federation.getId());
+        properties.put(GraphModel.Fields.DESCRIPTION,Objects.toString(configuration.getDescription(),"No description given"));
+        properties.put(GraphModel.Fields.LAST_UPDATE,System.currentTimeMillis());
+        properties.put(GraphModel.Fields.USERNAME,scope.getUser().getUsername());
+        properties.put(GraphModel.Fields.EXPIRATION_TYPE,configuration.getPersistence().name());
+        properties.put(GraphModel.Fields.ACTIVITY_ID,activityId);
+        String ownerAccount = null;
+        if (scope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope owner
+            && !owner.getUser().isAnonymous() && Objects.equals(configuration.getOwner(),owner.getUser().getUsername())
+            && owner.authenticatedIssuer() != null && !owner.authenticatedIssuer().isBlank()) {
+          ownerAccount = Neo4jSourceExport.principal(owner);
         }
+        properties.put("ownerAccount",ownerAccount);
+        for (var query : Queries.INITIALIZATION_QUERIES) transaction.run(query,properties).consume();
       }
 
       if (newContext && configuration.getBehaviorUrn() != null) {
@@ -5081,13 +5158,15 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     if (requester == null
         || requester.getUser() == null
         || requester.getUser().getUsername() == null) return false;
+    return authorizesPersistedContext(context,requester.getUser().getUsername(),requester.getUser().getGroups());
+  }
+
+  static boolean authorizesPersistedContext(Map<?,?> context,String subject,
+      Collection<org.integratedmodelling.klab.api.identities.Group> groups) {
     var owner = context.get(GraphModel.Fields.USER);
     return owner instanceof String username
         && !username.isBlank()
-        && (username.equals(requester.getUser().getUsername())
-            || persistedContextRights(context)
-                .checkAuthorization(
-                    requester.getUser().getUsername(), requester.getUser().getGroups()));
+        && (username.equals(subject) || persistedContextRights(context).checkAuthorization(subject,groups));
   }
 
   /** Reload authority from storage rather than trusting a client's reconnect descriptor. */

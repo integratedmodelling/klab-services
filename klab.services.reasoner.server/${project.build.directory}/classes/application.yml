@@ -1,0 +1,22 @@
+server:
+    port: 8091
+    servlet:
+       contextPath: /reasoner
+security:
+   basic:
+      enabled: false
+management:
+   security:
+      enabled: false
+application:
+   info:
+      title: "k.LAB Reasoner"
+      description: "Reasoning services for k.LAB"
+      contactName: "Integrated Modelling Partnership"
+      contactEmail: "info@integratedmodelling.org"
+klab:
+   webui:
+      keycloak:
+         url: "https://login.integratedmodelling.org"
+         realm: "im"
+         clientId: "klab-dashboard"

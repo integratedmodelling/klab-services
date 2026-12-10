@@ -15,6 +15,7 @@ import org.integratedmodelling.common.services.client.scope.ClientContextScope;
 import org.integratedmodelling.common.services.client.scope.ClientScopeManager;
 import org.integratedmodelling.common.services.client.scope.ClientSessionScope;
 import org.integratedmodelling.common.services.client.scope.ClientUserScope;
+import org.integratedmodelling.common.utils.Utils.Http.Client.RequestFailure;
 import org.integratedmodelling.klab.api.Klab;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.actors.Agent;
@@ -43,6 +44,12 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.ObservationExportRequest;
 import org.integratedmodelling.klab.api.services.runtime.objects.ScopeRequest;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.Coordination;
+import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.utils.Utils;
 import org.integratedmodelling.klab.rest.AgentInstantiationRequest;
@@ -144,6 +151,22 @@ public class RuntimeClient extends BaseServiceClient
 
     ResolutionRequest resolutionRequest = new ResolutionRequest();
     resolutionRequest.setObservation(Observation.forTransport(observation));
+    if (TwinComposition.isProjection(scope.getId())) {
+      if (observation.getMetadata()==null || !(observation.getMetadata().get(SourceValues.CALCULATION) instanceof String))
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("The composed twin requires a named scientific output"));
+      resolutionRequest.setResolutionConstraints(scope.getResolutionConstraints().stream()
+          .filter(c -> c.getType()!=ResolutionConstraint.Type.Provenance).map(ResolverClient::forTransport).toList());
+      // The response contains a protected publication. Deliver it directly under the authenticated C scope.
+      return CompletableFuture.supplyAsync(() -> {
+        var result=client.withScope(scope).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_OBSERVATION,resolutionRequest,
+            org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl.class);
+        if (result==null || result.getId()<=0 || !(scope.getId()+"."+result.getId()).equals(result.getUrn())
+            || result.getObservable()==null || !observation.getObservable().getUrn().equals(result.getObservable().getUrn())
+            || result.getStorageRevision()==null || !result.getStorageRevision().matches("[0-9a-f]{64}"))
+          throw new IllegalStateException("The Runtime did not return the submitted composition observation");
+        return result;
+      }, Thread::startVirtualThread);
+    }
     if (observation.getId() != Observation.QUERY_ID)
       resolutionRequest.setAgentName(Objects.requireNonNull(Provenance.getAgent(scope)).getName());
     resolutionRequest.setResolutionConstraints(
@@ -395,10 +418,162 @@ public class RuntimeClient extends BaseServiceClient
   }
 
   @Override
+  public SourceExport.Reply exportSource(SourceExport.Request request, UserScope caller) {
+    if (caller == null || caller.getType() != Scope.Type.USER || caller.getUser() == null
+        || request == null || !request.source().runtimeId().equals(serviceId()))
+      throw new IllegalArgumentException("Submit the export to the source Runtime as the requesting user");
+    var reply = client.withScope(caller).postWithStatus(
+        ServicesAPI.RUNTIME.SOURCE_EXPORT, request, SourceExport.Reply.class);
+    if (reply == null || reply.version() != request.version()
+        || !request.source().identifies(reply.runtimeId(), reply.contextId())
+        || request.generation() != null && !request.generation().equals(reply.generation()))
+      throw new IllegalStateException("The response belongs to a different source or generation");
+    return reply;
+  }
+
+  @Override
+  public TwinComposition.Activated composeContexts(TwinComposition request, UserScope caller) {
+    if (request == null || caller == null || caller.getType() != Scope.Type.USER
+        || caller.getUser() == null || !request.left().runtimeId().equals(serviceId()))
+      throw new IllegalArgumentException("Submit composition to the left Runtime as the requesting user");
+    try {
+      return client.withScope(caller).postWithStatus(
+          ServicesAPI.RUNTIME.COMPOSE_CONTEXTS, request, TwinComposition.Activated.class);
+    } catch (RequestFailure failure) {
+      if (failure.getStatus() == 501)
+        throw new UnsupportedOperationException("The hosting Runtime does not support federated twin activation", failure);
+      var detail = failure.getStatus() == 0 ? " during transport" : " with HTTP " + failure.getStatus();
+      throw new RequestFailure(failure.getStatus(),
+          "Twin composition request " + request.requestId() + " failed" + detail, failure);
+    }
+  }
+
+  @Override public TwinComposition.Outcome compositionOutcome(java.util.UUID requestId, UserScope caller) {
+    var outcome = client.withScope(caller).get(ServicesAPI.RUNTIME.COMPOSITION_OUTCOME,
+        TwinComposition.Outcome.class, "id", requestId.toString());
+    if (outcome == null || !requestId.equals(outcome.requestId()))
+      throw new IllegalStateException("Could not verify the composition outcome");
+    return outcome;
+  }
+
+  @Override public org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readSourceValues(
+      org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Request request, UserScope caller) {
+    if (caller == null || caller.getType() != Scope.Type.USER || !serviceId().equals(request.source().runtimeId()))
+      throw new IllegalArgumentException("Submit the value window to its source host as the authenticated user");
+    var window = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.SOURCE_VALUES,request,
+        org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window.class);
+    return window.verify(request);
+  }
+
+  @Override public TwinComposition.Outcome refreshComposition(java.util.UUID requestId, UserScope caller) {
+    var outcome = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_REFRESH,
+        Map.of(), TwinComposition.Outcome.class, "id", requestId.toString());
+    if (outcome == null || !requestId.equals(outcome.requestId()) || outcome.state() != TwinComposition.State.ACTIVE)
+      throw new IllegalStateException("Could not verify the refreshed composition cut");
+    return outcome;
+  }
+  @Override public TwinComposition.Outcome bindCompositionDelegation(java.util.UUID requestId,java.util.UUID grant,UserScope caller) {
+    var outcome = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_DELEGATION,Map.of("grant",grant),
+        TwinComposition.Outcome.class,"id",requestId.toString());
+    if (outcome == null || !requestId.equals(outcome.requestId()) || outcome.state() != TwinComposition.State.ACTIVE)
+      throw new IllegalStateException("Could not verify the delegated composition cut");
+    return outcome;
+  }
+  @Override public Coordination.Twin enrollCompositionPlacement(java.util.UUID requestId, UserScope caller) {
+    var placement = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_PLACEMENT,
+        Map.of(),Coordination.Twin.class,"id",requestId.toString());
+    if (placement == null || placement.epoch()!=1 || !serviceId().equals(placement.host())
+        || !placement.context().endsWith(TwinComposition.PROJECTION_PREFIX+placement.twin()))
+      throw new IllegalStateException("Could not verify the initial placement");
+    return placement;
+  }
+  @Override public TwinComposition.Outcome bindCompositionDependencies(java.util.UUID requestId,TwinDelegation.Binding binding,UserScope caller) {
+    var outcome = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_DELEGATION,
+        binding,TwinComposition.Outcome.class,"id",requestId.toString());
+    if (outcome==null || !requestId.equals(outcome.requestId()) || outcome.state()!=TwinComposition.State.ACTIVE)
+      throw new IllegalStateException("Could not verify the composition dependency manifest");
+    return outcome;
+  }
+
+  @Override public Coordination.Twin acceptCompositionHandoff(Coordination.Transfer transfer, UserScope caller) {
+    var placement = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_HANDOFF,
+        transfer,Coordination.Twin.class);
+    if (placement == null || !transfer.twin().equals(placement.twin()) || !serviceId().equals(placement.host())
+        || placement.epoch()!=transfer.expectedEpoch()+1
+        || !placement.context().endsWith(TwinComposition.PROJECTION_PREFIX+transfer.twin()))
+      throw new IllegalStateException("Could not verify the replacement placement");
+    return placement;
+  }
+
+  @Override public SourceValues.VerifiedInputs verifyCompositionInputs(java.util.UUID requestId, SourceValues.Inputs inputs, UserScope caller) {
+    var reply = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_INPUTS,inputs,
+        SourceValues.VerifiedInputs.class,"id",requestId.toString());
+    if (reply == null) throw new IllegalStateException("Missing verification reply");
+    return reply.verify(inputs);
+  }
+
+  @Override public SourceValues.CalculatedWindow calculateCompositionWindow(java.util.UUID request,SourceValues.Calculation calculation,UserScope caller) {
+    var result = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_CALCULATE,calculation,
+        SourceValues.CalculatedWindow.class,"id",request.toString());
+    if (result==null) throw new IllegalStateException("Missing calculated window");
+    return result.verify(calculation);
+  }
+
+  @Override public SourceValues.ResultVersion publishCompositionResult(java.util.UUID request,SourceValues.Output output,UserScope caller) {
+    var reply=client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_RESULTS,output,SourceValues.ResultVersion.class,
+        "id",request.toString());
+    if (reply==null || !output.key().equals(reply.key()) || reply.observationId()<=0 || reply.activityId()<=0 || reply.revision()==null)
+      throw new IllegalStateException("Missing derived publication");
+    return reply;
+  }
+
+  @Override public SourceValues.RetainedResult readCompositionResult(java.util.UUID request,SourceValues.ResultLookup lookup,UserScope caller) {
+    var reply=client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_READ_RESULT,lookup,SourceValues.RetainedResult.class,
+        "id",request.toString());
+    if (reply==null) throw new IllegalStateException("Missing derived revision");
+    return reply.verify(lookup);
+  }
+
+  @Override public org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readCompositionValues(
+      java.util.UUID requestId,org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.InProjection window,UserScope caller) {
+    return client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_VALUES,window,
+        org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window.class,"id",requestId.toString()).verify(window);
+  }
+
+  @Override public SourceValues.Window readCompositionHistoricalValues(java.util.UUID request,SourceValues.InProjection window,UserScope caller) {
+    return client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_PAST_VALUES,window,SourceValues.Window.class,
+        "id",request.toString()).verify(window);
+  }
+
+  @Override public SourceValues.Evidence readCompositionHistoricalEvidence(java.util.UUID request,SourceValues.ProjectedRevision input,UserScope caller) {
+    var receipt = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_PAST_PROVENANCE,input,SourceValues.Evidence.class,
+        "id",request.toString());
+    if (receipt==null || receipt.twin()==null || receipt.generation()==null || receipt.observationId()<=0
+        || receipt.production()==null || !input.revision().equals(receipt.revision()))
+      throw new IllegalStateException("The response belongs to a different historical publication");
+    return receipt;
+  }
+  @Override public org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Evidence readCompositionEvidence(
+      java.util.UUID requestId,org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.ProjectedRevision revision,UserScope caller) {
+    var reply = client.withScope(caller).postWithStatus(ServicesAPI.RUNTIME.COMPOSITION_PROVENANCE,revision,
+        org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Evidence.class,"id",requestId.toString());
+    if (reply == null || reply.twin() == null || reply.generation() == null || reply.production() == null
+        || !revision.revision().equals(reply.revision())) throw new IllegalStateException("Could not verify the source publication");
+    return reply;
+  }
+
+  @Override public void deleteComposition(java.util.UUID requestId, UserScope caller) {
+    if (!client.withScope(caller).delete(ServicesAPI.RUNTIME.COMPOSITION_OUTCOME,"id",requestId.toString()))
+      throw new IllegalStateException("Could not confirm composition deletion");
+  }
+
+  @Override
   public synchronized ContextScope connectContext(DigitalTwin.Configuration configuration, UserScope userScope) {
 
     var ret = ClientScopeManager.INSTANCE.getScope(serviceId(), configuration.getId(), userScope.getUser().getUsername(), ClientContextScope.class);
     if (ret != null) {
+      if (TwinComposition.isProjection(configuration.getId()) && getConfiguration(configuration.getId(),userScope) == null)
+        throw new IllegalStateException("The composed twin is no longer accessible");
       return ret;
     }
 
@@ -421,6 +596,10 @@ public class RuntimeClient extends BaseServiceClient
     if (descriptor != null && !descriptor.isEmpty() && descriptor.getId() != null
         && !descriptor.getId().isBlank()
         && !Utils.Notifications.hasErrors(descriptor.getNotifications())) {
+
+      if (!configuration.getId().equals(descriptor.getId())
+          || descriptor.getServiceId() != null && !descriptor.getServiceId().equals(serviceId()))
+        throw new IllegalStateException("Runtime returned a descriptor for a different twin");
 
       var sessionId = Utils.Paths.getLeading(configuration.getId(), '.');
       var sessionScope = ClientScopeManager.INSTANCE.getScope(serviceId(), sessionId, userScope.getUser().getUsername(), ClientSessionScope.class);

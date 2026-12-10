@@ -70,6 +70,9 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
   private Observation targetObservation;
   private URL url;
   private DigitalTwin digitalTwin;
+  private boolean projected;
+  /** Read from the scope identity once when the peer is installed. */
+  public boolean isProjected() { return projected; }
   private Data.ShardingStrategy shardingStrategy;
   private String remoteTransactionId;
   private String deploymentAccess;
@@ -127,6 +130,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     this.sourceObservation = parent.sourceObservation;
     this.targetObservation = parent.targetObservation;
     this.digitalTwin = parent.digitalTwin;
+    this.projected = parent.projected;
     this.observationCache = parent.observationCache;
     this.serviceMap.putAll(parent.serviceMap);
     this.resolutionConstraints.putAll(parent.resolutionConstraints);
@@ -413,6 +417,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
   @Override
   public void setId(String id) {
     super.setId(id);
+    this.projected = org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.isProjection(id);
     if (this.configuration instanceof ConfigurationImpl configurationImpl) {
       configurationImpl.setId(id);
     }
@@ -477,6 +482,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
    */
   @Override
   public Observation getObservation(long id) {
+    if (id > 0 && projected)
+      return digitalTwin.getKnowledgeGraph().getAsset(id,this,Observation.class);
 
     if (id == Observation.UNASSIGNED_ID) {
       return null;
@@ -687,6 +694,23 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     addService(runtime);
   }
 
+  /** A composed observation is submitted to the host that owns its local IDs. */
+  public void bindProjectionHost(RuntimeService runtime) {
+    if (!projected || runtime == null || !Objects.equals(getHostServiceId(), runtime.serviceId())) {
+      throw new IllegalArgumentException("The Runtime must own this composition");
+    }
+    setLocalOrigin(runtime);
+  }
+
+  private RuntimeService observationHost() {
+    if (!projected) return getService(RuntimeService.class);
+    if (localOrigin != null && Objects.equals(getHostServiceId(), localOrigin.serviceId())) {
+      return localOrigin;
+    }
+    return findService(RuntimeService.class, service -> Objects.equals(getHostServiceId(), service.serviceId()))
+        .orElseThrow(() -> new IllegalStateException("The composition host is unavailable"));
+  }
+
   boolean hasLocalRuntime() {
     return localRuntime;
   }
@@ -778,6 +802,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   @Override
   public Collection<RuntimeAsset> getOutgoingRelationshipsOf(RuntimeAsset observation) {
+    if (projected) return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
+        this,observation,GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
     return new ArrayList<>(
         participantLinks(
             observation,
@@ -788,6 +814,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   @Override
   public Collection<RuntimeAsset> getIncomingRelationshipsOf(RuntimeAsset observation) {
+    if (projected) return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
+        this,observation,GraphModel.Relationship.HAS_RELATIONSHIP_TARGET);
     return new ArrayList<>(
         participantLinks(
             observation,
@@ -798,6 +826,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   @Override
   public List<Observation> getRelationshipParticipants(Observation relationship) {
+    if (projected) return org.integratedmodelling.common.runtime.ProjectionNavigation.participants(this,relationship);
     if (!relationship.getObservable().is(SemanticType.RELATIONSHIP)
         || relationship.getObservable().getSemantics().isCollective()) return List.of();
     org.integratedmodelling.klab.api.knowledge.RelationshipAxes.of(
@@ -898,8 +927,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   @Override
   public ContextScope connect(ContextScope remoteContext) {
-    // TODO Auto-generated method stub
-    return null;
+    throw new UnsupportedOperationException("Initiate twin composition from an attached client scope");
   }
 
   @Override
@@ -1624,12 +1652,12 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
         if (observation.getId() > 0 || observation.isEmpty()) {
           return CompletableFuture.completedFuture(observation);
         }
-        return getService(RuntimeService.class).submit(observation, ServiceContextScope.this);
+        return observationHost().submit(observation, ServiceContextScope.this);
       }
 
       @Override
       public Observation register() {
-        return getService(RuntimeService.class).register(build(), ServiceContextScope.this);
+        return observationHost().register(build(), ServiceContextScope.this);
       }
     };
   }

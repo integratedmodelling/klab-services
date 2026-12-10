@@ -822,11 +822,10 @@ mutations, reviews and authority configuration report HTTP 409 while that runtim
 
 ## Remaining implementation gaps
 
-Distributed worldview acquisition from certified root/higher-tier providers and authority source
-integrity are production requirements still awaiting an explicit assembly and trust protocol.
-The current startup path selects one worldview provider. See
-[worldview composition and authority provenance](SERVICE_COORDINATION_AND_DISCOVERY.md#worldview-composition-and-authority-provenance)
-for the intended rule, local development requirements, and outstanding decisions.
+Startup can assemble compatible Resources views with deterministic project precedence.
+Certification of root and higher-tier contributions and verification of authority-component
+provenance still require a production trust protocol.
+[Worldview composition and authority provenance](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md#worldview-composition-and-authority-provenance)
 
 - Authority discovery during startup without a user scope, full transport of bracketed provider
   expressions (`NAME:[...]`), typed parent relationships, component-update invalidation,

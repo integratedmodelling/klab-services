@@ -43,4 +43,13 @@ final class RuntimeAssetSequence {
     }
     return rows.getFirst().get("id").asLong();
   }
+
+  /** Reserve a contiguous block in the same commit as the imported origin mappings. */
+  static long reserve(org.neo4j.driver.TransactionContext tx, int count) {
+    if (count < 1) throw new IllegalArgumentException("Expected a positive reservation");
+    return tx.run("""
+        MATCH (s:RuntimeAssetSequence {name:'runtime'})
+        SET s.nextId=s.nextId+$count RETURN s.nextId-$count+1 AS first
+        """,java.util.Map.of("count",count)).single().get("first").asLong();
+  }
 }

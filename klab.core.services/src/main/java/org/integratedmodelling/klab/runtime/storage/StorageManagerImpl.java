@@ -23,6 +23,8 @@ import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
+import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -95,14 +97,16 @@ public class StorageManagerImpl implements StorageManager {
   }
 
   private synchronized SharedRevisionStore sharedStore() {
-    if (shared == null) {
-      var objects = pilotSettings != null && "s3".equals(sharedUri.getScheme())
-          ? new S3RevisionObjects(sharedUri, RevisionObjects.hash(contextScope.getId().getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-              pilotSettings.endpoint(), pilotSettings.region(), pilotSettings.credentials(configurationOwner))
-          : RevisionObjects.open(sharedUri, contextScope.getId());
-      shared = new SharedRevisionStore(objects,contextScope.getId());
-    }
+    if (shared == null) shared = openSharedStore(sharedUri,contextScope.getId(),pilotSettings,configurationOwner);
     return shared;
+  }
+
+  private static SharedRevisionStore openSharedStore(java.net.URI location,String context,
+                                                      SparkPilotSettings settings,BaseService owner) {
+    var objects = settings != null && "s3".equals(location.getScheme())
+        ? new S3RevisionObjects(location,RevisionObjects.hash(context.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            settings.endpoint(),settings.region(),settings.credentials(owner)) : RevisionObjects.open(location,context);
+    return new SharedRevisionStore(objects,context);
   }
 
   org.integratedmodelling.klab.common.data.impl.ShardImpl.Publication beginPublication(Observation obs, Storage.Type type) {
@@ -189,6 +193,66 @@ public class StorageManagerImpl implements StorageManager {
 
   public StorageManagerImpl(RuntimeService service, ServiceContextScope scope) {
     this(service, scope, false);
+  }
+
+  /** Create or verify the immutable namespace witness used when installing a shared-store writer. */
+  public static String placementWitness(RuntimeService service,String context,String expected) {
+    var configuration = service.settings();
+    var settings = configuration == null ? null : SparkPilotSettings.from(configuration);
+    var location = settings == null ? sharedLocation() : settings.namespace();
+    if (location == null) throw new UnsupportedOperationException("Placement requires shared revision storage");
+    // The marker lives outside the namespace swept by this twin's scientific revision collector.
+    try (var store = openSharedStore(location,"federation-placement/"+context,settings,(BaseService)service)) {
+      if (expected != null) {
+        if (store.objects.get(expected).length != 32) throw new java.io.IOException("Invalid shared storage witness");
+        return expected;
+      }
+      var nonce = new byte[32];
+      new java.security.SecureRandom().nextBytes(nonce);
+      return store.objects.put(nonce);
+    } catch (java.io.IOException unavailable) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabStorageException(unavailable);
+    }
+  }
+
+  /** The source authority supplies the matching graph publication; this reader only opens immutable shared storage. */
+  public static org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readPublishedWindow(
+      RuntimeService service,org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Request request,
+      String operation) {
+    try (var store = publishedStore(service,request.source().contextId(),false)) {
+      return store.readWindow(request,operation);
+    } catch (java.io.IOException failure) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabStorageException(failure);
+    }
+  }
+
+  private static SharedRevisionStore publishedStore(RuntimeService service,String context,boolean writing) {
+    var configuration = service.settings();
+    var settings = configuration == null ? null : SparkPilotSettings.from(configuration);
+    var location = settings == null ? sharedLocation() : settings.namespace();
+    if (location==null || writing && !(settings==null ? sharedWrites(location) : settings.write()))
+      throw new UnsupportedOperationException("The requested shared revision store is unavailable");
+    return openSharedStore(location,context,settings,(BaseService)service);
+  }
+
+  /** Check capability when activating scientific C without opening an object store or allocating a shard. */
+  public static boolean canPublishSharedRevisions(RuntimeService service) {
+    var configuration=service.settings();
+    return configuration==null ? sharedWrites(sharedLocation()) : SparkPilotSettings.from(configuration).write();
+  }
+
+  /** Stage immutable bytes. The coordinator makes the result visible by advancing the native graph head. */
+  public static ShardImpl stageCalculation(RuntimeService service,String context,Observation output,SourceValues.CalculatedWindow window,
+      String operation,String parent) {
+    try (var store=publishedStore(service,context,true)) {
+      return store.stageResult(output,window,operation,parent);
+    } catch (java.io.IOException failure) { throw new org.integratedmodelling.klab.api.exceptions.KlabStorageException(failure); }
+  }
+
+  public static SourceValues.CalculatedWindow readCalculation(RuntimeService service,String context,SourceValues.ResultVersion version) {
+    try (var store=publishedStore(service,context,false)) {
+      return store.readResult(version);
+    } catch (java.io.IOException failure) { throw new org.integratedmodelling.klab.api.exceptions.KlabStorageException(failure); }
   }
 
   /** Read a selected owner's durable shards without registering a Runtime context or a storage writer. */

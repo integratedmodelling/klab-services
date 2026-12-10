@@ -208,6 +208,16 @@ public class KnowledgeGraphQuery<T extends RuntimeAsset> implements KnowledgeGra
   private List<Order> ordering = new ArrayList<>();
   private long limit = -1;
   private long offset = 0;
+  private Long projectionRevision;
+
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  public Long getProjectionRevision() { return projectionRevision; }
+  public void setProjectionRevision(Long revision) { projectionRevision = revision; }
+  @Override public KnowledgeGraph.Query<T> atProjectionRevision(long revision) {
+    if (revision < 1) throw new IllegalArgumentException("Expected a published projection revision");
+    projectionRevision = revision;
+    return this;
+  }
   private long id = -1;
   private Asset relationshipSource;
   private Asset relationshipTarget;

@@ -20,6 +20,8 @@ public class EmbeddedNeo4jManager {
 
   private final Neo4jServerProperties properties;
   private final Neo4j neo4j;
+  private final java.util.concurrent.ScheduledExecutorService exportMaintenance =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
 
   public EmbeddedNeo4jManager(Neo4jServerProperties properties) throws IOException {
     this.properties = properties;
@@ -56,13 +58,20 @@ public class EmbeddedNeo4jManager {
             .withConfig(GraphDatabaseSettings.auth_enabled, false)
             .withConfig(BoltConnector.enabled, true)
             // add spatial procedures access
-            .withConfig(GraphDatabaseSettings.procedure_unrestricted, List.of("spatial.*"))
+            .withProcedure(SourceExportProcedures.class)
+            .withConfig(GraphDatabaseSettings.procedure_unrestricted, List.of("spatial.*", "klab.federation.*"))
             .withConfig(
                 BoltConnector.listen_address,
                 new SocketAddress(properties.getHost(), properties.getBoltPort()))
             .withConfig(HttpConnector.enabled, false);
 
     this.neo4j = builder.build();
+    var database = neo4j.defaultDatabaseService();
+    SourceExportProcedures.installIndexes(database);
+    exportMaintenance.scheduleWithFixedDelay(() -> {
+      try { SourceExportProcedures.reap(database); }
+      catch (RuntimeException e) { logger.warn("Cannot reclaim expired twin export leases", e); }
+    }, 1, 1, java.util.concurrent.TimeUnit.MINUTES);
   }
 
   public String boltUri() {
@@ -82,6 +91,7 @@ public class EmbeddedNeo4jManager {
   }
 
   public void shutdown() {
+    exportMaintenance.shutdownNow();
     var logger = LoggerFactory.getLogger(EmbeddedNeo4jManager.class);
     try {
       var db =

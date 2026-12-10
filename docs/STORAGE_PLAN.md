@@ -55,7 +55,7 @@ class names can be located in the indicated module.
 | Time/history | `TemporalWriteSet`, `LocalTemporalWriteSet`, and `TemporalScalarExecution` exist. `AbstractExecutor` currently rejects non-initialization quality execution without a transactional temporal output protocol. Mediation must not bypass that restriction. |
 
 Read [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), [PERSISTENT_TWINS.md](PERSISTENT_TWINS.md), and
-[DISTRIBUTED_TWINS.md](DISTRIBUTED_TWINS.md) alongside STORAGE.md when changing persistence,
+the [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) alongside STORAGE.md when changing persistence,
 restart, and provider boundaries. Audit actual code where these documents and newer temporal
 paths differ; record any reconciled contract in STORAGE.md with the implementation change.
 

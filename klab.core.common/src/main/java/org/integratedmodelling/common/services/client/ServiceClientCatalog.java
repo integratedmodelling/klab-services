@@ -251,6 +251,37 @@ public enum ServiceClientCatalog {
   }
 
   private final Map<String, ClientMonitor> serviceClients = new ConcurrentHashMap<>();
+  private final Map<KlabService,Map<String,ClientMonitor>> certifiedRoutes = new IdentityHashMap<>();
+
+  /** Bind this caller to the exact HTTPS endpoint certified by the CDS. Readiness comes from its lease. */
+  public synchronized RuntimeClient certifiedRuntime(String id, java.net.URI endpoint, KlabService owner, UserScope caller) {
+    if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null || endpoint.getUserInfo() != null
+        || endpoint.getQuery() != null || endpoint.getFragment() != null)
+      throw new IllegalArgumentException("Invalid certified Runtime endpoint");
+    try {
+      var routes = certifiedRoutes.computeIfAbsent(owner,unused -> new HashMap<>());
+      var monitor = routes.get(id);
+      if (monitor == null || !monitor.getUrl().toExternalForm().equals(endpoint.toASCIIString())) {
+        var old = monitor;
+        monitor = new ClientMonitor(endpoint.toURL(),id,owner.serviceId(),KlabService.Type.RUNTIME,
+            new AtomicReference<>(KlabService.ServiceStatus.offline(KlabService.Type.RUNTIME,id)),false);
+        routes.put(id,monitor);
+        if (old != null) closeCertifiedTransport(old);
+      }
+      return new RuntimeClient(monitor,caller,null);
+    } catch (java.net.MalformedURLException invalid) { throw new IllegalArgumentException("Invalid certified Runtime endpoint",invalid); }
+  }
+
+  public synchronized void releaseCertifiedRoutes(KlabService owner) {
+    var routes = certifiedRoutes.remove(owner);
+    if (routes != null) routes.values().forEach(this::closeCertifiedTransport);
+  }
+
+  private void closeCertifiedTransport(ClientMonitor monitor) {
+    monitor.close();
+    try { monitor.getClient().close(); }
+    catch (Exception failure) { org.integratedmodelling.common.logging.Logging.INSTANCE.warn("Could not close the CDS route",failure); }
+  }
 
   public synchronized BaseServiceClient getService(
       UserScopeNotification.ServiceInfo request, KlabService ownerService, UserScope userScope) {

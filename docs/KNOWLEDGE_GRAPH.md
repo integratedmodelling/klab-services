@@ -5,8 +5,8 @@ committed scheduler registry, bounded executor restoration, and remaining restar
 
 This document describes the runtime graph and its observation lifecycle contract. It accompanies
 [DIGITALTWINS](DIGITALTWINS.md), [STORAGE](STORAGE.md), and [PROVENANCE](PROVENANCE.md).
-The distributed design in [DISTRIBUTED_TWINS](DISTRIBUTED_TWINS.md) is proposed work;
-the Neo4j implementation does not currently merge remote graphs.
+The [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) describes the
+client handshake, the managed Neo4j source export and the proposed composed graph.
 
 ## What the graph represents
 
@@ -421,17 +421,16 @@ handling for shared agents, geometries, archives, and external dependencies.
 
 ## Coordination between twins
 
-Authorized users can connect to the same hosted twin and use its persistent state. Combining
-independently hosted twins through `ContextScope.connect` and `KnowledgeGraph.merge` remains
-proposed. The [connected-twin design](DISTRIBUTED_TWINS.md) defines a coordinator-owned overlay,
-authorized source selections, source-qualified identities, and revision vectors.
+Authorized users can attach to the same hosted twin and use its persistent state. The client
+can also submit two scoped selections to their coordinating Runtime. Activating a composed
+graph requires a coordinator-owned overlay, source-qualified identities and revision vectors.
+[Federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md)
 
-Before enabling a composed view, define an authorized snapshot and a versioned per-source
-replay stream, including stable edge identities and properties. Pin the graph and data revision
-used for each computation and record those references in its provenance. Retain the separation
-between graph visibility, write authority, and deletion ownership. Source changes, permission
-revocation, unavailable revisions, and a restored source generation all need explicit handling
-before a coordinator can present a result as current.
+A managed Neo4j source can export authorized observation headers, published storage revision
+references and directed edges between visible observations. Each selection has a fixed baseline
+and a durable replay position. Permission changes invalidate existing leases. A coordinator
+will need to pin the input revisions it uses and record them in the new twin's provenance.
+[Source export operations and recovery](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md#1-export-one-authorized-source-on-a-fixed-host)
 
 [api]: ../klab.core.api/src/main/java/org/integratedmodelling/klab/api/data/KnowledgeGraph.java
 [model]: ../klab.core.api/src/main/java/org/integratedmodelling/klab/api/digitaltwin/GraphModel.java

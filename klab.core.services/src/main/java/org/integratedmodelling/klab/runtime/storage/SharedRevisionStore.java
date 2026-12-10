@@ -4,7 +4,11 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.data.Data;
+import org.integratedmodelling.klab.api.scope.Persistence;
+import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.utilities.Utils;
 
 /** Immutable numeric observation slices. Visibility belongs to the graph transaction. */
@@ -107,6 +111,73 @@ final class SharedRevisionStore implements AutoCloseable {
     if (root.version() != 1 || !context.equals(root.context()) || root.partitions() <= 0)
       throw new IOException("Invalid or foreign revision " + key);
     return root;
+  }
+
+  SourceValues.Window readWindow(SourceValues.Request request,String operation) throws IOException {
+    var window = readWindow(request.revision(),operation,request.partition(),request.offset(),request.count());
+    return new SourceValues.Window(request.twin(),request.generation(),request.observationId(),request.revision(),request.partition(),
+        request.offset(),request.count(),Storage.Type.valueOf(window.part.type()),window.root.observable(),window.root.geometry(),
+        window.part.geometry(),window.root.slice(),window.part.timestamp(),window.part.curve(),window.data);
+  }
+
+  private record Window(Manifest root,Part part,byte[] data) {}
+
+  private Window readWindow(String revision,String operation,int partition,long first,int count) throws IOException {
+    var root = readRoot(revision);
+    if (!root.operation().equals(operation)) throw new IOException("Revision differs from its graph publication");
+    Objects.checkIndex(partition,root.partitions());
+    var parts = new RevisionIndex.Cursor(objects,root.index(),root.partitions());
+    var part = read(parts.at(partition),Part.class);
+    if (part.ordinal() != partition) throw new IOException("Wrong revision partition");
+    var type = Storage.Type.valueOf(part.type());
+    if (!type.isNumber()) throw new UnsupportedOperationException("Source windows require a numeric revision");
+    if (first+count > part.count()) throw new IllegalArgumentException("Window exceeds the selected partition");
+    long length = Math.multiplyExact(part.count(),type.size());
+    long offset = Math.multiplyExact(first,type.size());
+    var chunks = new RevisionIndex.Cursor(objects,part.payload(),chunkCount(length));
+    var data = new byte[count*type.size()];
+    int copied = 0;
+    while (copied < data.length) {
+      long page = offset / LocalPages.PAGE_BYTES;
+      byte[] chunk = objects.get(chunks.at(page));
+      if (chunk.length != Math.min(LocalPages.PAGE_BYTES,length-page*LocalPages.PAGE_BYTES))
+        throw new IOException("Wrong immutable chunk length");
+      int from = (int)(offset % LocalPages.PAGE_BYTES);
+      int take = Math.min(chunk.length-from,data.length-copied);
+      System.arraycopy(chunk,from,data,copied,take);
+      offset += take;
+      copied += take;
+    }
+    return new Window(root,part,data);
+  }
+
+  SourceValues.CalculatedWindow readResult(SourceValues.ResultVersion version) throws IOException {
+    var window = readWindow(version.revision(),version.operation(),0,0,version.cells());
+    if (window.root.partitions()!=1 || window.part.count()!=version.cells() || !Storage.Type.DOUBLE.name().equals(window.part.type())
+        || !Objects.equals(version.predecessor(),window.root.parent()) || !version.evidence().admission().observable().equals(window.root.observable()))
+      throw new IOException("The immutable output differs from its graph publication");
+    return new SourceValues.CalculatedWindow(version.evidence(),0,0,version.cells(),version.unit(),window.root.geometry(),
+        window.part.geometry(),window.root.slice(),window.part.timestamp(),window.part.curve(),window.data);
+  }
+
+  ShardImpl stageResult(Observation output,SourceValues.CalculatedWindow window,String operation,String parent) throws IOException {
+    var geometry = output.getGeometry();
+    if (window.offset()!=0 || window.partition()!=0 || window.count()!=geometry.size()
+        || !geometry.encode().equals(window.support()) || !geometry.encode().equals(window.partitionGeometry()))
+      throw new IllegalArgumentException("Retained outputs require one complete aligned partition");
+    var layout = new Data.ShardingStrategy(Data.FillCurve.valueOf(window.curve()),1,0,0,Storage.Type.DOUBLE);
+    var shard = new ShardImpl(geometry,output,layout,0,1,window.timestamp(),Persistence.EXPLICIT_ACTION,Storage.Type.DOUBLE);
+    shard.setUrn(operation+".0");
+    var chunks = new RevisionIndex(objects);
+    byte[] data = window.doubles();
+    for (int i=0;i<data.length;i+=LocalPages.PAGE_BYTES)
+      chunks.add(objects.put(Arrays.copyOfRange(data,i,Math.min(data.length,i+LocalPages.PAGE_BYTES))));
+    var receipt = finishPartition(shard,chunks.finish());
+    var root = seal(output,window.slice(),operation,parent,List.of(shard),List.of(receipt));
+    shard.preparePublication(new ShardImpl.Publication(context,parent,operation,System.currentTimeMillis()+60000));
+    shard.acceptReceipt(receipt);
+    shard.setStorageRevision(root);
+    return shard;
   }
 
   private static long chunkCount(long bytes) { return bytes == 0 ? 0 : 1 + (bytes - 1) / LocalPages.PAGE_BYTES; }

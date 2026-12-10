@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.services.resources.persistence.*;
 import org.junit.jupiter.api.Test;
 
 class NamespaceModelIndexTest {
+  private boolean completeSourceSemantics;
   final ServiceScope scope = mock(ServiceScope.class);
   final ResourcesService resources = mock(ResourcesService.class);
   final Reasoner reasoner = mock(Reasoner.class);
@@ -47,6 +48,7 @@ class NamespaceModelIndexTest {
     when(reasoner.validateDocument(any(), any())).thenAnswer(invocation -> {
       SemanticValidationRequest request = invocation.getArgument(0);
       var response = SemanticValidationResponse.forRequest(request);
+      response.setSourceSemanticsComplete(completeSourceSemantics);
       var caps=reasoner.capabilities(scope);
       response.setSemanticContentFingerprint(caps==null?null:caps.getSemanticContentFingerprint());
       response.setSemanticSessionId(caps==null?null:caps.getSemanticSessionId());
@@ -86,6 +88,7 @@ class NamespaceModelIndexTest {
   }
 
   @Test void successfulPublicationReceiptIsDetachedExactAndCannotBeAuthored() {
+    completeSourceSemantics = true;
     org.integratedmodelling.klab.configuration.ServiceConfiguration.injectInstantiators();
     var source=source("published");
     var syntax=new org.integratedmodelling.klab.api.lang.kim.impl.KimObservableImpl();syntax.setUrn("w:Value");
@@ -108,6 +111,9 @@ class NamespaceModelIndexTest {
       var admission=org.integratedmodelling.klab.utilities.Utils.Json.parseObject(
           portable.getMetadata().get(key,String.class),org.integratedmodelling.klab.runtime.language.ModelValidationGate.NamespaceAdmission.class);
       assertEquals("reasoner",admission.reasonerId());assertTrue(admission.modelHashes().containsKey(model.getUrn()));
+      var selected = ResourcesProvider.publishedModel(index,source,model.getUrn());
+      assertEquals(admission.modelHashes().get(model.getUrn()),selected.executableHash());
+      assertEquals(admission.semanticFingerprint(),selected.semanticFingerprint());
       verify(reasoner,times(1)).validateDocument(any(),any());
       when(scope.getService(ResourcesService.class)).thenReturn(resources);
       doReturn(portable).when(resources).retrieve(eq(source.getUrn()),eq(KimNamespace.class),isNull());
@@ -118,6 +124,8 @@ class NamespaceModelIndexTest {
       verify(reasoner,never()).validateDocument(any(),any());
       source.setSourceCode("source changed after publication");source.getMetadata().put(key,"authored fake receipt");
       assertFalse(index.forTransport(source).getMetadata().containsKey(key));
+      assertThrows(org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.Conflict.class,
+          () -> ResourcesProvider.publishedModel(index,source,model.getUrn()));
       invalid.add(source.getUrn());index.reconcile(List.of(source),catalog,scope,7,10);
       assertFalse(index.forTransport(source).getMetadata().containsKey(key));
     }

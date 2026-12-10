@@ -37,6 +37,52 @@ import org.jgrapht.graph.DefaultEdge;
 
 /** Resolution compiler for k.LAB 1.0. Contains the majority of the resolution logics. */
 public class ResolutionCompiler {
+
+  /** Compile a certified, explicitly selected producer against completed named observations.
+   * Uses the same strategy service, resolution graph, coverage and actuator compiler as discovery.
+   * The certified model stays with the coordinator named in the provider grant. */
+  public static org.integratedmodelling.klab.api.services.runtime.Dataflow compileSelectedModel(
+      org.integratedmodelling.klab.runtime.language.ModelValidationGate.BoundModel bound,
+      Observation target, Map<String, Observation> inputs) {
+    var scope = bound.context();
+    var model = bound.model();
+    if (target.getId() >= 0 || target.getParentId() != scope.getContextObservation().getId()
+        || model.getObservables().size() != 1
+        || !model.getObservables().getFirst().getUrn().equals(target.getObservable().getUrn()))
+      throw new IllegalArgumentException("The selected model requires a new output on its admitted bearer");
+    var strategies = scope.getService(Reasoner.class).computeObservationStrategies(target, scope);
+    var strategy = strategies.stream().min(java.util.Comparator.comparingInt(ObservationStrategy::getRank))
+        .orElseThrow(() -> new KlabIllegalStateException("No observation strategy for the selected output"));
+    if (strategy.getOperations().size() != 1 || strategy.getCollectiveReduction() != null
+        || strategy.getContextBinding() != null || strategy.getCollectiveSelection() != null)
+      throw new KlabIllegalStateException("The selected model requires a direct observation strategy");
+    var operation = strategy.getOperations().getFirst();
+    if (operation.getType() != ObservationStrategy.Operation.Type.OBSERVE || operation.getObservable() == null
+        || !target.getObservable().getUrn().equals(operation.getObservable().getUrn())
+        || !operation.getInputs().isEmpty() || !operation.getContextualStrategies().isEmpty()
+        || !operation.getContextualizables().isEmpty() || operation.getTransformationTarget() != null)
+      throw new KlabIllegalStateException("The strategy requires additional resolution operations");
+    var scale = GeometryRepository.INSTANCE.scale(target.getGeometry(),scope);
+    var root = ResolutionGraph.create(scope).createChild(target,scale);
+    var selected = root.createChild(strategy,scale);
+    var producer = selected.createChild(model,scale);
+    producer.admitModel(model,bound.admission());
+    var remaining = new LinkedHashMap<>(inputs);
+    for (var dependency : model.getDependencies()) {
+      String name = ProcessModelBindings.name(dependency);
+      var reference = remaining.remove(name);
+      if (reference == null || reference.getId() <= 0 || reference.getResolvedCoverage() != 1
+          || !dependency.getUrn().equals(reference.getObservable().getUrn())
+          || !target.getGeometry().encode().equals(reference.getGeometry().encode()))
+        throw new KlabIllegalStateException("The selected input requires complete, identical support for " + name);
+      producer.merge(producer.createReference(dependency,reference),name);
+    }
+    if (!remaining.isEmpty() || !producer.getCoverage().isComplete())
+      throw new KlabIllegalStateException("The selected references do not cover the model");
+    selected.merge(producer);
+    root.merge(selected);
+    return new DataflowCompiler(target,root,scope).compile();
+  }
   static boolean supportsTransformer(Model model, String base, ResolutionGraph graph) {
     var ports = new java.util.HashSet<String>();
     for (var dependency : model.getDependencies()) ports.add(ProcessModelBindings.name(dependency));

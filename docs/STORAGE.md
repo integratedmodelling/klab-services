@@ -17,7 +17,7 @@ through a typed `Storage.Scanner`.
 
 See [DIGITALTWINS](DIGITALTWINS.md) for the owning twin and scheduler lifecycle,
 [KNOWLEDGE_GRAPH](KNOWLEDGE_GRAPH.md) for descriptor transactions, and
-[DISTRIBUTED_TWINS](DISTRIBUTED_TWINS.md) for the proposed connected-twin storage facade.
+the [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) for the proposed connected-twin storage facade.
 
 ## Core contract
 
@@ -291,8 +291,8 @@ Read source shards through authenticated, versioned data requests; do not send f
 or primitive buffers as graph-change messages. Pin data versions to the source revisions recorded
 in output provenance. If the requested version has expired, fail explicitly rather than substitute
 current bytes. Geometry, units, fill curves, and keyed dictionaries still require supported
-mediation. These facilities are planned in [DISTRIBUTED_TWINS](DISTRIBUTED_TWINS.md), not implemented
-by the existing storage manager.
+mediation. The [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md)
+describes the source revision and window-read contracts for that work.
 
 ## Concurrency and failure behavior
 

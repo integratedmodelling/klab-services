@@ -57,6 +57,7 @@ import org.jgrapht.graph.DirectedPseudograph;
  * messaging related to new observations or changes in existing ones.
  */
 public class ClientKnowledgeGraph implements KnowledgeGraph {
+  private final boolean projected;
 
   private final java.util.concurrent.atomic.AtomicLong semanticCacheRevision =
       new java.util.concurrent.atomic.AtomicLong();
@@ -93,6 +94,7 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
 
   public ClientKnowledgeGraph(ContextScope scope, RuntimeClient runtimeClient) {
     this.scope = scope;
+    this.projected = org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.isProjection(scope.getId());
     this.runtimeClient = runtimeClient;
     this.graph.addVertex(RuntimeAsset.CONTEXT_ASSET.getId());
     this.graph.addVertex(RuntimeAsset.PROVENANCE_ASSET.getId());
@@ -481,6 +483,7 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
    * @return a list of {@link RuntimeAsset} nodes that are incoming to the source node
    */
   public List<RuntimeAsset> incoming(RuntimeAsset target, GraphModel.Relationship relationship) {
+    if (projected) return projectedNeighbors(target,GraphModel.Relationship.Direction.INCOMING,relationship);
     synchronized (graph) {
       var asset = assetCache.getIfPresent(target.getId());
       if (asset == null || !graph.containsVertex(asset.getId())) {
@@ -510,6 +513,14 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
    */
   public List<Pair<RuntimeAsset, GraphModel.Relationship>> related(
       RuntimeAsset target, GraphModel.Relationship... relationships) {
+    if (projected) {
+      var related = new ArrayList<Pair<RuntimeAsset, GraphModel.Relationship>>();
+      for (var link : getLinks(target,GraphModel.Relationship.Direction.INCOMING,scope,relationships))
+        related.add(Pair.of(link.source(),link.type()));
+      for (var link : getLinks(target,GraphModel.Relationship.Direction.OUTGOING,scope,relationships))
+        related.add(Pair.of(link.target(),link.type()));
+      return related;
+    }
 
     EnumSet<GraphModel.Relationship> rels = EnumSet.noneOf(GraphModel.Relationship.class);
     if (relationships != null) {
@@ -555,6 +566,7 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
    *     <p>TODO improve with multiple relationships from a set
    */
   public List<RuntimeAsset> outgoing(RuntimeAsset source, GraphModel.Relationship relationship) {
+    if (projected) return projectedNeighbors(source,GraphModel.Relationship.Direction.OUTGOING,relationship);
     synchronized (graph) {
       var asset = assetCache.getIfPresent(source.getId());
       if (asset == null || !graph.containsVertex(asset.getId())) {
@@ -566,6 +578,13 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
           .filter(Objects::nonNull)
           .toList();
     }
+  }
+
+  private List<RuntimeAsset> projectedNeighbors(RuntimeAsset asset, GraphModel.Relationship.Direction direction,
+                                                GraphModel.Relationship type) {
+    var edges = type == null ? getLinks(asset,direction,scope) : getLinks(asset,direction,scope,type);
+    return edges.stream().map(edge -> direction == GraphModel.Relationship.Direction.OUTGOING
+        ? edge.target() : edge.source()).toList();
   }
 
   @Override
@@ -658,6 +677,7 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
 
   @Override
   public <T extends RuntimeAsset> T getAsset(long id, Scope scope, Class<T> resultClass) {
+    if (projected) return query(resultClass,scope).id(id).run(scope).stream().findFirst().orElse(null);
     if (!isAddressableAssetId(id)) {
       return null;
     }
@@ -676,6 +696,8 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
 
   @Override
   public <T extends RuntimeAsset> T getAsset(String urn, Scope scope, Class<T> resultClass) {
+    if (projected) return query(resultClass,scope).where("urn",Query.Operator.EQUALS,urn)
+        .run(scope).stream().findFirst().orElse(null);
     if (urn == null || urn.isBlank()) {
       return null;
     }
@@ -700,6 +722,14 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
 
     if (asset == null || !isAddressableAssetId(asset.getId())) {
       return List.of();
+    }
+    if (projected) {
+      var query = query(Link.class,scope);
+      if (direction == GraphModel.Relationship.Direction.OUTGOING) query.source(asset); else query.target(asset);
+      if (relationship != null && relationship.length == 1) query.along(relationship[0]);
+      var links = query.run(scope);
+      return relationship == null || relationship.length <= 1 ? links
+          : links.stream().filter(link -> Arrays.asList(relationship).contains(link.type())).toList();
     }
     synchronized (graph) {
       // A commit may already have supplied useful links. A failed remote refresh must not hide

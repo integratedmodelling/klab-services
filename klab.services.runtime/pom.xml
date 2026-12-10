@@ -44,7 +44,21 @@
     </build>
 
     <dependencies>
-        <dependency><groupId>org.integratedmodelling</groupId><artifactId>klab.services.resolver</artifactId><version>${klab.version}</version><scope>test</scope></dependency>
+        <!-- Exercise the managed database's real source journal against the Runtime reader. -->
+        <dependency>
+            <groupId>org.integratedmodelling</groupId>
+            <artifactId>klab.support.graphdb</artifactId>
+            <version>${klab.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.integratedmodelling</groupId>
+            <artifactId>klab.services.resolver</artifactId>
+            <version>${klab.version}</version>
+        </dependency>
         <dependency><groupId>org.integratedmodelling</groupId><artifactId>klab.services.reasoner</artifactId><version>${klab.version}</version><scope>test</scope></dependency>
         <dependency>
             <groupId>org.neo4j.test</groupId>

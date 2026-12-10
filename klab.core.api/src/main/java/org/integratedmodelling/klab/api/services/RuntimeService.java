@@ -27,6 +27,11 @@ import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.Coordination;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 
 /**
  * The runtime service holds the actual digital twins referred to by context scopes. Client scopes
@@ -485,6 +490,87 @@ public interface RuntimeService extends KlabService {
    * @return the context scope that represents the connected context, or null
    */
   ContextScope connectContext(DigitalTwin.Configuration configuration, UserScope userScope);
+
+  /**
+   * Coordinate a new twin on the left source's host. Implementations must authorize both
+   * selections as the caller, bind retries to the caller, request ID and payload, and return a
+   * receipt only after the new root is ready for ordinary {@link #connectContext} attachment.
+   */
+  default TwinComposition.Activated composeContexts(TwinComposition request, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not support federated twin activation");
+  }
+
+  default TwinComposition.Outcome compositionOutcome(java.util.UUID requestId, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide composition outcomes");
+  }
+
+  /** Follow each authorized source to a complete transaction and publish the resulting header cut. */
+  default TwinComposition.Outcome refreshComposition(java.util.UUID requestId, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide composition refresh");
+  }
+  default TwinComposition.Outcome bindCompositionDelegation(UUID requestId,UUID grant,UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not support delegated replay");
+  }
+  /** Persist the exact model and authority revisions alongside the coordinator's Hub grant. */
+  default TwinComposition.Outcome bindCompositionDependencies(UUID requestId,TwinDelegation.Binding binding,UserScope caller) {
+    throw new UnsupportedOperationException("Delegated dependency reads are unavailable");
+  }
+  /** Enroll the creator's read-only composition in shared-store placement. */
+  default Coordination.Twin enrollCompositionPlacement(UUID requestId, UserScope caller) {
+    throw new UnsupportedOperationException("Shared-store placement is unavailable");
+  }
+
+  /** A deployment administrator calls the destination Runtime with a retryable transfer ID. */
+  default Coordination.Twin acceptCompositionHandoff(Coordination.Transfer transfer, UserScope caller) {
+    throw new UnsupportedOperationException("Shared-store placement is unavailable");
+  }
+  /** Revalidate a group of selected source publications in a single semantic cycle on C. */
+  default SourceValues.VerifiedInputs verifyCompositionInputs(UUID requestId, SourceValues.Inputs inputs, UserScope caller) {
+    throw new UnsupportedOperationException("Federated semantic evidence verification is unavailable");
+  }
+  /** Evaluate a bounded numeric window using C's selected native actuator and the two authorized source revisions. */
+  default SourceValues.CalculatedWindow calculateCompositionWindow(UUID request,SourceValues.Calculation calculation,UserScope caller) {
+    throw new UnsupportedOperationException("Federated model windows are unavailable");
+  }
+  default SourceValues.ResultVersion publishCompositionResult(UUID request,SourceValues.Output output,UserScope caller) {
+    throw new UnsupportedOperationException("Retained federated results are unavailable");
+  }
+  default SourceValues.RetainedResult readCompositionResult(UUID request,SourceValues.ResultLookup lookup,UserScope caller) {
+    throw new UnsupportedOperationException("Retained federated results are unavailable");
+  }
+  /** Reopen a known, retained C cut under current source and HISTORY consent. */
+  default SourceValues.Window readCompositionHistoricalValues(UUID request,SourceValues.InProjection window,UserScope caller) {
+    throw new UnsupportedOperationException("Historical composition windows are unavailable");
+  }
+
+  default SourceValues.Evidence readCompositionHistoricalEvidence(UUID request,SourceValues.ProjectedRevision input,UserScope caller) {
+    throw new UnsupportedOperationException("Historical composition provenance is unavailable");
+  }
+
+  /** Source-qualified producer and recorded semantic evidence for one published C-local observation. */
+  default org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Evidence readCompositionEvidence(
+      UUID requestId,org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.ProjectedRevision revision,UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide production evidence");
+  }
+  default org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readCompositionValues(UUID requestId,
+      org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.InProjection window,UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide projected value windows");
+  }
+
+  /** Cancel a staged import or delete a composed twin. The source twins have independent lifetimes. */
+  default void deleteComposition(java.util.UUID requestId, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not manage compositions");
+  }
+
+  /** Inspect, enroll or resume a committed source view under the current authenticated caller. */
+  default SourceExport.Reply exportSource(SourceExport.Request request, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not support source export");
+  }
+
+  default org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readSourceValues(
+      org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Request request, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide pinned source values");
+  }
 
   /**
    * Retrieve the configuration of the DT identified by scopeId and hosted within a specified

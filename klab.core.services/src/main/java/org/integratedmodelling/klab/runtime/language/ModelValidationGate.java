@@ -7,6 +7,8 @@ import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.lang.kim.*;
 import org.integratedmodelling.klab.api.lang.kim.impl.*;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
@@ -204,11 +206,63 @@ public final class ModelValidationGate {
     return SemanticValidationRequest.sourceHash(canonicalJson(value));
   }
 
+  /** The containing saved namespace is the immutable source revision used by executable model admission. */
+  public static String sourceRevision(KimNamespace namespace) {
+    return digest(java.util.Objects.requireNonNull(namespace));
+  }
+
+  /** Hash the very same serialized namespace from which a provider will release one named model. */
+  public static String serializedSourceRevision(String savedNamespace) {
+    return SemanticValidationRequest.sourceHash(canonicalSerialized(savedNamespace));
+  }
+
+  public record BoundModel(Model model,AdmissionReceipt admission,ContextScope context) {}
+
+  /** Local entry for a model read directly from its certified provider, under C's retained cycle and verified focus. */
+  public static BoundModel admitProviderModel(TwinDelegation.DependencyReply provider,ContextScope scope) {
+    var stamp = provider.publication();
+    var selected = provider.dependency();
+    var statement = provider.model();
+    var cycle = scope.getResolutionCycleBinding()==null ? null : scope.getResolutionCycleBinding().semanticBinding();
+    if (stamp==null || cycle==null || scope.getContextObservation()==null || scope.getContextObservation().getId()<=0
+        || !stamp.reasoner().equals(cycle.reasonerServiceId()) || !stamp.semanticFingerprint().equals(cycle.semanticFingerprint())
+        || statement==null || statement.isInactive() || statement.isLearningModel() || statement.getObservables().size()!=1
+        || !selected.name().equals(statement.getUrn()) || statement.getNamespace()==null || executionContext(scope)==null)
+      throw new KlabValidationException("The selected model requires a published source, a retained Reasoner and a visible observation context");
+    var namespace = new KimNamespaceImpl();
+    namespace.setUrn(statement.getNamespace());
+    namespace.setScenario(stamp.scenario());
+    namespace.setProjectName(statement.getProjectName());
+    namespace.setResolutionCriteria(stamp.resolutionCriteria());
+    namespace.getStatements().add(statement);
+    var model = SourceModelMapper.load(statement,namespace,scope,null,true);
+    String executable = executableHash(model);
+    if (!stamp.executableHash().equals(executable) || model.getObservables().getFirst()==null
+        || !executionBound(statement.getObservables().getFirst(),scope))
+      throw new KlabValidationException("The selected model differs from its published executable projection");
+    var validation = requireReceipt(namespace,scope,cycle.knowledgeRevision(),true,false,java.util.List.of());
+    var witness = validation.getSemanticWitness();
+    if (!validation.isSemanticObligationsComplete() || witness==null || !witness.completeAt(System.currentTimeMillis())
+        || !cycle.semanticFingerprint().equals(validation.getSemanticContentFingerprint())
+        || !cycle.reasonerSessionId().equals(validation.getSemanticSessionId())
+        || !cycle.semanticFingerprint().equals(witness.baseFingerprint()) || !cycle.reasonerServiceId().equals(witness.serviceId())
+        || cycle.knowledgeRevision()!=witness.knowledgeRevision()
+        || !new org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyRequest(null,-1,null,
+            validation.getSemanticObligations()).inputHash().equals(witness.inputHash()))
+      throw new KlabValidationException("The selected model lacks a complete executable semantic witness");
+    return new BoundModel(model,new AdmissionReceipt(statement.getUrn(),statement.getNamespace(),stamp.sourceVersion(),selected.revision(),
+        executable,cycle.reasonerServiceId(),cycle.knowledgeRevision(),java.util.List.of(),cycle.semanticFingerprint(),
+        validation.getSemanticObligations(),true,witness,cycle.reasonerSessionId()),scope);
+  }
+
   private static String canonicalJson(Object value) {
+    return canonicalSerialized(org.integratedmodelling.klab.utilities.Utils.Json.asString(value));
+  }
+
+  private static String canonicalSerialized(String serialized) {
     try {
       var mapper=org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
-      return canonical(mapper.readTree(
-          org.integratedmodelling.klab.utilities.Utils.Json.asString(value))).toString();
+      return canonical(mapper.readTree(serialized)).toString();
     } catch (java.io.IOException failure) { throw new IllegalStateException("Cannot fingerprint admission source",failure); }
   }
 

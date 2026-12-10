@@ -256,6 +256,9 @@ public class RuntimeServerController {
                       .toArray(new ResolutionConstraint[0]));
       if (contextScope instanceof ServiceContextScope serviceContextScope) {
         var scope = serviceContextScope;
+        if (serviceContextScope.isProjected())
+          throw new org.springframework.web.server.ResponseStatusException(
+              org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"Use the composed observation endpoint");
         if (resolutionRequest.getObservation().getId() != Observation.QUERY_ID) {
           var agent =
               serviceContextScope
@@ -706,6 +709,7 @@ public class RuntimeServerController {
       // TODO we may want to cache other RuntimeAssets too
       if (query.getId() < Observation.UNASSIGNED_ID
           && contextScope instanceof ServiceContextScope serviceContextScope
+          && !org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.isProjection(contextScope.getId())
           && query.getResultType() == KnowledgeGraphQuery.AssetType.OBSERVATION) {
         var ret = serviceContextScope.getObservation(query.getId());
         return ret == null ? List.of() : List.of(ret);
@@ -1132,6 +1136,11 @@ public class RuntimeServerController {
     if (principal instanceof EngineAuthorization authorization) {
       var contextScope = authorization.getScope(ContextScope.class);
       if (contextScope != null) {
+        if (org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.isProjection(contextScope.getId())
+            && contextScope instanceof ServiceContextScope serviceScope) {
+          return runtimeService.klabService().releaseContext(
+              serviceScope.forRequest(RuntimeDashboardController.requester(principal)));
+        }
         if (!RuntimeService.isTemplateTwin(contextScope.getConfiguration())) {
           contextScope.close();
           return true;

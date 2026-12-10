@@ -240,14 +240,25 @@ public interface ContextScope extends SessionScope {
   DigitalTwin getDigitalTwin();
 
   /**
-   * Pass a connected ContextScope (possibly the result of {@link #connect(URL)} or {@link
-   * #connect(DigitalTwin.Configuration)}) and return a new ContextScope that merges this
-   * ContextScope with the passed one. Permissions must align with the request.
+   * Request a new twin on this scope's host over the two authorized selections. Both sources
+   * retain their identities, ownership and lifetimes. The hosting Runtime must support
+   * federation and return an active, independently addressable root.
    *
-   * @param remoteContext
-   * @return
+   * @param remoteContext an attached view of the other source
+   * @return the new context
+   * @throws UnsupportedOperationException if the host or selection cannot support composition
    */
   ContextScope connect(ContextScope remoteContext);
+
+  /** Retry the same composition intent with the same caller, selections and request ID. */
+  default ContextScope connect(ContextScope remoteContext, java.util.UUID requestId) {
+    throw new UnsupportedOperationException("This scope does not support keyed twin composition");
+  }
+
+  /** Open a read-only projection of the two selections in the caller's session on this host. */
+  default ContextScope connectReadOnly(ContextScope remoteContext, java.util.UUID requestId) {
+    throw new UnsupportedOperationException("This scope does not support read-only twin composition");
+  }
 
   /**
    * Define an observation for inclusion into the knowledge graph at the point implied by the

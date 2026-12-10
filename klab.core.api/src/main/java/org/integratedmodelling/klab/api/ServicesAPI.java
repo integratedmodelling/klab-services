@@ -453,6 +453,30 @@ public interface ServicesAPI {
 
     String CONNECT = API_BASE + "/connect";
 
+    String COMPOSE_CONTEXTS = API_BASE + "/twin-compositions";
+    String COMPOSITION_OUTCOME = COMPOSE_CONTEXTS + "/requests/{id}";
+    String COMPOSITION_REFRESH = COMPOSITION_OUTCOME + "/refresh";
+    String COMPOSITION_DELEGATION = COMPOSITION_OUTCOME + "/delegation";
+    String COMPOSITION_PROVENANCE = COMPOSITION_OUTCOME + "/provenance";
+    String COMPOSITION_INPUTS = COMPOSITION_OUTCOME + "/inputs/verify";
+    String COMPOSITION_CALCULATE = COMPOSITION_OUTCOME + "/calculate";
+    String COMPOSITION_OBSERVATION = COMPOSE_CONTEXTS + "/observations";
+    String COMPOSITION_RESULTS = COMPOSITION_OUTCOME + "/results";
+    String COMPOSITION_READ_RESULT = COMPOSITION_RESULTS + "/read";
+    String COMPOSITION_PLACEMENT = COMPOSITION_OUTCOME + "/placement";
+    String COMPOSITION_HANDOFF = COMPOSE_CONTEXTS + "/handoffs";
+    String COMPOSITION_VALUES = COMPOSITION_OUTCOME + "/values";
+    String COMPOSITION_PAST_VALUES = COMPOSITION_VALUES + "/history";
+    String COMPOSITION_PAST_PROVENANCE = COMPOSITION_OUTCOME + "/provenance/history";
+    String COMPOSITION_SOURCE = COMPOSE_CONTEXTS + "/sources/{id}";
+    String SOURCE_EXPORT = COMPOSE_CONTEXTS + "/source-exports";
+    String SOURCE_VALUES = COMPOSE_CONTEXTS + "/source-values";
+    String SOURCE_POLICY = COMPOSE_CONTEXTS + "/sources/{id}/policies/{grant}";
+    String DELEGATED_EXPORT = COMPOSE_CONTEXTS + "/delegated/exports";
+    String DELEGATED_VALUES = COMPOSE_CONTEXTS + "/delegated/values";
+    String DELEGATED_PROVENANCE = COMPOSE_CONTEXTS + "/delegated/provenance";
+    String DELEGATED_AUTHORIZATION = COMPOSE_CONTEXTS + "/delegated/authorization";
+
     String GET_COMMIT_INFO = API_BASE + "/commit";
 
     String GET_SERVICE_INFO = API_BASE + "/service/{urn}";

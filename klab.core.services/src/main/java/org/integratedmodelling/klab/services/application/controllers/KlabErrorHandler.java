@@ -1,10 +1,13 @@
 package org.integratedmodelling.klab.services.application.controllers;
 
 import jakarta.servlet.http.HttpServletRequest;
+import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
 import org.integratedmodelling.klab.api.utils.Utils;
 import org.integratedmodelling.klab.services.application.ServiceNetworkedInstance;
 import org.integratedmodelling.klab.services.application.security.ServiceAuthorizationManager;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -64,5 +67,48 @@ public class KlabErrorHandler {
     return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
         .contentType(MediaType.APPLICATION_JSON)
         .body(errorResponse);
+  }
+
+  @ExceptionHandler(SourceExport.Failure.class)
+  public ResponseEntity<ProblemDetail> exportFailure(SourceExport.Failure failure) {
+    var status = switch (failure.reason) {
+      case INVALID -> HttpStatus.BAD_REQUEST;
+      case FORBIDDEN -> HttpStatus.FORBIDDEN;
+      case NOT_FOUND -> HttpStatus.NOT_FOUND;
+      case GENERATION -> HttpStatus.CONFLICT;
+      case EXPIRED -> HttpStatus.GONE;
+      case LEASE_LIMIT -> HttpStatus.TOO_MANY_REQUESTS;
+      case UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+      case PROFILE, SELECTION, TOO_LARGE -> HttpStatus.UNPROCESSABLE_ENTITY;
+    };
+    return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
+        .body(ProblemDetail.forStatusAndDetail(status, failure.reason.name()));
+  }
+
+  @ExceptionHandler(TwinComposition.Conflict.class)
+  public ResponseEntity<ProblemDetail> compositionConflict(TwinComposition.Conflict failure) {
+    return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore())
+        .body(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, failure.getMessage()));
+  }
+
+  @ExceptionHandler(org.integratedmodelling.common.services.federation.FederationHttp.Failure.class)
+  public ResponseEntity<ProblemDetail> federationAuthority(org.integratedmodelling.common.services.federation.FederationHttp.Failure failure) {
+    var status = switch (failure.status) {
+      case 401,403 -> HttpStatus.FORBIDDEN;
+      case 404 -> HttpStatus.NOT_FOUND;
+      case 409 -> HttpStatus.CONFLICT;
+      case 410 -> HttpStatus.GONE;
+      case 429 -> HttpStatus.TOO_MANY_REQUESTS;
+      default -> HttpStatus.SERVICE_UNAVAILABLE;
+    };
+    return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
+        .body(ProblemDetail.forStatusAndDetail(status,"The federation authority declined the operation"));
+  }
+
+  @ExceptionHandler(TwinComposition.Pending.class)
+  public ResponseEntity<ProblemDetail> compositionPending(TwinComposition.Pending pending) {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
+        .header("Retry-After", "1")
+        .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, pending.getMessage()));
   }
 }

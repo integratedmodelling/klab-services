@@ -14,6 +14,10 @@ import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.*;
 import org.integratedmodelling.klab.api.services.*;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.*;
+import org.integratedmodelling.klab.services.federation.DependencyAccess;
+import org.integratedmodelling.klab.services.reasoner.ReasonerService;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,6 +54,65 @@ class CapturedConfiguredAuthorityTest {
   }
   private CapturedAuthorityCatalog capture(Fixture f)throws Exception{
     return CapturedAuthorityCatalog.captureRecorded(f.data,f.source,Map.of("UN.M49",0L),CapturedAuthorityCatalog.captureProviderEvidence(f.data),f.hashes);
+  }
+  @Test void delegatedAuthorityChecksTheFrozenDatasetAndCurrentComponentRightsTwice() throws Exception {
+    var f = fixture();
+    var catalog = capture(f);
+    var service = org.mockito.Mockito.mock(ReasonerService.class,org.mockito.Mockito.CALLS_REAL_METHODS);
+    org.mockito.Mockito.doReturn("reasoner").when(service).serviceId();
+    var component = org.mockito.Mockito.mock(Extensions.ComponentDescriptor.class);
+    org.mockito.Mockito.when(component.id()).thenReturn(f.binding.componentUrn());
+    org.mockito.Mockito.when(component.version()).thenReturn(f.binding.componentVersion());
+    org.mockito.Mockito.when(component.usageRights()).thenReturn(ResourcePrivileges.create("GEOGRAPHY"));
+    var registry = org.mockito.Mockito.mock(org.integratedmodelling.klab.components.ComponentRegistry.class);
+    org.mockito.Mockito.doReturn(registry).when(service).getComponentRegistry();
+    org.mockito.Mockito.doReturn(List.of(component)).when(registry).getInstalledComponents(org.mockito.Mockito.any());
+    var bindings = new AuthorityBindings(f.data.resolve("private-cache"));
+    var provider = catalog.provider(f.binding,f.request,directory.resolve("owned-private"));
+    bindings.configure(f.request,provider,null,true);
+    var owl = org.mockito.Mockito.mock(org.integratedmodelling.klab.services.reasoner.owl.OWL.class);
+    var concept = new org.integratedmodelling.common.knowledge.ConceptImpl();
+    concept.setType(java.util.EnumSet.of(SemanticType.IDENTITY));
+    concept.setUrn("geography:Spain");
+    org.mockito.Mockito.doReturn(concept).when(owl).getConcept("UN.M49:[Spain]");
+    for (var entry : Map.of("worldview",f.source,"capturedAuthorities",catalog,"owl",owl,"authorityBindings",bindings).entrySet()) {
+      var field = ReasonerService.class.getDeclaredField(entry.getKey());
+      field.setAccessible(true);
+      field.set(service,entry.getValue());
+    }
+    var asset = new Dependency(Kind.AUTHORITY,"reasoner","UN.M49",catalog.dependencyProof(f.binding).proof());
+    var check = new DependencyRead(UUID.randomUUID(),"C",asset,null,Use.CHECK);
+    var consent = directory.resolve("export.json");
+    var expires = System.currentTimeMillis()+300_000;
+    var policy = new DependencyAccess.Policy(check.grant(),"issuer","alice","A","C",asset,expires);
+    Files.write(consent,json.writeValueAsBytes(List.of(policy)));
+    String cert = "d".repeat(64);
+    var groups = new java.util.concurrent.atomic.AtomicInteger();
+    var after = new java.util.concurrent.atomic.AtomicInteger(Integer.MAX_VALUE);
+    var access = new DependencyAccess(consent,request -> {
+      assertEquals(new DependencyCheck(check.grant(),cert,"C",asset),request);
+      return new DependencyDecision(check.grant(),"issuer","alice","A","C",expires,asset,
+          groups.incrementAndGet()<after.get() ? List.of("GEOGRAPHY") : List.of());
+    });
+    var reply = access.read(service,service,check,cert);
+    assertEquals(asset,reply.dependency());
+    assertNull(reply.term());
+    assertEquals(2,groups.get());
+    after.set(4);
+    assertThrows(SecurityException.class,() -> access.read(service,service,check,cert));
+    after.set(Integer.MAX_VALUE);
+    var read = new DependencyRead(check.grant(),"C",asset,"Spain");
+    assertEquals(new AuthorityTerm("UN.M49:[Spain]","geography:Spain"),access.read(service,service,read,cert).term());
+    org.mockito.Mockito.verify(registry,org.mockito.Mockito.never()).getComponents(org.mockito.Mockito.any());
+    Files.write(f.state,json.writeValueAsBytes(new ConfiguredAuthoritySnapshot("fixture-v1","test.snapshot",f.request,
+        "successor dataset".getBytes(StandardCharsets.UTF_8))));
+    var next = new Fixture(f.data,f.archive,f.state,f.source,f.binding,f.request,
+        Map.of("UN.M49",digest(Files.readAllBytes(f.state))));
+    var captured = ReasonerService.class.getDeclaredField("capturedAuthorities");
+    captured.setAccessible(true);
+    captured.set(service,capture(next));
+    assertThrows(TwinComposition.Conflict.class,() -> access.read(service,service,check,cert));
+    bindings.clear();
   }
   @Test void deterministicConfiguredSnapshotCertifiesContentAndOpaqueStateBytesRemainSignificant() throws Exception {
     var f=fixture(); var catalog=capture(f);

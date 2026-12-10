@@ -21,6 +21,7 @@ public final class Neo4jQueryCompiler {
   private int aliases;
   private int queryCount;
   private String contextParameter;
+  private boolean projection;
 
   private static final String OWNERSHIP =
       java.util.stream.Stream.concat(
@@ -46,13 +47,18 @@ public final class Neo4jQueryCompiler {
           .collect(Collectors.joining("|"));
 
   public static Statement compile(KnowledgeGraphQuery<?> query, String contextId) {
+    return compile(query, contextId, false);
+  }
+
+  static Statement compile(KnowledgeGraphQuery<?> query, String contextId, boolean projection) {
     if (contextId == null || contextId.isBlank()) throw invalid("A context is required");
     var compiler = new Neo4jQueryCompiler();
+    compiler.projection = projection;
     compiler.contextParameter = compiler.parameter(contextId);
     compiler.validate(query, true);
     boolean links = query.getResultType() == KnowledgeGraphQuery.AssetType.LINK;
     String match =
-        links ? "MATCH (s)-[n]->(t)" : "MATCH (n" + labelSuffix(query.getResultType()) + ")";
+        links ? "MATCH (s)-[n]->(t)" : "MATCH (n" + compiler.labelSuffix(query.getResultType()) + ")";
     String visibility =
         links ? compiler.visible("s") + " AND " + compiler.visible("t") : compiler.visible("n");
     // Geometry records are descriptors, not RuntimeAsset implementations.
@@ -69,10 +75,13 @@ public final class Neo4jQueryCompiler {
             + (links ? " RETURN DISTINCT n, s, t" : " RETURN DISTINCT n");
     var order = new ArrayList<String>();
     for (var item : query.getOrdering()) {
-      order.add(property("n", item.field()) + " " + item.direction().name());
+      order.add(compiler.property("n", item.field()) + " " + item.direction().name());
     }
     // Deterministic tie-breaker for pagination, including relationships without application IDs.
-    order.add("elementId(n) ASC");
+    if (projection) {
+      if (links) Collections.addAll(order, "s.id ASC", "t.id ASC", "type(n) ASC", "n.originKey ASC");
+      else order.add("n.id ASC");
+    } else order.add("elementId(n) ASC");
     code += " ORDER BY " + String.join(", ", order);
     if (query.getOffset() > 0) code += " SKIP " + compiler.parameter(query.getOffset());
     if (query.getLimit() >= 0) code += " LIMIT " + compiler.parameter(query.getLimit());
@@ -96,6 +105,13 @@ public final class Neo4jQueryCompiler {
     if (query == null || query.getResultType() == null || query.getType() == null)
       throw invalid("Missing query type");
     if (++queryCount > 128 || !visiting.add(query)) throw invalid("Cyclic or oversized query tree");
+    if (query.getProjectionRevision() != null && (!projection || !root || query.getProjectionRevision() < 1))
+      throw invalid("A projection revision can only qualify a complete projected query");
+    if (projection && query.getOffset() > 0 && query.getProjectionRevision() == null)
+      throw invalid("Use the published projection revision for a continuation");
+    if (projection && query.getRelationship() != null && !ProjectionRecords.EDGES.contains(query.getRelationship().name())
+        && query.getRelationship() != GraphModel.Relationship.HAS_PROVENANCE && query.getRelationship() != GraphModel.Relationship.HAS_DATAFLOW)
+      throw new QueryException(QueryException.Code.UNSUPPORTED_QUERY,"Relationship is outside the export profile");
     if (query.getMinimumDepth() < 0
         || query.getDepth() < query.getMinimumDepth()
         || query.getDepth() > 64)
@@ -111,10 +127,17 @@ public final class Neo4jQueryCompiler {
       throw invalid("Apply pagination and ordering to the combined query, not its children");
     for (var order : query.getOrdering()) {
       if (order == null || order.direction() == null) throw invalid("Invalid ordering");
+      if (projection) projectedField(order.field(),query.getResultType() == KnowledgeGraphQuery.AssetType.LINK);
       property("n", order.field());
     }
-    for (var criterion : allCriteria(query)) validateCriterion(criterion);
-    for (var field : query.getRelationshipQueryCriteria().keySet()) property("n", field);
+    for (var criterion : allCriteria(query)) {
+      validateCriterion(criterion);
+      if (projection) projectedField(criterion.field(),query.getResultType() == KnowledgeGraphQuery.AssetType.LINK);
+    }
+    for (var field : query.getRelationshipQueryCriteria().keySet()) {
+      property("n", field);
+      if (projection) projectedField(field,true);
+    }
     if (query.getType() == KnowledgeGraphQuery.QueryType.QUERY) {
       if (!query.getChildren().isEmpty()) throw invalid("A leaf query cannot have children");
       if (query.getSource() != null && query.getTarget() != null)
@@ -162,7 +185,7 @@ public final class Neo4jQueryCompiler {
     return result;
   }
 
-  private static void validateCriterion(Query.Criterion criterion) {
+  private void validateCriterion(Query.Criterion criterion) {
     if (criterion == null || criterion.operator() == null)
       throw invalid("Missing predicate operator");
     property("n", criterion.field());
@@ -191,6 +214,8 @@ public final class Neo4jQueryCompiler {
       if (links) throw invalid("Relationship lookup uses between, not asset IDs");
       Object id = query.getId();
       if (query.getId() == -1000) return property("n", Fields.ID) + " = " + contextParameter;
+      if (projection && (query.getId() == -1001 || query.getId() == -1002))
+        return property("n",Fields.ID) + " = " + contextParameter + (query.getId() == -1001 ? " + '.PROVENANCE'" : " + '.DATAFLOW'");
       if (query.getId() < 0) throw invalid("Transient observation lookup requires the scope cache");
       return property("n", Fields.ID) + " = " + parameter(id);
     } else if (links) {
@@ -348,6 +373,9 @@ public final class Neo4jQueryCompiler {
   }
 
   private String visible(String variable) {
+    if (projection)
+      return "((" + variable + ":KlabProjectedObservation|KlabProjectionRoot|KlabProjectionDataflow|KlabProjectionProvenance) AND "
+          + variable + ".context = " + contextParameter + ")";
     return "(NOT "
         + variable
         + ":Observation OR coalesce("
@@ -384,13 +412,23 @@ public final class Neo4jQueryCompiler {
     return "$" + key;
   }
 
-  private static String property(String alias, String field) {
-    if (field == null || !Fields.ALL.contains(field))
+  private String property(String alias, String field) {
+    if (field == null || !Fields.ALL.contains(field)
+        && !(projection && (ProjectionRecords.NODE_FIELDS.contains(field) || ProjectionRecords.EDGE_FIELDS.contains(field))))
       throw invalid("Unknown graph field: " + field);
     return alias + ".`" + field + "`";
   }
 
-  private static String labelSuffix(KnowledgeGraphQuery.AssetType type) {
+  private String labelSuffix(KnowledgeGraphQuery.AssetType type) {
+    if (projection) return switch (type) {
+      case ANY, LINK -> "";
+      case SCOPE -> ":KlabProjectionRoot";
+      case PROVENANCE -> ":KlabProjectionProvenance";
+      case DATAFLOW -> ":KlabProjectionDataflow";
+      case OBSERVATION -> ":KlabProjectedObservation";
+      default -> throw new QueryException(QueryException.Code.UNSUPPORTED_QUERY,
+          "The observation header projection cannot supply " + type);
+    };
     return switch (type) {
       case ANY, LINK -> "";
       case SCOPE -> ":" + Labels.CONTEXT;
@@ -407,6 +445,13 @@ public final class Neo4jQueryCompiler {
           throw new QueryException(
               QueryException.Code.UNSUPPORTED_QUERY, "Not a runtime graph result: " + type);
     };
+  }
+
+  private static void projectedField(String field,boolean edge) {
+    boolean supported = edge ? ProjectionRecords.EDGE_FIELDS.contains(field)
+        : Fields.ID.equals(field) || Fields.PARENT_ID.equals(field) || Fields.CHILDREN_COUNT.equals(field)
+          || ProjectionRecords.NODE_FIELDS.contains(field);
+    if (!supported) throw new QueryException(QueryException.Code.UNSUPPORTED_QUERY,"Field is outside the export profile: " + field);
   }
 
   private static QueryException invalid(String message) {

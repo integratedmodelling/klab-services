@@ -8,7 +8,8 @@ This is a concept and implementation guide based on the source reviewed on 2026-
 It distinguishes the public contract, current behavior, and work still required. See
 [KLAB](KLAB.md), [architecture](ARCHITECTURE.md), [scopes](SCOPES.md),
 [resolution](RESOLUTION.md), and [provenance](PROVENANCE.md) for the surrounding architecture.
-The proposed composition of two twins is specified in [DISTRIBUTED_TWINS](DISTRIBUTED_TWINS.md).
+The [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) covers the
+client connection contract and the stages for composing two independent twins.
 
 ## Concept and architectural position
 

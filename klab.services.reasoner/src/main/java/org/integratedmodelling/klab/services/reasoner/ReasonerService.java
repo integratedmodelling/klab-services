@@ -76,6 +76,11 @@ import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodel
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistResponse;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax;
 import org.integratedmodelling.klab.api.services.reasoner.objects.ExplorerIdentityRequest;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.services.federation.DependencyAccess;
+import org.integratedmodelling.klab.services.federation.DependencyProvider;
 import org.integratedmodelling.klab.services.reasoner.internal.BeanIngestionPreflight;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace;
@@ -98,7 +103,41 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 @Service
-public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin {
+public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin, DependencyProvider {
+
+  @Override public TwinDelegation.Kind dependencyKind() {
+    return TwinDelegation.Kind.AUTHORITY;
+  }
+
+  @Override public DependencyProvider.Read readDependency(TwinDelegation.DependencyRead read, UserScope subject) {
+    var dependency = read.dependency();
+    if (dependency.kind()!=dependencyKind() || !serviceId().equals(dependency.provider()))
+      throw DependencyAccess.denied();
+    var term = delegatedAuthority(dependency,read.code(),subject);
+    return new DependencyProvider.Read(new TwinDelegation.DependencyReply(dependency,null,read.code(),term),
+        current -> delegatedAuthority(dependency,null,current));
+  }
+
+  private synchronized TwinDelegation.AuthorityTerm delegatedAuthority(
+      TwinDelegation.Dependency dependency,String code,UserScope subject) {
+    if (candidateRuntime != null && !semanticOnly) {
+      try (var lease = candidateRuntime.lease()) {
+        var actor = lease.state().actor();
+        var definition = actor.authorizedAuthority(dependency.name(),subject,true);
+        requireCurrentAuthorityComponent(definition,subject,true);
+        return actor.delegatedAuthority(dependency,code,subject);
+      }
+    }
+    if (capturedAuthorities == null) throw new TwinComposition.Conflict("The authority has no captured dataset revision");
+    var definition = authorizedAuthority(dependency.name(),subject,true);
+    var proof = capturedAuthorities.dependencyProof(definition);
+    if (proof == null || proof.kind()!=SemanticDependencyWitness.Kind.SNAPSHOT
+        || !dependency.name().equals(proof.authority()) || !dependency.revision().equals(proof.proof()))
+      throw new TwinComposition.Conflict("The authority has a different dataset revision");
+    if (code==null) return null;
+    var identity = resolveAuthorizedSelection(dependency.name(),code);
+    return new TwinDelegation.AuthorityTerm(identity.declaration(),identity.concept().getUrn());
+  }
 
   @Override
   public <T> T info(
@@ -389,6 +428,10 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   private Worldview.AuthorityBinding authorizedAuthority(String name, Scope scope) {
+    return authorizedAuthority(name,scope,false);
+  }
+
+  private Worldview.AuthorityBinding authorizedAuthority(String name, Scope scope,boolean installedOnly) {
     if (scope == null)
       throw new SecurityException("Authority operations require an authorized scope");
     var definition =
@@ -405,8 +448,14 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         throw new SecurityException("Authority component access is not captured");
       return definition;
     }
-    var component =
-        getComponentRegistry().getComponents(scope).stream()
+    requireCurrentAuthorityComponent(definition,scope,installedOnly);
+    return definition;
+  }
+
+  private void requireCurrentAuthorityComponent(Worldview.AuthorityBinding definition,Scope scope,boolean installedOnly) {
+    var registry = getComponentRegistry();
+    var components = installedOnly ? registry.getInstalledComponents(scope) : registry.getComponents(scope);
+    var component = components.stream()
             .filter(
                 candidate ->
                     candidate.id().equals(definition.componentUrn())
@@ -417,7 +466,6 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       throw new java.util.NoSuchElementException("Authority component is unavailable");
     if (component.usageRights() != null && !component.usageRights().checkAuthorization(scope))
       throw new SecurityException("Authority component access denied");
-    return definition;
   }
 
   @Override
@@ -449,6 +497,10 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   private synchronized SemanticSearchSession.AuthoritySelection resolveAuthoritySelection(
       String name, String code, Scope scope) {
     authorizedAuthority(name, scope);
+    return resolveAuthorizedSelection(name,code);
+  }
+
+  private SemanticSearchSession.AuthoritySelection resolveAuthorizedSelection(String name,String code) {
     var binding = authorityBindings.get(name);
     if (binding == null) throw new KlabValidationException("Authority is not configured");
     final Authority.Identity identity;

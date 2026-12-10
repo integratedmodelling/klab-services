@@ -287,6 +287,11 @@ public interface KnowledgeGraph {
     /** Skip a nonnegative number of sorted results. Not a snapshot across concurrent writes. */
     Query<T> offset(long n);
 
+    /** Pin a federated projection page to the revision returned by the coordinator. */
+    default Query<T> atProjectionRevision(long revision) {
+      throw new UnsupportedOperationException("This query does not support a projection revision");
+    }
+
     /** Add an AND predicate on a declared GraphModel field. See {@link Operator} for values. */
     Query<T> where(String field, Operator operator, Object argument);
 

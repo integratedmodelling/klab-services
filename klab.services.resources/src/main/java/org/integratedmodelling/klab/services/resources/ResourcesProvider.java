@@ -43,6 +43,10 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.services.federation.DependencyAccess;
+import org.integratedmodelling.klab.services.federation.DependencyProvider;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
@@ -82,6 +86,7 @@ import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.indexing.ResourceIndexer;
 import org.integratedmodelling.klab.resources.FileProjectStorage;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
+import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.resources.lang.ConceptCodelistBuilder;
@@ -101,7 +106,64 @@ import org.jgrapht.traverse.TopologicalOrderIterator;
 import org.springframework.stereotype.Service;
 
 @Service
-public class ResourcesProvider extends BaseService implements ResourcesService {
+public class ResourcesProvider extends BaseService implements ResourcesService, DependencyProvider {
+
+  @Override public TwinDelegation.Kind dependencyKind() { return TwinDelegation.Kind.MODEL; }
+
+  /** Return only the named statement. Other private statements contribute to the namespace hash locally. */
+  @Override public DependencyProvider.Read readDependency(TwinDelegation.DependencyRead read, UserScope subject) {
+    var asset = read.dependency();
+    if (asset.kind()!=dependencyKind() || !serviceId().equals(asset.provider())) throw DependencyAccess.denied();
+    var source = authorizedDependencyModel(asset.name(),subject);
+    var saved = workspaceManager.getNamespace(source.getNamespace());
+    if (saved==null || !source.getProjectName().equals(saved.getProjectName())) throw DependencyAccess.denied();
+    String serialized = Utils.Json.asString(saved);
+    if (!asset.revision().equals(ModelValidationGate.serializedSourceRevision(serialized)))
+      throw new TwinComposition.Conflict("The saved model namespace has a different revision");
+    var snapshot = read.use()==TwinDelegation.Use.CHECK ? saved : Utils.Json.parseObject(serialized,KimNamespace.class);
+    var models = snapshot.getStatements().stream().filter(KimModel.class::isInstance).map(KimModel.class::cast)
+        .filter(m -> asset.name().equals(m.getUrn()) && source.getProjectName().equals(m.getProjectName())
+            && source.getNamespace().equals(m.getNamespace())).limit(2).toList();
+    if (models.size()!=1) throw DependencyAccess.denied();
+    var output = read.use()==TwinDelegation.Use.CHECK ? null : models.getFirst();
+    var stamp = read.use()==TwinDelegation.Use.PREPARE ? publishedModel(namespaceModelIndex,snapshot,asset.name()) : null;
+    return new DependencyProvider.Read(new TwinDelegation.DependencyReply(asset,output,null,null,stamp),current -> {
+      var authorized = authorizedDependencyModel(asset.name(),current);
+      if (!source.getProjectName().equals(authorized.getProjectName()) || !source.getNamespace().equals(authorized.getNamespace()))
+        throw DependencyAccess.denied();
+    });
+  }
+
+  /** forTransport strips authored admission metadata and attaches only the matching Resources catalog publication. */
+  static TwinDelegation.ModelPublication publishedModel(NamespaceModelIndex index,KimNamespace namespace,String model) {
+    var installed = index.forTransport(namespace);
+    String encoded = installed.getMetadata().get(ResourcesService.NAMESPACE_ADMISSION_METADATA,String.class);
+    if (encoded==null || installed.getSourceCode()==null || installed.getSourceCode().isBlank())
+      throw new TwinComposition.Conflict("The named model has no matching published admission");
+    var admission = Utils.Json.parseObject(encoded,ModelValidationGate.NamespaceAdmission.class);
+    var validation = Utils.Json.parseObject(admission.response(),
+        org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.class);
+    var request = org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest.of(installed,
+        Long.toString(installed.getLastUpdateTimestamp()));
+    String hash = admission.modelHashes().get(model);
+    if (!ModelValidationGate.SOURCE_ADMISSION_CONTRACT.equals(admission.sourceContract()) || !validation.valid()
+        || !validation.matches(request,validation.getKnowledgeRevision()) || !validation.isSourceSemanticsComplete() || hash==null
+        || !Objects.equals(admission.semanticFingerprint(),validation.getSemanticContentFingerprint()))
+      throw new TwinComposition.Conflict("The named model requires a current, concrete catalog publication");
+    return new TwinDelegation.ModelPublication(validation.getDocumentVersion(),validation.getSourceHash(),admission.reasonerId(),
+        admission.semanticFingerprint(),hash,installed.isScenario(),installed.getResolutionCriteria());
+  }
+
+  private KimModel authorizedDependencyModel(String name, UserScope subject) {
+    if (!(workspaceManager.modelSource(name) instanceof KimModel model) || !name.equals(model.getUrn())
+        || model.getNamespace()==null || model.getProjectName()==null) throw DependencyAccess.denied();
+    String workspace = workspaceManager.getWorkspaceForProject(model.getProjectName());
+    if (workspace == null || !canReadWorkspaceProject(workspace,model.getProjectName(),subject)) throw DependencyAccess.denied();
+    var modelInfo = resourcesKbox.getStatus(name,null);
+    if (modelInfo!=null && modelInfo.getRights()!=null && !modelInfo.getRights().checkAuthorization(subject))
+      throw DependencyAccess.denied();
+    return model;
+  }
 
   /** Retain project synchronization problems in the notifications exposed by service status. */
   public void reportProjectSynchronization(Notification notification) {

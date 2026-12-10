@@ -73,6 +73,7 @@ public final class NativeFamilyRecovery implements AutoCloseable {
       params.put(GraphModel.Fields.USERNAME,"tester");params.put(GraphModel.Fields.TIMESTAMP,System.currentTimeMillis());
       params.put(GraphModel.Fields.RIGHTS,"");params.put(GraphModel.Fields.FEDERATION,"");params.put(GraphModel.Fields.DESCRIPTION,"");
       params.put(GraphModel.Fields.LAST_UPDATE,System.currentTimeMillis());params.put(GraphModel.Fields.EXPIRATION_TYPE,"EXPLICIT_ACTION");params.put(GraphModel.Fields.ACTIVITY_ID,nextKey());
+      params.put("ownerAccount",null);
       for(var query:Queries.INITIALIZATION_QUERIES)execute(query,params);
     }
     public long nextKey(){return sequence.incrementAndGet();}

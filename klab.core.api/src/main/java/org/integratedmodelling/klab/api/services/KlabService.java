@@ -99,7 +99,7 @@ public interface KlabService extends Service {
     ENGINE(8283),
 
     /**
-     * Discovery service for other services. To be implemented. When a certificate provides a
+     * Discovery service for other services. When a certificate provides a
      * discovery service, it should interact with the community service and used to supply the other
      * services, including filtering by worldview and allowing global refactoring.
      */

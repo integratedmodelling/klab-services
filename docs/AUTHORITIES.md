@@ -527,7 +527,7 @@ For a distributed worldview, the eligible set includes its certified higher-tier
 not just the provider of the root ontology. The existing boolean capability does not describe
 contributor membership or namespace ownership; the certificate/manifest representation and the
 handling of authority delegation between contributors remain design decisions. See
-[worldview composition and authority provenance](SERVICE_COORDINATION_AND_DISCOVERY.md#worldview-composition-and-authority-provenance).
+[worldview composition and authority provenance](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md#worldview-composition-and-authority-provenance).
 
 ### Full-local editing and testing
 
