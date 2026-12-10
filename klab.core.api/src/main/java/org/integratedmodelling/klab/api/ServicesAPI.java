@@ -180,6 +180,8 @@ public interface ServicesAPI {
     String UPDATE_COMPONENT = "/components/update";
 
     String REMOVE_COMPONENT = "/components/remove";
+
+    String ADAPTER_SETTINGS = "/components/adapter-settings";
   }
 
   /**

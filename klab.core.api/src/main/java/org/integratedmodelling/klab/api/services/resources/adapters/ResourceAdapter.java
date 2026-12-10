@@ -1,10 +1,9 @@
 package org.integratedmodelling.klab.api.services.resources.adapters;
 
-import java.lang.annotation.Documented;
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
+import java.lang.annotation.*;
+
+import java.util.Map;
+import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.Resource;
@@ -24,8 +23,6 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface ResourceAdapter {
-
-  int UNLIMITED_SPLITS = -1;
 
   /**
    * Name of the resource adapter. Lowercase and [a-z] characters only, can be a dot-separated path.
@@ -144,11 +141,41 @@ public @interface ResourceAdapter {
   long minSizeForSplitting() default 0;
 
   /**
-   * Maximum states per shard, or zero if unspecified. Must be nonnegative and at least the
-   * declared minimum when positive. Planned reads enforce this cap; Java consumer requirements
-   * are not yet enforced end to end by runtime attribution. See docs/STORAGE.md.
+   * Maximum states per shard, or zero if unspecified. Must be nonnegative and at least the declared
+   * minimum when positive. Planned reads enforce this cap; Java consumer requirements are not yet
+   * enforced end to end by runtime attribution. See docs/STORAGE.md.
    */
   long maxSize() default 0;
+
+  /**
+   * Declares host-local settings on an adapter provider class. On a {@link Map} or {@link
+   * Parameters} method parameter, requests the current read-only settings snapshot. A host save
+   * applies to subsequent calls and is retained when the adapter is loaded again.
+   */
+  @Documented
+  @Target({ElementType.TYPE, ElementType.PARAMETER})
+  @Retention(RetentionPolicy.RUNTIME)
+  @interface Settings {
+    Setting[] value() default {};
+  }
+
+  /**
+   * A host-local setting declared on an adapter provider class. The value is the default.
+   * Supported types are {@link Artifact.Type#TEXT}, {@link Artifact.Type#BOOLEAN}, and
+   * {@link Artifact.Type#NUMBER} (bound as {@link java.math.BigDecimal}).
+   */
+  @Documented
+  @Repeatable(ResourceAdapter.Settings.class)
+  @Retention(RetentionPolicy.RUNTIME)
+  @interface Setting {
+    String name() default "";
+
+    String description() default "";
+
+    String value();
+
+    Artifact.Type type();
+  }
 
   /**
    * The annotation enables specialized validations for all phases of the resource lifecycle. A
@@ -164,7 +191,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD, ElementType.TYPE})
-  public @interface Validator {
+  @interface Validator {
 
     enum LifecyclePhase {
 
@@ -232,7 +259,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.TYPE, ElementType.METHOD})
-  public @interface Publisher {}
+  @interface Publisher {}
 
   /**
    * Tags the encoding method(s) applied with a {@link Resource} in a {@link
@@ -247,7 +274,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD, ElementType.TYPE})
-  public @interface Encoder {}
+  @interface Encoder {}
 
   /**
    * Tags a method that must take a {@link Resource} among its inputs and produce a {@link Resource}
@@ -260,7 +287,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD})
-  public @interface Sanitizer {}
+  @interface Sanitizer {}
 
   /**
    * Tags a contextualizer function that will take a {@link Resource} and a {@link ContextScope} or
@@ -277,7 +304,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target(ElementType.TYPE)
-  public @interface Contextualizer {}
+  @interface Contextualizer {}
 
   /**
    * Batch ingestion.
@@ -294,7 +321,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target(ElementType.METHOD)
-  public @interface BatchIngestor {}
+  @interface BatchIngestor {}
 
   /**
    * Tags a merging function that will take a {@link Resource} or a {@link
@@ -310,7 +337,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target(ElementType.TYPE)
-  public @interface Merger {}
+  @interface Merger {}
 
   /**
    * Tags a method that, if present, will establish the online status of the adapter at
@@ -324,7 +351,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD})
-  public @interface Initializer {}
+  @interface Initializer {}
 
   /**
    * Tags a method that will inspect the resource at server side upon publication and make any
@@ -338,7 +365,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD, ElementType.TYPE})
-  public @interface Inspector {}
+  @interface Inspector {}
 
   /**
    * Annotates a method returning {@link Artifact.Type} and taking a {@link Resource} as argument.
@@ -349,7 +376,7 @@ public @interface ResourceAdapter {
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD, ElementType.TYPE})
-  public @interface Type {
+  @interface Type {
     // no parameters
   }
 }

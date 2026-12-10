@@ -136,6 +136,7 @@ public class ComponentRegistry {
   private MultiValuedMap<String, AuthorityRegistration> authorities = new HashSetValuedHashMap<>();
   private Map<Class<?>, Object> globalInstances = new HashMap<>();
   private File catalogFile;
+  private AdapterSettingsStore adapterSettings = new AdapterSettingsStore(null);
   private ComponentEventLog componentEventLog = new ComponentEventLog(null);
   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
 
@@ -157,6 +158,7 @@ public class ComponentRegistry {
             service, options, new MavenComponentCache(path.resolve("cache").toFile()), List.of());
     registry.ownedBootstrapRegistry = true;
     registry.catalogFile = path.resolve("catalog.json").toFile();
+    registry.adapterSettings = new AdapterSettingsStore(path.resolve("adapter-settings.properties"));
     java.nio.file.Files.writeString(registry.catalogFile.toPath(), "[]");
     registry.componentEventLog = new ComponentEventLog(path.resolve("history.jsonl").toFile());
     registry.initializeComponents(path.toFile());
@@ -174,6 +176,9 @@ public class ComponentRegistry {
 
   public ComponentRegistry(BaseService service, StartupOptions options) {
     this(service, options, null, List.of());
+    this.adapterSettings = new AdapterSettingsStore(
+        BaseService.getConfigurationDirectory(service.startupOptions()).toPath()
+            .resolve("components").resolve("adapter-settings.properties"));
     readConfiguration(service, options);
   }
 
@@ -1883,6 +1888,8 @@ public class ComponentRegistry {
     // if
     public Method method;
     public boolean hasTypedSettings;
+    private AdapterImpl settingsOwner;
+    private boolean[] settingsParameters;
   }
 
   public ServiceImplementation implementation(Extensions.FunctionDescriptor descriptor) {
@@ -3021,6 +3028,30 @@ public class ComponentRegistry {
               + e.getMessage());
     }
     return null;
+  }
+
+  public synchronized List<AdapterSettingsStore.Entry> getAdapterSettings() {
+    return adapters.values().stream()
+        .filter(AdapterImpl.class::isInstance)
+        .map(AdapterImpl.class::cast)
+        .filter(adapter -> !adapter.settingsContract.isEmpty())
+        .map(AdapterImpl::settingsEntry)
+        .sorted(Comparator.comparing(AdapterSettingsStore.Entry::component)
+            .thenComparing(AdapterSettingsStore.Entry::adapter)
+            .thenComparing(AdapterSettingsStore.Entry::version))
+        .toList();
+  }
+
+  public synchronized AdapterSettingsStore.Entry saveAdapterSettings(
+      String id, Map<String, String> values) {
+    var adapter = adapters.values().stream()
+        .filter(AdapterImpl.class::isInstance)
+        .map(AdapterImpl.class::cast)
+        .filter(candidate -> !candidate.settingsContract.isEmpty() && candidate.settingsId.equals(id))
+        .findFirst()
+        .orElseThrow(() -> new NoSuchElementException("Configurable adapter is unavailable"));
+    adapter.settings = adapterSettings.save(id, adapter.settingsContract, values, adapter.settings);
+    return adapter.settingsEntry();
   }
 
   private void registerAdapter(
@@ -4168,6 +4199,9 @@ public class ComponentRegistry {
     private List<Extensions.FunctionDescriptor> batchAdapters = new ArrayList<>();
     private List<Adapter.Parameter> parameters = new ArrayList<>();
     private final AdapterDescriptor adapterInfo;
+    private final String settingsId;
+    private final List<ResourceAdapter.Setting> settingsContract;
+    private volatile Map<String, Object> settings;
     private String componentUrn;
     private Version componentVersion;
 
@@ -4184,6 +4218,10 @@ public class ComponentRegistry {
       this.embeddable = annotation.embeddable();
       this.componentUrn = componentUrn;
       this.componentVersion = componentVersion;
+      this.settingsContract = List.of(implementationClass.getAnnotationsByType(ResourceAdapter.Setting.class));
+      this.settingsId = settingsContract.isEmpty() ? null : AdapterSettingsStore.id(
+          componentUrn, componentVersion.toString(), name, version.toString());
+      this.settings = settingsId == null ? Map.of() : adapterSettings.bind(settingsId, settingsContract);
       var sharding = AdapterDescriptor.shardingStrategy(annotation);
       this.splits = sharding.getSuggestedSplits();
       this.fillCurve = sharding.getCurve();
@@ -4215,6 +4253,15 @@ public class ComponentRegistry {
                 parameter.type(),
                 parameter.enumValues()));
       }
+    }
+
+    private AdapterSettingsStore.Entry settingsEntry() {
+      var snapshot = settings;
+      return new AdapterSettingsStore.Entry(settingsId, componentUrn, name, componentVersion.toString(),
+          settingsContract.stream()
+              .map(setting -> new AdapterSettingsStore.Field(setting.name(), setting.description(),
+                  setting.type(), snapshot.get(setting.name()).toString()))
+              .toList());
     }
 
     @Override
@@ -4615,6 +4662,22 @@ public class ComponentRegistry {
         Method method, Annotation annotation) {
       ServiceImplementation impl = new ServiceImplementation();
       impl.method = method;
+      if (!settingsContract.isEmpty()) {
+        var parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+          var parameter = parameters[i];
+          if (parameter.isAnnotationPresent(ResourceAdapter.Settings.class)) {
+            if (parameter.getType() != Map.class && parameter.getType() != Parameters.class) {
+              throw new IllegalArgumentException("@Settings requires Map or Parameters in " + method);
+            }
+            if (impl.settingsParameters == null) {
+              impl.settingsParameters = new boolean[parameters.length];
+              impl.settingsOwner = this;
+            }
+            impl.settingsParameters[i] = true;
+          }
+        }
+      }
       if (!Modifier.isStatic(method.getModifiers())) {
         if (this.threadSafe) {
           impl.mainClassInstance = this.implementation;
@@ -4687,6 +4750,8 @@ public class ComponentRegistry {
             lookupTable,
             inputData,
             schedulerEvent,
+            implementation.settingsParameters,
+            implementation.settingsOwner == null ? null : implementation.settingsOwner.settings,
             scope);
     if (arguments == null) {
       return new KlabCompilationError(

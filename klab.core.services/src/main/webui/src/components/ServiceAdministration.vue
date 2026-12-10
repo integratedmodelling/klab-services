@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import CredentialsPanel from "./CredentialsPanel.vue";
+import ComponentSettingsPanel from "./ComponentSettingsPanel.vue";
 import ServiceImport from "./ServiceImport.vue";
 import ServiceLogs from "./ServiceLogs.vue";
 import ServiceSettingsForm from "./ServiceSettingsForm.vue";
@@ -28,6 +29,7 @@ const builtInSections = [
   { name: "general", label: "General" },
   { name: "email", label: "Email" },
   { name: "credentials", label: "Credentials" },
+  { name: "components", label: "Components" },
   { name: "logs", label: "Logs" },
   { name: "import", label: "Import" },
 ];
@@ -77,6 +79,10 @@ function select(next: typeof section.value) {
     <div v-show="section === 'credentials'" id="admin-panel-credentials" aria-labelledby="admin-tab-credentials"
       class="admin-panel" role="tabpanel" tabindex="0">
       <CredentialsPanel v-if="openedCredentials" />
+    </div>
+    <div v-show="section === 'components'" id="admin-panel-components" aria-labelledby="admin-tab-components"
+      class="admin-panel" role="tabpanel" tabindex="0">
+      <ComponentSettingsPanel v-if="section === 'components'" />
     </div>
     <div v-show="section === 'logs'" id="admin-panel-logs" aria-labelledby="admin-tab-logs"
       class="admin-panel" role="tabpanel" tabindex="0">

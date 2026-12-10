@@ -3,7 +3,9 @@ package org.integratedmodelling.klab.services.application.controllers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -22,6 +24,23 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class ComponentAdminControllerTest {
+
+  @Test
+  void adapterSettingsRequireAdministerPermissionForBothReadingAndWriting() throws Exception {
+    var controller = new KlabAdminController();
+    controller.instance = mock(ServiceNetworkedInstance.class);
+    var authorization = mock(EngineAuthorization.class);
+    when(authorization.getScope()).thenReturn(mock(ServiceUserScope.class));
+    var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+    var endpoint = ServicesAPI.ADMIN.ADAPTER_SETTINGS;
+
+    assertEquals(403, mvc.perform(get(endpoint).principal(authorization))
+        .andReturn().getResponse().getStatus());
+    assertEquals(403, mvc.perform(put(endpoint).principal(authorization).param("id", "adapter")
+        .contentType(MediaType.APPLICATION_JSON).content("{\"Enabled\":\"false\"}"))
+        .andReturn().getResponse().getStatus());
+    verifyNoInteractions(controller.instance);
+  }
 
   @Test
   void componentEndpointsSubmitTheCorrespondingSettingAndReturnJobIds() throws Exception {

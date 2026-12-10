@@ -13,6 +13,7 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.components.AdapterSettingsStore;
 import org.integratedmodelling.klab.services.application.ServiceNetworkedInstance;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
@@ -21,15 +22,18 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.annotation.Secured;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.File;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 /** Administration endpoints common to all k.LAB services. Accessible only to administrators. */
 @RestController
@@ -74,7 +78,7 @@ public class KlabAdminController {
       description = "Report whether credentials are available for the requested scheme and host")
   @GetMapping(ServicesAPI.ADMIN.CHECK_CREDENTIALS)
   public boolean checkCredentials(@RequestParam String scheme, @RequestParam String host, Principal principal) {
-    return instance.klabService().getCredentialInfo(credentialScope(principal)).stream()
+    return instance.klabService().getCredentialInfo(administrationScope(principal)).stream()
         .anyMatch(info -> info.schema().equals(scheme) && info.host().equals(host));
   }
 
@@ -93,7 +97,7 @@ public class KlabAdminController {
   @PostMapping(ServicesAPI.ADMIN.CREDENTIALS)
   public @ResponseBody ExternalAuthenticationCredentials.CredentialInfo setCredentials(
       @RequestBody CredentialsRequest request, Principal principal) {
-    var scope = credentialScope(principal);
+    var scope = administrationScope(principal);
     if (request == null || request.getCredentials() == null)
       throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Missing credential set");
     try {
@@ -116,7 +120,7 @@ public class KlabAdminController {
       description = "Delete stored credentials by identifier")
   @DeleteMapping(ServicesAPI.ADMIN.CREDENTIALS)
   public boolean removeCredentials(@RequestParam("id") String id, Principal principal) {
-    return instance.klabService().removeCredentials(id, credentialScope(principal));
+    return instance.klabService().removeCredentials(id, administrationScope(principal));
   }
 
   /**
@@ -134,15 +138,15 @@ public class KlabAdminController {
   @GetMapping(ServicesAPI.ADMIN.CREDENTIALS)
   public @ResponseBody List<ExternalAuthenticationCredentials.CredentialInfo> listCredentials(
       Principal principal) {
-    return instance.klabService().getCredentialInfo(credentialScope(principal));
+    return instance.klabService().getCredentialInfo(administrationScope(principal));
   }
 
   @GetMapping(ServicesAPI.ADMIN.CREDENTIAL_SCHEMAS)
   public List<org.integratedmodelling.klab.api.authentication.CredentialSchema> credentialSchemas(Principal principal) {
-    return instance.klabService().getCredentialSchemas(credentialScope(principal));
+    return instance.klabService().getCredentialSchemas(administrationScope(principal));
   }
 
-  private Scope credentialScope(Principal principal) {
+  private Scope administrationScope(Principal principal) {
     if (principal instanceof EngineAuthorization authorization
         && authorization.getScope() instanceof ServiceUserScope scope
         && scope.isAuthorized(CRUDOperation.ADMINISTER)) return scope;
@@ -207,6 +211,27 @@ public class KlabAdminController {
   @PostMapping(ServicesAPI.ADMIN.REMOVE_COMPONENT)
   public long removeComponent(@RequestBody Map<String, Object> request, Principal principal) {
     return postSetting(Utils.Json.asString(request), Setting.REMOVE_COMPONENT.name(), principal);
+  }
+
+  @GetMapping(ServicesAPI.ADMIN.ADAPTER_SETTINGS)
+  public ResponseEntity<List<AdapterSettingsStore.Entry>> getAdapterSettings(Principal principal) {
+    administrationScope(principal);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(instance.klabService().getComponentRegistry().getAdapterSettings());
+  }
+
+  @PutMapping(ServicesAPI.ADMIN.ADAPTER_SETTINGS)
+  public ResponseEntity<AdapterSettingsStore.Entry> saveAdapterSettings(
+      @RequestParam("id") String id, @RequestBody Map<String, String> values, Principal principal) {
+    administrationScope(principal);
+    try {
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+          .body(instance.klabService().getComponentRegistry().saveAdapterSettings(id, values));
+    } catch (NoSuchElementException e) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
+    } catch (IllegalArgumentException e) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
   }
 
   @Operation(

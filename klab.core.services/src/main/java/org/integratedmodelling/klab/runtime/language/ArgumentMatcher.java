@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.runtime.language;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.collections.Parameters;
+import org.integratedmodelling.klab.api.collections.impl.ParametersImpl;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.data.Storage;
@@ -25,6 +26,7 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
 
 /** k.LAB-aware argument matching functions. */
@@ -212,6 +214,8 @@ public class ArgumentMatcher {
       LookupTable lookupTable,
       Data inputData,
       Scheduler.Event schedulerEvent,
+      boolean[] settingsParameters,
+      Map<String, Object> settings,
       Scope scope) {
     List<Object> runArguments = new ArrayList<>();
     DigitalTwin digitalTwin = null;
@@ -223,8 +227,12 @@ public class ArgumentMatcher {
     // TODO HERE match inputs to scanners through the data builder
 
     if (method != null) {
-      for (var argument : method.getParameterTypes()) {
-        if (ContextScope.class.isAssignableFrom(argument)) {
+      var parameterTypes = method.getParameterTypes();
+      for (int i = 0; i < parameterTypes.length; i++) {
+        var argument = parameterTypes[i];
+        if (settingsParameters != null && settingsParameters[i]) {
+          runArguments.add(argument == Parameters.class ? new ParametersImpl<>(settings) : settings);
+        } else if (ContextScope.class.isAssignableFrom(argument)) {
           // TODO consider wrapping into read-only delegating wrappers
           runArguments.add(scope);
         } else if (Scope.class.isAssignableFrom(argument)) {

@@ -16,6 +16,34 @@ export interface ComponentOption {
   mavenCoordinates?: string;
 }
 
+export interface AdapterSettings {
+  id: string;
+  component: string;
+  adapter: string;
+  version: string;
+  fields: {
+    name: string;
+    description: string;
+    type: "TEXT" | "BOOLEAN" | "NUMBER";
+    value: string;
+  }[];
+}
+
+export function getAdapterSettings(signal: AbortSignal) {
+  return serviceApi.request<AdapterSettings[]>("components/adapter-settings", { signal, cache: "no-store" });
+}
+
+export function saveAdapterSettings(id: string, values: Record<string, string>, signal: AbortSignal) {
+  return serviceApi.request<AdapterSettings>(`components/adapter-settings?id=${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(values),
+    signal,
+    cache: "no-store",
+    includeProblemDetail: true,
+  });
+}
+
 export function componentVersion(version: ComponentOption["version"]) {
   if (!version || typeof version === "string") return version || "";
   const { major, minor, build, modifier } = version;

@@ -31,6 +31,46 @@ async function dashboard(page: Page, administrator: boolean, importSchemata = {}
   }));
 }
 
+test("administrators edit typed settings for the selected adapter", async ({ page }) => {
+  await dashboard(page, true);
+  await page.route("**/settings?view=editor", route => route.fulfill({ json: [] }));
+  const adapter = (id: string, name: string) => ({
+    id, component: "fixture.component", adapter: name, version: "1.0.0", fields: [
+      { name: "Public name", description: "Label shown to users", type: "TEXT", value: name },
+      { name: "Enabled", description: "Enable generation", type: "BOOLEAN", value: "true" },
+      { name: "Scale", description: "Output multiplier", type: "NUMBER", value: "1.5" },
+    ],
+  });
+  let entries = [adapter("1", "random"), adapter("2", "grid")];
+  const writes: unknown[] = [];
+  await page.route(/\/components\/adapter-settings(?:\?.*)?$/, route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: entries });
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const values = route.request().postDataJSON();
+    writes.push({ id, values });
+    entries = entries.map(entry => entry.id === id ? { ...entry,
+      fields: entry.fields.map(field => ({ ...field, value: values[field.name] ?? field.value })),
+    } : entry);
+    return route.fulfill({ json: entries.find(entry => entry.id === id) });
+  });
+
+  await page.goto("/ui/administration");
+  await page.getByRole("tab", { name: "Components", exact: true }).click();
+  await expect(page.getByLabel("Public name")).toHaveValue("random");
+  await page.getByRole("tab", { name: /grid/ }).click();
+  await expect(page.getByLabel("Public name")).toHaveValue("grid");
+  await expect(page.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  await page.getByLabel("Public name").fill("Grid generator");
+  await page.getByRole("switch", { name: "Enabled" }).click();
+  await page.getByRole("spinbutton", { name: "Scale" }).fill("2.75");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Saved. The next adapter call will use these settings.")).toBeVisible();
+  expect(writes).toEqual([{ id: "2", values: { "Public name": "Grid generator", Enabled: "false", Scale: "2.75" } }]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Save settings" })).toBeInViewport();
+  await expect(page.getByLabel("Public name")).toHaveValue("Grid generator");
+});
+
 test("Runtime administrator configures SILO and explicitly enables the Spark pilot", async ({ page }) => {
   await dashboard(page, true);
   await page.route("**/settings?view=editor", route => route.fulfill({ json: [
