@@ -102,7 +102,7 @@ The build is a multi-module reactor and may require access to configured snapsho
 .\mvnw.cmd -pl klab.services.resolver -am test
 ```
 
-Individual server modules contain their Spring application configuration under `src/main/resources`. Deployment, certificates, service discovery and components are environment-specific; do not assume that compiling the repository creates a connected public k.LAB network.
+For a deployable server distribution, use `.\mvnw.cmd -Pwebui clean install` to include the dashboard assets required at server startup. The [deployment guide](docs/DEPLOYMENT.md) covers product installation, service certificates and network setup.
 
 No release is available yet, but the artifacts are deployed as SNAPSHOTs in the Maven Central snapshot repository.
 
@@ -111,6 +111,7 @@ No release is available yet, but the artifacts are deployed as SNAPSHOTs in the 
 - [Semantic context pack](llm/README.md): human and MCP reading paths, semantic contracts, and domain-ontology proposal reference and schema
 - [k.LAB technical note](docs/KLAB.md): the semantic commons, service architecture, federated network and composable digital twins
 - [Architecture](docs/ARCHITECTURE.md): service ownership and end-to-end observation lifecycle
+- [Deploying and operating k.LAB](docs/DEPLOYMENT.md) covers individual providers, full installations and the network Hub, including monitoring and recovery.
 - [Operating federated twins](docs/FEDERATED_TWINS_OPERATIONS.md) covers installation, ZooKeeper and CDS, monitoring, and recovery.
 - [Observable expressions](docs/OBSERVABLES.md), [worldview ontologies](docs/ONTOLOGY_LANGUAGE.md), [k.IM](docs/KIM.md) and [k.Actors](docs/AGENTS.md): the user-facing language guides
 - [Semantic modeling](docs/SEMANTIC_MODELING.md) and [ODO-IM](docs/ODO_IM.md): the conceptual knowledge model

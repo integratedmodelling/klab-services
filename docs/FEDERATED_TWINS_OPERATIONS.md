@@ -46,17 +46,18 @@ or [maintenance and recovery](#9-maintain-recover-and-retire-the-installation).
    **Settings → Build Tools → Maven → Runner**. Let one builder finish before packaging
    from that checkout. [Maven build defaults](https://maven.apache.org/ref/3.9.5/maven-model-builder/super-pom.html) ·
    [IntelliJ Maven sync and delegation](https://www.jetbrains.com/help/idea/delegate-build-and-run-actions-to-maven.html)
-2. From the repository root, build the ordinary services distribution. Federation is
-   compiled by the default reactor. Runtime settings select the operating profile.
+2. From the repository root, build the ordinary services distribution with its required
+   dashboard assets. The default reactor includes federation. Runtime settings select
+   the operating profile. [Service packaging and installation](DEPLOYMENT.md#install-the-services)
 
    ```sh
-   ./mvnw -DskipTests clean install
+   ./mvnw -Pwebui -DskipTests clean install
    ```
 
    The `install` phase assembles the distribution. Its service directories are under
    `klab.distribution/target/distribution/klab/<version>/<release>/<build>/`. Deploy the
-   matching Engine/client libraries, Runtime servers and `klab.support.graphdb`. Include
-   matching Resources, Resolver and Reasoner services for scientific work. Preserve each
+   matching Engine/client libraries, Runtime servers and `klab.support.graphdb`. The
+   Hub-advertised Resources, Resolver and Reasoner in a user's scope can be remote. Preserve each
    service's configuration and data directories across binary updates.
 3. If installing CDS, assemble its **standalone** application and runtime libraries. The
    ordinary distribution does not install a CDS daemon or provision voters. From the same
@@ -115,10 +116,12 @@ or [maintenance and recovery](#9-maintain-recover-and-retire-the-installation).
    prospective replacement causes registration conflicts.
 2. Start the matching graph service on each native host. For a distribution unpacked under
    `$BUILD`, this is the foreground Java entry point. Use a service account with durable
-   data, plugin and log directories. The local defaults bind the graph service to loopback.
+   data, plugin and log directories. Set the working directory to the graph product so
+   it can copy its bundled spatial plugin. The local defaults bind the graph service to loopback.
 
    ```sh
-   java -cp "$BUILD/klab.support.graphdb/*" org.integratedmodelling.klab.support.graphdb.KlabNeo4jStarter
+   cd "$BUILD/klab.support.graphdb"
+   java -cp './*' org.integratedmodelling.klab.support.graphdb.KlabNeo4jStarter
    ```
 
    From the **same host**, run the following checks. Expect `status: UP` and a
