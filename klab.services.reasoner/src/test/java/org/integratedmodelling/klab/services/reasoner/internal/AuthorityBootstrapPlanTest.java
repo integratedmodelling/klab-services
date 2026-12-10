@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.*;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
+import org.integratedmodelling.klab.services.UserServiceScope;
 import org.junit.jupiter.api.Test;
 class AuthorityBootstrapPlanTest {
   private final UserIdentity identity=mock(UserIdentity.class);
@@ -82,6 +83,35 @@ class AuthorityBootstrapPlanTest {
     when(identity.isAnonymous()).thenReturn(true);var source=source();var bootstrap=bootstrap();
     assertThrows(IllegalStateException.class,()->bootstrap.prepare(source,scope,AuthorityBootstrap.key(source,scope),()->false));assertEquals(0,producers.get());
     verify(resources,never()).resolve(anyString(),any(),any());
+  }
+
+  @Test void anonymousLocalServiceCanBootstrapOnlyPinnedPublicProvidersFromLoopback() throws Exception {
+    var localScope = mock(UserServiceScope.class);
+    when(identity.isAnonymous()).thenReturn(true);
+    when(localScope.getIdentity()).thenReturn(identity);
+    when(localScope.getHostServiceId()).thenReturn("local-reasoner");
+    var remote = mock(ResourcesService.class);
+    when(remote.getUrl()).thenReturn(URI.create("https://remote.invalid/resources").toURL());
+    when(resources.getUrl()).thenReturn(URI.create("http://localhost:8092/resources").toURL());
+    when(localScope.getServices(ResourcesService.class)).thenReturn(List.of(remote, resources));
+    advertise("1.0.0-SNAPSHOT");
+
+    var worldview = source();
+    var plan = AuthorityBootstrap.resolve(worldview, localScope);
+    var resource = plan.resources().getResults().iterator().next();
+    assertEquals("klab.authority.taxa@1.0.0-SNAPSHOT", resource.getResourceUrn());
+    assertEquals("0123456789abcdef0123456789abcdef", resource.getMetadata().get("authority.bootstrap.expected.md5"));
+    assertEquals("http://localhost:8092/resources", resource.getMetadata().get("authority.bootstrap.source.url"));
+    assertNotEquals(AuthorityBootstrap.key(worldview, scope), AuthorityBootstrap.key(worldview, localScope));
+    verify(remote, never()).status();
+    verify(remote, never()).resolve(anyString(), any(), any());
+    verify(resources, times(1)).resolve("klab.authority.taxa", KlabAsset.KnowledgeClass.COMPONENT, null);
+
+    rights.setPublic(false);
+    assertThrows(IllegalStateException.class, () -> AuthorityBootstrap.resolve(worldview, localScope));
+    rights.setPublic(true);
+    advertise("1.1.0-SNAPSHOT");
+    assertThrows(IllegalStateException.class, () -> AuthorityBootstrap.resolve(worldview, localScope));
   }
 
   @Test void serviceCertificateCanBootstrapPublicBackboneWithoutUserIdentity() {

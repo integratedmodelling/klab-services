@@ -85,6 +85,11 @@ public final class CachedAuthority implements Authority {
   }
 
   @Override public synchronized String configure(ConfigurationRequest request) {
+    return configure(request, null);
+  }
+
+  synchronized String configure(ConfigurationRequest request,
+      org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot snapshot) {
     if (this.request != null) {
       if (this.request.equals(request)) return stableId;
       throw new IllegalArgumentException("A cached authority wrapper owns one bridge");
@@ -92,8 +97,16 @@ public final class CachedAuthority implements Authority {
     policy = Objects.requireNonNull(source.getCachePolicy(), "Authority cache policy is required");
     String fingerprint = digest(canonical(List.of("authority-cache-v2", request.worldview(), request.name(),
         request.rootIdentity(), request.parameters(), getUrn(), revision, policy)));
-    String configured = org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.prepare(
-        source, AuthorityBindings.providerRequest(request));
+    var providerRequest = AuthorityBindings.providerRequest(request);
+    String configured;
+    if (snapshot == null) {
+      configured = org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.prepare(source, providerRequest);
+    } else if (source instanceof org.integratedmodelling.klab.api.services.SnapshottingAuthority restoring
+        && getUrn().equals(snapshot.providerUrn()) && providerRequest.equals(snapshot.request())) {
+      configured = restoring.restoreConfiguration(providerRequest, snapshot);
+    } else {
+      throw new IllegalArgumentException("Authority snapshot does not match the provider configuration");
+    }
     if (configured == null || configured.isBlank()) return configured;
     this.request = request;
     providerId = configured;

@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
+import org.integratedmodelling.klab.services.UserServiceScope;
 
 /** Descriptor admission over the existing COMPONENT resolver. Never installs/configures a provider. */
 public final class AuthorityComponentResolver {
@@ -81,15 +82,35 @@ public final class AuthorityComponentResolver {
     return resolveAll(authorityUrns, scope, scope);
   }
 
+  /** Resolve public providers for internal anonymous startup, using only loopback Resources. */
+  public static Map<String, Resolution> resolveLocalBootstrap(Collection<String> authorityUrns,
+      Scope owner, Scope discoveryScope) {
+    if (!localBootstrapScope(owner)) {
+      throw new SecurityException("Local authority bootstrap requires an anonymous local service scope");
+    }
+    return resolveAll(authorityUrns, owner, discoveryScope, true);
+  }
+
+  public static boolean localBootstrapScope(Scope scope) {
+    return scope instanceof UserServiceScope && !(scope instanceof UserScope)
+        && scope.getIdentity() instanceof UserIdentity user && user.isAnonymous();
+  }
+
   private static Map<String, Resolution> resolveAll(Collection<String> authorityUrns,
       Scope scope, Scope discoveryScope) {
+    return resolveAll(authorityUrns, scope, discoveryScope, false);
+  }
+
+  private static Map<String, Resolution> resolveAll(Collection<String> authorityUrns,
+      Scope scope, Scope discoveryScope, boolean localPublicOnly) {
     var urns = authorityUrns.stream().distinct().sorted().toList();
     if (urns.isEmpty()) return Map.of();
-    if (urns.size() == 1) return Map.of(urns.getFirst(), resolve(urns.getFirst(), scope, discoveryScope));
+    if (urns.size() == 1)
+      return Map.of(urns.getFirst(), resolve(urns.getFirst(), scope, discoveryScope, localPublicOnly));
     try (var executor = java.util.concurrent.Executors.newFixedThreadPool(
         Math.min(4, urns.size()), Thread.ofVirtual().factory())) {
       var tasks = urns.stream().<java.util.concurrent.Callable<Resolution>>map(
-          urn -> () -> resolve(urn, scope, discoveryScope)).toList();
+          urn -> () -> resolve(urn, scope, discoveryScope, localPublicOnly)).toList();
       var futures = executor.invokeAll(tasks);
       var result = new LinkedHashMap<String, Resolution>();
       for (int i = 0; i < urns.size(); i++) result.put(urns.get(i), futures.get(i).get());
@@ -103,17 +124,25 @@ public final class AuthorityComponentResolver {
   }
 
   private static Resolution resolve(String authorityUrn, Scope scope, Scope discoveryScope) {
+    return resolve(authorityUrn, scope, discoveryScope, false);
+  }
+
+  private static Resolution resolve(String authorityUrn, Scope scope, Scope discoveryScope,
+      boolean localPublicOnly) {
     var owner = owner(scope);
-    if (owner == null && !publicServiceScope(scope)) return new Resolution(List.of(), ResourceSet.empty(), digest("no-authorized-owner"),
+    if (owner == null && !localPublicOnly && !publicServiceScope(scope)) return new Resolution(List.of(), ResourceSet.empty(), digest("no-authorized-owner"),
         List.of(Notification.warning("AUTHORITY_METADATA_UNAVAILABLE: authenticated owner required")));
     var candidates = Collections.synchronizedMap(new TreeMap<String, Extensions.ComponentDescriptor>());
     var serviceDiagnostics = new java.util.concurrent.ConcurrentHashMap<String, List<Notification>>();
     var localServices = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
     var resources = org.integratedmodelling.klab.api.utils.Utils.Resources.queryResources(
         discoveryScope, ResourcesService.class, service -> {
+          var url = service.getUrl();
+          if (localPublicOnly && (url == null || !Set.of("localhost", "127.0.0.1", "[::1]").contains(url.getHost())))
+            return ResourceSet.empty();
           var diagnostics = new ArrayList<Notification>();
           serviceDiagnostics.put(service.serviceId(), diagnostics);
-          if (org.integratedmodelling.klab.api.utils.Utils.URLs.isLocalHost(service.getUrl()))
+          if (localPublicOnly || org.integratedmodelling.klab.api.utils.Utils.URLs.isLocalHost(url))
             localServices.add(service.serviceId());
           try {
             var status = service.status();
@@ -191,7 +220,8 @@ public final class AuthorityComponentResolver {
       components = List.of(); resources = ResourceSet.empty();
     }
     return new Resolution(components, resources,
-        digest(List.of("authority-resolution-v1", authorityUrn, ownerRevision(scope), List.copyOf(origins),
+        digest(List.of("authority-resolution-v1", authorityUrn,
+            localPublicOnly ? localBootstrapRevision((UserServiceScope) scope) : ownerRevision(scope), List.copyOf(origins),
             components.stream().map(AuthorityComponentResolver::identity).toList())), diagnostics);
   }
 
@@ -272,6 +302,14 @@ public final class AuthorityComponentResolver {
     return publicServiceScope(scope)
         ? digest(Arrays.asList("public-service-ingestion", scope.getIdentity().getId()))
         : digest("no-authorized-owner");
+  }
+
+  public static String bootstrapOwnerRevision(Scope scope) {
+    return localBootstrapScope(scope) ? localBootstrapRevision((UserServiceScope) scope) : ownerRevision(scope);
+  }
+
+  private static String localBootstrapRevision(UserServiceScope scope) {
+    return digest(Arrays.asList("anonymous-local-authority-bootstrap", scope.getHostServiceId()));
   }
 
   private static String ownerRevision(UserIdentity user) {

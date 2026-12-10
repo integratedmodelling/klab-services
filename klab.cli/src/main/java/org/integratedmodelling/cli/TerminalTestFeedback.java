@@ -2,11 +2,16 @@ package org.integratedmodelling.cli;
 
 import static org.jline.utils.AttributedStyle.*;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent.TestMessageType;
 import org.integratedmodelling.klab.api.collections.DomainObject;
 import org.jline.utils.AttributedString;
@@ -57,7 +62,7 @@ final class TerminalTestFeedback {
     }
   }
 
-  synchronized void complete() {
+  synchronized void complete(Path reportPath) {
     if (report == null) {
       incomplete();
       throw new IllegalStateException("The runtime did not return a test report");
@@ -84,6 +89,14 @@ final class TerminalTestFeedback {
             .formatted(completed, total, completed - failed, failed, Math.max(0, total - completed))
             + "%d/%d assertions passed, %d failed | %s"
                 .formatted(assertions - failedAssertions, assertions, failedAssertions, duration(report)));
+    if (reportPath != null) {
+      try {
+        Files.writeString(reportPath, Utils.Json.asString(report));
+      } catch (IOException failure) {
+        throw new UncheckedIOException("Cannot write test report to " + reportPath + ": "
+            + failure.getMessage(), failure);
+      }
+    }
     if (!passed) {
       throw new IllegalStateException(incomplete ? "Test case did not complete" : "Test case failed");
     }

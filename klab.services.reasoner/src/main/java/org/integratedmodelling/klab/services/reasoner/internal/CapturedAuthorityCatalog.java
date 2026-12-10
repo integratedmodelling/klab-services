@@ -550,6 +550,14 @@ public final class CapturedAuthorityCatalog {
         && provider.component().version().equals(binding.componentVersion())
         && provider.component().authorities().stream().anyMatch(a -> a.equals(binding.provider()));
   }
+
+  ConfiguredAuthoritySnapshot publicSnapshot(Authority.ConfigurationRequest request, String implementation) {
+    var frozen = configuredSnapshots.get(request.name());
+    if (frozen == null || !request.equals(frozen.snapshot().request())) return null;
+    var provider = providers.get(frozen.snapshot().providerUrn());
+    return provider != null && provider.snapshotCapable() && provider.component().usageRights().isPublic()
+        && provider.implementation().equals(implementation) ? frozen.snapshot() : null;
+  }
   public void materializeCodelists(Path state) throws IOException {
     if (!codelists.isEmpty()) {
       var root = Files.createDirectories(state.resolve("authority-codelists"));

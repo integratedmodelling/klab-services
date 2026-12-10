@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -49,6 +50,7 @@ final class ActorExecution {
     if (path != null && !Files.isRegularFile(path)) {
       throw TerminalSession.usage(line, "Behavior file not found: " + path);
     }
+    var reportPath = testCase ? reportPath(line) : null;
 
     var services = connect.get();
     var scope = services.scope();
@@ -120,10 +122,21 @@ final class ActorExecution {
       }
     }
     if (feedback != null) {
-      feedback.complete();
+      feedback.complete(reportPath);
       return null;
     }
     return "Completed " + behavior.getUrn();
+  }
+
+  private static Path reportPath(CommandLine line) {
+    var output = line.getOptions().get("output", String.class);
+    if (output == null) return null;
+    if (output.isEmpty()) throw TerminalSession.usage(line, "--output requires a file path");
+    try {
+      return Path.of(output);
+    } catch (InvalidPathException failure) {
+      throw TerminalSession.usage(line, "Invalid --output path: " + failure.getMessage());
+    }
   }
 
   private boolean reportNotifications(java.util.Collection<Notification> notifications) {

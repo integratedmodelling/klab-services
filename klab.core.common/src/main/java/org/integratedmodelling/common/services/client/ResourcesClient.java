@@ -108,7 +108,7 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
     var task = new java.util.concurrent.FutureTask<ResourceSet>(() -> fetchModelCandidates(request, scope));
     Thread.startVirtualThread(task);
     try {
-      // One budget includes capabilities, source transfer and any legacy fallback.
+      // One budget includes the source request and any legacy fallback.
       return task.get(candidateTimeoutSeconds(), java.util.concurrent.TimeUnit.SECONDS);
     } catch (java.util.concurrent.TimeoutException timeout) {
       throw new Utils.Http.Client.RequestFailure(0, "Candidate supplier deadline exceeded", timeout);
@@ -127,13 +127,12 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
   private ResourceSet fetchModelCandidates(
       org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest request, UserScope scope) {
     ResourceSet response;
-    var advertised = capabilities(scope);
-    if (advertised == null || advertised.getModelCandidateProtocol() == 0) {
-      response = legacyCandidateSources(request, scope);
-    } else try {
-      response = client.withResourceSupplierScope(scope).withTimeout(candidateTimeoutSeconds()).postResourceSnapshot(
-          ServicesAPI.RESOURCES.MODEL_CANDIDATES,
-          request.withVersion(advertised.getModelCandidateProtocol() >= 2 ? 2 : 1), ResourceSet.class);
+    var supplier = client.withResourceSupplierScope(scope).withTimeout(candidateTimeoutSeconds());
+    // Older implementations can read the v1 request and ignore the v2 response preference.
+    supplier.setHeader(ServicesAPI.RESOURCES.MODEL_CANDIDATE_PROTOCOL_HEADER, "2");
+    try {
+      response = supplier.postResourceSnapshot(
+          ServicesAPI.RESOURCES.MODEL_CANDIDATES, request, ResourceSet.class);
     } catch (Utils.Http.Client.RequestFailure unsupported) {
       if (unsupported.getStatus() != 404) throw unsupported;
       // An older supplier can export authorized source without entering the graph workflow.

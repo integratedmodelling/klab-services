@@ -247,8 +247,9 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
   @Override
   public ContextScope connectReadOnly(ContextScope remoteContext, UUID requestId) {
     var request = prepareComposition(remoteContext, requestId);
-    return attachComposition(new TwinComposition(TwinComposition.READ_ONLY_VERSION, requestId,
-        request.left(), request.right()));
+    return attachComposition(
+        new TwinComposition(
+            TwinComposition.READ_ONLY_VERSION, requestId, request.left(), request.right()));
   }
 
   private ContextScope attachComposition(TwinComposition request) {
@@ -258,22 +259,30 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
     var configuration =
         DigitalTwin.Configuration.builder().serviceId(request.left().runtimeId()).id(id).build();
     var connected = runtimeService.connectContext(configuration, caller);
-    if (connected == null || connected.isEmpty() || !id.equals(connected.getId())
+    if (connected == null
+        || connected.isEmpty()
+        || !id.equals(connected.getId())
         || !request.left().runtimeId().equals(connected.getHostServiceId()))
-      throw new IllegalStateException("Could not attach to the activated twin for request " + request.requestId());
+      throw new IllegalStateException(
+          "Could not attach to the activated twin for request " + request.requestId());
     return connected;
   }
 
   /** Capture the ordered selections for inspection or retry, using the connected handles only. */
   public TwinComposition prepareComposition(ContextScope remoteContext, UUID requestId) {
-    var request = new TwinComposition(TwinComposition.VERSION, requestId,
-        compositionSource(this), compositionSource(remoteContext));
+    var request =
+        new TwinComposition(
+            TwinComposition.VERSION,
+            requestId,
+            compositionSource(this),
+            compositionSource(remoteContext));
     var left = getConfiguration().getWorldviewCommitment();
     var right = remoteContext.getConfiguration().getWorldviewCommitment();
     // Independent Resources installations can assign different IDs to the same worldview content.
     // The host still needs accepted semantic content and authority evidence for execution.
     if (left != null && right != null && !left.ontologies().equals(right.ontologies()))
-      throw new IllegalArgumentException("The source twins have different committed ontology sources");
+      throw new IllegalArgumentException(
+          "The source twins have different committed ontology sources");
     return request;
   }
 
@@ -281,31 +290,41 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
     if (scope == null || scope.isEmpty())
       throw new IllegalArgumentException("Composition requires two attached context scopes");
     var config = scope.getConfiguration();
-    if (config == null || config.isEmpty() || !Objects.equals(config.getId(), scope.getId())
+    if (config == null
+        || config.isEmpty()
+        || !Objects.equals(config.getId(), scope.getId())
         || config.getServiceId() != null && !config.getServiceId().equals(scope.getHostServiceId()))
       throw new IllegalArgumentException("Composition requires two attached context scopes");
     var twin = scope.getDigitalTwin();
-    if (twin == null || twin instanceof ClientDigitalTwin peer
-        && (peer.isDisposed() || !Objects.equals(peer.getContextId(), scope.getId())))
+    if (twin == null
+        || twin instanceof ClientDigitalTwin peer
+            && (peer.isDisposed() || !Objects.equals(peer.getContextId(), scope.getId())))
       throw new IllegalStateException("The source twin has no open connection");
-    if (scope.getCurrentTransaction() != null || scope.getTransactionId() != null
-        || scope.getResolutionCycleBinding() != null || scope.getDeploymentAccess() != null
+    if (scope.getCurrentTransaction() != null
+        || scope.getTransactionId() != null
+        || scope.getResolutionCycleBinding() != null
+        || scope.getDeploymentAccess() != null
         || scope.getConsequenceCause() != null)
-      throw new IllegalStateException("Composition requires a committed source outside an executing request");
+      throw new IllegalStateException(
+          "Composition requires a committed source outside an executing request");
     if (scope.getSourceObservation() != null || scope.getTargetObservation() != null)
-      throw new UnsupportedOperationException("Composition of relationship-focused scopes is unavailable");
+      throw new UnsupportedOperationException(
+          "Composition of relationship-focused scopes is unavailable");
     for (var constraint : scope.getResolutionConstraints()) {
       if (constraint.getType() != ResolutionConstraint.Type.Observer
           && constraint.getType() != ResolutionConstraint.Type.Provenance)
-        throw new UnsupportedOperationException("Unsupported composition constraint " + constraint.getType());
+        throw new UnsupportedOperationException(
+            "Unsupported composition constraint " + constraint.getType());
     }
 
     // Keep the scope-token order, including nested within() selections. Reading the stored client
     // focus avoids refreshing a modified observation merely to obtain its durable ID.
     var path = new ArrayDeque<Long>();
     for (var view = scope; view != null; ) {
-      var focus = view instanceof ClientContextScope client
-          ? client.contextObservation : view.getContextObservation();
+      var focus =
+          view instanceof ClientContextScope client
+              ? client.contextObservation
+              : view.getContextObservation();
       if (focus == null) break;
       if (!Objects.equals(path.peekFirst(), focus.getId())) path.addFirst(focus.getId());
       view = view.getParentScope() instanceof ContextScope parent ? parent : null;
@@ -315,7 +334,8 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
   }
 
   private CompletableFuture<Observation> submit(Observation observation) {
-    var runtime = TwinComposition.isProjection(getId()) ? runtimeService : getService(RuntimeService.class);
+    var runtime =
+        TwinComposition.isProjection(getId()) ? runtimeService : getService(RuntimeService.class);
     var submissionContext = this;
     // substantials are always submitted at root level
     if (SemanticType.isSubstantial(observation.getObservable().getSemantics().getType())
@@ -368,8 +388,17 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
   @Override
   public RuntimeAsset getParentOf(RuntimeAsset observation) {
     if (TwinComposition.isProjection(getId()))
-      return digitalTwin.getKnowledgeGraph().getLinks(observation,GraphModel.Relationship.Direction.INCOMING,
-          this,GraphModel.Relationship.HAS_CHILD).stream().map(KnowledgeGraph.Link::source).findFirst().orElse(null);
+      return digitalTwin
+          .getKnowledgeGraph()
+          .getLinks(
+              observation,
+              GraphModel.Relationship.Direction.INCOMING,
+              this,
+              GraphModel.Relationship.HAS_CHILD)
+          .stream()
+          .map(KnowledgeGraph.Link::source)
+          .findFirst()
+          .orElse(null);
 
     if (observation.getParentId() <= 1000) {
       // switching on long would be so much better
@@ -416,8 +445,9 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
 
   @Override
   public Collection<RuntimeAsset> getOutgoingRelationshipsOf(RuntimeAsset observation) {
-    if (TwinComposition.isProjection(getId())) return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
-        this,observation,GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
+    if (TwinComposition.isProjection(getId()))
+      return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
+          this, observation, GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
     return digitalTwin
         .getKnowledgeGraph()
         .query(RuntimeAsset.class, this)
@@ -428,8 +458,9 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
 
   @Override
   public Collection<RuntimeAsset> getIncomingRelationshipsOf(RuntimeAsset observation) {
-    if (TwinComposition.isProjection(getId())) return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
-        this,observation,GraphModel.Relationship.HAS_RELATIONSHIP_TARGET);
+    if (TwinComposition.isProjection(getId()))
+      return org.integratedmodelling.common.runtime.ProjectionNavigation.relationships(
+          this, observation, GraphModel.Relationship.HAS_RELATIONSHIP_TARGET);
     return digitalTwin
         .getKnowledgeGraph()
         .query(RuntimeAsset.class, this)
@@ -438,16 +469,19 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
         .run(this);
   }
 
-  @Override public List<Observation> getRelationshipParticipants(Observation relationship) {
+  @Override
+  public List<Observation> getRelationshipParticipants(Observation relationship) {
     if (TwinComposition.isProjection(getId()))
-      return org.integratedmodelling.common.runtime.ProjectionNavigation.participants(this,relationship);
+      return org.integratedmodelling.common.runtime.ProjectionNavigation.participants(
+          this, relationship);
     return ContextScope.super.getRelationshipParticipants(relationship);
   }
 
   @Override
   public void close() {
     closePeer();
-    var runtime = TwinComposition.isProjection(getId()) ? runtimeService : getService(RuntimeService.class);
+    var runtime =
+        TwinComposition.isProjection(getId()) ? runtimeService : getService(RuntimeService.class);
     if (runtime != null) {
       runtime.releaseContext(this);
     } else {
@@ -463,7 +497,9 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
       var peers = root.observationPeers;
       var previous = peers == null ? null : peers.get(observationId);
       if (previous != null) {
-        if (current != null && current.isMessagingConnected() && previous.getUrn().equals(current.getUrn())) {
+        if (current != null
+            && current.isMessagingConnected()
+            && previous.getUrn().equals(current.getUrn())) {
           return previous;
         }
         peers.remove(observationId);

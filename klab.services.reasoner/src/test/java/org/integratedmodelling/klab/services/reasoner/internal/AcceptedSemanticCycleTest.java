@@ -16,9 +16,63 @@ import org.integratedmodelling.klab.api.services.*;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.integratedmodelling.klab.services.configuration.ReasonerConfiguration;
 import org.integratedmodelling.klab.services.reasoner.ReasonerService;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
+import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.*;
 
 class AcceptedSemanticCycleTest {
+  @Test void trustedLocalAnonymousContextCanUseAndRetireItsOwnCycle() throws Exception {
+    var actor = actor("fingerprint", "test:Subject");
+    var current = new AtomicReference<>(state(actor, "fingerprint"));
+    var context = mock(ServiceContextScope.class);
+    var owner = mock(ServiceUserScope.class);
+    var identity = mock(UserIdentity.class);
+    when(identity.getUsername()).thenReturn("anonymous");
+    when(identity.isAnonymous()).thenReturn(true);
+    when(identity.isAuthenticated()).thenReturn(true);
+    when(context.getUser()).thenReturn(identity);
+    when(owner.getUser()).thenReturn(identity);
+    when(context.isLocal()).thenReturn(true);
+    when(owner.isLocal()).thenReturn(true);
+    when(context.getId()).thenReturn("context");
+    var localRuntime = mock(RuntimeService.class);
+    when(localRuntime.isLocal()).thenReturn(true);
+    when(localRuntime.serviceId()).thenReturn("runtime");
+    when(context.getService(RuntimeService.class)).thenReturn(localRuntime);
+    try (var runtime = new AcceptedSemanticRuntime(AcceptedSemanticObserverScopeTest.factory(current), "reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var begin = request(null, "anonymous-cycle");
+      when(context.isLocal()).thenReturn(false);
+      assertThrows(SecurityException.class, () -> runtime.beginCycle(begin, context));
+      when(context.isLocal()).thenReturn(true);
+      when(identity.isAuthenticated()).thenReturn(false);
+      assertThrows(SecurityException.class, () -> runtime.beginCycle(begin, context));
+      when(identity.isAuthenticated()).thenReturn(true);
+      when(localRuntime.isLocal()).thenReturn(false);
+      assertThrows(SecurityException.class, () -> runtime.beginCycle(begin, context));
+      when(localRuntime.isLocal()).thenReturn(true);
+      assertThrows(SecurityException.class, () -> runtime.beginCycle(
+          new SemanticCycleRequest("other", "context", "anonymous-cycle", null), context));
+      assertThrows(SecurityException.class, () -> runtime.beginCycle(
+          new SemanticCycleRequest("runtime", "other", "anonymous-cycle", null), context));
+      var binding = runtime.beginCycle(begin, context);
+      assertEquals(binding, runtime.beginCycle(begin, context));
+      assertEquals(1, runtime.activeCycleCount());
+      assertEquals("test:Subject", facade(runtime, binding, "anonymous-cycle", context)
+          .resolveConcept("test:Subject").getUrn());
+      var release = request(binding, "anonymous-cycle");
+      when(owner.isLocal()).thenReturn(false);
+      assertThrows(SecurityException.class, () -> runtime.releaseCycle(release, owner));
+      when(owner.isLocal()).thenReturn(true);
+      assertThrows(SecurityException.class, () -> runtime.releaseCycle(
+          new SemanticCycleRequest("runtime", "other", "anonymous-cycle", binding), owner));
+      runtime.releaseCycle(release, owner);
+      runtime.releaseCycle(release, owner);
+      assertEquals(0, runtime.activeCycleCount());
+    }
+  }
+
   @Test void deletedContextCleanupUsesRecordedOwnershipAndExactRetriesAreIdempotent() throws Exception {
     var actor = actor("fingerprint", "test:Subject");
     var current = new AtomicReference<>(state(actor, "fingerprint"));

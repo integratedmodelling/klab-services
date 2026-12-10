@@ -87,12 +87,15 @@ public class ResourcesProviderController {
   @PostMapping(ServicesAPI.RESOURCES.MODEL_CANDIDATES)
   public @ResponseBody org.integratedmodelling.klab.api.services.resources.ResourceSet queryModelCandidates(
       @RequestBody org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest request,
+      @RequestHeader(name = ServicesAPI.RESOURCES.MODEL_CANDIDATE_PROTOCOL_HEADER, required = false)
+          String responseProtocol,
       Principal principal) {
     if (!(principal instanceof EngineAuthorization authorization)
         || !(authorization.getScope() instanceof UserScope scope))
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.FORBIDDEN, "An authenticated user is required");
-    return resourcesServer.klabService().modelCandidates(request, scope);
+    return resourcesServer.klabService().modelCandidates(
+        "2".equals(responseProtocol) ? request.withVersion(2) : request, scope);
   }
 
   /** A separate route makes pre-cycle Resources servers fail closed instead of ignoring the pin. */

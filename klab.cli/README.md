@@ -14,10 +14,13 @@ The k.LAB Modeler installer ships the console launcher as **klab**. Run it with 
 | `klab auth use USERNAME` | Select an installed certificate for subsequent invocations. |
 | `klab run --file "my script.kactors"` | Run a local k.Actors script and print its console output. |
 | `klab test --urn my.project.tests` | Run a k.Actors test case synchronized with the local Resources service. |
+| `klab test --urn my.project.tests --output "test report.json"` | Run the tests and save the final JSON report. |
 
 Both `run` and `test` use local Resources and Runtime services. They reuse a running stack and start the installed distribution if any primary local service needs to come up. `--startup-timeout` controls the wait for services and `--timeout` controls the wait for execution. The startup wait defaults to 120 seconds. Scripts and tests have no execution timeout unless you supply one. A source containing a path separator or ending in `.kactors` is treated as a file unless `--urn` is given. Use `--file` to select a file explicitly.
 
 During a test run, the CLI reports when each test starts and prints its outcome and duration on completion. The final report totals completed, passed, failed and incomplete tests, assertions, and the elapsed test-case time. ANSI colors follow terminal support and the `NO_COLOR` setting.
+
+Use `--output PATH` or `-o PATH` to save the Runtime's final test report as UTF-8 JSON alongside the usual console output. The report includes suite totals and individual test and assertion results, including failures. Relative paths are resolved from the current working directory. The parent directory must exist, and an existing report file is overwritten. A write error exits with status **1**. If the run ends before the CLI receives a final report, no file is written.
 
 A script or test prints a short startup notice to standard error when it needs to start local services.
 

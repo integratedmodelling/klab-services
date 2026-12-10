@@ -505,6 +505,10 @@ final class TerminalSession implements AutoCloseable {
       Command.Builder command = cli.command(name,
           testCase ? "Run a k.Actors test case" : "Run a k.Actors script",
           "Execute a local .kactors file, or retrieve a synchronized behavior by URN");
+      if (testCase) {
+        command.option("output", "o", "Write the final JSON test report to PATH",
+            "Report path", String.class, null);
+      }
       command.option("file", "f", "Treat SOURCE as a local file", "Local file")
           .option("urn", "u", "Treat SOURCE as a synchronized behavior URN", "Behavior URN")
           .option("timeout", "t", "Maximum execution time in seconds (unlimited if omitted)",
@@ -512,7 +516,8 @@ final class TerminalSession implements AutoCloseable {
           .option("startup-timeout", null, "Maximum local service startup wait in seconds",
               "Startup timeout", Integer.class, 120)
           .handler(line -> {
-            arguments(line, 1, name + " [--file | --urn] SOURCE");
+            arguments(line, 1, name + (testCase ? " [--output PATH]" : "")
+                + " [--file | --urn] SOURCE");
             int startupTimeout = positiveTime(line, "startup-timeout");
             return new ActorExecution(out, err, this::print).run(line, testCase,
                 () -> localActorServices(startupTimeout));

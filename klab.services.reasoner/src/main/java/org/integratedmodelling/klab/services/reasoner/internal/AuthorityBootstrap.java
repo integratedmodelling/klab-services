@@ -100,7 +100,7 @@ public final class AuthorityBootstrap {
           SemanticEnvironmentFactory.sourceOrder(source), source.getAuthorityBindings(),
           source.getMetadata().get(AuthorityComponentResolver.REVISION_METADATA),
           source.getMetadata().get(AuthorityComponentResolver.SELECTION_METADATA),
-          AuthorityComponentResolver.ownerRevision(owner)));
+          AuthorityComponentResolver.bootstrapOwnerRevision(owner)));
       if (source.getMetadata().containsKey(AuthorityRepositories.REVISION))
         value.add(source.getMetadata().get(AuthorityRepositories.REVISION));
       return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(value));
@@ -157,7 +157,7 @@ public final class AuthorityBootstrap {
       if (list != null) canonicalReferences.put(reference, list.entries().getOrDefault(reference.substring(split + 1), ""));
     }
     try {
-      var input = new ArrayList<Object>(List.of(source.getUrn(), declarations, bindings, references, AuthorityComponentResolver.ownerRevision(owner)));
+      var input = new ArrayList<Object>(List.of(source.getUrn(), declarations, bindings, references, AuthorityComponentResolver.bootstrapOwnerRevision(owner)));
       if (!canonicalReferences.isEmpty()) input.add(canonicalReferences);
       return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
           .writeValueAsBytes(input));
@@ -278,9 +278,10 @@ public final class AuthorityBootstrap {
 
   static Plan resolve(Worldview source, Scope owner) { return resolve(source,owner,null); }
   static Plan resolve(Worldview source, Scope owner,BootstrapSourcePin pin) {
+    boolean localBootstrap = AuthorityComponentResolver.localBootstrapScope(owner);
     var identity = owner instanceof org.integratedmodelling.klab.api.scope.UserScope user ? user.getUser()
         : owner != null && owner.getIdentity() instanceof org.integratedmodelling.klab.api.identities.UserIdentity user ? user : null;
-    if (!AuthorityComponentResolver.publicServiceScope(owner)
+    if (!localBootstrap && !AuthorityComponentResolver.publicServiceScope(owner)
         && (identity==null || identity.isAnonymous() || identity.getUsername()==null || identity.getId()==null))
       throw new SecurityException("Authority bootstrap requires an authenticated user or service scope");
     var selectionScope=pin==null?owner:pin.scope(owner);
@@ -288,8 +289,11 @@ public final class AuthorityBootstrap {
     if(pin!=null)revisions.put("explicit.approval",pin.revision());
     // Validate pins before starting any network lookup, then resolve independent providers together.
     if (pin != null) source.getAuthorityBindings().forEach(pin::requireBinding);
-    var resolutions = AuthorityComponentResolver.resolveAll(source.getAuthorityBindings().stream()
-        .map(binding -> binding.provider().urn() + "@" + binding.provider().version()).toList(), selectionScope);
+    var requiredAuthorities = source.getAuthorityBindings().stream()
+        .map(binding -> binding.provider().urn() + "@" + binding.provider().version()).toList();
+    var resolutions = localBootstrap
+        ? AuthorityComponentResolver.resolveLocalBootstrap(requiredAuthorities, owner, selectionScope)
+        : AuthorityComponentResolver.resolveAll(requiredAuthorities, selectionScope);
     for (var binding:source.getAuthorityBindings()) {
       var resolution=resolutions.get(binding.provider().urn()+"@"+binding.provider().version());
       var selected=resolution.components().stream().filter(c->c.id().equals(binding.componentUrn())
@@ -306,7 +310,12 @@ public final class AuthorityBootstrap {
           r.getResourceUrn().equals(component.id()+"@"+component.version()) && component.version().equals(r.getResourceVersion())).toList();
       if (selectedResources.size()!=1) throw new IllegalStateException("Provider has no unique authorized component source");
       var resource=selectedResources.getFirst();
-      if(pin!=null)pin.pinResource(component,resource,resolution.resources());
+      if (pin != null) {
+        pin.pinResource(component, resource, resolution.resources());
+      } else if (localBootstrap) {
+        var url = resolution.resources().getServices().get(resource.getServiceId());
+        resource.getMetadata().put("authority.bootstrap.source.url", url.toExternalForm().replaceFirst("/+$", ""));
+      }
       resource.getMetadata().put("authority.bootstrap.expected.md5",component.fileHash());
       resources.getResults().add(resource);resources.getServices().putAll(resolution.resources().getServices());
       components.add(component);revisions.put(binding.localId(),resolution.revision());
@@ -317,6 +326,7 @@ public final class AuthorityBootstrap {
 
   private static CapturedAuthorityCatalog produce(Path root, Map<String,byte[]> core, Worldview source,
       Scope owner, Plan plan, CandidatePublicationCoordinator.Cancellation cancellation) throws Exception {
+    boolean localBootstrap = AuthorityComponentResolver.localBootstrapScope(owner);
     var requests = source.allConceptStatements().stream().filter(s -> s.getAuthorityRequired() != null)
         .map(s -> new org.integratedmodelling.klab.api.services.Authority.ConfigurationRequest(
             source.getUrn(), s.getAuthorityRequired(), s.getNamespace() + ":" + s.getUrn(), s.getAuthorityParameters()))
@@ -324,14 +334,17 @@ public final class AuthorityBootstrap {
     var configurationInputs = Arrays.asList("persistent-authorities-v1",
         source.getUrn(), requests, source.getAuthorityBindings().stream()
             .sorted(Comparator.comparing(Worldview.AuthorityBinding::localId)).toList(),
-        plan.revision(), AuthorityComponentResolver.ownerRevision(owner));
+        plan.revision(), AuthorityComponentResolver.bootstrapOwnerRevision(owner));
     String configuration = configurationDigest(configurationInputs);
     var input = providerInput(source, owner);
     var persistent = root.resolve("persistent");
     var store = new PersistentAuthorityStore(persistent, configuration, input);
     cancellation.checkpoint();
     var cached = store.exact();
-    if (cached != null && source.getAuthorityBindings().stream().allMatch(cached::supports)) return cached;
+    if (cached != null && source.getAuthorityBindings().stream().allMatch(cached::supports)) {
+      if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
+      return cached;
+    }
     // An older installation may already hold this exact authorized capture under the
     // configuration's previous serialization. Only import a verified match of that key.
     String legacy = digest(JSON.writeValueAsBytes(configurationInputs));
@@ -339,12 +352,15 @@ public final class AuthorityBootstrap {
       var prior = new PersistentAuthorityStore(persistent, legacy, input).exact();
       if (prior != null && source.getAuthorityBindings().stream().allMatch(prior::supports)) {
         store.save(prior);
+        if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
         return prior;
       }
     }
     var previous = store.previous();
-    if (previous != null && source.getAuthorityBindings().stream().allMatch(previous::supports))
+    if (previous != null && source.getAuthorityBindings().stream().allMatch(previous::supports)) {
+      if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
       return refresh(root, core, source, owner, previous, store, cancellation);
+    }
     Files.createDirectories(root);var job=Files.createTempDirectory(root,"capture-");
     var knowledge=Files.createDirectories(job.resolve("knowledge"));var state=Files.createDirectories(job.resolve("data/services/reasoner"));
     ReasonerService actor=null;
@@ -373,6 +389,18 @@ public final class AuthorityBootstrap {
       CandidateTrace.stage(CandidateTrace.Event.DESCRIPTORS_VERIFIED,null,-1,CandidateTrace.Reason.NONE);
       CandidateTrace.checkpoint(cancellation,null,-1,CandidateTrace.Reason.POST_COMPONENTS);
       var evidence=CapturedAuthorityCatalog.captureProviderEvidence(state);
+      var un = evidence.get("klab.authority.un");
+      if (localBootstrap && un != null) {
+        try {
+          var snapshots = store.publicCaliperSnapshots(requests, un.implementation());
+          actor.useBootstrapSnapshots(snapshots);
+          if (!snapshots.isEmpty()) {
+            warnCachedStartup(owner, snapshots.size() + " verified local Caliper authority snapshots");
+          }
+        } catch (java.io.IOException unavailable) {
+          cacheWarning(unavailable);
+        }
+      }
       CandidateTrace.stage(CandidateTrace.Event.BEFORE_PRIVATE_LOAD,null,-1,CandidateTrace.Reason.NONE);
       org.integratedmodelling.klab.api.services.resources.ResourceSet loaded;
       try (var phase=CandidateTrace.phase(CandidateTrace.Phase.BOOTSTRAP_LOAD,null)) {
@@ -504,6 +532,11 @@ public final class AuthorityBootstrap {
     org.slf4j.LoggerFactory.getLogger(AuthorityBootstrap.class).warn(
         "Persistent authority cache unavailable; continuing with verified provider/capture state",
         BootstrapFailureDiagnostics.snapshot(failure));
+  }
+
+  private static void warnCachedStartup(Scope scope, String cachedState) {
+    scope.warn("Anonymous Reasoner is using " + cachedState
+        + ". Identities that require an unreachable provider remain unavailable.");
   }
 
   /** Reuse frozen providers first; only a cache miss can lazily configure its owning archive. */

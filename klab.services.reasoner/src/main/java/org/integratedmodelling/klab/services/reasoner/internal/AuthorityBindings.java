@@ -75,6 +75,12 @@ public final class AuthorityBindings {
 
   public synchronized String configure(Authority.ConfigurationRequest request, Authority provider,
                                        RepositoryCodelists frozen, boolean ownedCapture) {
+    return configure(request, provider, frozen, ownedCapture, null);
+  }
+
+  public synchronized String configure(Authority.ConfigurationRequest request, Authority provider,
+      RepositoryCodelists frozen, boolean ownedCapture,
+      org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot snapshot) {
     if (!request.semanticBoundaries().isEmpty()) request.requireSupportedBoundaries(provider.getSemanticBoundaries());
     var previous = bindings.get(request.name());
     if (previous != null) {
@@ -89,7 +95,9 @@ public final class AuthorityBindings {
     Authority hosted = cacheRoot == null ? provider : new CachedAuthority(provider, cacheRoot, true, ownedCapture);
     String id;
     try {
-      id = WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request);
+      id = snapshot == null
+          ? WorldviewBoundAuthority.prepare(hosted, cacheRoot == null ? providerRequest(request) : request)
+          : ((CachedAuthority) hosted).configure(request, snapshot);
     } catch (RuntimeException failure) {
       throw Rejected.classify(request, provider, "configuration", failure);
     }

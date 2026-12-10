@@ -598,7 +598,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
               "Codelist namespace collides with an ontology: " + namespace);
     }
     try {
-      var configured = authorityBindings.configure(request, provider, frozen, semanticOnly);
+      var configured = authorityBindings.configure(request, provider, frozen, semanticOnly,
+          bootstrapSnapshots.get(localName));
       // Binding a nested identity selects a lexical family even though ordinary nested
       // declarations do not own a restricting property. Prepare its normal identity port
       // during configuration, never as a side effect of lexicalRoot/read-only lookup.
@@ -848,6 +849,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
 
   private boolean authorityBootstrapActor;
   private List<Worldview.AuthorityBinding> bootstrapDisposalBindings = List.of();
+  private Map<String, org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot> bootstrapSnapshots = Map.of();
+
+  public void useBootstrapSnapshots(
+      Map<String, org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot> snapshots) {
+    if (!authorityBootstrapActor) throw new IllegalStateException("Not a bootstrap actor");
+    bootstrapSnapshots = Map.copyOf(snapshots);
+  }
 
   public void bootstrapDisposalBindings(Worldview source) {
     if (!authorityBootstrapActor) throw new IllegalStateException("Not a bootstrap actor");

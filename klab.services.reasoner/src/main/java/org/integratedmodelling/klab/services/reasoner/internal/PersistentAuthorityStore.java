@@ -2,6 +2,8 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import java.nio.file.*;
 import java.util.*;
+import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot;
 
 /** Reasoner-local immutable captures and successful identity answers, never live provider handles. */
 final class PersistentAuthorityStore {
@@ -18,6 +20,38 @@ final class PersistentAuthorityStore {
   }
 
   CapturedAuthorityCatalog exact() { return read(configuration.resolve(input), true); }
+
+  /** Reuse only public Caliper vocabulary state. Other cached responses and codelists are owner-bound. */
+  Map<String, ConfiguredAuthoritySnapshot> publicCaliperSnapshots(
+      List<Authority.ConfigurationRequest> requests, String implementation) throws java.io.IOException {
+    var needed = new ArrayList<>(requests.stream().map(AuthorityBindings::providerRequest)
+        .filter(request -> "klab.authority.un".equals(request.parameters().get("urn"))
+            && !request.parameters().containsKey("endpoint"))
+        .toList());
+    var catalogs = root.resolve("catalogs");
+    if (needed.isEmpty() || !Files.isDirectory(catalogs)) return Map.of();
+    var result = new LinkedHashMap<String, ConfiguredAuthoritySnapshot>();
+    try (var files = Files.find(catalogs, 3, (path, attrs) -> attrs.isRegularFile()
+        && path.getFileName().toString().equals("catalog.json"))) {
+      var newest = files.sorted(Comparator.comparingLong(PersistentAuthorityStore::modified).reversed())
+          .limit(16).toList();
+      for (var file : newest) {
+        var catalog = read(file.getParent(), false);
+        if (catalog == null) continue;
+        for (var iterator = needed.iterator(); iterator.hasNext(); ) {
+          var request = iterator.next();
+          var snapshot = catalog.publicSnapshot(request, implementation);
+          if (snapshot != null && "un-caliper-skos-v1".equals(snapshot.format())
+              && "klab.authority.un".equals(snapshot.providerUrn())) {
+            result.put(request.name(), snapshot);
+            iterator.remove();
+          }
+        }
+        if (needed.isEmpty()) break;
+      }
+    }
+    return result;
+  }
 
   CapturedAuthorityCatalog previous() {
     if (!Files.isDirectory(configuration)) return null;

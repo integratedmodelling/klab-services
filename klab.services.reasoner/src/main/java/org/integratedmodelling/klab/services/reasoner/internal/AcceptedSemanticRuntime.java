@@ -8,13 +8,17 @@ import org.integratedmodelling.common.diagnostics.DocumentValidationTrace;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.services.client.SemanticCycleCodec;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
+import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.scope.SessionScope;
+import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBeginResult;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleInvocation;
@@ -22,6 +26,7 @@ import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleR
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleResult;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.services.reasoner.ReasonerService;
+import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 
 /** Production publication owner: one complete actor per accepted generation, one lease per call. */
 public final class AcceptedSemanticRuntime implements AutoCloseable {
@@ -67,7 +72,7 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
     catch (IllegalStateException unavailable) { return Map.of(); }
   }
 
-  private record CycleOwner(String user, String runtime, String context, String cycle) {}
+  private record CycleOwner(String user, boolean anonymous, String runtime, String context, String cycle) {}
 
   private record CycleLease(
       CycleOwner owner,
@@ -85,23 +90,30 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
     }
   };
 
-  private CycleOwner cycleOwner(SemanticCycleRequest request, Scope scope) {
-    if (!(scope instanceof org.integratedmodelling.klab.api.scope.UserScope user)
-        || user.getUser() == null
-        || user.getUser().isAnonymous()
-        || user.getUser().getUsername() == null
-        || user.getUser().getUsername().isBlank()
-        || !(scope instanceof ContextScope context)
+  private static UserIdentity cycleUser(Scope scope) {
+    var user = scope instanceof UserScope userScope ? userScope.getUser() : null;
+    if (user == null || user.getUsername() == null || user.getUsername().isBlank()) return null;
+    // The server sets locality on the authenticated request scope after validating its local key.
+    if (user.isAnonymous() && !(scope instanceof ServiceUserScope serviceUser
+        && serviceUser.isLocal() && user.isAuthenticated())) return null;
+    return user;
+  }
+
+  private static CycleOwner cycleOwner(SemanticCycleRequest request, Scope scope) {
+    var user = cycleUser(scope);
+    if (user == null || !(scope instanceof ContextScope context)
         || !Objects.equals(context.getId(), request.contextId()))
       throw new SecurityException("Semantic cycles require their authenticated context");
-    var runtime = scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class);
-    if (runtime == null || !Objects.equals(runtime.serviceId(), request.runtimeServiceId()))
+    var runtime = context.getService(RuntimeService.class);
+    if (runtime == null || !Objects.equals(runtime.serviceId(), request.runtimeServiceId())
+        || (user.isAnonymous() && !runtime.isLocal()))
       throw new SecurityException("Semantic cycle belongs to another Runtime");
-    return new CycleOwner(
-        user.getUser().getUsername(),
-        request.runtimeServiceId(),
-        request.contextId(),
-        request.cycleId());
+    return cycleOwner(request, user);
+  }
+
+  private static CycleOwner cycleOwner(SemanticCycleRequest request, UserIdentity user) {
+    return new CycleOwner(user.getUsername(), user.isAnonymous(), request.runtimeServiceId(),
+        request.contextId(), request.cycleId());
   }
 
   public SemanticCycleBinding beginCycle(SemanticCycleRequest request, Scope scope) {
@@ -167,13 +179,12 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
     // complete recorded owner/binding are sufficient to retire a pin, never to invoke it.
     final CycleOwner owner;
     if (scope instanceof ContextScope) owner = cycleOwner(request, scope);
-    else if (scope instanceof org.integratedmodelling.klab.api.scope.UserScope user
-        && !(scope instanceof org.integratedmodelling.klab.api.scope.SessionScope)
-        && user.getUser() != null && !user.getUser().isAnonymous()
-        && user.getUser().getUsername() != null && !user.getUser().getUsername().isBlank())
-      owner = new CycleOwner(user.getUser().getUsername(), request.runtimeServiceId(),
-          request.contextId(), request.cycleId());
-    else throw new SecurityException("Semantic cycle release requires its authenticated owner");
+    else {
+      var user = cycleUser(scope);
+      if (user == null || scope instanceof SessionScope)
+        throw new SecurityException("Semantic cycle release requires its authenticated owner");
+      owner = cycleOwner(request, user);
+    }
     final CycleLease entry;
     synchronized (lifecycle) {
       requireOpen();

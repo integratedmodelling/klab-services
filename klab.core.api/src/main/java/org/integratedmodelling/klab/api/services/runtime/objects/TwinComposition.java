@@ -6,8 +6,10 @@ import java.util.UUID;
 /** A request to compose two source selections. Each owning Runtime must authorize its selection. */
 public record TwinComposition(int version, UUID requestId, Source left, Source right) {
   public static final int VERSION = 1;
+
   /** Explicit opt-in to a fixed-host, read-only observation-header projection. */
   public static final int READ_ONLY_VERSION = 2;
+
   public static final String PROJECTION_PREFIX = ".federated-";
 
   public static boolean isProjection(String contextId) {
@@ -36,7 +38,8 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
     public Source {
       if (runtimeId == null || runtimeId.isBlank() || contextId == null || contextId.isBlank())
         throw new IllegalArgumentException("A source requires its hosting Runtime and context ID");
-      if (focusPath == null || focusPath.stream().anyMatch(id -> id == null || id <= 0)
+      if (focusPath == null
+          || focusPath.stream().anyMatch(id -> id == null || id <= 0)
           || observerId != null && observerId <= 0)
         throw new IllegalArgumentException("Focus and observer selections require persisted IDs");
       focusPath = List.copyOf(focusPath);
@@ -50,32 +53,55 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
   /** Issued after authorized activation and registration. The caller attaches on the left host. */
   public record Activated(UUID requestId, String runtimeId, String contextId) {}
 
-  public enum State { PREPARING, ACTIVE, DELETED }
-  public enum FollowStatus { ON_DEMAND, RESYNCING, CURRENT, DEGRADED }
+  public enum State {
+    PREPARING,
+    ACTIVE,
+    DELETED
+  }
+
+  public enum FollowStatus {
+    ON_DEMAND,
+    RESYNCING,
+    CURRENT,
+    DEGRADED
+  }
+
   /** One source's last complete sequence in the published cut, ordered left then right. */
   public record Cut(UUID twin, UUID generation, long sequence) {}
 
   /** Only ACTIVE exposes an attachable context. Repeat the original POST to advance PREPARING. */
-  public record Outcome(UUID requestId, State state, String contextId, long projectionRevision,
-                        List<Cut> sources, FollowStatus followStatus) {
+  public record Outcome(
+      UUID requestId,
+      State state,
+      String contextId,
+      long projectionRevision,
+      List<Cut> sources,
+      FollowStatus followStatus) {
     public Outcome {
       sources = sources == null ? List.of() : List.copyOf(sources);
       if (followStatus == null) followStatus = FollowStatus.ON_DEMAND;
     }
-    public Outcome(UUID requestId, State state, String contextId, long projectionRevision, List<Cut> sources) {
+
+    public Outcome(
+        UUID requestId, State state, String contextId, long projectionRevision, List<Cut> sources) {
       this(requestId, state, contextId, projectionRevision, sources, FollowStatus.ON_DEMAND);
     }
+
     public Outcome(UUID requestId, State state, String contextId, long projectionRevision) {
       this(requestId, state, contextId, projectionRevision, List.of());
     }
   }
 
   public static class Conflict extends RuntimeException {
-    public Conflict(String detail) { super(detail); }
+    public Conflict(String detail) {
+      super(detail);
+    }
   }
 
   public static class Pending extends RuntimeException {
-    public Pending() { super("Import checkpointed. Retry with the same composition request ID."); }
+    public Pending() {
+      super("Import checkpointed. Retry with the same composition request ID.");
+    }
   }
 
   /** Current host routing and optional persisted ontology commitment, visible to a reader. */
@@ -83,12 +109,15 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
       int version, String runtimeId, String contextId, String worldviewCommitmentFingerprint) {}
 
   public String activatedContextId(Activated result) {
-    if (result == null || !requestId.equals(result.requestId())
+    if (result == null
+        || !requestId.equals(result.requestId())
         || !left.runtimeId().equals(result.runtimeId())
-        || result.contextId() == null || result.contextId().isBlank()
+        || result.contextId() == null
+        || result.contextId().isBlank()
         || left.identifies(result.runtimeId(), result.contextId())
         || right.identifies(result.runtimeId(), result.contextId()))
-      throw new IllegalStateException("Expected a new context on the coordinating Runtime for request " + requestId);
+      throw new IllegalStateException(
+          "Expected a new context on the coordinating Runtime for request " + requestId);
     return result.contextId();
   }
 }

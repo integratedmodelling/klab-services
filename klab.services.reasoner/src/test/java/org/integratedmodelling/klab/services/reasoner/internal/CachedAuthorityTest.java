@@ -6,11 +6,32 @@ import java.time.*;
 import java.util.*;
 import org.integratedmodelling.klab.api.knowledge.Codelist;
 import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.ConfiguredAuthoritySnapshot;
+import org.integratedmodelling.klab.api.services.SnapshottingAuthority;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CachedAuthorityTest {
+  @Test void ownedSnapshotRestoresOnlyTheExactConfigurationWithoutLiveConfigure() {
+    var provider = org.mockito.Mockito.mock(SnapshottingAuthority.class);
+    var request = request();
+    var snapshot = new ConfiguredAuthoritySnapshot("fixture", "test.authority", request, new byte[] {1});
+    org.mockito.Mockito.when(provider.getUrn()).thenReturn("test.authority");
+    org.mockito.Mockito.when(provider.getCachePolicy()).thenReturn(new Authority.CachePolicy("fixture", 0, 0, 0));
+    org.mockito.Mockito.when(provider.restoreConfiguration(request, snapshot)).thenReturn("restored");
+    var cached = new CachedAuthority(provider, directory, true, true);
+
+    assertThrows(IllegalArgumentException.class,
+        () -> cached.configure(request("wv", "TAXA", "bio:Root", 124), snapshot));
+    var id = cached.configure(request, snapshot);
+    assertNotNull(id);
+    cached.releaseConfiguration(id);
+    org.mockito.Mockito.verify(provider).restoreConfiguration(request, snapshot);
+    org.mockito.Mockito.verify(provider).releaseConfiguration("restored");
+    org.mockito.Mockito.verify(provider, org.mockito.Mockito.never()).configure(org.mockito.Mockito.any());
+  }
+
   @Test void restartRegeneratesMissingTemporaryDocumentationBeforeReturningCachedIdentity() throws Exception {
     var provider = new Provider();
     provider.document = directory.resolve("temporary/documentation/taxon.md");

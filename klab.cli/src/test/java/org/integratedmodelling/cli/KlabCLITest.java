@@ -234,6 +234,24 @@ class KlabCLITest {
   }
 
   @Test
+  void testOutputOptionRequiresAPathAndIsAvailableOnlyForTest() {
+    var stdout = new StringWriter();
+    var stderr = new StringWriter();
+    var out = new PrintWriter(stdout, true);
+    var err = new PrintWriter(stderr, true);
+    assertEquals(0, KlabCLI.run(new String[] {"test", "--help"}, out, err));
+    assertTrue(stdout.toString().contains("--output"));
+    for (var option : List.of("--output", "-o")) {
+      assertEquals(2, KlabCLI.run(new String[] {"test", "example", option}, out, err));
+      stderr.getBuffer().setLength(0);
+      assertEquals(2, KlabCLI.run(
+          new String[] {"test", option, "test report.json", "--file", "--urn", "example"}, out, err));
+      assertTrue(stderr.toString().contains("Choose either --file or --urn"));
+      assertEquals(2, KlabCLI.run(new String[] {"run", option, "report.json", "example"}, out, err));
+    }
+  }
+
+  @Test
   void batchHelpAndUsageFailuresDoNotOpenATerminalOrStartServices() {
     var stdout = new StringWriter();
     var stderr = new StringWriter();

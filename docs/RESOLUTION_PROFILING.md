@@ -37,6 +37,72 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Anonymous Reasoner startup during a Hub outage
+
+On December 10, 2026, local Resources supplied the `imod` worldview with 27 documents and six
+bindings across five authority archives. Hub authentication timed out on every start. The
+original Reasoner reached authority planning seven times in the sampled log and rejected the
+anonymous service scope before any provider configuration. It accepted zero generations.
+
+The anonymous startup path resolves exact public provider archives from loopback Resources.
+With no saved capture for that local service scope, the Reasoner loaded one authority bootstrap
+actor. It restored two verified public Caliper snapshots for UN.M49 and UN.ICC from an earlier
+local capture after matching the configuration and the implementation archive. About 0.94 s
+elapsed between archive verification and selecting both snapshots. Provider preparation took
+64.79 s and `imod` was accepted 127 s after the server startup log entry. The Reasoner issues a
+warning when anonymous startup uses a local
+authority capture or restores Caliper snapshots. Identities requiring an unreachable provider
+remain unavailable.
+
+Three subsequent restarts accepted all 27 documents with zero provider bootstrap actor loads
+and zero separate Caliper snapshot imports. Provider preparation took a median of 2.78 s
+(2.17–3.12 s), including current provider selection and capture verification. Time to a
+successful operational status poll had a median of 78.23 s (48.56–81.76 s). The focused Maven
+build overlapped the live checks, and the original build had no successful startup under the
+same outage for a timing comparison.
+
+### Semantic-cycle admission for local anonymous tests
+
+On December 10, 2026, the deployed `klab.staging.vxii.testsuite` grew to 30 actions. The baseline
+completed in 15.84 s during the Hub outage. All 30 actions stopped at semantic-cycle admission
+with HTTP 403. The two assertions that executed before admission passed.
+
+The change checks the server-authenticated local request scope for anonymous users, then verifies
+the context and local Runtime against the cycle request. Invocation uses the same checks. Release
+from an authenticated local user scope checks the recorded owner and binding, which allows cleanup
+after the Runtime has removed the context. The decision runs once per cycle admission, once per
+invocation and once per release. It adds no service requests or hierarchy traversal.
+
+With the same deployed suite and the Hub still unreachable, the patched run finished all 30
+actions in 18m 20s. Admission HTTP 403s dropped from 30 to zero. Fourteen actions and 89 of 99
+assertions passed. The other actions reached observation execution and failed with assertion
+errors or missing committed producers or consumers. Resolver also logged local Resources model
+discovery timeouts. The Reasoner remained operational with zero active cycles after the suite.
+The baseline stopped before observation execution, so its duration measures rejection only.
+
+### Model candidate discovery under the same outage
+
+All 16 failures in the 30-action anonymous run overlapped model discovery failures at the
+loopback Resources service. Resolver logged 63 supplier deadline failures during those cases.
+The account-backed default observer warning appeared during `monthly_process`, which passed.
+
+The model candidate client now requests the compact response on its candidate POST. The
+request body remains compatible with protocol 1 and older suppliers can ignore the response
+preference. A supplier without the candidate endpoint still uses the authorized namespace
+listing. The client preserves caller authorization and derives no observation, transaction,
+or Runtime routing headers for a source catalog request.
+
+On the same local Resources instance, both HTTP sequences returned the same eight VXII
+candidates. Response bodies fell from 619,310 to 76,395 bytes and requests fell from two to one
+per uncached snapshot. After one warm-up per sequence, three interleaved trials measured a
+median of 610.3 ms (569.4–865.8 ms) for the capabilities GET plus candidate POST and 11.3 ms
+(11.3–24.7 ms) for the negotiated POST.
+
+After deploying the client to Resolver and the endpoint to Resources, the anonymous rerun
+passed all 30 cases and 150 assertions in 26m 31s. Resolver logged zero candidate discovery
+deadlines. The Hub connection still timed out after the run. The suite duration includes the
+model execution and assertions that the earlier failed run never reached.
+
 ### Observation table aggregation
 
 The numeric snapshot benchmark compares the same 32 counts over a 256 × 256 native double grid

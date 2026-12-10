@@ -559,6 +559,7 @@ public interface ServicesAPI {
     String SEMANTIC_CYCLE_MODELS = API_BASE + "/semantic/cycle/models/{knowledgeClass}";
     /** Authenticated source catalog supplier; no ContextScope or graph callback is required. */
     String MODEL_CANDIDATES = API_BASE + "/models/candidates";
+    String MODEL_CANDIDATE_PROTOCOL_HEADER = "X-Klab-Model-Candidate-Protocol";
 
     String WORKFLOWS = API_BASE + "/workflows";
     String WORKFLOW = WORKFLOWS + "/{workflowId}";

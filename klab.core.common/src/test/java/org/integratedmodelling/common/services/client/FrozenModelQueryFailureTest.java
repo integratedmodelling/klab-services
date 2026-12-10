@@ -20,14 +20,17 @@ import org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycle
 import org.junit.jupiter.api.Test;
 
 class FrozenModelQueryFailureTest {
-  @Test void supplierDeadlineIncludesCapabilityNegotiationAndIsNotRetriedWithinAttempt() throws Exception {
+  @Test void supplierDeadlineCancelsTheRequestAndIsNotRetriedWithinAttempt() throws Exception {
     var entered=new java.util.concurrent.CountDownLatch(1);
     var interrupted=new java.util.concurrent.CountDownLatch(1);
-    var client=mock(ResourcesClient.class,CALLS_REAL_METHODS);
-    doReturn("slow").when(client).serviceId();doReturn(1).when(client).candidateTimeoutSeconds();
+    var http=mock(Utils.Http.Client.class);
+    when(http.withResourceSupplierScope(any())).thenReturn(http);
+    when(http.withTimeout(anyInt())).thenReturn(http);
+    var client=client(http);
+    doReturn(1).when(client).candidateTimeoutSeconds();
     doAnswer(call->{entered.countDown();try {new java.util.concurrent.CountDownLatch(1).await();}
       catch(InterruptedException expected){interrupted.countDown();Thread.currentThread().interrupt();}
-      return null;}).when(client).capabilities(any());
+      return null;}).when(http).postResourceSnapshot(anyString(),any(),eq(ResourceSet.class));
     try(var session=ModelCandidateSources.openSession()) {
       assertTimeoutPreemptively(java.time.Duration.ofSeconds(3),()->{
         // Keep the attempt session on this thread, including both dependency requests.
@@ -38,7 +41,7 @@ class FrozenModelQueryFailureTest {
         });
       });
       assertEquals(0,entered.getCount());assertTrue(interrupted.await(2,java.util.concurrent.TimeUnit.SECONDS));
-      verify(client,times(1)).capabilities(any());
+      verify(http,times(1)).postResourceSnapshot(anyString(),any(),eq(ResourceSet.class));
     }
   }
   static ContextScope scope(ResourcesService service,boolean bound) {
@@ -51,8 +54,6 @@ class FrozenModelQueryFailureTest {
   static ResourcesClient client(Utils.Http.Client http) throws Exception {
     var client=mock(ResourcesClient.class,CALLS_REAL_METHODS);doReturn("supplier").when(client).serviceId();
     doReturn(URI.create("https://user:secret-password@supplier.example/resources?token=secret-query#secret-fragment").toURL()).when(client).getUrl();
-    var advertised=new org.integratedmodelling.common.services.ResourcesCapabilitiesImpl();advertised.setModelCandidateProtocol(1);
-    doReturn(advertised).when(client).capabilities(any());
     var field=BaseServiceClient.class.getDeclaredField("client");field.setAccessible(true);field.set(client,http);return client;
   }
   @Test void supplierRequestPreservesUserButNeverRequiresPrivateRuntimeOrCycle() throws Exception {
@@ -61,8 +62,10 @@ class FrozenModelQueryFailureTest {
     server.createContext("/",exchange->{try {
       assertEquals(ServicesAPI.RESOURCES.MODEL_CANDIDATES,exchange.getRequestURI().getPath());
       for(var name:List.of(ServicesAPI.SCOPE_HEADER,ServicesAPI.SERVICE_ID_HEADER,ServicesAPI.TRANSACTION_ID_HEADER,
-          ServicesAPI.RESOLUTION_CYCLE_HEADER,ServicesAPI.CONTEXT_OBSERVATION_ID_HEADER,ServicesAPI.CONSEQUENCE_HEADER))
+          ServicesAPI.RESOLUTION_CYCLE_HEADER,ServicesAPI.CONTEXT_OBSERVATION_ID_HEADER,ServicesAPI.CONSEQUENCE_HEADER,
+          ServicesAPI.DEPLOYMENT_ACCESS_HEADER))
         assertNull(exchange.getRequestHeaders().getFirst(name),name);
+      assertEquals("2",exchange.getRequestHeaders().getFirst(ServicesAPI.RESOURCES.MODEL_CANDIDATE_PROTOCOL_HEADER));
       assertEquals("test-user",exchange.getRequestHeaders().getFirst(ServicesAPI.USERNAME_HEADER));
       assertEquals("user-credential",exchange.getRequestHeaders().getFirst("Authorization"));
       var text=new String(exchange.getRequestBody().readAllBytes());assertFalse(text.contains("private-runtime"));assertFalse(text.contains("cycle"));
@@ -72,6 +75,8 @@ class FrozenModelQueryFailureTest {
       try(var out=exchange.getResponseBody()){out.write(bytes);}});server.start();
     try(var http=Utils.Http.getClient("http://127.0.0.1:"+server.getAddress().getPort(),null)) {
       var client=client(http);var scope=scope(client,true);var user=mock(UserIdentity.class);
+      when(scope.getContextObservation()).thenThrow(new AssertionError("Supplier must not load observations"));
+      http.setHeader(ServicesAPI.DEPLOYMENT_ACCESS_HEADER,"private-deployment-access");
       when(user.getUsername()).thenReturn("test-user");when(user.getId()).thenReturn("user-credential");
       when(user.getData()).thenReturn(Parameters.create());when(user.getGroups()).thenReturn(List.of());when(scope.getUser()).thenReturn(user);
       try(var snapshot=ModelCandidateSources.openSession()) {
@@ -84,11 +89,12 @@ class FrozenModelQueryFailureTest {
     var paths=new ArrayList<String>();var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
     server.createContext("/",exchange->{paths.add(exchange.getRequestURI().getPath());
       assertNull(exchange.getRequestHeaders().getFirst(ServicesAPI.SCOPE_HEADER));exchange.getRequestBody().readAllBytes();
-      if(exchange.getRequestURI().getPath().equals(ServicesAPI.RESOURCES.MODEL_CANDIDATES)){exchange.sendResponseHeaders(500,-1);exchange.close();return;}
+      if(exchange.getRequestURI().getPath().equals(ServicesAPI.RESOURCES.MODEL_CANDIDATES)){exchange.sendResponseHeaders(404,-1);exchange.close();return;}
       var bytes="[]".getBytes();exchange.sendResponseHeaders(200,bytes.length);try(var out=exchange.getResponseBody()){out.write(bytes);}});server.start();
     try(var http=Utils.Http.getClient("http://127.0.0.1:"+server.getAddress().getPort(),null)) {
-      var client=client(http);doReturn(new org.integratedmodelling.common.services.ResourcesCapabilitiesImpl()).when(client).capabilities(any());assertTrue(client.query(Parameters.create(),KlabAsset.KnowledgeClass.MODEL,ResourceSet.class,scope(client,true)).getFirst().isEmpty());
-      assertEquals(1,paths.size());assertTrue(paths.getFirst().contains("/list/"));
+      var client=client(http);assertTrue(client.query(Parameters.create(),KlabAsset.KnowledgeClass.MODEL,ResourceSet.class,scope(client,true)).getFirst().isEmpty());
+      assertEquals(2,paths.size());assertEquals(ServicesAPI.RESOURCES.MODEL_CANDIDATES,paths.getFirst());
+      assertTrue(paths.getLast().contains("/list/"));
       assertFalse(paths.stream().anyMatch(p->p.contains("semantic/cycle")));
     }finally{server.stop(0);}
   }

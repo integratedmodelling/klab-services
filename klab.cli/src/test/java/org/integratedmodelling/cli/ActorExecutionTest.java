@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Consumer;
 import org.integratedmodelling.common.runtime.actors.AgentImpl;
+import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.cli.CommandLine;
 import org.integratedmodelling.klab.api.collections.DomainObject;
@@ -61,10 +62,12 @@ class ActorExecutionTest {
   }
 
   @Test
-  void retrievesASynchronizedTestOnceAndReportsAssertionFailure() {
+  void retrievesASynchronizedTestOnceAndWritesTheFailedReport() throws Exception {
     var urn = "project/tests.example";
     var line = line(urn);
     line.getOptions().put("urn", true);
+    var reportPath = temp.resolve("test report.json");
+    line.getOptions().put("output", reportPath.toString());
     var running = DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000L);
     var done = DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000L,
         "end", 1015L, "outcome", false,
@@ -92,6 +95,13 @@ class ActorExecutionTest {
     var error = assertThrows(IllegalStateException.class,
         () -> execution.run(line, true, () -> localServices));
     assertEquals("Test case failed", error.getMessage());
+    var saved = Utils.Json.parseObject(Files.readString(reportPath), DomainObject.class);
+    assertEquals(2, saved.get("tests", 0));
+    assertEquals(1, saved.get("testsFailed", 0));
+    assertEquals(1, saved.get("assertionsFailed", 0));
+    assertEquals(2, saved.getChildren().size());
+    assertEquals("Expected two regions",
+        saved.getChildren().getFirst().getChildren().getFirst().description());
     assertEquals(List.of(
         "RUN  Verify region",
         "FAIL  Verify region  15 ms",
@@ -162,7 +172,7 @@ class ActorExecutionTest {
     var report = DomainObject.create("start", 90L, "end", 160L, "tests", 1,
         "testsFinished", 1L, "testsFailed", 0L, "assertions", 1L, "assertionsFailed", 0L, test);
     feedback.accept(RuntimeAgent.TestMessageType.TESTCASE_FINISHED.messageClass(), report);
-    assertDoesNotThrow(feedback::complete);
+    assertDoesNotThrow(() -> feedback.complete(null));
     assertEquals(2, progress.size());
     assertEquals("PASS  verify  50 ms", progress.getFirst().toString());
     assertEquals("PASS  1/1 tests completed, 1 passed, 0 failed, 0 incomplete | "
@@ -174,8 +184,10 @@ class ActorExecutionTest {
     var feedback = new TerminalTestFeedback(progress::add);
     feedback.accept(RuntimeAgent.TestMessageType.TEST_STARTED.messageClass(),
         DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000));
-    var error = assertThrows(IllegalStateException.class, feedback::complete);
+    var reportPath = temp.resolve("missing.json");
+    var error = assertThrows(IllegalStateException.class, () -> feedback.complete(reportPath));
     assertEquals("The runtime did not return a test report", error.getMessage());
+    assertFalse(Files.exists(reportPath));
     assertEquals("INCOMPLETE  Verify region", progress.get(1).toString());
     assertTrue(progress.getLast().toString().contains("0/1 reported tests completed"));
   }
