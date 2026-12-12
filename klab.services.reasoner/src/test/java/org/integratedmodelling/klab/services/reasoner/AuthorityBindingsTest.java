@@ -5,10 +5,46 @@ import static org.mockito.Mockito.*;
 import java.util.Map;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
+import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.services.reasoner.internal.AuthorityBindings;
 import org.junit.jupiter.api.Test;
 
 class AuthorityBindingsTest {
+  @Test void matchingUsesTheSelectedReleaseAndDeduplicatesWithinTheBatch() throws Exception {
+    var configuration = request("FAUNA", "life:Taxon");
+    var provider = mock(Authority.class);
+    String urn = (String) configuration.parameters().get("urn");
+    when(provider.getUrn()).thenReturn(urn);
+    when(provider.configure(configuration)).thenReturn("private-provider-handle");
+    var identity = mock(Authority.Identity.class);
+    when(identity.getId()).thenReturn("ACCEPTED");
+    when(identity.getConceptName()).thenReturn("taxon_123_ABC");
+    when(identity.getLabel()).thenReturn("Accepted name");
+    var name = new AuthorityMatchRequest.Input(null, Map.of("scientificName", "Synonym"));
+    var code = new AuthorityMatchRequest.Input("SYN", Map.of());
+    when(provider.reconcile(anyString(), eq(name.fields()))).thenReturn(identity);
+    when(provider.resolveIdentity(anyString(), eq("SYN"))).thenReturn(identity);
+    var bindings = new AuthorityBindings();
+    bindings.configure(configuration, provider);
+    var result = bindings.match(new AuthorityMatchRequest("FAUNA", urn, null, java.util.List.of(code, name, name)));
+    assertEquals(java.util.Collections.nCopies(3, new AuthorityMatchRequest.Match("ACCEPTED", "Accepted name", null)), result.matches());
+    assertNotEquals("private-provider-handle", result.revision());
+    verify(provider).reconcile("private-provider-handle", name.fields());
+    assertThrows(IllegalStateException.class, () -> bindings.match(new AuthorityMatchRequest("FAUNA", urn, "stale", java.util.List.of())));
+    assertThrows(IllegalArgumentException.class, () -> bindings.match(new AuthorityMatchRequest("FAUNA", "wrong", null, java.util.List.of())));
+    when(identity.getNotifications()).thenReturn(java.util.List.of(Notification.error("ambiguous", Notification.Outcome.Ignored)));
+    var retry = new AuthorityMatchRequest("FAUNA", urn, result.revision(), java.util.List.of(name));
+    assertNull(bindings.match(retry).matches().getFirst().id());
+    when(identity.getNotifications()).thenReturn(java.util.List.of(Notification.error("provider offline")));
+    assertThrows(IllegalStateException.class, () -> bindings.match(retry));
+    bindings.clear();
+    var replacement = request("FAUNA", "life:OtherRoot");
+    when(provider.configure(replacement)).thenReturn("private-provider-handle");
+    bindings.configure(replacement, provider);
+    assertThrows(IllegalStateException.class, () -> bindings.match(retry));
+  }
+
   @Test void stagedProviderValidatesOncePerBatchAndReleasesAFailedBridge() {
     var provider = mock(org.integratedmodelling.klab.api.services.WorldviewBoundAuthority.class);
     var reasoner = mock(org.integratedmodelling.klab.api.services.Reasoner.class);

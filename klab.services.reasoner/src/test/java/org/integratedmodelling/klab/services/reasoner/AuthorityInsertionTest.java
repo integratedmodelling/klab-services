@@ -9,6 +9,7 @@ import org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
 import org.integratedmodelling.klab.api.services.resources.objects.AuthorityIdentity;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
@@ -42,7 +43,16 @@ class AuthorityInsertionTest {
     when(provider.resolveIdentity("private", "123")).thenReturn(identity);
     assertThrows(InvocationTargetException.class, () -> method.invoke(service, "TAXA", "123", scope));
     verifyNoInteractions(owl);
-    identity.setNotifications(List.of()); var concept = mock(Concept.class);
+    identity.setNotifications(List.of());
+    identity.setConceptName("taxon123");
+    when(provider.getUrn()).thenReturn("provider.taxa");
+    var batch = new AuthorityMatchRequest("TAXA", "provider.taxa", null,
+        List.of(new AuthorityMatchRequest.Input("alias", Map.of())));
+    assertEquals("123", service.matchAuthorityIdentities(batch, scope).matches().getFirst().id());
+    assertThrows(SecurityException.class, () -> service.matchAuthorityIdentities(batch, null));
+    assertThrows(NoSuchElementException.class, () -> service.matchAuthorityIdentities(batch, mock(Scope.class)));
+    verifyNoInteractions(owl);
+    var concept = mock(Concept.class);
     when(concept.is(SemanticType.IDENTITY)).thenReturn(true); when(owl.getConcept("TAXA:123")).thenReturn(concept);
     var selected = (SemanticSearchSession.AuthoritySelection) method.invoke(service, "TAXA", "123", scope);
     assertEquals("TAXA:123", selected.declaration()); assertSame(concept, selected.concept());

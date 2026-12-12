@@ -5,8 +5,8 @@ locations in elevation bands, compare measured area across regions, or show a fi
 each summary row. Publish the layout as a named k.IM statement and request it in the twin and
 subject you want to study. The same definition can be used for different study areas.
 
-Observation tables compute reports from observations. For classifier rules that map values to
-outputs inside a model, see [k.IM lookup tables](KIM.md).
+The `table` class takes a report layout. Model actions can also use named classifier tables
+to map values to outputs. [k.IM `define` object classes](KIM_DEFINE_CLASSES.md#table) · [Lookup and match tables](KIM.md#65-lookup-and-match-tables)
 
 ## Define a table
 

@@ -1141,7 +1141,9 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
     try (var lease = lease();
         var profile = SemanticExecutionProfile.start(name, semanticSessionId, lease.generation(), null, started)) {
       // Retain the generation, but not its monitor, while Runtime materialization calls back.
-      var prepared = Arrays.stream(supplied).map(AcceptedSemanticRuntime::prepareScopes).toArray();
+      // Matching source records needs the caller's authority rights and no observer materialization.
+      var prepared = name.equals("matchAuthorityIdentities") ? supplied
+          : Arrays.stream(supplied).map(AcceptedSemanticRuntime::prepareScopes).toArray();
       if (profile != null) profile.preparedAt = System.nanoTime();
       requireOpen();
       if (coordinator.status().acceptedGeneration() != lease.generation())

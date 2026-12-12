@@ -15,9 +15,9 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 public final class SemanticCycleCodec {
   private SemanticCycleCodec() {}
 
-  /** Capabilities uses caller permissions, but never an observation/observer perspective. */
+  /** Capability and authority reads use caller permissions independently of the observer. */
   public static boolean usesPerspective(Method method) {
-    return !method.getName().equals("capabilities")
+    return !method.getName().equals("capabilities") && !method.getName().equals("matchAuthorityIdentities")
         && (method.getName().equals("validateDocument")
             || Arrays.stream(method.getParameterTypes()).anyMatch(Scope.class::isAssignableFrom));
   }
@@ -28,6 +28,7 @@ public final class SemanticCycleCodec {
           "resolveObservable",
           "resolveModelPorts",
           "qualifyObject",
+          "matchAuthorityIdentities",
           "entailsAttributedPredicate",
           "declareObservable",
           "buildConcept",

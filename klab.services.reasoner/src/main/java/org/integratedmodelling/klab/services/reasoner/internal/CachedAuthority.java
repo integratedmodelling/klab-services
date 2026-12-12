@@ -264,7 +264,7 @@ public final class CachedAuthority implements Authority {
         && (identity.getNotifications() == null || identity.getNotifications().stream()
             .noneMatch(notification -> notification.getLevel() == Notification.Level.Error));
   }
-  private static String canonical(Object value) {
+  static String canonical(Object value) {
     try { return JSON.writeValueAsString(value); }
     catch (Exception e) { throw new IllegalArgumentException("Authority cache parameters must be JSON serializable", e); }
   }

@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.api.lang.kim.KimObservable;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchResponse;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest;
@@ -93,6 +94,11 @@ public interface Reasoner extends KlabService {
           org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest request,
           Scope scope) {
     throw new UnsupportedOperationException("Authority search is not supported");
+  }
+
+  /** Read canonical identities through a configured provider, using the caller's authority rights. */
+  default AuthorityMatchRequest.Result matchAuthorityIdentities(AuthorityMatchRequest request, Scope scope) {
+    throw new UnsupportedOperationException("Authority matching is unavailable");
   }
 
   /** Scoped semantic sessions. HTTP callers must retain the same authenticated user. */

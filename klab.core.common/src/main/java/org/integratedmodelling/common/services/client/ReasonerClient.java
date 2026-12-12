@@ -23,6 +23,7 @@ import org.integratedmodelling.klab.api.lang.LogicalConnector;
 import org.integratedmodelling.klab.api.lang.kim.KimConceptStatement;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.*;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticSearchResponse;
 import org.integratedmodelling.klab.api.services.reasoner.objects.ConcretizationRequest;
@@ -265,6 +266,12 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
             request,
             org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse
                 .class);
+  }
+
+  @Override
+  public AuthorityMatchRequest.Result matchAuthorityIdentities(AuthorityMatchRequest request, Scope scope) {
+    return client.withScope(scope).postRequired(ServicesAPI.REASONER.AUTHORITY_MATCH, request,
+        AuthorityMatchRequest.Result.class);
   }
 
   @Override

@@ -259,6 +259,7 @@ public interface ServicesAPI {
     String AUTHORITY_CODELISTS = API_BASE + "/authority/codelists";
 
     String AUTHORITY_SEARCH = API_BASE + "/authority/search";
+    String AUTHORITY_MATCH = API_BASE + "/authority/match";
     String AUTHORITY_PREVIEW = API_BASE + "/authority/{authority}/preview/{page}";
     String AUTHORITY_HIERARCHY = API_BASE + "/authority/hierarchy";
 

@@ -43,6 +43,9 @@ class LookupTableLanguageAdapterTest {
           start: '2024-01-01', end: '2024-01-31', alertlevel: 'Orange;Red', predicate.eq: 'hazard:Seismic'
         } as each test:Disaster;
         model klab:opendata:eonet:wildfires { source: 'InciWeb' } as each test:Wildfire;
+        model klab:opendata:usgs:earthquakes { start: '2019-07-06', end: '2019-07-06', minmagnitude: 7 } as each test:Earthquake;
+        model klab:opendata:gbif:occurrences { taxon: 'FAUNA:5WZLF', qualifyTaxon: true, limit: 25 } as each test:Occurrence;
+        model klab:opendata:gbif:occurrences { authority: 'FAUNA' } as each test:Occurrence;
         """), "test-project", List.of(), 1L);
     var mapper = JacksonConfiguration.newObjectMapper();
     var restored = mapper.readValue(mapper.writeValueAsBytes(namespace), KimNamespace.class);
@@ -58,6 +61,13 @@ class LookupTableLanguageAdapterTest {
     assertEquals("hazard:Seismic", all.getParameters().get("predicate.eq"));
     var wildfire = ((KimModel) restored.getStatements().get(4)).getResourceUrns().getFirst();
     assertEquals("InciWeb", wildfire.getParameters().get("source"));
+    var quake = ((KimModel) restored.getStatements().get(5)).getResourceUrns().getFirst();
+    assertEquals("7", quake.getParameters().get("minmagnitude"));
+    var occurrences = ((KimModel) restored.getStatements().get(6)).getResourceUrns().getFirst();
+    assertEquals(java.util.Map.of("taxon", "FAUNA:5WZLF", "qualifyTaxon", "true", "limit", "25"),
+        occurrences.getParameters());
+    assertEquals("FAUNA", ((KimModel) restored.getStatements().get(7)).getResourceUrns().getFirst()
+        .getParameters().get("authority"));
   }
 
   @Test

@@ -14,6 +14,32 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class AuthoritySearchControllerTest {
+  @Test void authorityMatchesRequireTheCallingScopeAndReturnOnlyCanonicalFields() throws Exception {
+    var service = mock(ReasonerService.class);
+    var server = mock(ReasonerServer.class);
+    when(server.klabService()).thenReturn(service);
+    var controller = new AuthoritySearchController();
+    ReflectionTestUtils.setField(controller, "reasoner", server);
+    var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+    var body = """
+        {"authority":"FAUNA","providerUrn":"klab.authority.taxa","inputs":[{"fields":{"scientificName":"Corvus corax"}}]}
+        """;
+    var uri = ServicesAPI.REASONER.AUTHORITY_MATCH;
+    mvc.perform(post(uri).contentType("application/json").content(body)).andExpect(status().isForbidden());
+    var scope = mock(ContextScope.class);
+    var user = mock(EngineAuthorization.class);
+    when(user.getScope()).thenReturn(scope);
+    var request = new AuthorityMatchRequest("FAUNA", "klab.authority.taxa", null,
+        List.of(new AuthorityMatchRequest.Input(null, java.util.Map.of("scientificName", "Corvus corax"))));
+    when(service.matchAuthorityIdentities(request, scope)).thenReturn(new AuthorityMatchRequest.Result("FAUNA", "revision",
+        List.of(new AuthorityMatchRequest.Match("CODE", "Corvus corax", null))));
+    var response = mvc.perform(post(uri).principal(user).contentType("application/json").content(body)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.matches[0].id").value("CODE")).andExpect(header().string("Cache-Control", "no-store"))
+        .andReturn().getResponse();
+    assertTrue(response.getContentAsByteArray().length < 200);
+    verify(service).matchAuthorityIdentities(request, scope);
+  }
+
   @Test void explorerTermsAreBoundedAndRequireTheReadersAuthorityAccess() throws Exception {
     var service = mock(ReasonerService.class);
     var server = mock(ReasonerServer.class);

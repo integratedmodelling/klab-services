@@ -85,6 +85,10 @@ Model resolution through `query` uses the typed convention
 `{"observable": <Observable>}`, `KnowledgeClass.MODEL`, and `ResourceSet.class`. This preserves the
 old semantic model-candidate operation while keeping it under the generic query API.
 
+A k.IM model can use `inline:resources:<namespace>:<name>` to refer to an adapter
+configuration in its own namespace. Runtime reads the definition and builds a resource in
+the execution scope. [`define resource` syntax and example](KIM_DEFINE_CLASSES.md#resource)
+
 #### Universal resources
 
 A resource URN whose node (first element) is `klab`, such as `klab:random:...`, is universal. It

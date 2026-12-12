@@ -5,6 +5,8 @@ It is distinct from the authenticated identity, the provenance agent, and the ex
 k.Actors agent. This contract covers default selection, connection preparation, interactive
 observer choice, and maintenance of perceived geometry.
 
+To author a named observer in a k.IM namespace, see the [`define observer` reference](KIM_DEFINE_CLASSES.md#observer).
+
 ## Project and worldview contract
 
 Project-owned settings are stored in `META-INF/manifest.json`, alongside dependency, version and worldview declarations:

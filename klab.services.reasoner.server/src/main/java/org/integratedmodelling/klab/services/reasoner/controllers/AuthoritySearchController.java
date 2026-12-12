@@ -61,4 +61,18 @@ public class AuthoritySearchController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid authority search request");
     }
   }
+
+  @PostMapping(value = ServicesAPI.REASONER.AUTHORITY_MATCH, produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<AuthorityMatchRequest.Result> match(@RequestBody AuthorityMatchRequest request, Principal principal) {
+    var scope = authorizedScope(principal);
+    try {
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reasoner.klabService().matchAuthorityIdentities(request, scope));
+    } catch (SecurityException e) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authority access denied");
+    } catch (java.util.NoSuchElementException e) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Authority is unavailable");
+    } catch (IllegalArgumentException e) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid authority match request");
+    }
+  }
 }

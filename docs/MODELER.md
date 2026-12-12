@@ -37,15 +37,15 @@ The Modeler entry point is currently named
 asset to a canonical `Observation` and calls
 `RuntimeService.submit(observation, submissionContext)`. The `adding` flag is
 available for front-end gestures but is not currently interpreted by this method.
-URN discovery is the caller's responsibility: this method accepts resolved
-assets and unwraps `NavigableKlabStatement` delegates, rather than looking up
-arbitrary string URNs itself.
+It accepts resolved assets and unwraps `NavigableKlabStatement` delegates. Given a
+qualified k.IM object name and a selected twin, it asks Resources for the named definition
+and then for a model if the definition lookup has no result.
 
 | Selected asset | Conversion and constraints |
 | --- | --- |
 | Runtime `Observable` | `ObservableSubmission` derives geometry and, where needed, collective semantics from the selected scope. |
 | `KimModel` | Builds from the model's first observable; adds namespace, project, and `UsingModel` constraints. |
-| Classified `KimSymbolDefinition` | Builds from its map; adds namespace and project constraints. Classification selects the behavior below. |
+| Classified `KimSymbolDefinition` | The class selects the action below. Observation and table submissions carry namespace and project constraints. |
 | `KimObservable` | Resolves the declaration through the reasoner and builds an unresolved observation. |
 | Other statements | Only implemented statement conversions should be submitted; unsupported assets can produce an empty observation. |
 
@@ -59,9 +59,9 @@ semantics when necessary. Invalid inputs return failed futures.
 
 ### Classified `define` statements
 
-k.IM's definition class is an identifier, so `query` requires no new grammar
-keyword. The shared `ObservationBuilderImpl` handles the observation-bearing
-classes, including callers outside the Modeler.
+The shared `ObservationBuilderImpl` interprets `observation`, `observer` and `query`.
+The Modeler also handles named reports and grid installation. For source syntax, map fields
+and the consumers of each class, see the [k.IM `define` object class reference](KIM_DEFINE_CLASSES.md).
 
 | Definition class | Initial ID | Behavior |
 | --- | --- | --- |
@@ -69,17 +69,10 @@ classes, including callers outside the Modeler.
 | `observer` | `-1` | Same map conversion, with `Metadata.IM_OBSERVER_TAG` and the Modeler's `UseAsObserver` constraint. |
 | `query` | `Observation.QUERY_ID` (`0`) | Read-only lookup/mediation against existing knowledge; no resolution of missing coverage. |
 | `grid` | No observation submission | Calls `configureGrid` on the current digital twin and returns an informational empty observation, including alignment warnings. |
+| `table` | `-1` | Submits the named table model in the focused subject's geometry. Read the resulting observation to compute the report. [Observation tables](TABLES.md#request-and-export-a-table) |
 
-Observation-bearing definitions require a map body. `semantics` identifies the
-requested observable, including units, currency, or range modifiers. `space`
-and `time`, or a nested `geometry` map, define the requested geometry. Spatial
-keys include `shape`, `grid`, and `projection`/`crs`; temporal keys include
-`year`, `start`, `end`, and `step`. The builder also handles `contextualization`
-data, which cannot be combined with explicit geometry. Additional properties
-are retained as metadata. The definition supplies identity as
-`<namespace>:<name>`; it need not repeat identity inside its map.
-
-For example, in a namespace importing the relevant observable:
+A query uses the same `semantics` and geometry fields as an observation request.
+For example, this definition requests temperature in kelvin for 2020.
 
 ```kim
 define query temperature_view as {

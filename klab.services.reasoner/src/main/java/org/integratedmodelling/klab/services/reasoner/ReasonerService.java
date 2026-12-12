@@ -75,6 +75,7 @@ import org.integratedmodelling.klab.services.reasoner.internal.AuthorityReposito
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityCodelistResponse;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityIdentitySyntax;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.ExplorerIdentityRequest;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
@@ -492,6 +493,20 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                   .Status.UNAVAILABLE,
               "Authority is not configured");
     }
+  }
+
+  @Override
+  public synchronized AuthorityMatchRequest.Result matchAuthorityIdentities(AuthorityMatchRequest request, Scope scope) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("matchAuthorityIdentities", new Class<?>[] {AuthorityMatchRequest.class, Scope.class},
+          new Object[] {request, scope});
+    String local = request.authority();
+    int rank = local.lastIndexOf('.');
+    if (rank > 0 && authorityBindings.get(local) == null) local = local.substring(0, rank);
+    var definition = authorizedAuthority(local, scope);
+    if (!request.providerUrn().equals(definition.provider().urn()))
+      throw new IllegalArgumentException("The selected authority is backed by a different provider");
+    return authorityBindings.match(request);
   }
 
   private synchronized SemanticSearchSession.AuthoritySelection resolveAuthoritySelection(

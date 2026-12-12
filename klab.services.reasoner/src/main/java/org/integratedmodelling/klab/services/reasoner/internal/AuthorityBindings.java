@@ -16,6 +16,10 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.WorldviewBoundAuthority;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
 import org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest.Input;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthorityMatchRequest.Match;
+import org.integratedmodelling.klab.api.services.runtime.Notification;
 
 /** Configured bridges owned by one Reasoner's loaded worldview. Provider state stays in the provider. */
 public final class AuthorityBindings {
@@ -360,6 +364,46 @@ public final class AuthorityBindings {
   }
 
   public synchronized Binding get(String name) { return bindings.get(name); }
+
+  public synchronized AuthorityMatchRequest.Result match(AuthorityMatchRequest request) {
+    var binding = find(request.authority());
+    if (binding == null) throw new java.util.NoSuchElementException("Authority is not configured");
+    if (!request.providerUrn().equals(binding.provider().getUrn()))
+      throw new IllegalArgumentException("The selected authority is backed by a different provider");
+    // The production cache ID includes the binding and provider fingerprint. A direct provider
+    // can reuse its handle for other configurations, so include its declaration in that case.
+    String bindingKey = binding.provider() instanceof CachedAuthority ? binding.id()
+        : CachedAuthority.canonical(List.of(binding.id(), binding.request()));
+    String revision = CachedAuthority.digest(bindingKey);
+    if (request.revision() != null && !revision.equals(request.revision()))
+      throw new IllegalStateException("The authority binding changed during the query");
+    var unique = new HashMap<Input, Match>();
+    var matches = new ArrayList<Match>(request.inputs().size());
+    for (var input : request.inputs())
+      matches.add(unique.computeIfAbsent(input, key -> matchInput(binding, key)));
+    return new AuthorityMatchRequest.Result(binding.request().name(), revision, matches);
+  }
+
+  private static Match matchInput(Binding binding, Input input) {
+    var identity = input.code() == null ? binding.provider().reconcile(binding.id(), input.fields())
+        : binding.provider().resolveIdentity(binding.id(), input.code());
+    if (identity == null) throw new IllegalStateException("Authority returned no response");
+    var notifications = identity.getNotifications();
+    var errors = notifications == null ? List.<Notification>of()
+        : notifications.stream().filter(n -> n.getLevel().severity >= Notification.Level.Error.severity).toList();
+    if (!errors.isEmpty()) {
+      if (input.code() == null && errors.stream().allMatch(n -> n.getOutcome() == Notification.Outcome.Ignored))
+        return new Match(null, null, null);
+      throw new IllegalStateException("Authority lookup or reconciliation failed for " + binding.request().name());
+    }
+    if (identity.getId() == null || identity.getId().isBlank() || identity.getConceptName() == null)
+      throw new IllegalStateException("Authority returned an incomplete identity");
+    var docs = identity.getDocumentation();
+    var page = docs == null ? null : docs.get("text/html");
+    String reference = page != null && Set.of("http", "https").contains(page.getProtocol()) && page.getUserInfo() == null
+        ? page.toExternalForm() : null;
+    return new Match(identity.getId(), identity.getLabel(), reference);
+  }
 
   /** Exact dotted bindings take precedence over advertised search-only rank aliases. */
   public synchronized Binding find(String name) {

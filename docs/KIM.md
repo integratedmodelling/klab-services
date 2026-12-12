@@ -494,13 +494,13 @@ model ecology:HabitatSuitability
 ;
 ```
 
-Two-way matching uses `match` and a two-way table. The exact table header,
-classifier, and result syntax is defined by the grammar; named tables can be
-declared once with `define` and reused.
+Two-way matching uses `match` and a two-way table. Give a reusable lookup or match table
+an uppercase name with `define NAME as === ... ===;` and refer to it in model actions in
+the same namespace.
 
-Use `define table` to summarize observations in a digital twin, including numeric bands, area
-and mean by polygon, totals, and nested detail. A Runtime-hosted behavior can request the named
-report as a `core.table` handle. [Observation tables](TABLES.md) · [Implementation and APIs](TABLES_IMPLEMENTATION.md)
+Use the `table` object class to summarize observations in a digital twin, including numeric
+bands, area and mean by polygon, totals, and nested detail. A Runtime-hosted behavior can
+request the named report as a `core.table` handle. [`define table` reference](KIM_DEFINE_CLASSES.md#table) · [Observation tables](TABLES.md) · [Implementation and APIs](TABLES_IMPLEMENTATION.md)
 
 ## 7. Resource URNs
 
@@ -523,6 +523,9 @@ model urn:klab:institution:climate:observations:temperature@2.1
 URN identity is not a promise that every service can access the resource.
 Catalog discovery, authorization, adapter compatibility, and runtime capacity
 remain part of resolution.
+
+A model can also reference an adapter configuration declared in its own namespace using
+`inline:resources:<namespace>:<name>`. [`define resource` and the staging WCS example](KIM_DEFINE_CLASSES.md#resource)
 
 ## 8. Learned and nonsemantic models
 
@@ -562,10 +565,11 @@ intended for discovery and reuse.
 
 ## 9. Definitions and reusable tables
 
-`define` introduces a named value, classifier table, or two-way table:
+`define` binds a value to a name in the namespace. The value can be a literal, a map,
+or a classifier table.
 
 ```kim
-define defaultThreshold as 0.5;
+define default_threshold as 0.5;
 
 define HABITAT_SCORES as
 ===
@@ -576,14 +580,19 @@ ecology:Grassland | 0.6,
 ;
 ```
 
-Definition names and permitted bodies depend on their definition class in the
-active grammar. Definitions are namespace symbols, so imports and visibility
-govern their reuse.
+To give a value a role in a workflow, put its class before its name. For example, the
+Modeler can submit this named region to a digital twin.
 
-The Modeler recognizes classified `define observation`, `define observer`,
-`define query`, and `define grid` statements. Their map conversion, annotations,
-submission IDs, and query/export behavior are documented in
-[Modeler](MODELER.md#classified-define-statements).
+```kim
+define observation study_region as {
+  semantics: earth:Region
+  space: { shape: "EPSG:4326 POLYGON((0 0, 0 1, 1 1, 1 0, 0 0))" }
+};
+```
+
+Use `observer` to nominate an agent, `resource` to configure an adapter, and `table` to
+describe a report. The class reference gives the fields and staging examples for these
+definitions and covers the related `query` and `grid` classes. [k.IM `define` object classes](KIM_DEFINE_CLASSES.md)
 
 ## 10. Scenarios and worldview-bound namespaces
 

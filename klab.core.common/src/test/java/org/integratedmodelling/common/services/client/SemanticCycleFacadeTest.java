@@ -110,6 +110,18 @@ class SemanticCycleFacadeTest {
     assertEquals("test:Abstract",((Concept)decoded.keySet().iterator().next()).getUrn());
     assertEquals("test:Concrete",((Concept)decoded.values().iterator().next()).getUrn());
   }
+  @Test void authorityMatchesRoundTripWithOnlyTheCallingUsersPermissions() {
+    var match = SemanticCycleCodec.method("matchAuthorityIdentities", List.of(AuthorityMatchRequest.class.getName(), Scope.class.getName()));
+    assertFalse(SemanticCycleCodec.usesPerspective(match));
+    var batch = new AuthorityMatchRequest("TAXA", "klab.authority.taxa", null,
+        List.of(new AuthorityMatchRequest.Input(null, Map.of("scientificName", "Corvus corax"))));
+    assertEquals(batch, SemanticCycleCodec.decode(SemanticCycleCodec.encode(batch, AuthorityMatchRequest.class), AuthorityMatchRequest.class));
+    var matchResult = new AuthorityMatchRequest.Result("TAXA", "release",
+        List.of(new AuthorityMatchRequest.Match("XYZ", "Corvus corax", "https://example.org/taxon/XYZ")));
+    assertEquals(matchResult, SemanticCycleCodec.decode(SemanticCycleCodec.encode(matchResult, match.getGenericReturnType()),
+        match.getGenericReturnType()));
+  }
+
   @Test void capabilitiesRetainPortableRevisionSessionAndIdentity() {
     assertEquals(Reasoner.Capabilities.class,SemanticCycleCodec.method("capabilities",List.of(Scope.class.getName())).getReturnType());
     var caps=new org.integratedmodelling.common.services.ReasonerCapabilitiesImpl();
