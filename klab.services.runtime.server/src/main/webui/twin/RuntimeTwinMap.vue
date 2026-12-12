@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import SemanticComposer from "@klab-dashboard/components/SemanticComposer.vue";
@@ -10,7 +10,9 @@ import type { TwinPublicationContent } from "@klab-dashboard/workspaces/model";
 import { twinPagePath } from "./twin-links";
 import { runtimeMapCenter, runtimeMapTiles, runtimeMapZoom } from "./runtime-map-defaults";
 import TwinObservationTree from "./TwinObservationTree.vue";
+import { eventLabel, eventPeriodLabel, type ExplorerParts, type TimeSelection, type TimelineEntry, type TwinSelection } from "./timeline";
 
+const TwinTimeline = defineAsyncComponent(() => import("./TwinTimeline.vue"));
 const TwinGraphView = defineAsyncComponent(() => import("./TwinGraphView.vue"));
 const TwinObservationCard = defineAsyncComponent(() => import("./TwinObservationCard.vue"));
 const PublicationSettings = defineAsyncComponent(() => import("./TwinPublicationSettings.vue"));
@@ -34,6 +36,7 @@ interface ObservationLayer {
   name: string;
   geoJson: string | null;
   quality: boolean;
+  timeless?: boolean;
   image?: { png: string; bounds: [number, number, number, number] };
 }
 
@@ -43,11 +46,21 @@ const props = defineProps<{
   embedded?: boolean;
   standalone?: boolean;
   publication?: boolean;
+  parts?: ExplorerParts;
+  selection?: TwinSelection;
+  disabled?: boolean;
 }>();
+const emit = defineEmits<{ select: [TwinSelection]; title: [string] }>();
+const hasMap = computed(() => props.parts?.map !== false);
+const hasPanel = computed(() => !props.publication && props.parts?.panel !== false);
+const hasComposer = computed(() => !props.publication && props.parts?.composer !== false);
+const hasTimeline = computed(() => !props.publication && props.parts?.timeline !== false);
+const needsView = computed(() => hasMap.value || hasComposer.value);
 const authenticated = computed(() => !props.publication && !props.embedded && props.context.auth.authenticated);
 const path = computed(() => props.publication ? `public/twin-publications/${props.twinKey}`
   : `${authenticated.value ? "" : "public/"}runtime-twin/${props.twinKey}`);
 const view = ref<MapView>();
+watch(() => view.value?.name, name => { if (props.standalone) emit("title", name || ""); });
 const publicationData = ref<TwinPublicationContent>();
 const publicationSettingsOpen = ref(false);
 const error = ref("");
@@ -57,7 +70,10 @@ const observerChoice = ref<string | null>(null);
 const focus = ref<string | null>(null);
 const displayed = ref(new Set<string>());
 const revision = ref(0);
+const period = shallowRef<TimeSelection | null>(null);
+const selectedEntry = shallowRef<TimelineEntry>();
 const canvas = ref<HTMLElement>();
+const mapReady = ref(false);
 const surface = ref<HTMLElement>();
 const basemap = ref(props.publication ? "none" : "street");
 const panelOpen = ref(false);
@@ -77,7 +93,7 @@ let drag: { id: number; x: number; y: number; left: number; top: number; maxX: n
 const promotionEligible = ref(false);
 const promotionBusy = ref(false);
 const promotionFeedback = ref("");
-const promotionPath = computed(() => optionsOpen.value && view.value?.temporaryTemplate
+const promotionPath = computed(() => hasMap.value && props.parts?.maptools !== false && optionsOpen.value && view.value?.temporaryTemplate
   && props.context.auth.authenticated && !props.publication ? path.value + "/promotion" : null);
 
 watch(promotionPath, async (endpoint, _, onCleanup) => {
@@ -163,6 +179,7 @@ let observed: L.GeoJSON | undefined;
 const observationPane = "twin-observations";
 const observationLayers = new Map<string, L.Layer>();
 const observationRequests = new Map<string, AbortController>();
+const timeless = new Set<string>();
 let resize: ResizeObserver | undefined;
 let viewRequest: AbortController | undefined;
 let submissionRequest: AbortController | undefined;
@@ -223,6 +240,7 @@ function drawGeometry(geoJson: string | null) {
 
 async function loadView() {
   viewRequest?.abort();
+  if (!needsView.value) return;
   const request = viewRequest = new AbortController();
   error.value = "";
   try {
@@ -237,6 +255,12 @@ async function loadView() {
       });
       view.value = { name: content.title, observers: [], observerId: null, observedGeoJson, canObserve: false };
       drawGeometry(observedGeoJson);
+      return;
+    }
+    if (!hasMap.value) {
+      const canObserve = authenticated.value && await props.context.api.request<boolean>(path.value + "/can-observe",
+        { signal: request.signal, cache: "no-store" });
+      if (!request.signal.aborted) view.value = { name: "", observers: [], observerId: null, observedGeoJson: null, canObserve };
       return;
     }
     const query = observerChoice.value === null ? "" : `?observer=${encodeURIComponent(observerChoice.value)}`;
@@ -257,8 +281,7 @@ function trackProximity(event: PointerEvent) {
   const nearby = new Set<string>();
   const area = surface.value.getBoundingClientRect();
   for (const [name, element] of controls) {
-    const isTop = name !== "options";
-    if (isTop ? event.clientY > area.top + 100 : event.clientY < area.bottom - 110) continue;
+    if (name === "options" ? event.clientY < area.bottom - 110 : event.clientY > area.top + 100) continue;
     const rect = element.getBoundingClientRect();
     if (event.clientX >= rect.left - 32 && event.clientX <= rect.right + 32 &&
         event.clientY >= rect.top - 32 && event.clientY <= rect.bottom + 32) nearby.add(name);
@@ -280,7 +303,7 @@ async function openComposer() {
 }
 
 function startDrag(event: PointerEvent) {
-  if (event.button !== 0 || !event.isPrimary || !surface.value) return;
+  if (!hasMap.value || event.button !== 0 || !event.isPrimary || !surface.value) return;
   const handle = event.currentTarget as HTMLElement;
   const panel = handle.closest(".control-panel")!.getBoundingClientRect();
   const area = surface.value.getBoundingClientRect();
@@ -329,15 +352,28 @@ async function setDisplayed(id: string, show: boolean) {
     observationRequests.delete(id);
     observationLayers.get(id)?.remove();
     observationLayers.delete(id);
+    timeless.delete(id);
     return;
   }
 
   displayed.value.add(id);
+  if (map) await loadLayer(id, true);
+}
+
+async function loadLayer(id: string, fit: boolean) {
+  observationRequests.get(id)?.abort();
+  observationLayers.get(id)?.remove();
+  observationLayers.delete(id);
   const request = new AbortController();
   observationRequests.set(id, request);
+  const query = new URLSearchParams();
+  if (period.value) {
+    query.set("from", String(period.value.start)); query.set("to", String(period.value.end));
+    if (period.value.revision) query.set("revision", period.value.revision);
+  }
   try {
     const observation = await props.context.api.request<ObservationLayer>(
-      `${path.value}/observations/${encodeURIComponent(id)}/geometry`, { signal: request.signal },
+      `${path.value}/observations/${encodeURIComponent(id)}/geometry` + (query.size ? "?" + query : ""), { signal: request.signal },
     );
     if (request.signal.aborted || !map) return;
     let layer: L.GeoJSON | L.ImageOverlay;
@@ -357,6 +393,11 @@ async function setDisplayed(id: string, show: boolean) {
         pointToLayer: (_, point) => L.circleMarker(point, { ...style, pane: observationPane, radius: 5, fillOpacity: 0.65 }),
       });
     } else {
+      // Keep the requested layer checked. It may have a value again in another period.
+      if (period.value) {
+        layerStatus.value = `No spatial state for ${observation.name} in this period.`;
+        return;
+      }
       displayed.value.delete(id);
       layerStatus.value = observation.quality
         ? `No computed spatial values are available for ${observation.name}.`
@@ -370,12 +411,13 @@ async function setDisplayed(id: string, show: boolean) {
     label.textContent = observation.name;
     layer.bindTooltip(label).addTo(map);
     observationLayers.set(id, layer);
-    if (!graphView.value && !map.getBounds().intersects(bounds)) {
+    if (observation.timeless) timeless.add(id);
+    if (fit && !graphView.value && !map.getBounds().intersects(bounds)) {
       map.fitBounds(bounds, { padding: [35, 35], maxZoom: 14, animate: false });
     }
   } catch {
     if (!request.signal.aborted) {
-      displayed.value.delete(id);
+      if (!period.value) displayed.value.delete(id);
       layerStatus.value = "Could not show the observation on the map. Try again.";
     }
   } finally {
@@ -388,9 +430,59 @@ function clearObservationLayers() {
   for (const layer of observationLayers.values()) layer.remove();
   observationRequests.clear();
   observationLayers.clear();
+  timeless.clear();
   displayed.value.clear();
   layerStatus.value = "";
 }
+
+function choose(value: TwinSelection, entry?: TimelineEntry) {
+  if (props.disabled) return;
+  applySelection(value, entry);
+  emit("select", value);
+}
+
+function applySelection(value: TwinSelection, entry?: TimelineEntry) {
+  if (value === null || value.kind === "time") {
+    if (value?.event === period.value?.event && value?.start === period.value?.start && value?.end === period.value?.end
+        && value?.revision === period.value?.revision && value?.activity === period.value?.activity
+        && value?.observation === period.value?.observation) return;
+    selectedEntry.value = entry;
+    period.value = value;
+    if (map) for (const id of displayed.value) if (!timeless.has(id)) void loadLayer(id, false);
+  } else if (value.kind === "display") void setDisplayed(value.id, value.visible);
+  else if (value.kind === "focus") focus.value = value.id;
+  else if (value.kind === "location" && map) map.panTo([value.lat, value.lon]);
+}
+
+watch([period, mapReady, path], async ([time, ready, endpoint], _, cleanup) => {
+  if (!time?.activity || !time.observation || !ready || !map) return;
+  const request = new AbortController();
+  let layer: L.GeoJSON | undefined;
+  cleanup(() => { request.abort(); layer?.remove(); });
+  try {
+    const data = await props.context.api.request<ObservationLayer>(
+      `${endpoint}/timeline/${encodeURIComponent(time.activity)}/${encodeURIComponent(time.observation)}/geometry`,
+      { signal: request.signal });
+    if (!data.geoJson || request.signal.aborted || !map) return;
+    const style = { pane: observationPane, color: "#805c1d", weight: 2, fillOpacity: 0.3 };
+    layer = L.geoJSON(JSON.parse(data.geoJson), { pane: observationPane, style,
+      pointToLayer: (_, point) => L.circleMarker(point, { ...style, radius: 7 }) });
+    const content = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = selectedEntry.value ? eventLabel(selectedEntry.value) : "Selected event";
+    content.append(title, document.createElement("br"), eventPeriodLabel(time));
+    if (selectedEntry.value) {
+      const { changes, type } = selectedEntry.value;
+      if (type) content.append(document.createElement("br"), type);
+      content.append(document.createElement("br"), changes + (changes === 1 ? " changed observation" : " changed observations"));
+    }
+    layer.bindTooltip(content).bindPopup(content.cloneNode(true) as HTMLElement).addTo(map);
+    const bounds = layer.getBounds();
+    if (bounds.isValid() && !map.getBounds().intersects(bounds)) map.fitBounds(bounds, { padding: [35, 35], maxZoom: 14 });
+  } catch {
+    if (!request.signal.aborted) layerStatus.value = "Could not load the event footprint.";
+  }
+}, { flush: "post" });
 
 function stopJob() {
   submissionRequest?.abort();
@@ -399,7 +491,11 @@ function stopJob() {
 }
 
 async function observe(expression: SemanticResponse) {
-  if (!map || !view.value?.canObserve || !authenticated.value || busy.value) return;
+  if (props.disabled || !view.value?.canObserve || !authenticated.value || busy.value) return;
+  const urn = expression.observable?.urn || expression.declaration;
+  if (!urn) return;
+  emit("select", { kind: "observable", urn });
+  if (!map) return;
   const request = submissionRequest = new AbortController();
   const bounds = map.getBounds();
   busy.value = true;
@@ -409,7 +505,7 @@ async function observe(expression: SemanticResponse) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        expression: expression.observable?.urn || expression.declaration,
+        expression: urn,
         observer: view.value.observerId,
         focus: focus.value,
         bounds: [Math.max(-180, bounds.getWest()), Math.max(-90, bounds.getSouth()),
@@ -463,7 +559,7 @@ const composerApi: ServiceApi = {
 
 watch(basemap, setBasemap);
 watch(observerChoice, () => void loadView());
-watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
+watch([path, () => props.context.auth.username, hasMap, needsView], (_, __, onCleanup) => {
   viewRequest?.abort();
   view.value = undefined;
   publicationData.value = undefined;
@@ -474,6 +570,8 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   lastGeometry = undefined;
   locationRequest++;
   focus.value = null;
+  period.value = null;
+  selectedEntry.value = undefined;
   panelOpen.value = false;
   graphView.value = null;
   inspected.value = undefined;
@@ -488,7 +586,7 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   composerOpen.value = false;
   if (observerChoice.value === null) void loadView();
   else observerChoice.value = null;
-  if (!authenticated.value) return;
+  if (!authenticated.value || !hasMap.value) return;
   const request = new AbortController();
   const pulse = () => {
     if (document.hidden || !view.value?.temporaryTemplate) return;
@@ -507,6 +605,17 @@ watch([path, () => props.context.auth.username], (_, __, onCleanup) => {
   });
 }, { immediate: true });
 
+watch([() => props.selection, path], ([value]) => {
+  if (value !== undefined) applySelection(value);
+}, { immediate: true, flush: "post" });
+
+watch(() => props.disabled, disabled => {
+  if (!disabled) return;
+  inspected.value = undefined;
+  observerOpen.value = historyOpen.value = publicationSettingsOpen.value = false;
+});
+watch(() => hasPanel.value && props.parts?.graphs !== false, enabled => { if (!enabled) graphView.value = null; });
+
 watch(graphView, async (next) => {
   if (!next) {
     await nextTick();
@@ -514,22 +623,40 @@ watch(graphView, async (next) => {
   }
 });
 
-onMounted(() => {
-  if (!canvas.value) return;
-  map = L.map(canvas.value, { zoomControl: false, worldCopyJump: true })
+watch(canvas, (el, _, cleanup) => {
+  if (!el) return;
+  map = L.map(el, { zoomControl: false, worldCopyJump: true })
     .setView(runtimeMapCenter, runtimeMapZoom);
   map.createPane(observationPane).style.zIndex = "410";
   map.attributionControl.setPrefix(false);
-  L.control.zoom({ position: "bottomleft" }).addTo(map);
+  const zoom = L.control.zoom({ position: "bottomleft" });
+  const stopZoom = watch(() => props.parts?.maptools !== false, show => {
+    if (show) zoom.addTo(map!); else zoom.remove();
+  }, { immediate: true });
   street = L.tileLayer(runtimeMapTiles, {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   });
   setBasemap();
+  map.on("click", (e: L.LeafletMouseEvent) => {
+    if (!props.disabled) emit("select", { kind: "location", lat: e.latlng.lat, lon: e.latlng.wrap().lng });
+  });
+  for (const id of displayed.value) void loadLayer(id, false);
   if (view.value) drawGeometry(view.value.observedGeoJson);
-  resize = new ResizeObserver(() => map?.invalidateSize({ pan: false }));
-  resize.observe(canvas.value);
-});
+  if (props.selection?.kind === "location") map.panTo([props.selection.lat, props.selection.lon]);
+  mapReady.value = true;
+  let frame = 0;
+  resize = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => map?.invalidateSize({ pan: false }));
+  });
+  resize.observe(el);
+  cleanup(() => {
+    mapReady.value = false;
+    stopZoom(); cancelAnimationFrame(frame); resize?.disconnect();
+    clearObservationLayers(); map?.remove(); map = undefined; lastGeometry = undefined;
+  });
+}, { flush: "post" });
 
 onBeforeUnmount(() => {
   viewRequest?.abort();
@@ -537,47 +664,47 @@ onBeforeUnmount(() => {
   stopJob();
   dismissNotice();
   locationRequest++;
-  resize?.disconnect();
-  map?.remove();
-  map = undefined;
 });
 </script>
 
 <template>
-  <section ref="surface" class="twin-map" :class="{ embedded, standalone }" :aria-label="view?.name || 'Digital twin'"
+  <section class="twin-map" :class="{ embedded, standalone, 'parts-only': !hasMap, 'actor-panel': parts }"
+    :aria-label="view?.name || 'Digital twin'" :inert="disabled">
+    <div v-if="hasMap || hasPanel || hasComposer" ref="surface" class="map-stage"
     @pointermove="trackProximity" @pointerleave="proximity = new Set()">
-    <div v-show="!graphView" ref="canvas" class="map-canvas" aria-label="Observed geometry map" />
+    <div v-if="hasMap" v-show="!graphView" ref="canvas" class="map-canvas" aria-label="Observed geometry map" />
     <TwinGraphView v-if="graphView" :key="graphView" :api="context.api"
-      :kind="graphView" :url="`${path}/graphs/${graphView}`" @back="graphView = null" />
+      :kind="graphView" :back-label="hasMap ? 'Back to map' : 'Back to observations'" :url="`${path}/graphs/${graphView}`" @back="graphView = null" />
 
-    <section v-if="panelOpen && view && !publication" v-show="!graphView" :id="panelId"
+    <section v-if="hasPanel && (hasMap ? panelOpen && view : true)" v-show="!graphView" :id="panelId"
       class="control-panel overlay" aria-label="Digital twin control panel" :style="controlPanelStyle">
       <header class="tool-heading">
         <div class="panel-handle" @pointerdown="startDrag" @pointermove="movePanel" @lostpointercapture="drag = undefined"
           @dblclick="position = { x: 12, y: 62 }">
-          <button type="button" class="move-handle" aria-label="Move control panel with arrow keys"
+          <button v-if="hasMap" type="button" class="move-handle" aria-label="Move control panel with arrow keys"
             @keydown="movePanelWithKey" @click="position = { x: 12, y: 62 }" title="Drag or use arrow keys to move. Click to reset.">
             <q-icon name="drag_indicator" aria-hidden="true" />
           </button>
           <h2>Observations</h2>
         </div>
-        <q-btn flat round dense size="sm" icon="schema" aria-label="Dataflow" @click="graphView = 'dataflow'">
+        <q-btn v-if="parts?.graphs !== false" flat round dense size="sm" icon="schema" aria-label="Dataflow" @click="graphView = 'dataflow'">
           <q-tooltip>Dataflow</q-tooltip>
         </q-btn>
-        <q-btn flat round dense size="sm" icon="history" aria-label="Provenance" @click="graphView = 'provenance'">
+        <q-btn v-if="parts?.graphs !== false" flat round dense size="sm" icon="history" aria-label="Provenance" @click="graphView = 'provenance'">
           <q-tooltip>Provenance</q-tooltip>
         </q-btn>
-        <q-btn flat round dense size="sm" icon="close" aria-label="Close control panel" @click="panelOpen = false" />
+        <q-btn v-if="hasMap" flat round dense size="sm" icon="close" aria-label="Close control panel" @click="panelOpen = false" />
       </header>
       <div class="panel-body">
         <TwinObservationTree :api="context.api" :path="`${path}/observations`" :focus="focus"
-          :displayed="displayed" :revision="revision" @focus="focus = $event" @display="setDisplayed" @inspect="inspected = $event" />
+          :displayed="displayed" :revision="revision" @focus="id => choose({ kind: 'focus', id })"
+          @display="(id, visible) => choose({ kind: 'display', id, visible })" @inspect="inspected = $event" />
       </div>
     </section>
 
     <template v-if="!graphView">
       <template v-if="!publication">
-        <div :ref="(el: unknown) => bindControl('panel', el)" class="map-tools map-control"
+        <div v-if="hasMap && hasPanel" :ref="(el: unknown) => bindControl('panel', el)" class="map-tools map-control"
           :class="{ near: proximity.has('panel') }">
           <q-btn flat dense icon="account_tree" aria-label="Digital twin control panel" :aria-controls="panelId"
             :aria-expanded="panelOpen" :disable="!view" @click="panelOpen = !panelOpen">
@@ -585,29 +712,29 @@ onBeforeUnmount(() => {
           </q-btn>
         </div>
 
-        <div :ref="(el: unknown) => bindControl('composer', el)" class="composer-overlay"
+        <div v-if="hasComposer" :ref="(el: unknown) => bindControl('composer', el)" class="composer-overlay"
           :class="{ near: proximity.has('composer'), revealed: composerOptionsOpen }">
           <div class="composer-bar map-control">
-            <q-btn flat dense class="composer-brand" aria-label="Search options" :aria-expanded="composerOptionsOpen"
+            <q-btn v-if="parts?.searchoptions !== false" flat dense class="composer-brand" aria-label="Search options" :aria-expanded="composerOptionsOpen"
               @click="composerOptionsOpen = !composerOptionsOpen">
               <img src="klab-logo.svg" alt="" width="24" height="24" />
               <q-icon name="expand_more" size="14px" />
             </q-btn>
-            <q-btn v-if="!composerOpen" flat dense no-caps class="compose-trigger" label="Search knowledge" aria-label="Compose an observation"
+            <q-btn v-if="!composerOpen && hasMap" flat dense no-caps class="compose-trigger" label="Search knowledge" aria-label="Compose an observation"
               :disable="!view?.canObserve" @click="openComposer" />
             <div v-else ref="composerField" class="composer-field">
-              <SemanticComposer :api="composerApi" :disabled="busy || !view?.canObserve"
-                placeholder="Search knowledge" submit-label="Observe confirmed expression" @select="observe" />
+              <SemanticComposer :api="composerApi" :disabled="disabled || busy || !view?.canObserve"
+                placeholder="Search knowledge" :submit-label="hasMap ? 'Observe confirmed expression' : 'Select confirmed expression'" @select="observe" />
             </div>
             <q-btn v-if="composerOpen" flat dense icon="close" aria-label="Close composer" @click="composerOpen = false" />
           </div>
-          <section v-if="composerOptionsOpen" class="search-options tool-panel overlay" aria-label="Search options">
+          <section v-if="composerOptionsOpen && parts?.searchoptions !== false" class="search-options tool-panel overlay" aria-label="Search options">
             <h2>Search mode</h2>
             <label><input type="radio" name="twin-search-mode" checked /> Semantics</label>
           </section>
         </div>
 
-        <div :ref="(el: unknown) => bindControl('observer', el)" class="observer-overlay map-control"
+        <div v-if="hasMap && parts?.observer !== false" :ref="(el: unknown) => bindControl('observer', el)" class="observer-overlay map-control"
           :class="{ near: proximity.has('observer'), 'active-observer': view?.observerId }">
           <q-btn flat dense :icon="view?.observerId ? 'person' : 'person_outline'" :aria-label="observerLabel"
             aria-haspopup="dialog" :disable="!view" @click="observerOpen = true">
@@ -615,7 +742,7 @@ onBeforeUnmount(() => {
           </q-btn>
         </div>
 
-        <div class="options-overlay" @keydown.esc.stop="optionsOpen = false">
+        <div v-if="hasMap && parts?.maptools !== false" class="options-overlay" @keydown.esc.stop="optionsOpen = false">
           <section v-if="optionsOpen" class="tool-panel overlay" aria-label="Map options">
             <h2>Base layer</h2>
             <label><input v-model="basemap" type="radio" value="street" /> OpenStreetMap</label>
@@ -639,8 +766,9 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div v-if="publication || embedded || standalone || !view" class="map-caption overlay" :class="{ 'publication-caption': publication }">
-        <strong>{{ view?.name || "Digital twin" }}</strong>
+      <div v-if="publication || embedded || (standalone && !view?.observedGeoJson) || error || (needsView && !view)"
+        class="map-caption overlay" :class="{ 'publication-caption': publication }">
+        <strong v-if="!standalone || publication">{{ view?.name || "Digital twin" }}</strong>
         <p v-if="publicationData?.summary">{{ publicationData.summary }}</p>
         <dl v-if="publicationData?.facts?.length">
           <template v-for="(fact, index) in publicationData.facts" :key="index">
@@ -668,7 +796,7 @@ onBeforeUnmount(() => {
       <dl v-if="inspected.parentId"><dt>Parent ID</dt><dd>{{ inspected.parentId }}</dd></dl>
       <q-btn v-if="inspected.kind === 'observation'" flat dense no-caps
         :label="displayed.has(inspected.id) ? 'Hide on map' : 'Show on map'"
-        @click="setDisplayed(inspected.id, !displayed.has(inspected.id))" />
+        @click="choose({ kind: 'display', id: inspected.id, visible: !displayed.has(inspected.id) })" />
     </TwinObservationCard>
     <TwinObservationCard v-if="observerOpen && view" :name="view.observerId ? observerLabel : 'Observers'" kind="observer"
       :api="context.api" :id="view.observerId ?? undefined" :cohort="activeObserver?.cohort"
@@ -707,17 +835,31 @@ onBeforeUnmount(() => {
     </q-dialog>
     <PublicationSettings v-if="publicationSettingsOpen" :api="context.api" :path="path + '/publication'"
       @close="publicationSettingsOpen = false" />
+    </div>
+    <TwinTimeline v-if="hasTimeline && (!needsView || view)" v-show="!graphView" :key="path + ':' + context.auth.username"
+      :path="path" :api="context.api" :selection="period" :revision="revision" :zoom="parts?.zoom"
+      :resizable="parts?.resizable" :collapsed="parts?.collapsed" :disabled="disabled" @select="choose" />
   </section>
 </template>
 
 <style scoped>
-.twin-map { position: relative; isolation: isolate; min-height: 440px; height: min(74vh, 850px); color: var(--klab-ink); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); overflow: hidden; background: var(--klab-surface); }
+.twin-map { position: relative; isolation: isolate; display: flex; flex-direction: column; container-type: size; min-width: 0; min-height: 440px; height: min(74vh, 850px); color: var(--klab-ink); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); overflow: hidden; background: var(--klab-surface); }
+.map-stage { position: relative; min-height: 0; flex: 1; }
+.twin-map.actor-panel { width: 100%; min-height: 180px; height: min(56vh, 540px); }
+.twin-map.parts-only { container-type: inline-size; height: auto; min-height: 0; overflow: visible; }
+.parts-only .twin-timeline { max-height: min(40vh, 260px); }
+.parts-only .map-stage { display: flex; flex-direction: column; }
+.parts-only .control-panel, .parts-only .composer-overlay { position: relative; inset: auto; width: 100%; max-height: 320px; transform: none; box-shadow: none; border: 0; }
+.parts-only .panel-handle { cursor: auto; }
+.parts-only .composer-overlay { order: -1; }
+.parts-only .composer-bar { opacity: 1; }
+.parts-only .map-stage:has(.twin-graph) { min-height: 320px; }
 .twin-map.embedded { margin: 0; width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
 .twin-map.standalone { flex: 1; height: auto; min-height: 320px; border: 0; border-radius: 0; }
 .publication-caption { max-height: 65%; max-width: min(440px, 85%); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .publication-caption dd { margin: 0 0 6px; }
 .map-canvas { position: absolute; inset: 0; background: var(--klab-ground, #e6ebe8); }
- .overlay { background: var(--klab-surface); border: 1px solid var(--klab-border); border-radius: 10px; }
+.overlay { background: var(--klab-surface); border: 1px solid var(--klab-border); border-radius: 10px; }
 .map-tools, .composer-overlay, .observer-overlay, .options-overlay, .map-caption, .control-panel {
   position: absolute;
   z-index: 600;
@@ -741,9 +883,14 @@ onBeforeUnmount(() => {
   top: 12px;
   left: 50%;
   z-index: 640;
-  width: min(460px, calc(100% - 130px));
+  width: min(280px, calc(100% - 116px));
   transform: translateX(-50%);
 }
+.composer-overlay:has(.composer-field) { width: min(460px, calc(100% - 116px)); }
+.parts-only .composer-overlay:has(.composer-field) { width: 100%; }
+.map-stage :deep(.leaflet-control-zoom) { opacity: .38; transition: opacity 150ms ease-out; }
+.map-stage :deep(.leaflet-bottom.leaflet-left:hover .leaflet-control-zoom),
+.map-stage :deep(.leaflet-control-zoom:focus-within) { opacity: 1; }
 .composer-bar { gap: 2px; padding-inline: 5px; }
 .composer-brand { flex: none; gap: 2px; }
 .compose-trigger { flex: 1; min-width: 0; color: var(--klab-ink); }
@@ -807,6 +954,7 @@ onBeforeUnmount(() => {
 }
 @media (hover: none) {
   .map-control { opacity: .88; }
+  .map-stage :deep(.leaflet-control-zoom) { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .map-control { transition: none; }

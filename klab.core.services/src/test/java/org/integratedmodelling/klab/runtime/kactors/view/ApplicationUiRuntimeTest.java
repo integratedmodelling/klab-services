@@ -141,6 +141,41 @@ public class ApplicationUiRuntimeTest {
   }
 
   @Test
+  void twinPanelsCompileAndRouteSelectionsThroughAnApplication() throws Exception {
+    var app = start(parse("""
+        web app examples.ui.twin
+            "Twin panel integration"
+            version 1.0
+            using core.ui as ui
+
+        action main:
+            ui.explorer(:twin "field.estuary" !composer !panel) #overview
+            ui.twinmap() #mapview
+            ui.semanticcomposer()
+            ui.twincontrols(!graphs)
+            ui.timeline(!resizable):
+                event -> ui.set("mapview", [event.value])
+        """));
+    try {
+      var timeline = await(app, node -> node.type().equals("timeline"));
+      var model = app.ui();
+      model.session().attach(new TestToolkit());
+      var explorer = find(model.session().snapshot().root(), n -> n.type().equals("explorer"));
+      assertEquals("field.estuary", explorer.properties().get("twin"));
+      assertEquals(false, explorer.properties().get("composer"));
+      assertEquals(false, explorer.properties().get("panel"));
+      assertEquals(false, timeline.properties().get("resizable"));
+      var selection = Map.of("kind", "time", "start", 10, "end", 20);
+      var input = new UiEvent(1, model.session().snapshot().revision(), timeline.id(), "select", selection);
+      assertFalse(model.validInput(new UiEvent(1, input.revision(), timeline.id(), "select",
+          Map.of("kind", "time", "start", 20, "end", 10))));
+      assertTrue(model.validInput(input));
+      assertTrue(model.session().dispatch(input));
+      await(app, n -> n.type().equals("twinmap") && selection.equals(n.properties().get("value")));
+    } finally { app.stop(); }
+  }
+
+  @Test
   void cachedApplicationClassInitializesSurfacesFromFreshSemanticSource() throws Exception {
     var shared = environment();
     var first = start(fixture(), shared);

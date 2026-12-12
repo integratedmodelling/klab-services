@@ -22,6 +22,7 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
   private final List<Observation> cessations;
   private final Map<String, Object> activityMetadata;
   private Urn identity;
+  private List<String> objectPredicates = List.of();
 
   public DirectDataBuilder(
       String name,
@@ -159,13 +160,31 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
 
   @Override
   public Data.Builder object(String name, Observable observable, Geometry geometry, Urn identity) {
-    var observation =
-        scope.observation(observable).geometry(geometry).identity(identity).register();
+    return object(name, observable, geometry, identity, List.of());
+  }
+
+  @Override
+  public Data.Builder object(String name, Observable observable, Geometry geometry, Urn identity,
+      Collection<String> predicateUrns) {
+    var predicates = Data.canonicalObjectPredicates(predicateUrns);
+    // Registration can return an existing cohort member. Keep a source-qualified emission
+    // private until Runtime has checked its declaration and can register its actual meaning.
+    var observationBuilder = predicates.isEmpty() ? scope.observation(observable)
+        : new Observation.NaiveBuilder(observable, scope);
+    observationBuilder.geometry(geometry).identity(identity);
+    var observation = predicates.isEmpty() ? observationBuilder.register()
+        : ((Observation.NaiveBuilder) observationBuilder).make();
     var builder =
         new DirectDataBuilder(
             name, null, observation, scope, identity, cessations, notifications, activityMetadata);
+    builder.objectPredicates = predicates;
     objects.add(builder);
     return builder;
+  }
+
+  @Override
+  public List<String> getObjectPredicates() {
+    return objectPredicates;
   }
 
   //  @Override

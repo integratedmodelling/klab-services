@@ -7,6 +7,7 @@ public final class UiWidgetMetadata {
   private UiWidgetMetadata() {}
 
   public static void validate(String type, Map<String, Object> p) {
+    if (p.containsKey("twin") && !text(p.get("twin"), 2048)) throw invalid("twin");
     for (String key :
         Set.of(
             "dense",
@@ -16,7 +17,8 @@ public final class UiWidgetMetadata {
             "flat",
             "round",
             "loading",
-            "indeterminate")) {
+            "indeterminate", "map", "timeline", "composer", "panel", "observer",
+            "maptools", "graphs", "zoom", "resizable", "collapsed", "searchoptions")) {
       if (p.containsKey(key) && !(p.get(key) instanceof Boolean)) throw invalid(key);
     }
     for (String key : Set.of("label", "placeholder", "hint", "tooltip", "icon", "error")) {
@@ -60,6 +62,7 @@ public final class UiWidgetMetadata {
 
   public static boolean value(String type, Map<String, Object> p, Object value) {
     return switch (type) {
+      case "explorer", "twinmap", "timeline", "semanticcomposer", "twincontrols" -> twinSelection(value);
       case "checkbox", "switch" -> value instanceof Boolean;
       case "input", "textarea" ->
           value instanceof String s
@@ -98,6 +101,7 @@ public final class UiWidgetMetadata {
 
   public static Set<String> events(String type) {
     return switch (type) {
+      case "explorer", "twinmap", "timeline", "semanticcomposer", "twincontrols" -> Set.of("select");
       case "button", "iconbutton", "link", "download" -> Set.of("click");
       case "submit" -> Set.of("submit");
       case "reset" -> Set.of("reset");
@@ -123,6 +127,17 @@ public final class UiWidgetMetadata {
   }
 
   public static boolean eventValue(String type, Map<String, Object> p, String event, Object v) {
+    if (Set.of("explorer", "twinmap", "timeline", "semanticcomposer", "twincontrols").contains(type)) {
+      if (!"select".equals(event) || !twinSelection(v)) return false;
+      String kind = v == null ? "time" : (String) ((Map<?, ?>) v).get("kind");
+      return switch (kind) {
+        case "time" -> partEnabled(type, p, "timeline", "timeline");
+        case "focus", "display" -> partEnabled(type, p, "panel", "twincontrols");
+        case "observable" -> partEnabled(type, p, "composer", "semanticcomposer");
+        case "location" -> partEnabled(type, p, "map", "twinmap");
+        default -> false;
+      };
+    }
     if (Set.of("button", "iconbutton", "link").contains(type)) return v == null;
     if (Set.of("audio", "video").contains(type))
       return v instanceof Number n && Double.isFinite(n.doubleValue()) && n.doubleValue() >= 0 && n.doubleValue() <= 1e9;
@@ -135,6 +150,44 @@ public final class UiWidgetMetadata {
     if (event.equals("expand")) return v instanceof List<?> expanded && expanded.size() <= 10000
         && new HashSet<>(expanded).size() == expanded.size() && itemIds(p.get("items")).containsAll(expanded);
     return value(type, p, v);
+  }
+
+  private static boolean partEnabled(String type, Map<String, Object> props, String part, String factory) {
+    return Boolean.TRUE.equals(props.getOrDefault(part, type.equals("explorer") || type.equals(factory)));
+  }
+
+  private static boolean twinSelection(Object value) {
+    if (value == null) return true;
+    if (!(value instanceof Map<?, ?> selection) || !(selection.get("kind") instanceof String kind)) return false;
+    return switch (kind) {
+      case "time" -> Set.of("kind", "start", "end", "event", "revision", "activity", "observation")
+          .containsAll(selection.keySet())
+          && instant(selection.get("start")) && instant(selection.get("end"))
+          && ((Number) selection.get("start")).longValue() <= ((Number) selection.get("end")).longValue()
+          && (!selection.containsKey("event") || text(selection.get("event"), 2048))
+          && (!selection.containsKey("revision") || text(selection.get("revision"), 2048))
+          && (!selection.containsKey("activity") || (assetId(selection.get("activity")) && assetId(selection.get("observation"))))
+          && (!selection.containsKey("observation") || assetId(selection.get("observation")));
+      case "focus" -> selection.keySet().equals(Set.of("kind", "id"))
+          && (selection.get("id") == null || assetId(selection.get("id")));
+      case "display" -> selection.size() == 3 && assetId(selection.get("id")) && selection.get("visible") instanceof Boolean;
+      case "observable" -> selection.size() == 2 && text(selection.get("urn"), 16384);
+      case "location" -> selection.size() == 3 && selection.get("lat") instanceof Number lat
+          && Math.abs(lat.doubleValue()) <= 90 && selection.get("lon") instanceof Number lon && Math.abs(lon.doubleValue()) <= 180;
+      default -> false;
+    };
+  }
+
+  private static boolean text(Object value, int limit) {
+    return value instanceof String s && !s.isBlank() && s.length() <= limit;
+  }
+
+  private static boolean assetId(Object value) {
+    return value instanceof String s && s.matches("[1-9][0-9]{0,18}");
+  }
+
+  private static boolean instant(Object value) {
+    return value instanceof Number n && Math.abs(n.doubleValue()) <= 8.64e15 && n.doubleValue() == n.longValue();
   }
 
   private static boolean formatted(String type, String text) {

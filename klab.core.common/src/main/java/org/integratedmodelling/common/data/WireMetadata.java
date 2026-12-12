@@ -4,15 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.*;
 import java.util.*;
+import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Metadata;
 
 /** A typed companion to Avro's string map. Legacy peers still see each original display value. */
 final class WireMetadata {
   static final String KEY = "im:avro-metadata-types-v1";
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String OBJECT_PREDICATES = "object-predicates-v1";
   private WireMetadata() {}
 
-  static String encode(Map<String, Object> values) {
+  static String encode(Map<String, Object> values, List<String> objectPredicates) {
     var types = JSON.createObjectNode();
     values.forEach((key, value) -> {
       String tag = switch (value) {
@@ -42,21 +44,36 @@ final class WireMetadata {
         else entry.add(value == null ? "" : value.toString());
       }
     });
-    return types.isEmpty() ? null : types.toString();
+    // Raw nested Avro records have no writer schema. Keep their binary layout stable. The
+    // existing type table also escapes a source metadata value supplied under KEY itself.
+    if (objectPredicates.isEmpty()) return types.isEmpty() ? null : types.toString();
+    return JSON.createArrayNode().add(OBJECT_PREDICATES).add(types)
+        .add(JSON.valueToTree(objectPredicates)).toString();
   }
 
-  static void decode(Map<CharSequence, CharSequence> wire, Metadata target) {
+  static List<String> decode(Map<CharSequence, CharSequence> wire, Metadata target) {
     wire.forEach((k,v) -> target.put(k.toString(), v.toString()));
-    if (!(target.get(KEY) instanceof String companion)) return;
+    if (!(target.get(KEY) instanceof String companion)) return List.of();
+    boolean objectEnvelope = false;
     try {
       JsonNode types = JSON.readTree(companion);
-      if (types == null || !types.isObject() || types.isEmpty()) return;
+      List<String> predicates = List.of();
+      objectEnvelope = types != null && types.isArray() && OBJECT_PREDICATES.equals(types.path(0).asText());
+      if (objectEnvelope) {
+        if (types.size() != 3 || !types.get(1).isObject() || !types.get(2).isArray())
+          throw new IllegalArgumentException("Malformed object predicate envelope");
+        var declarations = new ArrayList<String>();
+        types.get(2).forEach(entry -> declarations.add(entry.textValue()));
+        predicates = Data.canonicalObjectPredicates(declarations);
+        types = types.get(1);
+      } else if (types == null || !types.isObject() || types.isEmpty()) return List.of();
       var restored = new LinkedHashMap<String,Object>();
       var fields = types.fields();
       while (fields.hasNext()) {
         var field = fields.next();
         var entry = field.getValue();
-        if (!entry.isArray() || entry.size() != 2 || !target.containsKey(field.getKey())) return;
+        if (!entry.isArray() || entry.size() != 2 || !target.containsKey(field.getKey()))
+          throw new IllegalArgumentException("Malformed metadata type entry");
         var value = entry.get(1);
         String s = value.asText();
         Object typed = switch (entry.get(0).asText()) {
@@ -83,8 +100,11 @@ final class WireMetadata {
       }
       target.remove(KEY);
       target.putAll(restored);
+      return predicates;
     } catch (RuntimeException | java.io.IOException legacy) {
+      if (objectEnvelope) throw new IllegalArgumentException("Malformed object predicate envelope", legacy);
       // Existing payloads may contain ordinary text under the companion key.
+      return List.of();
     }
   }
 }

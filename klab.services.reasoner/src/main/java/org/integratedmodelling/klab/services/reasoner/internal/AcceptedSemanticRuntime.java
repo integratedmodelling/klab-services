@@ -280,7 +280,8 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
         if (profile != null) profile.computed(result, actor, computedAt);
         var output = new ArrayList<String>();
         boolean readOnlyBatch = method.getName().equals("matchingCandidateOutputs")
-            || method.getName().equals("resolveModelPorts");
+            || method.getName().equals("resolveModelPorts")
+            || method.getName().equals("qualifyObject");
         for (int i = 0; i < arguments.length; i++)
           output.add(readOnlyBatch ? "null" : SemanticCycleCodec.encode(arguments[i], types[i]));
         var response = new SemanticCycleResult(

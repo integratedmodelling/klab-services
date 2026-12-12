@@ -99,6 +99,68 @@ class RemoteNumericResourceTest {
     when(provider.contextualize(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
     when(provider.contextualizeSynchronous(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
 
+    var transfer = remoteJob(resource, target, scope, provider);
+    var dest = NumericResourceBuffer.create(grid, Data.FillCurve.D2_YX, Storage.FloatScanner.class);
+    new WrappingDataBuilder(transfer.data(), target, null, dest, "raster", scope).fillShards();
+    var reencoded = (BaseDataImpl) builder().build(dest::finish);
+    assertEquals(List.of(8f, 3f, 0f, -2f, -3f, Float.NaN), reencoded.asInstance().getFloatData());
+    assertEquals(6, transfer.data().size());
+    assertTrue(transfer.bytes() >= 6 * Double.BYTES && transfer.bytes() < 512);
+    verify(scope, never()).observation(any(Observable.class));
+  }
+
+  @Test void objectAdapterReceivesItsUrnRulesAndReturnsSeparatePredicatesInOneDownload() throws Exception {
+    var scope = mock(ServiceContextScope.class);
+    when(scope.getJobManager()).thenReturn(new JobManager());
+    var reasoner = mock(Reasoner.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(observable.getUrn()).thenReturn("each test:Site");
+    when(reasoner.resolveObservable("each test:Site")).thenReturn(observable);
+    var individual = mock(Observable.class);
+    when(individual.getUrn()).thenReturn("test:Site");
+    var target = mock(Observation.class);
+    when(target.getObservable()).thenReturn(observable);
+    when(target.getGeometry()).thenReturn(grid);
+    var targetBuilder = mock(Observation.Builder.class, RETURNS_SELF);
+    when(scope.observation(observable)).thenReturn(targetBuilder);
+    when(targetBuilder.register()).thenReturn(target);
+    var resource = new ResourceImpl();
+    resource.setUrn("local:test:objects:sites#wet=test:Wet&protected=test:Protected");
+    resource.setAdapterType("sites");
+    resource.setType(Artifact.Type.OBJECT);
+    var provider = mock(ResourcesProvider.class);
+    var registry = mock(ComponentRegistry.class);
+    when(provider.getComponentRegistry()).thenReturn(registry);
+    var adapter = mock(Adapter.class);
+    when(registry.getAdapter(eq("sites"), any(), same(scope))).thenReturn(adapter);
+    when(provider.retrieveResource(eq(List.of(resource.getUrn())), same(scope))).thenReturn(resource);
+    when(adapter.validate(eq(resource), same(scope), any())).thenReturn(true);
+    when(adapter.encode(eq(resource), any(), isNull(), any(), isNull(), any(), same(observable), any(), any(), same(scope)))
+        .thenAnswer(call -> {
+          var settings = call.getArgument(7, org.integratedmodelling.klab.api.knowledge.Urn.class).getParameters();
+          var output = call.getArgument(3, Data.Builder.class);
+          for (int i = 0; i < 3; i++) {
+            var predicates = new java.util.ArrayList<String>();
+            if (i > 0) predicates.add(settings.get("wet"));
+            if (i == 2) predicates.add(settings.get("protected"));
+            output.object("site" + i, individual, grid,
+                org.integratedmodelling.klab.api.knowledge.Urn.of("test:site" + i), predicates).metadata("row", i);
+          }
+          return true;
+        });
+    when(provider.contextualize(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
+    when(provider.contextualizeSynchronous(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
+    var data = remoteJob(resource, target, scope, provider).data();
+    assertEquals(List.of(List.of(), List.of("test:Wet"), List.of("test:Protected", "test:Wet")),
+        data.children().stream().map(Data::objectPredicates).toList());
+    assertEquals(List.of(0, 1, 2), data.children().stream().map(child -> child.metadata().get("row")).toList());
+    verify(reasoner, never()).resolveConcept(anyString());
+  }
+
+  private record Transfer(Data data, int bytes) {}
+
+  private Transfer remoteJob(ResourceImpl resource, Observation target, ServiceContextScope scope,
+      ResourcesProvider provider) throws Exception {
     var resources = mock(ResourcesServer.class);
     when(resources.klabService()).thenReturn(provider);
     var controller = new ResourcesProviderController();
@@ -139,15 +201,9 @@ class RemoteNumericResourceTest {
       var client = mock(ResourcesClient.class, CALLS_REAL_METHODS);
       ReflectionTestUtils.setField(client, "client", http);
       var data = client.contextualize(resource, target, grid, null, null, null).get(15, TimeUnit.SECONDS);
-      var dest = NumericResourceBuffer.create(grid, Data.FillCurve.D2_YX, Storage.FloatScanner.class);
-      new WrappingDataBuilder(data, target, null, dest, "raster", scope).fillShards();
-      var reencoded = (BaseDataImpl) builder().build(dest::finish);
-      assertEquals(List.of(8f, 3f, 0f, -2f, -3f, Float.NaN), reencoded.asInstance().getFloatData());
-      assertEquals(6, data.size());
       assertEquals(1, submissions.get());
       assertEquals(1, downloads.get());
-      assertTrue(bytes.get() >= 6 * Double.BYTES && bytes.get() < 512, "Avro response bytes: " + bytes);
-      verify(scope, never()).observation(any(Observable.class));
+      return new Transfer(data, bytes.get());
     } finally { server.stop(0); }
   }
 

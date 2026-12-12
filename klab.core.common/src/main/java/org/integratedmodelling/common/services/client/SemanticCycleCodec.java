@@ -27,6 +27,8 @@ public final class SemanticCycleCodec {
           "resolveConcept",
           "resolveObservable",
           "resolveModelPorts",
+          "qualifyObject",
+          "entailsAttributedPredicate",
           "declareObservable",
           "buildConcept",
           "buildObservable",

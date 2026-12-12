@@ -29,6 +29,8 @@ async function dashboard(context: BrowserContext, authenticated: boolean) {
   } }));
   await context.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
   await context.route("**/public/capabilities", route => route.fulfill({ json: {} }));
+  await context.route("**/klab-logo.svg", route => route.fulfill({ path: "public/klab-logo.svg", contentType: "image/svg+xml" }));
+  await context.route("**/runtime-twin/*/timeline", route => route.fulfill({ json: { start: null, end: null, events: [] } }));
   await context.route("**/ui/session-monitor?*", route =>
     route.fulfill({ path: "tests/theme.html", contentType: "text/html" }));
   await context.route("**/dt/*", route => {
@@ -36,7 +38,7 @@ async function dashboard(context: BrowserContext, authenticated: boolean) {
     const body = readFileSync("tests/theme.html", "utf8").replace('<base href="/">', `<base href="${base}">`);
     return route.fulfill({ body, contentType: "text/html" });
   });
-  await context.route("https://tile.openstreetmap.org/**", route => route.fulfill({
+  if (!process.env.KLAB_CAPTURE_LIVE_MAP) await context.route("https://tile.openstreetmap.org/**", route => route.fulfill({
     contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
   }));
@@ -163,23 +165,27 @@ test("a public twin opens and refreshes directly under a Runtime path prefix", a
   });
   await page.goto("/ui/session-monitor?twin=public.estuary");
   await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
-  const legacyPaths = ["/public/ui/config", "/public/status", "/public/capabilities", "/public/runtime-twin/public.estuary"];
+  await expect(page.getByText("No modeled events")).toBeVisible();
+  const legacyPaths = ["/public/ui/config", "/public/status", "/public/capabilities",
+    "/public/runtime-twin/public.estuary", "/public/runtime-twin/public.estuary/timeline"];
   expect([...requests].sort()).toEqual([...legacyPaths].sort());
-  await expect.poll(() => responseSizes.size).toBe(4);
+  await expect.poll(() => responseSizes.size).toBe(5);
   requests.length = 0;
   await page.goto("/runtime/dt/public.estuary");
   await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  await expect(page.getByText("No modeled events")).toBeVisible();
   await page.reload();
   await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
+  await expect(page.getByText("No modeled events")).toBeVisible();
   expect(requests).toEqual([
-    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary",
-    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary",
+    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary", "/runtime/public/runtime-twin/public.estuary/timeline",
+    "/runtime/public/ui/config", "/runtime/public/runtime-twin/public.estuary", "/runtime/public/runtime-twin/public.estuary/timeline",
   ]);
-  await expect.poll(() => responseSizes.size).toBe(6);
+  await expect.poll(() => responseSizes.size).toBe(8);
   const legacyBytes = legacyPaths.reduce((sum, path) => sum + responseSizes.get(path)!, 0);
-  const directBytes = responseSizes.get(requests[0])! + responseSizes.get(requests[1])!;
+  const directBytes = requests.slice(0, 3).reduce((sum, path) => sum + responseSizes.get(path)!, 0);
   expect(directBytes).toBeLessThan(legacyBytes);
-  console.log(`Twin view JSON (legacy/direct): ${legacyPaths.length}/2 requests, ${legacyBytes}/${directBytes} bytes.`);
+  console.log(`Twin view JSON (legacy/direct): ${legacyPaths.length}/3 requests, ${legacyBytes}/${directBytes} bytes.`);
 });
 
 test("a read-only publication uses only its guest projection and rechecks on refresh", async ({ page, context }) => {
@@ -333,6 +339,67 @@ test("direct twin apps isolate viewers and keep the standard explorer available"
   await expect(page.getByText("The twin application is unavailable. The standard explorer is open.")).toBeVisible();
   await expect(page.getByRole("region", { name: twin.name })).toBeVisible();
   await expect(page).toHaveURL(new RegExp("/dt/" + failing + "$"));
+});
+
+test("a twin-bound k.Actors app can compose independent explorer panels", async ({ page, context }) => {
+  await dashboard(context, true);
+  const key = "field.estuary";
+  const node = (id: string, type: string, properties: Record<string, unknown> = {}) =>
+    ({ id, type, properties, events: ["select"], children: [] });
+  const explorer = node("overview", "explorer", { timeline: false, panel: false, composer: false, observer: false, maptools: false });
+  const snapshot = { protocolVersion: 1, revision: 1, root: {
+    id: "root", type: "container", properties: {}, events: [], children: [explorer],
+  } };
+  await context.route("**/runtime-twin/" + key + "/interface", route => route.fulfill({ json: { twinId: key, urn: "examples.field" } }));
+  await context.route("**/api/v1/ui/instances", route => route.fulfill({ json: { id: "field", urn: "examples.field",
+    state: { lastAcceptedSequence: 0, snapshot }, stylesheets: {} } }));
+  await context.route("**/api/v1/ui/instances/field/ticket", route => route.fulfill({ json: { ticket: "field-ticket" } }));
+  const inputs: { nodeId: string; name: string; value: any }[] = [];
+  let present = () => {};
+  await context.routeWebSocket("**/ui-bus", socket => {
+    present = () => { snapshot.revision++; socket.send(JSON.stringify({ type: "snapshot", value: snapshot })); };
+    socket.onMessage(data => {
+      const frame = JSON.parse(String(data));
+      if (frame.ticket) socket.send(JSON.stringify({ type: "ready", value: { lastAcceptedSequence: 0 } }));
+      if (frame.type === "input") {
+        inputs.push(frame.value);
+        const map = snapshot.root.children.find(n => n.id === "map");
+        if (map) map.properties.value = frame.value.value;
+        present(); socket.send(JSON.stringify({ type: "ack", value: frame.value.sequence }));
+      }
+    });
+  });
+  const path = "**/runtime-twin/" + key;
+  const reads: string[] = [];
+  page.on("request", r => { if (r.resourceType() === "fetch" && r.url().includes("/runtime-twin/")) reads.push(new URL(r.url()).pathname); });
+  await context.route(path, route => route.fulfill({ json: { name: "Field estuary", observers: [], observerId: null, canObserve: true } }));
+  await context.route(path + "/can-observe", route => route.fulfill({ json: true }));
+  await context.route(path + "/observations", route => route.fulfill({ json: [{ id: "64", kind: "observation", name: "Channel" }] }));
+  await context.route(path + "/observations/64/geometry*", route => route.fulfill({ json: { name: "Channel", quality: false,
+    geoJson: JSON.stringify({ type: "Point", coordinates: [-2.9, 43.3] }) } }));
+  await context.route(path + "/timeline", route => route.fulfill({ json: { start: 0, end: 100, events: [
+    { id: "t", start: 0, end: 50, changes: 1, revision: "r1" }] } }));
+  await page.goto("/runtime/dt/" + key);
+  const app = page.locator(".actor-application");
+  await expect(app.getByLabel("Observed geometry map")).toBeVisible();
+  await expect(app.getByRole("region", { name: "Event timeline" })).toHaveCount(0);
+  await expect(app.getByRole("button", { name: "Digital twin control panel" })).toHaveCount(0);
+  await expect(app.getByRole("button", { name: "Compose an observation" })).toHaveCount(0);
+  expect(reads.filter(r => r.endsWith("/timeline") || r.endsWith("/observations"))).toEqual([]);
+  snapshot.root.children = [node("map", "twinmap"), node("history", "timeline", { zoom: false, resizable: false, collapsed: true }),
+    node("tree", "twincontrols", { graphs: false }), node("search", "semanticcomposer")];
+  present();
+  await expect(app.getByRole("combobox", { name: "Compose a concept" })).toBeVisible();
+  await expect(app.getByRole("button", { name: "Zoom in timeline" })).toHaveCount(0);
+  await expect(app.getByRole("button", { name: "Dataflow" })).toHaveCount(0);
+  expect(reads.filter(r => r.endsWith("/timeline"))).toHaveLength(0);
+  await app.getByRole("button", { name: "Expand timeline" }).click();
+  await app.getByRole("checkbox", { name: "Show Channel on the map" }).check();
+  await expect(app.locator(".leaflet-twin-observations-pane svg path")).toHaveCount(1);
+  await app.getByRole("button", { name: "Time slice", exact: true }).click();
+  await expect.poll(() => inputs.at(-1)).toMatchObject({ nodeId: "history", name: "select",
+    value: { kind: "time", start: 0, end: 50, revision: "r1" } });
+  expect(reads.filter(r => r.endsWith("/timeline"))).toHaveLength(1);
 });
 
 test("the twin map browses observations, switches observers and retains map controls", async ({ page, context }) => {
@@ -510,16 +577,156 @@ test("the twin map browses observations, switches observers and retains map cont
   await page.getByRole("button", { name: "Notification history" }).click();
   await expect(page.getByRole("dialog", { name: "Notification history" }).getByText("Observation completed.")).toBeVisible();
   await page.getByRole("button", { name: "Close notification history" }).click();
+  await expect(page.getByRole("dialog", { name: "Notification history" })).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
   const map = page.getByLabel("Observed geometry map");
   await expect(map).toBeVisible();
-  const mapBounds = (await map.boundingBox())!;
-  const observerBounds = (await page.getByRole("button", { name: "River observer", exact: true }).boundingBox())!;
-  const composerBounds = (await page.locator(".composer-bar").boundingBox())!;
-  expect(observerBounds.y - mapBounds.y).toBeLessThan(20);
-  expect(mapBounds.x + mapBounds.width - observerBounds.x - observerBounds.width).toBeLessThan(20);
-  expect(composerBounds.x + composerBounds.width).toBeLessThan(observerBounds.x);
+  await expect.poll(() => page.locator(".map-stage").evaluate(stage => {
+    const map = stage.querySelector(".map-canvas")!.getBoundingClientRect();
+    const observer = stage.querySelector(".observer-overlay button")!.getBoundingClientRect();
+    const composer = stage.querySelector(".composer-bar")!.getBoundingClientRect();
+    return observer.top - map.top < 20 && map.right - observer.right < 20 && composer.right < observer.left;
+  })).toBe(true);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("the timeline browses full history locally and selects committed map periods", async ({ page, context }) => {
+  await dashboard(context, false);
+  const browserErrors: string[] = [];
+  page.on("pageerror", error => browserErrors.push(error.message));
+  const path = "**/public/runtime-twin/public.estuary";
+  const first = Date.UTC(2026, 8, 1), day = 86_400_000;
+  const marsh = { type: "Polygon", coordinates: [[[-2.98, 43.33], [-2.95, 43.31], [-2.92, 43.30],
+    [-2.90, 43.31], [-2.95, 43.33], [-2.97, 43.35], [-2.98, 43.33]]] };
+  await context.route(path, route => route.fulfill({ json: { name: twin.name, observers: [], observerId: null,
+    observedGeoJson: JSON.stringify(marsh), canObserve: false } }));
+  const events = [
+    { id: "spring", type: "estuary:TidalFlood", name: "Spring tide", start: first + day, end: first + 4*day,
+      observation: "51", activity: "301", changes: 3 },
+    { id: "surge", type: "estuary:TidalFlood", name: "Storm surge", start: first + 2*day, end: first + 3*day, changes: 2 },
+    { id: "crest", type: "estuary:TidalFlood", name: "Second crest", start: first + 2*day, end: first + 3*day, changes: 1 },
+    { id: "survey", type: "ecology:BirdSurvey", name: "Autumn survey", start: first + 6*day, end: first + 9*day, changes: 0 },
+    { id: "step", start: first + 4*day, end: first + 5*day, revision: "slice-5", changes: 2 },
+  ];
+  let historyReads = 0, footprintReads = 0;
+  let historyEnd = first + 10 * day;
+  await context.route(path + "/timeline", route => {
+    historyReads++;
+    return route.fulfill({ json: { start: first, end: historyEnd, events: events.filter(e => e.end <= historyEnd) } });
+  });
+  await context.route(path + "/timeline/301/51/geometry", route => {
+    footprintReads++;
+    return route.fulfill({ json: { quality: false, geoJson: JSON.stringify({ type: "Point", coordinates: [-2.95, 43.33] }) } });
+  });
+  await context.route(path + "/observations", route => route.fulfill({ json: [{ kind: "observation", id: "32", name: "Water depth" }] }));
+  const reads: string[] = [];
+  await context.route(path + "/observations/32/geometry*", route => {
+    reads.push(new URL(route.request().url()).search);
+    return route.fulfill({ json: { quality: true, name: "Water depth", image: {
+      bounds: [-2.97, 43.31, -2.94, 43.33], png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" } } });
+  });
+  await page.goto("/runtime/dt/public.estuary");
+  const timeline = page.getByRole("region", { name: "Event timeline" });
+  await expect(timeline.getByRole("button", { name: "Spring tide" })).toBeVisible();
+  await expect(timeline.getByText("Bird Survey", { exact: true })).toBeVisible();
+  await timeline.getByRole("button", { name: "Spring tide" }).hover();
+  await expect(page.getByRole("tooltip")).toContainText("3 changed observations");
+  await timeline.getByRole("button", { name: /2 overlapping/ }).click();
+  await page.getByRole("button", { name: /Second crest/ }).click();
+  await expect(page.getByRole("region", { name: "Event details" })).toContainText("1 changed observation");
+  await page.keyboard.press("Escape");
+  await timeline.getByRole("button", { name: "Zoom in timeline" }).click();
+  await timeline.getByRole("button", { name: "Pan later" }).click();
+  await timeline.getByRole("button", { name: "Fit entire history" }).click();
+  expect([historyReads, footprintReads, reads.length]).toEqual([1, 0, 0]);
+  await page.getByRole("button", { name: "Digital twin control panel" }).click();
+  await page.getByRole("checkbox", { name: "Show Water depth on the map" }).check();
+  await expect(page.getByAltText("Water depth")).toBeVisible();
+  await page.getByRole("button", { name: "Close control panel" }).click();
+  await timeline.getByRole("button", { name: "Spring tide" }).click();
+  await expect(page.locator(".leaflet-twin-observations-pane svg path")).toHaveCount(1);
+  await expect.poll(() => reads.at(-1)).toBe(`?from=${first+day}&to=${first+4*day}`);
+  expect(footprintReads).toBe(1);
+  await page.keyboard.press("Escape");
+  await timeline.getByRole("button", { name: "Time slice", exact: true }).click();
+  await expect.poll(() => reads.at(-1)).toContain("revision=slice-5");
+  await expect(page.locator(".leaflet-twin-observations-pane svg path")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("region", { name: "Event details" })).toHaveCount(0);
+  const axis = timeline.getByRole("slider");
+  await axis.scrollIntoViewIfNeeded();
+  const box = (await axis.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const before = reads.length;
+  await page.mouse.move(box.x + box.width * .7, box.y + box.height / 2, { steps: 7 });
+  expect(reads.length).toBe(before);
+  await page.mouse.up();
+  await expect.poll(() => reads.length).toBe(before + 1);
+  await axis.press("Home");
+  await expect.poll(() => reads.at(-1)).toBe(`?from=${first}&to=${first}`);
+  await timeline.getByRole("button", { name: "Latest", exact: true }).click();
+  await expect.poll(() => reads.at(-1)).toBe("");
+  const handle = timeline.getByRole("separator");
+  for (let i = 0; i < 16; i++) await handle.press("ArrowUp");
+  const size = () => page.locator(".twin-map").evaluate(el =>
+    el.querySelector(".twin-timeline")!.getBoundingClientRect().height / el.getBoundingClientRect().height);
+  expect(await size()).toBeLessThanOrEqual(.33);
+  await handle.dblclick();
+  await page.mouse.click(10, 230);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  if (process.env.KLAB_CAPTURE_LIVE_MAP)
+    await expect.poll(() => page.locator("img.leaflet-tile-loaded").count()).toBeGreaterThan(3);
+  await page.screenshot({ path: "../../../../target/ui-scaffolding-validation/twin-timeline-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(axis).toBeVisible();
+  const heading = page.getByRole("heading", { name: twin.name });
+  await expect.poll(() => heading.evaluate(el => Math.max(el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight))).toBeLessThanOrEqual(1);
+  expect(await size()).toBeLessThanOrEqual(.33);
+  await page.screenshot({ path: "../../../../target/ui-scaffolding-validation/twin-timeline-mobile.png" });
+  await timeline.getByRole("button", { name: "Minimize timeline" }).click();
+  await expect(axis).toHaveCount(0);
+  await timeline.getByRole("button", { name: "Expand timeline" }).click();
+  await expect(axis).toBeVisible();
+  expect(historyReads).toBe(1);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  historyEnd = first + day;
+  await timeline.getByRole("button", { name: "Refresh timeline" }).click();
+  await expect(axis.getByText(/04:00:00/)).toBeVisible();
+  const labels = await axis.locator(".axis-tick").allTextContents();
+  expect(new Set(labels).size).toBe(labels.length);
+  expect(parseFloat(await axis.getByText(/04:00:00/).evaluate(el => (el as HTMLElement).style.left))).toBeCloseTo(100 / 6);
+  await timeline.screenshot({ path: "../../../../target/ui-scaffolding-validation/twin-timeline-day.png" });
+  historyEnd = first + 900;
+  await timeline.getByRole("button", { name: "Refresh timeline" }).click();
+  await expect(axis.getByText("00:00:00.900")).toBeVisible();
+  expect(parseFloat(await axis.getByText("00:00:00.200").evaluate(el => (el as HTMLElement).style.left))).toBeCloseTo(200 / 9);
+  await timeline.screenshot({ path: "../../../../target/ui-scaffolding-validation/twin-timeline-millisecond.png" });
+  expect(browserErrors).toEqual([]);
+});
+
+test.describe("touch timeline", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("opens event details and resets the map period by tap", async ({ page, context }) => {
+    await dashboard(context, false);
+    const path = "**/public/runtime-twin/public.estuary";
+    await context.route(path, route => route.fulfill({ json: { name: twin.name, observers: [], observerId: null,
+      observedGeoJson: null, canObserve: false } }));
+    await context.route(path + "/timeline", route => route.fulfill({ json: { start: 0, end: 100, events: [
+      { id: "survey", start: 35, end: 65, type: "ecology:Survey", name: "Bird survey", changes: 1 }] } }));
+    await page.goto("/runtime/dt/public.estuary");
+    const timeline = page.getByRole("region", { name: "Event timeline" });
+    await timeline.getByRole("button", { name: "Bird survey" }).tap();
+    const details = page.getByRole("region", { name: "Event details" });
+    await expect(details).toContainText("1 changed observation");
+    await details.getByRole("button", { name: "Close event details" }).tap();
+    await timeline.getByRole("button", { name: "Latest", exact: true }).tap();
+    await timeline.getByRole("button", { name: "Minimize timeline" }).tap();
+    await expect(timeline.getByRole("slider")).toHaveCount(0);
+    await timeline.getByRole("button", { name: "Expand timeline" }).tap();
+    await expect(timeline.getByRole("slider")).toBeVisible();
+  });
 });
 
 test("the embedded twin URL renders the public map without dashboard chrome", async ({ page, context, baseURL }) => {

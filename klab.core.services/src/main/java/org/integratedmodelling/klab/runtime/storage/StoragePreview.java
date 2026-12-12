@@ -30,36 +30,72 @@ public final class StoragePreview {
   public record Image(byte[] png, double[] bounds) {}
 
   public static Image render(Observation observation, Storage storage) {
+    return render(observation, storage, null, null);
+  }
+
+  public static Image render(Observation observation, Storage storage, Long at, String event) {
+    var slice = sliceAt(observation, at, event);
+    if (slice == null) return null;
     var grid = ConformantScan.Grid.read(
         observation.getGeometry().encode(), "EPSG:4326", false);
-    var slice = latestSlice(observation);
     var request = new StorageScan.Request<>(slice,
         new StorageScan.Layout(Data.FillCurve.D2_XY, 1, 0, 0, storage.getNativeType()),
         null, List.of(), null, Storage.Scanner.class, StorageScan.Access.READ_ONLY,
         StorageScan.Precision.LOSSLESS, StorageScan.Coverage.MISSING_OUTSIDE,
         StorageScan.Sampling.EXACT, StorageScan.Budget.defaults());
     try (var session = storage.open(storage.plan(request))) {
-      return render(grid, session.scanners().getFirst(), observation, slice);
+      return render(grid, session.scanners().getFirst(), observation, colorRange(observation, storage, slice, at != null));
     } catch (FactoryException | TransformException | IOException exception) {
       throw new IllegalStateException("Cannot render the computed quality values", exception);
     }
   }
 
-  private static StorageScan.Slice latestSlice(Observation observation) {
+  static StorageScan.Slice sliceAt(Observation observation, Long at, String event) {
     var history = observation.getMetadata().get(TemporalHistory.KEY);
+    boolean ephemeral = Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL));
     if (history != null) {
       var revisions = Utils.Json.parseObject(history.toString(), TemporalHistory.class).revisions();
-      if (!revisions.isEmpty()) {
-        var latest = revisions.getLast();
-        return new StorageScan.Slice(Scheduler.Event.Type.EVENT, latest.event(), latest.start(), latest.end());
+      TemporalHistory.Revision selected = null;
+      if (at == null) {
+        if (!revisions.isEmpty()) selected = revisions.getLast();
+      } else {
+        for (var revision : revisions) {
+          if (revision.end() == at && revision.event().equals(event)) {
+            selected = revision;
+            break;
+          }
+          boolean covers = ephemeral ? revision.start() <= at && revision.end() >= at : revision.end() <= at;
+          if (covers && (selected == null || revision.end() >= selected.end())) selected = revision;
+        }
       }
+      if (selected != null)
+        return new StorageScan.Slice(Scheduler.Event.Type.EVENT, selected.event(), selected.start(), selected.end());
     }
+    if (at != null && ephemeral) return null;
     // Initialization also selects the current committed revision of an untimed quality.
     return StorageScan.Slice.of(Scheduler.Event.initialization());
   }
 
+  private static double[] colorRange(Observation observation, Storage storage, StorageScan.Slice slice, boolean historical) {
+    if (!historical || slice.type() == Scheduler.Event.Type.INITIALIZATION) {
+      var histogram = observation.getHistograms().get(slice.end());
+      return histogram == null ? null : new double[] {histogram.getMin(), histogram.getMax()};
+    }
+    // The observation summary is keyed by end time. The selected event's own shards also
+    // distinguish two revisions committed at that same instant. Fall back to the sampled range
+    // when an older shard was persisted without a histogram.
+    double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+    for (var shard : storage.getNativeShards(slice.event())) {
+      var histogram = shard.getHistogram();
+      if (histogram == null) return null;
+      min = Math.min(min, histogram.getMin());
+      max = Math.max(max, histogram.getMax());
+    }
+    return new double[] {min, max};
+  }
+
   private static Image render(ConformantScan.Grid grid, Storage.Scanner scanner,
-      Observation observation, StorageScan.Slice slice)
+      Observation observation, double[] range)
       throws FactoryException, TransformException, IOException {
     var nativeCrs = CRS.decode(grid.projection(), true);
     var mercator = CRS.decode("EPSG:3857", true);
@@ -115,10 +151,9 @@ public final class StoragePreview {
     }
     if (!present) return null;
 
-    var histogram = observation.getHistograms().get(slice.end());
-    if (histogram != null && Double.isFinite(histogram.getMin()) && Double.isFinite(histogram.getMax())) {
-      min = histogram.getMin();
-      max = histogram.getMax();
+    if (range != null && Double.isFinite(range[0]) && Double.isFinite(range[1])) {
+      min = range[0];
+      max = range[1];
     }
     var ramp = ColorRamp.fromObservation(observation);
     var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);

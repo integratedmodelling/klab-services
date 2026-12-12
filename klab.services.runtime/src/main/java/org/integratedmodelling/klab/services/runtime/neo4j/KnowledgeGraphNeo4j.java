@@ -5112,6 +5112,42 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
 
+  private static final String TWIN_RECEIPTS = """
+      MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx)-[:HAS_PROVENANCE]->(:Provenance)
+        -[:HAS_CHILD|TRIGGERED*1..]->(a:Activity)
+      WHERE a.`klab.transition.commit` IS NOT NULL
+        AND coalesce(a.ownerContextId,a.`im:context-id`,ctx.id)=ctx.id
+      """;
+
+  /** One projection across local and inherited provenance, without opening a context or storage. */
+  public TwinTimeline getTwinTimeline(String twinId, Scope scope) {
+    var result = executeStandaloneQuery(TWIN_RECEIPTS + """
+        WITH DISTINCT ctx, a
+        RETURN ctx.id AS origin, a.id AS activity, a.`klab.transition.commit` AS receipt ORDER BY activity
+        """, Map.of("id", twinId), scope);
+    if (result == null) throw new KlabStorageException("The twin timeline is unavailable");
+    var builder = new TwinTimeline.Builder();
+    for (var row : result.records()) {
+      var receipt = TwinTimeline.Receipt.read(row.get("origin").asString(), row.get("receipt").asString());
+      for (var journal : receipt.journals()) builder.add(row.get("activity").asLong(), journal);
+    }
+    return builder.build();
+  }
+
+  /** Historical geometry can differ from the current observation, including after retirement. */
+  public String getTwinEventGeometry(String twinId, long activity, long observation, Scope scope) {
+    var result = executeStandaloneQuery(TWIN_RECEIPTS + """
+        AND a.id=$activity
+        RETURN DISTINCT ctx.id AS origin, a.`klab.transition.commit` AS receipt
+        """, Map.of("id", twinId, "activity", activity), scope);
+    if (result == null) throw new KlabStorageException("The event footprint is unavailable");
+    return result.records().stream()
+        .flatMap(row -> TwinTimeline.Receipt.read(row.get("origin").asString(), row.get("receipt").asString()).journals().stream())
+        .map(org.integratedmodelling.klab.api.digitaltwin.SchedulerJournal::observedEvent)
+        .filter(event -> event != null && event.observationId() == observation)
+        .map(ObservedEvent::geometry).findFirst().orElse(null);
+  }
+
   public record TwinPublicationRecord(long revision, String key, String content, String draft) {}
 
   public TwinPublicationRecord ownedTwinPublication(String id, UserScope owner) {

@@ -59,12 +59,10 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
     var reasoner = scope.getService(Reasoner.class);
     for (var child : data.children()) {
       var observable = reasoner.resolveObservable(child.semantics());
-      var observationBuilder =
-          scope
-              .observation(observable)
-              .geometry(child.geometry())
-              .identity(child.identity())
-              .metadata(child.metadata());
+      var predicates = child.objectPredicates();
+      var observationBuilder = predicates.isEmpty() ? scope.observation(observable)
+          : new Observation.NaiveBuilder(observable, scope);
+      observationBuilder.geometry(child.geometry()).identity(child.identity()).metadata(child.metadata());
       var sourceId = child.metadata().get("im:relationship-source-id");
       var targetId = child.metadata().get("im:relationship-target-id");
       if (sourceId != null || targetId != null) {
@@ -76,7 +74,8 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
           throw new IllegalArgumentException("Unknown remote relationship participant");
         observationBuilder.between(source, target);
       }
-      var observation = observationBuilder.register();
+      var observation = predicates.isEmpty() ? observationBuilder.register()
+          : ((Observation.NaiveBuilder) observationBuilder).make();
       observation.getMetadata().remove("im:relationship-source-id");
       observation.getMetadata().remove("im:relationship-target-id");
       if (observation.getContextualizationData()
@@ -89,6 +88,11 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
     }
 
     return ret;
+  }
+
+  @Override
+  public List<String> getObjectPredicates() {
+    return data.objectPredicates();
   }
 
   //  @Override

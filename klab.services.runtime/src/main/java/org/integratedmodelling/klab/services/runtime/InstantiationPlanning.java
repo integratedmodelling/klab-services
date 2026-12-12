@@ -44,13 +44,16 @@ final class InstantiationPlanning {
             ObservationImpl.DEFINITION_ANNOTATIONS) < ObservationImpl.DEFINITION_ANNOTATIONS)
       origin = null; // A merged model annotation is not an originating-observation override.
     for (var child : outcomes.getOutcomes()) {
+      var predicates = outcomes instanceof ContextualizationScopeImpl invocation
+          ? invocation.objectPredicates(child) : List.<String>of();
       String producerBinding = outcomes instanceof ContextualizationScopeImpl invocation
           ? invocation.memberBehavior(child) : null;
       var contribution = outcomes.getInstantiationResolution(child);
       var authored = InstantiationResolution.annotation(child.getAnnotations());
       boolean hasPolicy = authored != null || origin != null
           || (contribution != null && contribution.declaration().annotation() != null);
-      if (!hasPolicy && definitionBinding == null && producerBinding == null) continue;
+      if (!hasPolicy && definitionBinding == null && producerBinding == null && predicates.isEmpty())
+        continue;
       if (!(child instanceof ObservationImpl))
         throw new IllegalArgumentException("Instantiation declarations require mutable child observations");
       var effective = (ObservationImpl) Observation.forTransport(child);
@@ -59,10 +62,6 @@ final class InstantiationPlanning {
             ObservationImpl.MODEL_ANNOTATIONS);
       if (definitionBinding != null)
         effective.mergeAnnotations(List.of(definitionBinding), ObservationImpl.DEFINITION_ANNOTATIONS);
-      if (!hasPolicy) {
-        prepared.add(new Prepared(child, effective, null));
-        continue;
-      }
       if (contribution != null && contribution.declaration().annotation() != null)
         effective.mergeAnnotations(List.of(contribution.declaration().annotation()), ObservationImpl.MODEL_ANNOTATIONS);
       if (origin != null) effective.mergeAnnotations(List.of(origin), ObservationImpl.DEFINITION_ANNOTATIONS);
@@ -92,7 +91,16 @@ final class InstantiationPlanning {
         requireCoverage(support, effective.getGeometry());
         planner = shared;
       }
-      effective.getMetadata().put(MODE, mode.name().toLowerCase(Locale.ROOT));
+      if (hasPolicy) effective.getMetadata().put(MODE, mode.name().toLowerCase(Locale.ROOT));
+      if (!predicates.isEmpty()) {
+        var memberScope = scope.withResolutionConstraints(
+            outcomes.getResolutionConstraints(child).toArray(
+                org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[]::new));
+        var source = InstantiatedPredicates.prepare(effective.getObservable(), predicates,
+            outcomes.getEvent(), memberScope, planner);
+        effective.setObservable(source.qualified());
+        planner = source;
+      }
       prepared.add(new Prepared(child, effective, planner));
     }
     // All declarations/supports are checked before mutating outputs or starting a child submission.
@@ -100,11 +108,15 @@ final class InstantiationPlanning {
       var mutable = (ObservationImpl) item.child();
       var before = (ObservationImpl) Observation.forTransport(mutable);
       if (scope.getCurrentTransaction() != null) scope.getCurrentTransaction().afterRollback(() -> {
+        if (item.planner() instanceof InstantiatedPredicates)
+          mutable.setObservable(before.getObservable());
         mutable.setAnnotations(before.getAnnotations());
         mutable.setAnnotationPriorities(before.getAnnotationPriorities());
         if (before.getMetadata().containsKey(MODE)) mutable.getMetadata().put(MODE, before.getMetadata().get(MODE));
         else mutable.getMetadata().remove(MODE);
       });
+      if (item.planner() instanceof InstantiatedPredicates)
+        mutable.setObservable(item.effective().getObservable());
       mutable.setAnnotations(item.effective().getAnnotations());
       mutable.setAnnotationPriorities(item.effective().getAnnotationPriorities());
       if (item.effective().getMetadata().containsKey(MODE))

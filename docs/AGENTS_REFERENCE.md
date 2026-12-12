@@ -54,6 +54,7 @@ metadata are injected by Java. The implemented verbs are:
 | `mount(target, instance, action, arguments)` | Build a named `@panel`/`@window` action in a tagged container; arguments is a list; instance tags isolate each mount |
 | `style(tag, properties)` | Apply validated portable layout/style metadata |
 | `widget(tag)` | Capture a `core.widget` message handle for the original tagged node |
+| `explorer()`, `twinmap()`, `timeline()`, `semanticcomposer()`, `twincontrols()` | Embed Runtime digital twin panels and emit selections. See [Digital twin panels](UI.md#digital-twin-panels) for options and an application example. |
 
 Use call metadata such as `ui.input(#NAME :value "initial") #name`,
 `ui.select("Choice" :options ("a", "b")) #choice`, or group metadata after `)`.

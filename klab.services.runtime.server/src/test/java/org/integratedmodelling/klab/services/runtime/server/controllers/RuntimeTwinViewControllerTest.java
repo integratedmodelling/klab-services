@@ -65,6 +65,8 @@ class RuntimeTwinViewControllerTest {
             Map.of("source", "Survey")));
 
     var controller = new RuntimeTwinViewController(server);
+    assertTrue(controller.canObserve("field.open", auth));
+    verify(graph, never()).getTwinObservers(any(), any(), any());
     var guestDetails = controller.publicObservationDetails("field.open", 31L);
     assertEquals("w:Surveyor", guestDetails.observable());
     assertEquals(List.of("SPACE"), guestDetails.perceivedDimensions());
@@ -134,22 +136,32 @@ class RuntimeTwinViewControllerTest {
     when(runtime.getTwinQualityImage("field.open", 34, null)).thenReturn(image);
 
     var controller = new RuntimeTwinViewController(server);
-    var footprint = controller.publicObservationGeometry("field.open", 31L);
+    var footprint = controller.publicObservationGeometry("field.open", 31L, null, null, null);
     assertFalse(footprint.quality());
     assertEquals("Weather station", footprint.name());
     var json = Utils.Json.parseObject(footprint.geoJson(), Map.class);
     assertEquals("Point", json.get("type"));
     var coordinates = (List<?>) json.get("coordinates");
     assertEquals(1.0, ((Number) coordinates.getFirst()).doubleValue(), 0.00001);
-    assertNull(controller.publicObservationGeometry("field.open", 32L).geoJson());
-    var quality = controller.publicObservationGeometry("field.open", 34L);
+    assertNull(controller.publicObservationGeometry("field.open", 32L, null, null, null).geoJson());
+    var quality = controller.publicObservationGeometry("field.open", 34L, null, null, null);
     assertTrue(quality.quality());
     assertNull(quality.geoJson());
     assertSame(image, quality.image());
+    when(runtime.getTwinQualityImage("field.open", 34, null, 20L, "step")).thenReturn(image);
+    assertSame(image, controller.publicObservationGeometry("field.open", 34L, 10L, 20L, "step").image());
+    assertEquals(400, assertThrows(ResponseStatusException.class,
+        () -> controller.publicObservationGeometry("field.open", 34L, 30L, 20L, null)).getStatusCode().value());
     assertEquals(404, assertThrows(ResponseStatusException.class,
-        () -> controller.publicObservationGeometry("field.open", 33L)).getStatusCode().value());
+        () -> controller.publicTimeline("field.private")).getStatusCode().value());
     assertEquals(404, assertThrows(ResponseStatusException.class,
-        () -> controller.publicObservationGeometry("field.private", 31L)).getStatusCode().value());
+        () -> controller.publicEventGeometry("field.private", 2L, 31L)).getStatusCode().value());
+    verify(graph, never()).getTwinTimeline("field.private", null);
+    verify(graph, never()).getTwinEventGeometry("field.private", 2L, 31L, null);
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> controller.publicObservationGeometry("field.open", 33L, null, null, null)).getStatusCode().value());
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> controller.publicObservationGeometry("field.private", 31L, null, null, null)).getStatusCode().value());
     verify(graph, never()).getTwinObservationFootprint(eq("field.private"), anyLong(), any());
     verify(runtime, never()).getTwinQualityImage(eq("field.private"), anyLong(), any());
     verify(runtime, never()).getTwinQualityImage(eq("field.open"), eq(32L), any());

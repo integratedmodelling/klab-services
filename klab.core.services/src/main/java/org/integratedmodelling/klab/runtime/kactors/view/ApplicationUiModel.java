@@ -21,6 +21,7 @@ public final class ApplicationUiModel implements AutoCloseable {
           "select",
           "number",
           "progress",
+          "explorer", "twinmap", "timeline", "semanticcomposer", "twincontrols",
           "markdown",
           "image",
           "icon",

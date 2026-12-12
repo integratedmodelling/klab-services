@@ -1,0 +1,19 @@
+private namespace staging.vxii.test.source_objects
+    version 1.0;
+
+private model each earth:Region using klab.tests.fixtures.sourceobjects(
+    attribute="earth:Terrestrial", role="agency:Patient");
+
+private model earth:Region using klab.tests.fixtures.sourceexplanation();
+
+private model earth:Terrestrial agency:Patient earth:Region
+    using klab.tests.fixtures.sourceexplanation();
+
+private model earth:Terrestrial of earth:Region
+    using klab.tests.fixtures.sourceexplanation();
+
+private model each society:HumanIndividual using klab.tests.fixtures.sourceobjects(
+    attribute="agency:Intentional", role="agency:Patient");
+
+private model agency:Intentional of society:HumanIndividual
+    using klab.tests.fixtures.sourceexplanation();

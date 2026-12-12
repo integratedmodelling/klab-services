@@ -10,6 +10,27 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.junit.jupiter.api.Test;
 
 class ResolutionOutcomeTest {
+  @Test void onlyTheMarkedMemberNeedsAnExhaustiveTierZeroMiss() {
+    var request = new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl();
+    var bearer = mock(Observable.class);
+    when(bearer.getContextualization()).thenReturn(Contextualization.ACKNOWLEDGEMENT);
+    request.setObservable(bearer);
+    request.setId(-27);
+    var scope = mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+    // A JSON number in the scope constraint may arrive as an Integer.
+    when(scope.getConstraint(org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint.Type.InstantiationTierZero,
+        Number.class)).thenReturn(-27);
+    assertTrue(ResolutionCompiler.isTierZeroMember(request, scope));
+    assertEquals(Dataflow.ResolutionOutcome.NO_MODEL,
+        ResolverService.unresolvedOutcome(request, scope, true, List.of()).getResolutionOutcome());
+    assertTrue(ResolverService.unresolvedOutcome(request, scope, false, List.of()).isEmpty());
+    assertTrue(ResolverService.unresolvedOutcome(request, scope, true,
+        List.of(Notification.error("Model discovery failed"))).isEmpty());
+    request.setId(-28);
+    assertFalse(ResolutionCompiler.isTierZeroMember(request, scope));
+    assertFalse(ResolverService.unresolvedOutcome(request, scope, false, List.of()).isEmpty());
+  }
+
   @Test void instantiatedIndividualsProduceNonEmptyTrivialPlansAcrossTransport() throws Exception {
     for (var type : List.of(org.integratedmodelling.klab.api.knowledge.SemanticType.SUBJECT,
         org.integratedmodelling.klab.api.knowledge.SemanticType.AGENT,

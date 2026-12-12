@@ -79,6 +79,16 @@ class SingularBindingResolutionTest {
     when(scope.getObservation(21)).thenReturn(null);assertTrue(compiler.resolve(request,scope).isEmpty());
     verify(compiler,never()).queryModels(any(),any(),any(),any());
   }
+  @Test void memberProbeSkipsRankOneAndTheNextOrdinaryRequestCanUseIt() {
+    when(scope.getConstraint(ResolutionConstraint.Type.InstantiationTierZero, Number.class))
+        .thenReturn(Math.toIntExact(request.getId()));
+    assertTrue(compiler.resolve(request, scope).isEmpty());
+    assertTrue(compiler.hasNoExplanatoryModel());
+    verify(compiler, never()).queryModels(any(), any(), any(), any());
+    when(scope.getConstraint(ResolutionConstraint.Type.InstantiationTierZero, Number.class)).thenReturn(null);
+    assertFalse(compiler.resolve(request, scope).isEmpty());
+    verify(compiler).queryModels(target, context.getObservable().asConcept(), scope, scale);
+  }
   @Test void failedChildHasNoPublishedCoverage() {
     doReturn(List.of()).when(compiler).queryModels(target,context.getObservable().asConcept(),scope,scale);
     assertTrue(compiler.resolve(request,scope).isEmpty());

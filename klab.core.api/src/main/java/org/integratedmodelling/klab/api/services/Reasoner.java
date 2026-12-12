@@ -199,6 +199,47 @@ public interface Reasoner extends KlabService {
    */
   Observable resolveObservable(String definition);
 
+  /** Qualified member meaning and the concrete predicates newly supplied by its source. */
+  record QualifiedObject(Observable observable, List<Concept> added) {}
+
+  /** Resolve and check one object's source declarations together in its semantic cycle. */
+  default QualifiedObject qualifyObject(Observable base, List<String> declarations, ContextScope scope) {
+    if (base == null || base.getSemantics() == null || base.getSemantics().isCollective()
+        || base.is(SemanticType.CONFIGURATION)
+        || !(base.is(SemanticType.SUBJECT) || base.is(SemanticType.AGENT)))
+      throw new IllegalArgumentException("Object predicates require a singular Subject or Agent");
+    var additions = new java.util.TreeMap<String, Concept>();
+    for (var declaration : declarations) {
+      var predicate = resolveConcept(declaration);
+      if (predicate == null || predicate.isCollective() || predicate.isAbstract()
+          || predicate.is(SemanticType.ABSTRACT) || predicate.isGeneric()
+          || predicate.is(SemanticType.NOTHING)
+          || predicate.getType().stream().noneMatch(SemanticType::isPredicate)
+          || !satisfiable(predicate))
+        throw new IllegalArgumentException("Invalid concrete object predicate: " + declaration);
+      if (!carriesObjectPredicate(base, predicate)) additions.put(predicate.getUrn(), predicate);
+    }
+    if (additions.isEmpty()) return new QualifiedObject(base, List.of());
+    var added = List.copyOf(additions.values());
+    var builder = new ObservableBuildStrategy(base, scope);
+    for (var predicate : added) {
+      if (predicate.is(SemanticType.ROLE)) builder.withRole(predicate);
+      else builder.withTrait(predicate);
+    }
+    var qualified = buildObservable(builder, scope);
+    // A semantic builder can replace another trait in the same lexical family.
+    if (qualified == null || qualified.is(SemanticType.NOTHING) || qualified.isAbstract()
+        || !satisfiable(qualified.getSemantics()) || !is(qualified, base)
+        || added.stream().anyMatch(predicate -> !carriesObjectPredicate(qualified, predicate)))
+      throw new IllegalArgumentException("Incompatible object predicates for " + base.getUrn()
+          + ": " + additions.keySet());
+    return new QualifiedObject(qualified, added);
+  }
+
+  private boolean carriesObjectPredicate(Observable meaning, Concept predicate) {
+    return predicate.is(SemanticType.ROLE) ? hasRole(meaning, predicate) : hasTrait(meaning, predicate);
+  }
+
   /** Port values in declaration order and, when requested, the semantic reads they made. */
   record ModelPorts(List<Observable> ports, Set<String> semanticReads) {}
 

@@ -141,6 +141,9 @@ public final class NativeTestFixtures {
             "classification",
             "ordered",
             "discovery",
+            "explained2",
+            "characterized1",
+            "characterized2",
             "cessation")
         .contains(name)) throw new IllegalArgumentException("Unknown native fixture counter");
     return permit.counts.getOrDefault(name, new AtomicLong()).get();
@@ -373,6 +376,43 @@ public final class NativeTestFixtures {
   public static void fixed(
       Data.Builder builder, Geometry geometry, Observable observable, ContextScope scope) {
     fixed(builder, geometry, observable, scope, null);
+  }
+
+  @KlabFunction(
+      name = "sourceobjects", type = Artifact.Type.OBJECT, geometry = "*",
+      description = "Emit three native testcase rows with different source predicate sets",
+      parameters = {
+          @KlabFunction.Argument(name = "attribute", type = Artifact.Type.TEXT,
+              description = "Attribute URN for rows one and two"),
+          @KlabFunction.Argument(name = "role", type = Artifact.Type.TEXT,
+              description = "Additional role URN for row two")
+      })
+  public static void sourceObjects(Data.Builder builder, Geometry geometry, Observable observable,
+      ContextScope scope, ServiceCall call) {
+    var permit = require(scope);
+    var base = observable.builder(scope).collective(false).buildObservable();
+    var attribute = call.getParameters().get("attribute", String.class);
+    var role = call.getParameters().get("role", String.class);
+    var rows = java.util.List.of(java.util.List.<String>of(), java.util.List.of(attribute),
+        java.util.List.of(attribute, role));
+    for (int i = 0; i < rows.size(); i++) {
+      var name = "source_" + i;
+      builder.object(name, base, geometry, Urn.of("native.fixture:" + name), rows.get(i))
+          .metadata("sourceRow", i);
+    }
+    permit.add("discovery", rows.size());
+  }
+
+  @KlabFunction(name = "sourceexplanation", type = Artifact.Type.OBJECT, geometry = "*",
+      description = "Count actual testcase explanations on their source object")
+  public static boolean sourceExplanation(Observable observable, ContextScope scope,
+      @KlabFunction.Output(name = "self") Observation member) {
+    var permit = require(scope);
+    boolean characterization = observable.getContextualization() == Contextualization.CHARACTERIZATION;
+    if (characterization && (scope.getContextObservation() == null
+        || scope.getContextObservation().getId() != member.getId())) return false;
+    permit.add((characterization ? "characterized" : "explained") + member.getMetadata().get("sourceRow"), 1);
+    return true;
   }
 
   @KlabFunction(

@@ -85,9 +85,7 @@ public abstract class AbstractResourceContextualizer {
       if (observable.is(SemanticType.COUNTABLE)) {
         var objects = builder.getObjects();
         // Cumulative member counts are owned by transactional HAS_CHILD registration.
-        contextualizationScope
-            .getOutcomes()
-            .addAll(objects.stream().map(Data.Builder::getObservation).toList());
+        objects.forEach(contextualizationScope::addObject);
       }
 
       return true;

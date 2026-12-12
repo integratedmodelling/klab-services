@@ -26,6 +26,31 @@ public class ContextualizationScopeImpl
   private final org.integratedmodelling.klab.api.geometry.Geometry executionGeometry;
   private final List<Observation> outcomes = new ArrayList<>();
   private Map<Observation, String> memberBehaviors;
+  private Map<Observation, List<String>> objectPredicates;
+
+  @Override
+  public void addObject(org.integratedmodelling.klab.api.data.Data.Builder child) {
+    var observation = child.getObservation();
+    var predicates = child.getObjectPredicates();
+    if (!predicates.isEmpty()) {
+      if (target.getObservable().getContextualization()
+              != org.integratedmodelling.klab.api.knowledge.Contextualization.INSTANTIATION
+          || observation == null || observation.isEmpty()
+          || observation.getId() != Observation.UNASSIGNED_ID)
+        throw new IllegalArgumentException("Object predicates require a new instantiation output");
+      if (objectPredicates == null) objectPredicates = new java.util.IdentityHashMap<>();
+      objectPredicates.put(observation, List.copyOf(predicates));
+    }
+    outcomes.add(observation);
+  }
+
+  List<String> objectPredicates(Observation member) {
+    return objectPredicates == null ? List.of() : objectPredicates.getOrDefault(member, List.of());
+  }
+
+  boolean hasObjectPredicates() {
+    return objectPredicates != null;
+  }
 
   void bindBehavior(int first, String urn) {
     if (first == outcomes.size()) return;

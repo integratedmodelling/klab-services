@@ -18,7 +18,7 @@ interface TwinGraph {
   truncated: boolean;
 }
 
-const props = defineProps<{ api: DashboardContext["api"]; url: string; kind: "dataflow" | "provenance" }>();
+const props = defineProps<{ api: DashboardContext["api"]; url: string; kind: "dataflow" | "provenance"; backLabel?: string }>();
 const emit = defineEmits<{ back: [] }>();
 const title = computed(() => props.kind === "dataflow" ? "Dataflow" : "Provenance");
 const id = diagramId("twin-graph");
@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="twin-graph" :aria-label="`${title} explorer`" :aria-busy="loading">
     <header class="graph-toolbar">
-      <q-btn flat dense no-caps icon="arrow_back" label="Back to map" @click="emit('back')" />
+      <q-btn flat dense no-caps icon="arrow_back" :label="backLabel || 'Back to map'" @click="emit('back')" />
       <h2>{{ title }}</h2>
       <div class="graph-actions" role="group" aria-label="Graph actions">
         <q-btn flat dense icon="view_sidebar" aria-label="Browse elements" title="Browse elements"

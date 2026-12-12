@@ -16,6 +16,27 @@ import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.junit.jupiter.api.Test;
 
 class SemanticCycleFacadeTest {
+  @Test void objectQualificationUsesOneScopedCallAndReturnsTypedPredicates() {
+    var context = scope();
+    var base = new ObservableImpl();
+    base.setUrn("test:Tree");
+    base.setSemantics(concept(base.getUrn()));
+    var actor = mock(Reasoner.class);
+    var predicates = List.of("test:Mature", "test:Host");
+    when(actor.qualifyObject(any(), eq(predicates), isNull())).thenReturn(
+        new Reasoner.QualifiedObject(base, predicates.stream().map(SemanticCycleFacadeTest::concept).toList()));
+    var count = new AtomicInteger();
+    var facade = SemanticCycleFacade.create(mock(Reasoner.class), request("one"), context, (q, s) -> {
+      count.incrementAndGet();
+      assertSame(context, SemanticCycleFacade.transportScope(q, s));
+      return invoke(q, actor);
+    });
+    var qualified = facade.qualifyObject(base, predicates, context);
+    assertEquals(1, count.get());
+    assertEquals(base.getUrn(), qualified.observable().getUrn());
+    assertEquals(predicates, qualified.added().stream().map(Concept::getUrn).toList());
+  }
+
   @Test void pureCallsTransportIdentityAndLeaseWithoutNativePerspective() {
     var scope=scope();var focus=mock(org.integratedmodelling.klab.api.knowledge.observation.Observation.class);
     when(focus.getId()).thenReturn(42L);when(scope.getContextObservation()).thenReturn(focus);

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import ExtendedWidget from "./ExtendedWidget.vue";
-import {extendedTypes} from "../services/application-widgets";
-import {computed, onBeforeUnmount, ref, watch} from "vue";
+import {applicationTwinHost, extendedTypes, twinWidgetTypes} from "../services/application-widgets";
+import {computed, inject, onBeforeUnmount, ref, watch} from "vue";
 import {layoutStyle, type UiNode, type WidgetInput} from "../services/application-ui";
 const props = defineProps<{node: UiNode; disabled?: boolean; theme?: string}>();
 const emit = defineEmits<{input: [event: WidgetInput]}>();
 const p = computed(() => props.node.properties);
+const twinHost = inject(applicationTwinHost, undefined);
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const reducedMotion = ref(motionPreference.matches);
 function motionChanged(): void { reducedMotion.value = motionPreference.matches; }
@@ -53,6 +54,11 @@ function input(name: string, value: unknown): void {
         :hint="p.hint" :error="Boolean(p.error)" :error-message="p.error" @update:model-value="input('change', $event)" />
       <q-linear-progress v-else-if="node.type === 'progress'" :value="Number(p.value)" :indeterminate="p.indeterminate" :color="p.color" :aria-label="p.label || 'Progress'" />
       <ExtendedWidget v-else-if="extendedTypes.has(node.type)" :node="node" :disabled="blocked" :theme="theme" @input="emit('input', $event)" />
+      <template v-else-if="twinWidgetTypes.has(node.type)">
+        <component v-if="twinHost?.renderer" :is="twinHost.renderer" :context="twinHost.context" :twin-id="twinHost.twinId"
+          :node="node" :disabled="blocked || Boolean(p.readonly)" @select="input('select', $event)" />
+        <span v-else role="status">Open this digital twin panel in the Runtime web application.</span>
+      </template>
       <template v-else>
         <h2 v-if="p.title">{{ p.title }}</h2>
         <ApplicationNode v-for="child in node.children" :key="child.id" :node="child" :disabled="blocked" :theme="theme" @input="emit('input', $event)" />

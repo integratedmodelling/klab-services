@@ -312,8 +312,7 @@ public class ContextualizerExecutor extends AbstractExecutor
       }
       var cessations = builder.getCessations();
       if (!cessations.isEmpty()) contextualizationScope.reportCessations(cessations, scope);
-      var outcomes = builder.getObjects().stream().map(Data.Builder::getObservation).toList();
-      contextualizationScope.getOutcomes().addAll(outcomes);
+      builder.getObjects().forEach(contextualizationScope::addObject);
       // Transactional HAS_CHILD registration owns the cumulative count and rollback.
     }
     return true;

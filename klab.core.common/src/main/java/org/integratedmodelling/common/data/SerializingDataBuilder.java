@@ -26,6 +26,7 @@ public class SerializingDataBuilder implements Data.Builder {
   private final List<SerializingDataBuilder> objects = new ArrayList<>();
   private final Geometry geometry;
   private final Map<String, Object> metadataValues = new LinkedHashMap<>();
+  private List<String> objectPredicates = List.of();
 
   private Map<Object, Integer> objectKey;
 //  private int objectCounter = 1;
@@ -110,10 +111,22 @@ public class SerializingDataBuilder implements Data.Builder {
 
   @Override
   public Data.Builder object(String name, Observable observable, Geometry geometry, Urn identity) {
+    return object(name, observable, geometry, identity, List.of());
+  }
+
+  @Override
+  public Data.Builder object(String name, Observable observable, Geometry geometry, Urn identity,
+      Collection<String> predicateUrns) {
     var child = new SerializingDataBuilder(name, observable, input,
         geometry == null ? this.geometry : geometry, identity);
+    child.objectPredicates = Data.canonicalObjectPredicates(predicateUrns);
     objects.add(child);
     return child;
+  }
+
+  @Override
+  public List<String> getObjectPredicates() {
+    return objectPredicates;
   }
 
   @Override
@@ -131,7 +144,7 @@ public class SerializingDataBuilder implements Data.Builder {
   }
 
   public Data build(java.util.function.Consumer<Instance.Builder> writeStates) {
-    String types = WireMetadata.encode(metadataValues);
+    String types = WireMetadata.encode(metadataValues, objectPredicates);
     if (types != null) builder.getMetadata().put(WireMetadata.KEY, types);
     if (!builder.getEmpty()) writeStates.accept(builder);
     if (!objects.isEmpty()) {

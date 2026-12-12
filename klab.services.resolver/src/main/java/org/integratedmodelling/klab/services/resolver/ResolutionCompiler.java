@@ -312,7 +312,12 @@ public class ResolutionCompiler {
   }
 
   boolean hasNoExplanatoryModel() {
-    return !discoveryIncomplete && modelQueries > 0 && matchedModels == 0;
+    return !discoveryIncomplete && (modelQueries > 0 || strictTierZeroOnly) && matchedModels == 0;
+  }
+
+  static boolean isTierZeroMember(Observation observation, ContextScope scope) {
+    var member = scope.getConstraint(ResolutionConstraint.Type.InstantiationTierZero, Number.class);
+    return member != null && member.longValue() == observation.getId();
   }
 
   private double MINIMUM_WORTHWHILE_CONTRIBUTION = 0.15;
@@ -341,6 +346,7 @@ public class ResolutionCompiler {
    * @return
    */
   public ResolutionGraph resolve(Observation observation, ContextScope scope) {
+    strictTierZeroOnly = isTierZeroMember(observation, scope);
     profileCharacterization = PROFILE_CHARACTERIZATION && observation.getObservable() != null
         && observation.getObservable().getContextualization() == Contextualization.CHARACTERIZATION;
     long started = System.nanoTime();

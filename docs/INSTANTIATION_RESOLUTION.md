@@ -28,6 +28,62 @@ individual outputs into a collective-valued result. Values can differ between ch
 prohibit later explicit explanation, suppress the consequence engine or bypass acceptance
 of effects that actually occur.
 
+## Source-qualified subjects and agents
+
+The fifth argument to `Data.Builder.object` accepts a collection of concrete trait or role
+URNs for that individual. The component evaluates its URN parameters or contextualizer
+arguments against each source record. Resources can send the resulting strings directly.
+Runtime asks the Reasoner in the member's semantic cycle to build and validate the singular
+qualified observable. Repeated URNs count once. Predicates already held by the base meaning
+are retained. Unknown, abstract, unsatisfiable, or mutually incompatible declarations fail
+the batch before member submission.
+
+With the default `individual` policy, resolution follows these steps for a member with
+newly supplied predicates.
+
+1. Try the established Tier-0 strategies for the complete qualified Subject or Agent in its
+   own geometry and model scope. A direct explanation runs on that member and completes its
+   submission.
+2. On an explicit Tier-0 `NO_MODEL`, explain or acknowledge the base individual with the same
+   identity and support. Runtime then applies the qualified meaning to that individual,
+   preserving any observer refinement from the base explanation.
+3. For each newly supplied predicate `P`, resolve `P of S` with that individual as focus and
+   its explained base `S` as bearer. A model runs as a characterization of the individual.
+   An explicit `NO_MODEL` preserves the source attribution. Failed or deferred resolution
+   and failed execution abort the transaction.
+
+A standalone predicate has `VOID` contextualization in k.LAB. The base Subject or Agent
+therefore supplies the instance in the fallback, and inherence in that bearer gives each
+`P of S` directive its characterization activity.
+
+With `@resolution(none)`, Runtime acknowledges each qualified individual directly. With
+`@resolution(collective)`, annotated members retain individual Tier-0 probes and optional
+characterizations. Members needing the base explanation use the existing shared selection on
+the producer's support. An unannotated row follows the ordinary policy for the base observable.
+A repeated identity must have compatible existing semantics and sufficient coverage.
+
+Deploy the updated Resources, Runtime, Resolver and Reasoner together for components using
+this overload. An unannotated Avro object keeps its previous encoding. For an annotated
+object the resource response carries the URNs alongside typed child metadata. Only the
+qualified observable is needed to read the member's meaning back from the digital twin.
+[Builder example](CONTEXTUALIZERS.md#emit-individual-observations-through-a-builder)
+
+To run the deployed example, place `source_objects.kim` in the staging project's
+`src/staging/vxii/test` directory and set `$runtime` to the distribution's
+`klab.server.runtime` directory. The test creates three Regions and three HumanIndividuals
+in separate contexts. The Regions have a base model and a direct model for the combined
+predicates. The Agents have a model for `agency:Intentional of society:HumanIndividual`.
+The case verifies that an Agent retains its additional `agency:Patient` role when the
+lookup for that role's characterization returns `NO_MODEL`. Both cases read the committed
+cohort and check which members actually ran a characterization.
+
+```sh
+java -cp "$runtime/*" tools/validation/VxiiSuiteProfile.java results/source-objects full 1 tools/validation/instantiated-predicates/testsuite.kactors
+```
+
+[k.IM fixture](../tools/validation/instantiated-predicates/source_objects.kim) ·
+[k.Actors assertions](../tools/validation/instantiated-predicates/testsuite.kactors)
+
 ## Originating observation and producer precedence
 
 An annotation on the originating observation applies to all instantiations in its compiled

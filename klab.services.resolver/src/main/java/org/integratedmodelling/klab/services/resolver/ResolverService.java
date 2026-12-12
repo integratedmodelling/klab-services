@@ -307,8 +307,9 @@ public class ResolverService extends BaseService implements Resolver {
           notifications) {
     if (observation == null || observation.getObservable() == null || scope == null)
       throw new IllegalArgumentException("Resolution outcome requires an observation and context");
-    if (org.integratedmodelling.klab.runtime.consequence.ConfigurationExplanation.requested(
-        observation, scope))
+    if (ResolutionCompiler.isTierZeroMember(observation, scope)
+        || org.integratedmodelling.klab.runtime.consequence.ConfigurationExplanation.requested(
+            observation, scope))
       return noModel
               && !org.integratedmodelling.common.utils.Utils.Notifications.hasErrors(notifications)
           ? Dataflow.noModel(notifications)

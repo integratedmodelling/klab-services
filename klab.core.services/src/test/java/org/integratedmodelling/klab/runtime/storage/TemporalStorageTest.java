@@ -41,8 +41,27 @@ class TemporalStorageTest {
       clearInvocations(fixture.graph);
       fixture.storage = new StorageImpl(
           fixture.quality, fixture.layout, fixture.scope, fixture.manager, List.copyOf(fixture.committed));
+      when(fixture.manager.createStorage(fixture.quality)).thenReturn(fixture.storage);
       assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage).png());
+      assertArrayEquals(initial.png(), StoragePreview.render(fixture.quality, fixture.storage, 1000L, null).png());
+      assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage, 2000L, "latest-preview").png());
+      assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage, 2500L, null).png());
+      fixture.quality.getMetadata().put(TemporalHistory.EPHEMERAL, true);
+      assertNull(StoragePreview.render(fixture.quality, fixture.storage, 2500L, null));
+      assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage, 1500L, null).png());
       verifyNoInteractions(fixture.graph);
+
+      fixture.quality.getMetadata().remove(TemporalHistory.EPHEMERAL);
+      var sameTime = fixture.begin("another-cause", 1500, 2000);
+      var secondWriter = fixture.scan(sameTime, TemporalWriteSet.Access.WRITE);
+      secondWriter.add(50);
+      secondWriter.add(300);
+      secondWriter.add(100);
+      sameTime.prepare();
+      fixture.commit();
+      var sameTimePreview = StoragePreview.render(fixture.quality, fixture.storage, 2000L, null);
+      assertFalse(Arrays.equals(latest.png(), sameTimePreview.png()));
+      assertArrayEquals(latest.png(), StoragePreview.render(fixture.quality, fixture.storage, 2000L, "latest-preview").png());
     } finally {
       fixture.storage.close(null);
     }

@@ -209,6 +209,13 @@ public interface RuntimeService extends KlabService {
      */
     List<Observation> getOutcomes();
 
+    /** Collect an emitted child and its own source predicate declarations. */
+    default void addObject(org.integratedmodelling.klab.api.data.Data.Builder child) {
+      if (!child.getObjectPredicates().isEmpty())
+        throw new UnsupportedOperationException("This Runtime cannot specialize instantiated objects");
+      getOutcomes().add(child.getObservation());
+    }
+
     /**
      * Modeled cessation requests. The Runtime admits these only from its actual successful,
      * source-backed compiled invocation; this method alone grants no graph mutation authority.

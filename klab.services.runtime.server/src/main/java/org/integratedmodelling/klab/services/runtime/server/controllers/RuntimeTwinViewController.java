@@ -26,6 +26,7 @@ import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.T
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinObserver;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinTreeRow;
+import org.integratedmodelling.klab.services.runtime.neo4j.TwinTimeline;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
@@ -53,7 +54,13 @@ public class RuntimeTwinViewController {
 
   public record ObservationRequest(String expression, Long observer, Long focus, double[] bounds) {}
 
-  public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {}
+  public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+      boolean timeless) {
+    public ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {
+      this(name, geoJson, quality, image, false);
+    }
+  }
 
   public record ObservationDetails(String urn, String observable, String semanticType, boolean resolved,
       boolean hasValues, List<String> dimensions, List<String> perceivedDimensions, Map<String, Object> metadata,
@@ -134,6 +141,13 @@ public class RuntimeTwinViewController {
             && twin.persistence() == org.integratedmodelling.klab.api.scope.Persistence.IDLE_TIMEOUT ? Boolean.TRUE : null);
   }
 
+  @GetMapping("/runtime-twin/{id}/can-observe")
+  @Secured(Role.USER)
+  public boolean canObserve(@PathVariable("id") String key, Principal principal) {
+    var user = RuntimeDashboardController.requester(principal);
+    return owns(visible(graph(), TwinWebId.decode(key), user), user);
+  }
+
   @GetMapping("/public/runtime-twin/{id}/observations")
   public List<TwinTreeRow> publicTree(@PathVariable("id") String id,
       @RequestParam(name = "parent", required = false) Long parent,
@@ -175,10 +189,49 @@ public class RuntimeTwinViewController {
     return graph.getTwinGraph(id, TwinGraphKind.valueOf(kind.toUpperCase(Locale.ROOT)), user);
   }
 
+  @GetMapping("/public/runtime-twin/{id}/timeline")
+  public TwinTimeline publicTimeline(@PathVariable("id") String id) {
+    return timeline(TwinWebId.decode(id), null);
+  }
+
+  @GetMapping("/runtime-twin/{id}/timeline")
+  @Secured(Role.USER)
+  public TwinTimeline userTimeline(@PathVariable("id") String id, Principal principal) {
+    return timeline(TwinWebId.decode(id), RuntimeDashboardController.requester(principal));
+  }
+
+  private TwinTimeline timeline(String id, ServiceUserScope user) {
+    var graph = graph();
+    visible(graph, id, user);
+    return graph.getTwinTimeline(id, user);
+  }
+
+  @GetMapping("/public/runtime-twin/{id}/timeline/{activity}/{observation}/geometry")
+  public ObservationLayer publicEventGeometry(@PathVariable("id") String id,
+      @PathVariable("activity") long activity, @PathVariable("observation") long observation) {
+    return eventGeometry(TwinWebId.decode(id), activity, observation, null);
+  }
+
+  @GetMapping("/runtime-twin/{id}/timeline/{activity}/{observation}/geometry")
+  @Secured(Role.USER)
+  public ObservationLayer userEventGeometry(@PathVariable("id") String id, @PathVariable("activity") long activity,
+      @PathVariable("observation") long observation, Principal principal) {
+    return eventGeometry(TwinWebId.decode(id), activity, observation, RuntimeDashboardController.requester(principal));
+  }
+
+  private ObservationLayer eventGeometry(String id, long activity, long observation, ServiceUserScope user) {
+    var graph = graph();
+    visible(graph, id, user);
+    var definition = graph.getTwinEventGeometry(id, activity, observation, user);
+    if (definition == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    return new ObservationLayer("Event", RuntimeService.observerGeoJson(Geometry.create(definition)), false, null);
+  }
+
   @GetMapping("/public/runtime-twin/{id}/observations/{observation}/geometry")
   public ObservationLayer publicObservationGeometry(@PathVariable("id") String id,
-      @PathVariable("observation") long observation) {
-    return observationGeometry(TwinWebId.decode(id), observation, null);
+      @PathVariable("observation") long observation, @RequestParam(name="from", required=false) Long from,
+      @RequestParam(name="to", required=false) Long to, @RequestParam(name="revision", required=false) String revision) {
+    return observationGeometry(TwinWebId.decode(id), observation, null, from, to, revision);
   }
 
   @GetMapping("/public/runtime-twin/{id}/observations/{observation}/details")
@@ -212,11 +265,16 @@ public class RuntimeTwinViewController {
   @GetMapping("/runtime-twin/{id}/observations/{observation}/geometry")
   @Secured(Role.USER)
   public ObservationLayer userObservationGeometry(@PathVariable("id") String id,
-      @PathVariable("observation") long observation, Principal principal) {
-    return observationGeometry(TwinWebId.decode(id), observation, RuntimeDashboardController.requester(principal));
+      @PathVariable("observation") long observation, Principal principal, @RequestParam(name="from", required=false) Long from,
+      @RequestParam(name="to", required=false) Long to, @RequestParam(name="revision", required=false) String revision) {
+    return observationGeometry(TwinWebId.decode(id), observation, RuntimeDashboardController.requester(principal), from, to, revision);
   }
 
-  private ObservationLayer observationGeometry(String id, long observation, ServiceUserScope user) {
+  private ObservationLayer observationGeometry(String id, long observation, ServiceUserScope user,
+      Long from, Long to, String revision) {
+    if ((from == null) != (to == null) || (from != null && from > to)
+        || (revision != null && (to == null || revision.length() > 2048)))
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid map period.");
     var graph = graph();
     visible(graph, id, user);
     var footprint = graph.getTwinObservationFootprint(id, observation, user);
@@ -224,13 +282,21 @@ public class RuntimeTwinViewController {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Observation unavailable.");
     }
     var geometry = footprint.definition() == null ? null : Geometry.create(footprint.definition());
+    if (from != null && geometry != null && geometry.dimension(Geometry.Dimension.Type.TIME) != null) {
+      var time = org.integratedmodelling.common.knowledge.GeometryRepository.INSTANCE.scale(geometry).getTime();
+      if (time != null && ((time.getStart() != null && time.getStart().getMilliseconds() > to)
+          || (time.getEnd() != null && time.getEnd().getMilliseconds() < from)))
+        return new ObservationLayer(footprint.name(), null, footprint.quality(), null);
+    }
     if (!footprint.quality()) {
-      return new ObservationLayer(footprint.name(), RuntimeService.observerGeoJson(geometry), false, null);
+      return new ObservationLayer(footprint.name(), RuntimeService.observerGeoJson(geometry), false, null,
+          geometry != null && geometry.dimension(Geometry.Dimension.Type.TIME) == null);
     }
     var space = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.SPACE);
-    var image = space != null && space.isRegular() && space.getDimensionality() == 2
-        ? server.klabService().getTwinQualityImage(id, observation, user)
-        : null;
+    if (space == null || !space.isRegular() || space.getDimensionality() != 2)
+      return new ObservationLayer(footprint.name(), null, true, null);
+    var image = to == null ? server.klabService().getTwinQualityImage(id, observation, user)
+        : server.klabService().getTwinQualityImage(id, observation, user, to, revision);
     return new ObservationLayer(footprint.name(), null, true, image);
   }
 

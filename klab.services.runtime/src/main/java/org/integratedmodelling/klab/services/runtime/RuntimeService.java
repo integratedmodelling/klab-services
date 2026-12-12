@@ -865,7 +865,10 @@ public class RuntimeService extends BaseService
     }
 
     var submissionScope = submissionScope(submitted, scope);
-    var submissionIdentity = submissionIdentity(submitted, submissionScope);
+    // Source rules and their optional explanations belong to this member's support,
+    // authority and transaction. Only ordinary submissions may share an in-flight result.
+    var submissionIdentity = planner instanceof InstantiatedPredicates ? null
+        : submissionIdentity(submitted, submissionScope);
     if (submissionIdentity != null && submissionScope instanceof ServiceContextScope sharedScope)
       sharedScope.detachCycleSubscriberCancellation();
     if (submissionIdentity == null && submissionScope instanceof ServiceContextScope serviceScope) {
@@ -1007,12 +1010,17 @@ public class RuntimeService extends BaseService
   /** Render a selected quality after the web endpoint has checked the twin's read privileges. */
   public StoragePreview.Image getTwinQualityImage(
       String twinId, long observationId, ServiceUserScope requester) {
+    return getTwinQualityImage(twinId, observationId, requester, null, null);
+  }
+
+  public StoragePreview.Image getTwinQualityImage(
+      String twinId, long observationId, ServiceUserScope requester, Long at, String revision) {
     if (TwinComposition.isProjection(twinId)) return null;
     var active = getScopeManager().getScope(twinId, ServiceContextScope.class);
     if (active != null && active.getDigitalTwin() != null) {
       var observation = knowledgeGraph.getTwinQualityObservation(twinId, observationId, active);
       return observation == null ? null : StoragePreview
-          .render(observation, active.getDigitalTwin().getStorageManager().getStorage(observation));
+          .render(observation, active.getDigitalTwin().getStorageManager().getStorage(observation), at, revision);
     }
 
     // Persistent twins can be browsed before anyone reconnects to their session.
@@ -1031,7 +1039,7 @@ public class RuntimeService extends BaseService
     if (observation == null) return null;
     var shards = knowledgeGraph.getTwinQualityShards(twinId, observationId, scope);
     return shards.isEmpty() ? null : StorageManagerImpl.withCommittedStorage(
-        this, scope, observation, shards, storage -> StoragePreview.render(observation, storage));
+        this, scope, observation, shards, storage -> StoragePreview.render(observation, storage, at, revision));
   }
 
   /**
@@ -1150,7 +1158,11 @@ public class RuntimeService extends BaseService
 
   CompletableFuture<Observation> submitInstantiated(Observation child, ContextScope scope,
       InstantiationPlanning.Planner planner) {
-    return withinResolutionCycle(child, scope, admitted -> submitWithObserver(child, admitted, planner));
+    return withinResolutionCycle(child, scope, admitted -> {
+      var submitted = submitWithObserver(child, admitted, planner);
+      return planner instanceof InstantiatedPredicates source
+          ? submitted.thenApply(result -> source.checkExisting(child, result, admitted)) : submitted;
+    });
   }
 
   private CompletableFuture<Observation> submitInternal(Observation submitted, ContextScope scope,
@@ -1514,7 +1526,8 @@ public class RuntimeService extends BaseService
       if (planner != null) {
         resolution.getMetadata().put("instantiationResolution", planner.mode().name());
         resolution.setDescription((planner.mode() == org.integratedmodelling.klab.api.knowledge.InstantiationResolution.Mode.NONE
-            ? "Acknowledgment of " : "Binding shared explanation for ") + observation);
+            ? "Acknowledgment of " : planner instanceof InstantiatedPredicates
+            ? "Resolution of source-qualified " : "Binding shared explanation for ") + observation);
       }
 
       // Remote generation/source checks run outside native transaction commit locks. Local
@@ -1668,6 +1681,10 @@ public class RuntimeService extends BaseService
                   // TODO add more info about the contextualization to the action's metadata
                   checkSubmissionCancellation(submissionScope);
                   classifierValidationChecks.forEach(Runnable::run);
+                  if (planner instanceof InstantiatedPredicates source) {
+                    source.afterContextualization(o, submissionScope, this);
+                    checkSubmissionCancellation(submissionScope);
+                  }
                   submission.setName("SUB OK");
                   var commitId = submissionScope.commit();
                   if (commitId < 0) {
@@ -5252,6 +5269,9 @@ public class RuntimeService extends BaseService
           }
         }
         var planners = InstantiationPlanning.prepare(scope, contextScope);
+        Map<String, CompletableFuture<Observation>> pendingIdentities =
+            scope instanceof ContextualizationScopeImpl invocation && invocation.hasObjectPredicates()
+                ? new HashMap<>() : null;
         for (var child : scope.getOutcomes()) {
           var memberScope =
               instantiationScope.withResolutionConstraints(
@@ -5260,10 +5280,17 @@ public class RuntimeService extends BaseService
           // with the producing instantiation model's namespace/project for this member only.
           var planner = planners.get(child);
           try {
-            tasks.add(planner != null ? submitInstantiated(child, memberScope, planner) :
-                memberScope
-                    .getService(org.integratedmodelling.klab.api.services.RuntimeService.class)
-                    .submit(child, memberScope));
+            java.util.function.Supplier<CompletableFuture<Observation>> submit = () ->
+                planner != null ? submitInstantiated(child, memberScope, planner) :
+                    memberScope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)
+                        .submit(child, memberScope);
+            // A repeated identity must see the preceding member's final, qualified meaning.
+            var identity = pendingIdentities == null ? null : ObservationImpl.logicalUrn(child.getUrn());
+            var previous = identity == null ? null : pendingIdentities.get(identity);
+            var task = previous == null ? submit.get() : previous.thenCompose(member ->
+                member == null || member.isEmpty() ? CompletableFuture.completedFuture(member) : submit.get());
+            if (identity != null) pendingIdentities.put(identity, task);
+            tasks.add(task);
           } catch (RuntimeException failure) {
             // Keep ownership of earlier asynchronous children until they have drained.
             tasks.add(CompletableFuture.failedFuture(failure));

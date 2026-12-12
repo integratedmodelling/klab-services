@@ -42,6 +42,10 @@ class CharacterizationLifecycleTest {
     var inconsistent = Dataflow.noModel(List.of());
     inconsistent.getComputation().add(new ActuatorImpl());
     assertThrows(IllegalStateException.class, () -> CharacterizationLifecycle.validate(inconsistent));
+    var partial = new DataflowImpl();
+    partial.setResolutionOutcome(Dataflow.ResolutionOutcome.DEFERRED);
+    partial.getComputation().add(new ActuatorImpl());
+    assertThrows(IllegalStateException.class, () -> CharacterizationLifecycle.validate(partial));
   }
 
   @Test void resolvesEachStagedMemberOnceAndAwaitsWorkBeforeCommit() {

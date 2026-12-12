@@ -99,7 +99,9 @@ public final class UiLayout {
           "singleton",
           "retain",
           "form", "field", "items", "columns", "pagesize", "page", "sort", "descending",
-          "expanded", "src", "href", "alt", "accept", "maxbytes", "controls", "loop", "muted");
+          "expanded", "src", "href", "alt", "accept", "maxbytes", "controls", "loop", "muted",
+          "twin", "map", "timeline", "composer", "panel", "observer", "maptools", "graphs",
+          "zoom", "resizable", "collapsed", "searchoptions");
 
   public static Map<String, Object> normalize(Map<?, ?> metadata) {
     var result = new LinkedHashMap<String, Object>();

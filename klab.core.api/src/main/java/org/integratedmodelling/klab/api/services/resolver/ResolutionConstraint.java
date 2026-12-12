@@ -91,6 +91,8 @@ public interface ResolutionConstraint extends Serializable {
     /** Client-projected named model for this observation, verified against its published definition. */
     Model(org.integratedmodelling.klab.api.lang.kim.KimModel.class, false),
     ConcretePredicates(Concept.class, true),
+    /** Restrict this instantiated member's qualified explanation probe to existing Tier-0 routes. */
+    InstantiationTierZero(Number.class, false),
     /** The dataflow needs the passed additional observables produced by an adapter. */
     AdditionalObservables(Observable.class, false),
     /** Resolve a model explaining this already detected configuration, not its mere existence. */

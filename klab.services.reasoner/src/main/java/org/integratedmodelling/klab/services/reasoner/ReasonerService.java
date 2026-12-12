@@ -734,6 +734,15 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   @Override
+  public QualifiedObject qualifyObject(Observable base, List<String> declarations, ContextScope scope) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("qualifyObject",
+          new Class<?>[] {Observable.class, List.class, ContextScope.class},
+          new Object[] {base, declarations, scope});
+    return Reasoner.super.qualifyObject(base, declarations, scope);
+  }
+
+  @Override
   public ModelPorts resolveModelPorts(
       List<org.integratedmodelling.klab.api.lang.kim.KimObservable> ports, boolean trackReads) {
     if (candidateRuntime != null && !semanticOnly)

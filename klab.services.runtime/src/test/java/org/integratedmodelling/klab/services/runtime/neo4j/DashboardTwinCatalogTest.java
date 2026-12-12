@@ -11,6 +11,10 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
+import org.integratedmodelling.klab.api.digitaltwin.SchedulerJournal;
+import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.TwinGraphKind;
@@ -266,6 +270,55 @@ class DashboardTwinCatalogTest {
       System.out.printf("Twin graph warm median (180 actuators, 9 selections): %.2f ms, %d JSON bytes%n",
           graphReads.get(4) / 1_000_000.0,
           new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(limited).length);
+
+      String space = "S2(1,1){bbox=[-3 -2 43 44],proj=EPSG:4326}";
+      var ticks = new ArrayList<Map<String, Object>>();
+      for (int n = 0; n < 180; n++) {
+        var changed = n % 6 == 0 ? List.of(32L) : List.<Long>of();
+        var journal = new SchedulerJournal(1, "step-" + n, null, Scheduler.Event.Type.TEMPORAL_TRANSITION,
+            n, n + 1, "r", "p", "*", 1000 + n, changed, !changed.isEmpty());
+        ticks.add(Map.of("id", 1000 + n, "receipt",
+            Utils.Json.asString(Map.of("contextId", "alice.open", "journals", List.of(journal)))));
+      }
+      var occurrence = new ArrayList<SchedulerJournal>();
+      for (var boundary : List.of(Scheduler.Event.Boundary.START, Scheduler.Event.Boundary.END)) {
+        long at = boundary == Scheduler.Event.Boundary.START ? 3 : 7;
+        occurrence.add(new SchedulerJournal(2, "flood-" + boundary, null, Scheduler.Event.Type.EVENT,
+            at, at, "r", "p", space, 420, List.of(32L), true,
+            new ObservedEvent(31, "water:Flood", "Flood", 3, 7, space, boundary)));
+      }
+      db.executeTransactionally("""
+          MATCH (c:Context {id:'alice.open'})-[:HAS_PROVENANCE]->(p:Provenance)
+          CREATE (c)-[:INHERITS]->(:TemplateBase {id:'base'})-[:HAS_PROVENANCE]->(:Provenance)
+              -[:HAS_CHILD]->(:Activity {id:421,`klab.transition.commit`:$occurrence})
+          WITH p UNWIND $ticks AS tick
+          CREATE (p)-[:HAS_CHILD]->(:Activity {id:tick.id,`klab.transition.commit`:tick.receipt})
+          """, Map.of("ticks", ticks,
+              "occurrence", Utils.Json.asString(Map.of("contextId", "base", "journals", occurrence))));
+      var historyTimes = new ArrayList<Long>();
+      TwinTimeline timeline = null;
+      for (int run = 0; run < 10; run++) {
+        before = calls.get();
+        long start = System.nanoTime();
+        assertEquals(1, graph.getDashboardTwins("alice.open", null).size());
+        timeline = graph.getTwinTimeline("alice.open", null);
+        if (run > 0) historyTimes.add(System.nanoTime() - start);
+        assertEquals(2, calls.get() - before, "One authorization and one projection for the whole history");
+        assertEquals(31, timeline.events().size());
+        assertEquals(0L, timeline.start());
+        assertEquals(180L, timeline.end());
+      }
+      var flood = timeline.events().stream().filter(e -> e.type() != null).findFirst().orElseThrow();
+      assertEquals("water:Flood", flood.type());
+      assertEquals(1, flood.changes());
+      assertEquals(3L, flood.start());
+      assertEquals(7L, flood.end());
+      assertEquals("flood-END", flood.revision());
+      assertEquals(space, graph.getTwinEventGeometry("alice.open", 421, 31, null));
+      assertNull(graph.getTwinEventGeometry("alice.private", 421, 31, null));
+      Collections.sort(historyTimes);
+      System.out.printf("Twin timeline warm median (182 journal entries, 31 marks, 9 reads): %.2f ms, %d JSON bytes%n",
+          historyTimes.get(4) / 1_000_000.0, Utils.Json.asString(timeline).getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     }
   }
 

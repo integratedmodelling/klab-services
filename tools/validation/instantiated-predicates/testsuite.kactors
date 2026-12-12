@@ -1,0 +1,57 @@
+testcase klab.staging.vxii.testsuite
+    "Per-object source predicates and member explanations"
+    version 1.0
+    using core.context as context, core.inspector as inspector
+
+action init:
+    def area {
+        namespace: "source.test"
+        name: "area"
+        semantics: {{ earth:Region }}
+        space: {
+            shape: "EPSG:4326 POLYGON((33 -7, 34 -7, 34 -8, 33 -8, 33 -7))"
+            grid: 1.km
+        }
+    }
+
+@test(name="Each source row retains its predicates and uses its own explanation")
+action source_objects:
+    ctx <- context.new
+    ready <- inspector.fixtures(ctx)
+    region <- ctx.submit(area !observer)
+    support <- region.geometry
+    regions <- ctx.submit({{each earth:Region}}, support :within region
+        :namespace "staging.vxii.test.source_objects" :project "klab.staging.vxii")
+    focus <- ctx.focus(:within region)
+    snapshot <- inspector.membersnapshot(focus, regions)
+    assert [snapshot.members().values().count { it.urn().contains("native.fixture:source_") } == 3]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_0") && it.semantics() == "earth:Region" }]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_1") && it.semantics().contains("earth:Terrestrial") && !it.semantics().contains("agency:Patient") }]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_2") && it.semantics().contains("earth:Terrestrial") && it.semantics().contains("agency:Patient") }]
+    direct <- inspector.fixturecount(ctx, "explained2")
+    explained <- inspector.fixturecount(ctx, "characterized1")
+    skipped <- inspector.fixturecount(ctx, "characterized2")
+    assert [direct == 1]
+    assert [explained == 1]
+    assert [skipped == 0]
+
+@test(name="Agents retain both source predicates when only one has a characterization model")
+action source_agents:
+    ctx <- context.new
+    ready <- inspector.fixtures(ctx)
+    region <- ctx.submit(area !observer)
+    support <- region.geometry
+    people <- ctx.submit({{each society:HumanIndividual}}, support :within region
+        :namespace "staging.vxii.test.source_objects" :project "klab.staging.vxii")
+    focus <- ctx.focus(:within region)
+    snapshot <- inspector.membersnapshot(focus, people)
+    assert [snapshot.members().values().count { it.urn().contains("native.fixture:source_") } == 3]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_0") && it.semantics() == "society:HumanIndividual" }]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_1") && it.semantics().contains("agency:Intentional") && !it.semantics().contains("agency:Patient") }]
+    assert [snapshot.members().values().any { it.urn().endsWith("source_2") && it.semantics().contains("agency:Intentional") && it.semantics().contains("agency:Patient") }]
+    first <- inspector.fixturecount(ctx, "characterized1")
+    second <- inspector.fixturecount(ctx, "characterized2")
+    direct <- inspector.fixturecount(ctx, "explained2")
+    assert [first == 1]
+    assert [second == 1]
+    assert [direct == 0]

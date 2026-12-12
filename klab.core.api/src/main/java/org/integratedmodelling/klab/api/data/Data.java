@@ -778,6 +778,23 @@ public interface Data {
     Builder object(String name, Observable observable, Geometry geometry, Urn identity);
 
     /**
+     * Emit one singular Subject or Agent with the concrete predicate declarations selected for
+     * this source object. Pass the original observable and zero or more trait or role URNs.
+     * Runtime resolves the declarations in the member's context. Order and duplicates have no
+     * significance. The four-argument overload emits an object without additional predicates.
+     */
+    default Builder object(String name, Observable observable, Geometry geometry, Urn identity,
+        Collection<String> predicateUrns) {
+      if (predicateUrns.isEmpty()) return object(name, observable, geometry, identity);
+      throw new UnsupportedOperationException("This builder cannot emit per-object predicates");
+    }
+
+    /** Declarations for this child only, consumed by the instantiating Runtime. */
+    default List<String> getObjectPredicates() {
+      return List.of();
+    }
+
+    /**
      * Emit an individual relationship. The connector chooses the pairs; Runtime acknowledges each
      * emitted observation. For bonds the two arguments are interchangeable.
      */
@@ -836,6 +853,23 @@ public interface Data {
    * @return the URN of the observable associated with this data
    */
   String semantics();
+
+  /** Source-supplied predicate declarations for this object, relative to {@link #semantics()}. */
+  default List<String> objectPredicates() {
+    return List.of();
+  }
+
+  /** Canonical, immutable wire representation of an object's unordered declarations. */
+  static List<String> canonicalObjectPredicates(Collection<String> declarations) {
+    if (declarations.isEmpty()) return List.of();
+    var result = new java.util.TreeSet<String>();
+    for (var declaration : declarations) {
+      if (declaration == null || declaration.isBlank())
+        throw new IllegalArgumentException("Object predicate declarations must be nonblank");
+      result.add(declaration.strip());
+    }
+    return List.copyOf(result);
+  }
 
   /**
    * The geometry. Never null.

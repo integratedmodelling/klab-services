@@ -112,6 +112,36 @@ public class CoreActorLibrary {
       return widget("button", scope, metadata, label, true);
     }
 
+    @Verb(name = "explorer", executionType = Verb.Type.EMITTER, returnsHandle = "core.widget",
+        description = "Explore a digital twin with selectable map, timeline, composer and control panel")
+    public static Widget explorer(RuntimeAgent.Scope scope, Metadata metadata) {
+      return widget("explorer", scope, metadata, null, true);
+    }
+
+    @Verb(name = "twinmap", executionType = Verb.Type.EMITTER, returnsHandle = "core.widget",
+        description = "Display a digital twin map and emit selections")
+    public static Widget twinmap(RuntimeAgent.Scope scope, Metadata metadata) {
+      return widget("twinmap", scope, metadata, null, true);
+    }
+
+    @Verb(name = "timeline", executionType = Verb.Type.EMITTER, returnsHandle = "core.widget",
+        description = "Browse modeled events and select a map period")
+    public static Widget timeline(RuntimeAgent.Scope scope, Metadata metadata) {
+      return widget("timeline", scope, metadata, null, true);
+    }
+
+    @Verb(name = "semanticcomposer", executionType = Verb.Type.EMITTER, returnsHandle = "core.widget",
+        description = "Compose and emit a confirmed observable in a digital twin")
+    public static Widget semanticcomposer(RuntimeAgent.Scope scope, Metadata metadata) {
+      return widget("semanticcomposer", scope, metadata, null, true);
+    }
+
+    @Verb(name = "twincontrols", executionType = Verb.Type.EMITTER, returnsHandle = "core.widget",
+        description = "Inspect digital twin observations and select their focus or map visibility")
+    public static Widget twincontrols(RuntimeAgent.Scope scope, Metadata metadata) {
+      return widget("twincontrols", scope, metadata, null, true);
+    }
+
     @Verb(
         name = "checkbox",
         executionType = Verb.Type.EMITTER,

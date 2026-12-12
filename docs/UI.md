@@ -501,6 +501,7 @@ binds a widget for later control through `ui` commands. Passive presentation ver
 | Navigation | `tabs`, `stepper`, `pagination`, `breadcrumbs` | `change`: stable destination/step/page ID |
 | Content | `text`, `markdown`, `image`, `icon`, `separator`, `badge`, `progress`, `spinner` | Passive; sanitize markdown and restrict image sources |
 | Media/files | `upload`, `download`, `audio`, `video` | Bounded file handles and playback events; no arbitrary server paths |
+| Digital twins in the Runtime web UI | `explorer`, `twinmap`, `timeline`, `semanticcomposer`, `twincontrols` | `select` with a time period, observation focus, layer visibility, location, or confirmed observable |
 | Generic visualizations (future) | `map`, `chart` | Selection/filter events through explicit visualization capabilities |
 
 Widget options use keyed arguments and call metadata, not toolkit constructors. The primitive
@@ -509,6 +510,79 @@ contracts add every non-future family above. The IDE's JavaFX WebView and extern
 now load this same Quasar catalog through the shared embedded bundle. A separately implemented
 native JavaFX adapter may still choose the primitive subset and report unsupported capabilities.
 Toolkits may contribute advanced namespaced widgets with schemas and event contracts.
+
+### Digital twin panels
+
+The standard explorer at `dt/<twin-key>` and the widgets below use the same Runtime components.
+Import `core.ui as ui`. Each factory takes call metadata and returns a `core.widget` handle.
+An application attached to a twin uses its launch twin by default. In a separate Runtime web
+application, pass the Runtime twin ID with `:twin "field.estuary"`. Federated IDs can include a slash.
+The Runtime checks each read against the viewer's access. Guest publication links expose the published projection.
+
+| Factory | Default components | Options |
+| --- | --- | --- |
+| `ui.explorer()` | Map, timeline, semantic composer, observation control panel, observer picker and map controls | `map`, `timeline`, `composer`, `panel`, `observer`, `maptools` |
+| `ui.twinmap()` | Map with zoom and base-layer controls | `maptools`, `observer` |
+| `ui.timeline()` | Event lanes, time ruler and history navigation | `zoom`, `resizable`, `collapsed` |
+| `ui.semanticcomposer()` | Semantic search field. Confirming an expression emits its URN | `searchoptions` |
+| `ui.twincontrols()` | Observation tree with focus, display, inspection, dataflow and provenance | `graphs` |
+
+Use the Boolean options on any factory to compose the parts you need. For example,
+`ui.explorer(!composer !panel !observer !maptools)` leaves the map and timeline visible.
+Zoom, resizing, graph navigation and search options default to enabled. The timeline starts
+expanded. Use `+collapsed` to defer its first history read until the viewer expands it.
+The standalone composer needs observation permission on the twin. Confirming an
+expression in the combined map/composer also submits it through the Runtime's observation workflow.
+
+The ruler spans modeled time, including quiet intervals. A small tick marks a time slice with
+changed observations. Observed occurrences occupy lanes by semantic type. Select a mark to
+inspect it, or select an item in an overlap list. A spatial occurrence shows its recorded
+footprint on the map. Drag across the ruler to select a period. Arrow keys move the time cursor,
+Shift extends the selection, and Home and End select the visible endpoints. Zoom and pan change
+the visible history. Drag the divider or use its arrow keys to resize. In the explorer, the
+timeline can occupy at most 32% of the panel height. Select **Latest** to return to the current map.
+
+A period filters checked observation footprints by their modeled support. For a time-varying
+quality the map reads the committed revision at the end of the selected period, including the
+initial state before its first change. Ephemeral qualities appear during their recorded support.
+The timeline refreshes after a completed explorer submission, and **Refresh timeline** reads
+changes made elsewhere.
+
+The direct public-twin browser fixture with empty history reads three JSON responses totaling
+617 bytes, up from two responses totaling 580 bytes. The additional response supplies the
+timeline. Zoom, pan, hover and dragging the ruler read no additional data. Releasing the
+ruler refreshes the checked time-varying layers. Selecting a spatial event also reads its
+recorded footprint. In the Neo4j fixture, 182 journal entries across 181 local and inherited
+activities produced 31 marks and 2,655 JSON bytes. One access check and one history query
+took a warm median of 11.58 ms over nine reads.
+
+The emitter payload is `{event: "select", value: ...}`. Time selection carries
+`{kind: "time", start, end}` in Unix milliseconds. A selected mark can also carry `event`,
+`revision`, `activity` and `observation`. **Latest** emits a null value. Observation controls
+emit `{kind: "focus", id}` or `{kind: "display", id, visible}`. The map emits
+`{kind: "location", lat, lon}` and the composer emits `{kind: "observable", urn}`.
+Asset IDs are strings. An empty focus selects the root.
+
+An application can connect panels through the ordinary widget value. This example gives the
+timeline and the control panel the same map. It also works when they occupy different application
+surfaces that address the map by its absolute tag.
+
+```kactors
+web app examples.twin.history
+    "Explore the history of the attached digital twin."
+    version 1.0
+    using core.ui as ui
+
+action main:
+    ui.twinmap() #mapview
+    ui.timeline():
+        event -> ui.set("mapview", [event.value])
+    ui.twincontrols(!graphs):
+        event -> ui.set("mapview", [event.value])
+```
+
+These widgets use the Runtime web host for authenticated twin reads. The IDE's self-contained
+application renderer displays a Runtime web access message for a twin panel.
 Native ObservationCard, GeometryCard, SemanticComposer, provenance and system views belong to the
 separate [k.LAB component contract](UI_KLAB_COMPONENTS.md). Simplified `ui.observation` and
 `ui.provenance` verbs are not specified by this initial contract.

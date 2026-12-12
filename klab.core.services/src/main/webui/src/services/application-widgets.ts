@@ -1,4 +1,9 @@
-import type {InjectionKey} from "vue";
+import type {Component, ComputedRef, InjectionKey} from "vue";
+import type {DashboardContext} from "../types";
+export const twinWidgetTypes = new Set(["explorer", "twinmap", "timeline", "semanticcomposer", "twincontrols"]);
+export const applicationTwinHost: InjectionKey<ComputedRef<{
+  renderer?: Component; context: DashboardContext; twinId?: string;
+}>> = Symbol("application-twin-host");
 export const extendedTypes = new Set([
   "iconbutton", "link", "switch", "radio", "multiselect", "textarea", "slider", "range", "date", "time", "color",
   "submit", "reset", "list", "table", "tree", "tabs", "stepper", "pagination", "breadcrumbs",

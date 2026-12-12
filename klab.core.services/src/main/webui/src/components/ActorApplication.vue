@@ -3,7 +3,7 @@ import {computed, provide, onBeforeUnmount, ref, shallowRef, watch, type Compone
 import type {DashboardContext} from "../types";
 import AuthenticationDialog from "./AuthenticationDialog.vue";
 import ApplicationScaffold from "./ApplicationScaffold.vue";
-import {applicationFilesKey} from "../services/application-widgets";
+import {applicationFilesKey, applicationTwinHost} from "../services/application-widgets";
 import {ApplicationConnection, type InstanceState, type UiSnapshot, type WidgetInput} from "../services/application-ui";
 import "../styles/application-ui.css";
 import {resolveExtension} from "../services/extensions";
@@ -23,6 +23,11 @@ let previousKey: string | undefined;
 let styleElements: HTMLStyleElement[] = [];
 const authPage = computed(() => ({name: "application", title: props.urn, description: "Open this k.Actors application.",
   component: "application", order: 0, requiresAuthentication: true}));
+
+provide(applicationTwinHost, computed(() => ({
+  renderer: props.context.config.serviceType === "RUNTIME" ? resolveExtension("runtime-twin-widget", props.context.config) : undefined,
+  context: props.context, twinId: props.twinId,
+})));
 
 provide(applicationFilesKey, {
   async upload(nodeId, file) {

@@ -34,6 +34,7 @@ public class BaseDataImpl implements Data {
   private Metadata metadata = Metadata.create();
   private List<Notification> notifications = new ArrayList<>();
   private Urn identity;
+  private List<String> objectPredicates = List.of();
 
   public BaseDataImpl(Instance instance, Collection<Notification> notifications) {
     this.instance = instance;
@@ -61,7 +62,7 @@ public class BaseDataImpl implements Data {
     if (instance.getIdentity() != null && !instance.getIdentity().toString().isBlank())
       this.identity = Urn.of(instance.getIdentity().toString());
     if (instance.getMetadata() != null)
-      WireMetadata.decode(instance.getMetadata(), metadata);
+      objectPredicates = WireMetadata.decode(instance.getMetadata(), metadata);
   }
 
   public BaseDataImpl(Observable observable, Geometry geometry, String name, Instance instance) {
@@ -84,6 +85,11 @@ public class BaseDataImpl implements Data {
   @Override
   public String semantics() {
     return semantics;
+  }
+
+  @Override
+  public List<String> objectPredicates() {
+    return objectPredicates;
   }
 
   @Override

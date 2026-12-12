@@ -309,6 +309,28 @@ stages or shards report the same key, their values must agree.
 Runtime collects the outputs, resolves each individual's acknowledgement, and owns completion
 and commit. Returning successfully without emitting a child is valid empty discovery.
 
+For a Subject or Agent whose predicates come from source fields, pass the matching predicate
+URNs as the fifth argument to `object`. A resource adapter can read the URNs from its request
+parameters. A contextualizer can read them from its declared `ServiceCall` arguments.
+For example, an adapter invoked with `#land=earth:Terrestrial&patient=agency:Patient`
+can take `landAttributeUrn` and `patientRoleUrn` from its `land` and `patient` parameters.
+Here the row's two fields select them independently.
+
+```java
+var predicates = new ArrayList<String>();
+if (row.isTerrestrial()) predicates.add(landAttributeUrn);
+if (row.isPatient()) predicates.add(patientRoleUrn);
+builder.object(row.name(), individual, row.geometry(), Urn.of(row.identity()), predicates)
+    .metadata("sourceRow", row.number());
+```
+
+Each call snapshots its own set. A row matching neither rule can use an empty collection or
+the four-argument overload. Use ordinary child metadata for the fields you also want to
+retain on the observation. The Runtime validates and applies the predicates from local
+builders and remote resource responses. The worked example configures both URNs in k.IM.
+[Fixture declaration](../tools/validation/instantiated-predicates/source_objects.kim) ·
+[Resolution of source-qualified individuals](INSTANTIATION_RESOLUTION.md#source-qualified-subjects-and-agents)
+
 For a connector, declare `source` and `target` as named `Observation` inputs. The standard
 relationship strategy supplies resolved endpoint collections. Enumerate their eligible members
 with `scope.getService(RuntimeService.class).getMembers(collection, scope)` and choose the

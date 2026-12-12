@@ -19,6 +19,9 @@ const application = ref<TwinInterface>();
 const checking = ref(false);
 const explorer = ref(false);
 const unavailable = ref(false);
+const twinTitle = ref("");
+const pageTitle = computed(() => publication.value ? "Published digital twin"
+  : ((!application.value?.urn || explorer.value) && twinTitle.value) || "Digital twin");
 
 function refreshRestoredPublication(event: PageTransitionEvent) {
   if (event.persisted && publication.value) location.reload();
@@ -28,6 +31,7 @@ onBeforeUnmount(() => window.removeEventListener("pageshow", refreshRestoredPubl
 
 watch(() => [ready.value, authState.authenticated, authState.username, props.twinKey], async (_, __, cleanup) => {
   application.value = undefined;
+  twinTitle.value = "";
   explorer.value = false;
   unavailable.value = false;
   checking.value = !publication.value && ready.value && authState.authenticated;
@@ -84,7 +88,7 @@ onMounted(async () => {
 <template>
   <div class="twin-page">
     <header class="twin-header">
-      <h1>{{ publication ? "Published digital twin" : "Digital twin" }}</h1>
+      <h1 :title="pageTitle">{{ pageTitle }}</h1>
       <div class="twin-actions">
         <q-btn v-if="application?.urn && !unavailable" flat no-caps
           :label="explorer ? 'Open application' : 'Open standard explorer'" @click="explorer = !explorer" />
@@ -97,17 +101,21 @@ onMounted(async () => {
       <Application v-if="!checking && authState.authenticated && application?.urn && applicationContext && !explorer"
         :urn="application.urn" :twin-id="application.twinId" :context="applicationContext"
         @unavailable="unavailable = true; explorer = true" />
-      <Explorer v-else-if="ready && !checking" :twin-key="twinKey" :context="context" :publication="publication" standalone />
+      <Explorer v-else-if="ready && !checking" :twin-key="twinKey" :context="context" :publication="publication" standalone @title="twinTitle = $event" />
       <p v-else class="twin-message" role="status">Loading digital twin…</p>
     </main>
   </div>
 </template>
 
 <style scoped>
-.twin-page { display: flex; flex-direction: column; min-height: 100dvh; color: var(--klab-ink); background: var(--klab-ground); }
-.twin-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 16px; background: var(--klab-surface); border-bottom: 1px solid var(--klab-border); }
-.twin-header h1 { margin: 0; font-size: 1.125rem; font-weight: 650; line-height: 1.4; }
-.twin-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.twin-content { display: flex; flex: 1; flex-direction: column; }
+.twin-page { display: flex; flex-direction: column; height: 100dvh; min-height: 320px; color: var(--klab-ink); background: var(--klab-background); }
+.twin-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 12px; background: var(--klab-surface); border-bottom: 1px solid var(--klab-border); }
+.twin-header h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; font-weight: 600; line-height: 1.4; }
+.twin-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.twin-actions :deep(.q-btn) { min-height: 32px; padding: 3px 8px; font-size: .875rem; }
+.twin-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .twin-message { margin: 0; padding: 12px 16px; }
+@media (max-width: 520px) {
+  .twin-header h1 { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
+}
 </style>

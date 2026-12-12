@@ -37,6 +37,63 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Per-object predicates on instantiation
+
+The December 12 check compared local distribution `202612121355` at `19617421c` with
+`202612121446` built from that revision and this change. A component supplies an unordered
+collection of predicate URNs per emitted member. The unannotated path performs zero
+qualification calls. Each annotated member uses one retained Reasoner call for predicate
+resolution, satisfiability, construction and membership checks. A base model that refines the
+member's meaning requires one more qualification against that refined base. The work runs
+outside model discovery and port mapping.
+
+The deployed fixtures compared committed native members and counted the executed models.
+Each emitted three rows carrying zero, one and two predicates. A Region with one predicate
+used the base Region model and one characterization. A Region with both predicates used
+the direct model and ran zero characterizations. An earlier run of the same three rows
+without a base model exercised base acknowledgement. Both annotated HumanIndividuals
+ran one characterization. The two-predicate Agent retained its role after the role
+characterization returned `NO_MODEL`. All 14 assertions passed. The local Subject and
+Avro Agent tests each made two qualification
+calls for three rows and checked the exact resolution sequence, including an optional
+predicate with no model. The HTTP adapter test transferred all three rows with one Resources
+submission and one Avro download.
+
+A separate Avro check encoded and decoded 13 members, materializing the children on each
+iteration. The empty-predicate payload was byte-identical at 694 bytes on both builds. Adding a trait to
+four members and two predicates to four others produced 1,306 bytes in one response. After
+four warm-up batches, the nine-batch medians over 200 iterations per batch were 44.4 µs for
+the reference, 37.3 µs for the unannotated candidate and 97.5 µs for the annotated candidate.
+The annotated measurement includes reflective invocation of the new overload from the
+cross-version probe.
+
+The fixed selection passed all four assertions in all eight fresh contexts. Each trial
+produced 13 members, 55 characterization jobs, 69 `NO_MODEL` jobs and one resolved job.
+The stored cell geometries reproduced the member identities in the Resolver log for every
+trial and matched the retained grid digest
+`9ec3891ab3177a17e28180e7a9970774a97e00b489a9a81e62bd27076ba39438`.
+Semantic profiling was disabled for both distributions, so this run measures job counts
+and geometry. The historical 440 model-mapping calls are a separate profiled measurement.
+
+| Fixed 13-member selection | Warm-up | Median of three warm trials | Warm range |
+| --- | ---: | ---: | ---: |
+| Reference | 44.769 s | 36.775 s | 36.667–36.868 s |
+| Candidate | 53.409 s | 37.783 s | 37.416–39.706 s |
+
+The candidate warm median was 2.7% above the immediate reference. The earlier comparators
+for this fixture were 37.06 s and 82.65 s. The Runtime regression build passed 97 focused
+tests across the affected modules. A separate 53-test classifier run passed 39 cases on
+each build, with the same 14 failures when run against the retained reference service JARs.
+
+With the original VXII project sources, the canonical candidate run passed all 30 actions
+and 150 assertions in 551.074 s. The reference passed 24 actions and 108 of 111 executed
+assertions in 426.868 s. Resolver reported 704 `NO_MODEL`, 32 resolved and nine deferred
+jobs on the reference, and 790 `NO_MODEL`, 52 resolved and four deferred on the candidate.
+The six actions that failed on the reference accounted for 84 of the 86 additional
+`NO_MODEL` jobs. The fixed workload above provides the timing comparison at equal work.
+
+[Source-qualified individual contract](INSTANTIATION_RESOLUTION.md#source-qualified-subjects-and-agents)
+
 ### Anonymous Reasoner startup during a Hub outage
 
 On December 10, 2026, local Resources supplied the `imod` worldview with 27 documents and six
