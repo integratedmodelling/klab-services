@@ -275,11 +275,15 @@ public final class ObservationBehaviors {
     if (binding.handlers().stream().filter(k -> k.startsWith(ContextEvent.EVENT_LITERAL))
         .map(ContextEvent.Selector::parse).anyMatch(ContextEvent.Selector::scheduled)) hasAlarms = true;
   }
-  boolean clockObserved() { return clockObserved || hasAlarms; }
-  void releaseAlarms(long through) {
-    if (hasAlarms && store.events().releaseDue(through)) wakeSubscribers();
+  boolean clockObserved() { return clockObserved || hasAlarms || graph.isLiveParent(); }
+  void releaseAlarms(long through, DigitalTwinImpl twin) {
+    if ((hasAlarms || graph.isLiveParent())
+        && store.events().releaseDue(through, graph.isLiveParent() ? twin::notifyChildren : null))
+      wakeSubscribers();
   }
-  boolean advance(long commit, long from, long to) { return store.events().advance(commit, from, to); }
+  boolean advance(long commit, long from, long to, DigitalTwinImpl twin) {
+    return store.events().advance(commit, from, to, graph.isLiveParent() ? twin::notifyChildren : null);
+  }
 
   private boolean authorized(Live instance) {
     return !closed && !instance.stopping && live.get(instance.binding.id()) == instance
@@ -351,8 +355,9 @@ public final class ObservationBehaviors {
     var fact = new ContextEvent.Fact(event.type(), next.subject(), next.observable(), next.geometry(),
         ContextEvent.REGISTERED.equals(event.type()), event.data(), next.cohortGeometry());
     boolean visible=AgentPerception.visible(instance.binding.id(), instance.binding.kind(), domain, fact);
+    boolean canMonitor = !AgentPerception.forwardedOccurrence(fact);
     for (var key : next.keys()) {
-      if ((visible || next.monitoring().contains(key)) && directory.matches(instance, key, next))
+      if ((visible || canMonitor && next.monitoring().contains(key)) && directory.matches(instance, key, next))
         instance.runtime.deliverContextEvent(key, event.payload());
     }
     String checkpoint = ObservationCheckpoint.encode(instance.execution.snapshot(instance.runtime));

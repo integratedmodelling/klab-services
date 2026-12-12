@@ -53,7 +53,7 @@ public final class ProjectionGraph implements KnowledgeGraph {
     long revision = authorize.applyAsLong(caller);
     if (typed.getProjectionRevision() != null && typed.getProjectionRevision() != revision)
       throw new TwinComposition.Conflict("The requested projection revision is no longer active");
-    record Page<R>(List<R> assets,RetainedCalculations.Stored retained) {}
+    record Page<R>(List<R> assets,List<RetainedCalculations.Stored> retained) {}
     try (var session = driver.session()) {
       var page = session.executeRead(tx -> {
         var result = tx.run(code.cypher(),code.parameters()).list(row -> {
@@ -67,23 +67,88 @@ public final class ProjectionGraph implements KnowledgeGraph {
         });
         // A resnapshot or deletion racing a page invalidates the whole read, including an empty page.
         var active = tx.run("MATCH (c:KlabComposition {context:$context,state:'ACTIVE',revision:$revision}) WHERE "
-            + CompositionLineage.VISIBLE + " RETURN c.calculationCount AS owned",Map.of("context",context,"revision",revision));
+            + CompositionLineage.VISIBLE + " RETURN c.calculationCount AS owned,c.leaves IS NOT NULL AND c.delegation IS NOT NULL AS nested",Map.of("context",context,"revision",revision));
         if (!active.hasNext()) throw new TwinComposition.Conflict("The authorized cut changed during the read");
-        if (result.isEmpty() && active.single().get("owned").asInt(0)>0 && exactObservation(typed)) {
+        var state=active.single();
+        boolean hasResults=state.get("owned").asInt(0)>0;
+        if (result.isEmpty() && hasResults && exactObservation(typed)) {
           var owned=tx.run("""
               MATCH (c:KlabComposition {context:$context,state:'ACTIVE',revision:$cut,scientific:true}),
                     (o:KlabOwnedCalculation {context:$context,id:$id})-[:HAS_STORAGE_REVISION]->(r:KlabCalculationRevision)
               WHERE o.storageRevision=r.root AND r.grant=c.delegation AND o.pending IS NULL AND o.missing IS NULL AND c.historyGap IS NULL
               RETURN r.federationResult AS stored
               """,Map.of("context",context,"cut",revision,"id",typed.getId()));
-          if (owned.hasNext()) return new Page<>(result,Utils.Json.parseObject(owned.single().get("stored").asString(),RetainedCalculations.Stored.class));
+          if (owned.hasNext()) {
+            var stored=Utils.Json.parseObject(owned.single().get("stored").asString(),RetainedCalculations.Stored.class);
+            return new Page<>(List.of(type.cast(stored.observation())),List.of(stored));
+          }
         }
-        return new Page<>(result,null);
+        if ((hasResults || state.get("nested").asBoolean()) && dependencyWalk(typed)) {
+          boolean outgoing=typed.getSource()!=null;
+          var endpoint=outgoing ? typed.getSource() : typed.getTarget();
+          var selected=new LinkedHashMap<Long,RetainedCalculations.Stored>();
+          var links=new ArrayList<>(result);
+          // Project the very ports used for invalidation. An output with several named ports
+          // needs one release check. Do not mix pending or revoked heads into graph traversal.
+          String anchor=outgoing ? "i" : "o";
+          var args=Map.<String,Object>of("context",context,"cut",revision,"id",endpoint.getId(),"urn",Objects.toString(endpoint.getUrn(),""));
+          if (state.get("nested").asBoolean()) {
+            // Different feeds can advance independently. Show an upstream port only when its
+            // precise input head is present in this cut. No provider request per graph edge.
+            var published=tx.run("""
+                MATCH (o:KlabPublishedResult:KlabProjectedObservation {context:$context})
+                UNWIND range(0,size(o.inputPorts)-1,4) AS k
+                MATCH (i:KlabProjectionRecord:KlabProjectedObservation {context:$context,
+                       origin:o.inputPorts[k],key:o.inputPorts[k+1]})
+                WHERE i.storageRevision=o.inputPorts[k+2]
+                """+" AND "+anchor+".id=$id AND ($urn='' OR "+anchor+".urn=$urn) "
+                    +"RETURN i,o,o.inputPorts[k+3] AS port ORDER BY o.id,port",args);
+            while (published.hasNext()) {
+              var row=published.next();
+              var link=new LinkImpl(asset(row.get("i"),revision),asset(row.get("o"),revision),GraphModel.Relationship.AFFECTS);
+              link.getProperties().put(ProcessPlan.EDGE_ROLE,ProcessPlan.PREREQUISITE);
+              link.getProperties().put("port",row.get("port").asString());
+              links.add(type.cast(link));
+            }
+          }
+          if (!hasResults) return new Page<>(links,List.of());
+          var rows=tx.run("""
+              MATCH (c:KlabComposition {context:$context,state:'ACTIVE',revision:$cut,scientific:true}),
+                    (i:KlabProjectedObservation {context:$context})<-[b:FEDERATION_PORT]-(o:KlabOwnedCalculation {context:$context})
+                    -[:HAS_STORAGE_REVISION]->(r:KlabCalculationRevision)
+              WHERE o.storageRevision=r.root AND r.grant=c.delegation AND o.pending IS NULL AND o.missing IS NULL
+                AND c.historyGap IS NULL AND i.storageRevision=b.revision
+              """+" AND "+anchor+".id=$id AND ($urn='' OR "+anchor+".urn=$urn) "
+                  +"RETURN i,o.id AS target,b.name AS port,r.federationResult AS stored ORDER BY target,port",args);
+          while (rows.hasNext()) {
+            var row=rows.next();
+            var stored=selected.computeIfAbsent(row.get("target").asLong(), id ->
+                Utils.Json.parseObject(row.get("stored").asString(),RetainedCalculations.Stored.class));
+            var link=new LinkImpl(asset(row.get("i"),revision),stored.observation(),GraphModel.Relationship.AFFECTS);
+            link.getProperties().put(ProcessPlan.EDGE_ROLE,ProcessPlan.PREREQUISITE);
+            link.getProperties().put("port",row.get("port").asString());
+            links.add(type.cast(link));
+          }
+          return new Page<>(links,List.copyOf(selected.values()));
+        }
+        return new Page<>(result,List.of());
       });
-      if (page.retained()==null) return page.assets();
-      authorizeResult.accept(caller,page.retained());
-      return List.of(type.cast(page.retained().observation()));
+      for (var retained:page.retained()) authorizeResult.accept(caller,retained);
+      return page.assets();
     }
+  }
+
+  private static boolean dependencyWalk(KnowledgeGraphQuery<?> query) {
+    var endpoint=query.getSource()!=null ? query.getSource() : query.getTarget();
+    return query.getResultType()==KnowledgeGraphQuery.AssetType.LINK && query.getId()<0
+        && query.getType()==KnowledgeGraphQuery.QueryType.QUERY && endpoint!=null
+        && (query.getSource()==null || query.getTarget()==null)
+        && endpoint.getType()==KnowledgeGraphQuery.AssetType.OBSERVATION && endpoint.getId()!=null
+        && (query.getRelationship()==null || query.getRelationship()==GraphModel.Relationship.AFFECTS)
+        && query.getChildren().isEmpty() && query.getCriteria().isEmpty() && query.getAssetQueryCriteria().isEmpty()
+        && query.getRelationshipSource()==null && query.getRelationshipTarget()==null
+        && query.getRelationshipQueryCriteria().isEmpty() && query.getOrdering().isEmpty()
+        && query.getOffset()==0 && query.getLimit()<0;
   }
 
   private static boolean exactObservation(KnowledgeGraphQuery<?> query) {

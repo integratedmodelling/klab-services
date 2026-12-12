@@ -474,6 +474,7 @@ public interface ServicesAPI {
     String SOURCE_EXPORT = COMPOSE_CONTEXTS + "/source-exports";
     String SOURCE_VALUES = COMPOSE_CONTEXTS + "/source-values";
     String SOURCE_POLICY = COMPOSE_CONTEXTS + "/sources/{id}/policies/{grant}";
+    String TWIN_LINKS = COMPOSITION_SOURCE + "/links";
     String DELEGATED_EXPORT = COMPOSE_CONTEXTS + "/delegated/exports";
     String DELEGATED_VALUES = COMPOSE_CONTEXTS + "/delegated/values";
     String DELEGATED_PROVENANCE = COMPOSE_CONTEXTS + "/delegated/provenance";

@@ -19,6 +19,13 @@ import org.integratedmodelling.klab.api.scope.Persistence;
  */
 public class ShardImpl implements Storage.Shard {
 
+  // Local storage routing only. The graph supplies this after checking the sandbox's ownership.
+  private transient String templateOrigin;
+
+  public String templateOrigin() { return templateOrigin; }
+
+  public void templateOrigin(String origin) { this.templateOrigin = origin; }
+
   private Persistence persistence;
   private Data.ShardingStrategy shardingStrategy;
   private int shardIndex;

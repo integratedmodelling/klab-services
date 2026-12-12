@@ -72,14 +72,20 @@ final class ModelVisibility {
             || model.getObservableConcept() != null
                 && model.getObservableConcept().is(SemanticType.SUBJECTIVE))
         && (namespace == null || !namespace.equals(model.getNamespaceId()))) return false;
-    boolean sameProject = project != null && Objects.equals(project, model.getProjectId());
-    if (model.getScope() == KlabStatement.Scope.PROJECT_PRIVATE && !sameProject) return false;
+    boolean projectPrivate = model.getScope() == KlabStatement.Scope.PROJECT_PRIVATE;
+    if (projectPrivate) {
+      String owner = model.getProjectId();
+      if (owner == null) return false;
+      if (!owner.equals(project)
+          && !constraints(constraints, ResolutionConstraint.Type.DeploymentProject, String.class).contains(owner))
+        return false;
+    }
     boolean visible =
         (namespace != null && namespace.equals(model.getNamespaceId()))
             || scenarios.contains(model.getNamespaceId())
             || (!model.isInScenario()
                 && (model.getScope() == KlabStatement.Scope.PUBLIC
-                    || model.getScope() == KlabStatement.Scope.PROJECT_PRIVATE && sameProject));
+                    || projectPrivate));
     return visible
         && (!observable.is(SemanticType.COUNTABLE)
             || observable.getContextualization().isCollective() == model.isReification());

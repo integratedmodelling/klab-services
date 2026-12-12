@@ -24,7 +24,10 @@ public record ModelCandidateRequest(int version, List<String> namespaces, List<S
         : query.getList("resolutionConstraints", ResolutionConstraint.class);
     return new ModelCandidateRequest(1,
         values(constraints, ResolutionConstraint.Type.ResolutionNamespace),
-        values(constraints, ResolutionConstraint.Type.ResolutionProject),
+        constraints == null ? List.of() : constraints.stream()
+            .filter(c -> c.getType() == ResolutionConstraint.Type.ResolutionProject
+                || c.getType() == ResolutionConstraint.Type.DeploymentProject)
+            .flatMap(c -> c.payload(String.class).stream()).distinct().sorted().toList(),
         values(constraints, ResolutionConstraint.Type.Scenarios));
   }
 

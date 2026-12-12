@@ -48,11 +48,15 @@ public final class RetainedCalculations {
   }
   public record Head(String root,Stored sameOperation,boolean pending) {}
   private static final String INTENT = "MATCH (c:KlabComposition {context:$context,principal:$principal}) ";
-  private static final String ACTIVE = "WITH c WHERE c.state='ACTIVE' AND c.homeHost=$host AND c.scientific=true AND c.fence IS NULL ";
+  private static final String ACTIVE = "WITH c WHERE c.state='ACTIVE' AND c.homeHost=$host AND c.scientific=true AND c.fence IS NULL AND "
+      + CompositionLineage.VISIBLE;
   private final Driver driver;
   private final String host;
 
-  RetainedCalculations(Driver driver,String host) {
+  private final FixedHostCompositions.Notifications notifications;
+
+  RetainedCalculations(Driver driver,String host,FixedHostCompositions.Notifications notifications) {
+    this.notifications = notifications;
     this.driver = driver;
     this.host = Objects.requireNonNull(host);
   }
@@ -81,7 +85,8 @@ public final class RetainedCalculations {
         throw new TwinComposition.Conflict("The source bearers require a common interpretation");
       return Map.of("origin",source.twin()+"/"+source.generation(),"key","o:"+bearer.id(),"urn",bearer.urn());
     }).distinct().toList();
-    if (parents.size()!=2) throw new TwinComposition.Conflict("A retained model needs two independent source bearers");
+    if (parents.stream().map(parent -> parent.get("origin")).distinct().count()!=parents.size())
+      throw new TwinComposition.Conflict("Choose one authority-identified bearer per contributing source");
     args.put("parents",parents);
     try (var session=driver.session()) {
       long id=session.executeWrite(tx -> {
@@ -154,6 +159,36 @@ public final class RetainedCalculations {
     }
   }
 
+  public record Exported(String producer,Stored stored) {}
+
+  /** Resolve the producer of the authorized result without assuming the consumer owns it. */
+  public Exported exported(TwinLinkPolicy.Identity reader,SourceValues.Revision selected) {
+    String context=selected.source().contextId();
+    var args = parameters(context,reader.principal());
+    args.put("id",selected.observationId());
+    args.put("revision",selected.revision());
+    args.put("twin",selected.twin().toString());
+    args.put("generation",selected.generation().toString());
+    try (var session=driver.session()) {
+      return session.executeRead(tx -> {
+        var rows=tx.run("MATCH (c:KlabComposition {context:$context}) "+ACTIVE+"""
+            AND c.klabExportTwin=$twin AND c.klabExportGeneration=$generation AND c.historyGap IS NULL
+            MATCH (o:KlabOwnedCalculation {context:$context,id:$id})-[:HAS_STORAGE_REVISION]->
+              (r:KlabCalculationRevision {root:$revision})
+            WHERE r.grant=c.delegation AND o.missing IS NULL AND o.pending IS NULL
+            RETURN r.federationResult AS stored,c.principal AS producer,c.klabLinkRevision AS revision
+            """,args);
+        if (!rows.hasNext()) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+        var row=rows.single();
+        String producer=row.get("producer").asString();
+        var rule=TwinLinks.access(tx,context,reader,producer,!row.get("revision").isNull()).rule();
+        if (rule!=null && !rule.observations().isEmpty() && !rule.observations().contains(selected.observationId()))
+          throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+        return new Exported(producer,Utils.Json.parseObject(row.get("stored").asString(),Stored.class));
+      });
+    }
+  }
+
   public Head head(String context,String principal,UUID grant,SourceValues.Output request,String operation) {
     var args=parameters(context,principal);
     args.put("grant",grant.toString()); args.put("key",request.key().toString()); args.put("op",operation);
@@ -194,6 +229,12 @@ public final class RetainedCalculations {
     }
   }
 
+  private record Completed(Stored result, List<String> recipients) {}
+
+  private void notifyCommitted(String context,long revision,List<String> destinations) {
+    if (notifications!=null && !destinations.isEmpty()) notifications.committed(context,destinations,revision);
+  }
+
   public Stored publish(String context,String principal,UUID grant,SourceValues.Output request,SourceValues.CalculatedWindow result,
       SemanticEvidenceBinding proof,List<FixedHostCompositions.HistoricalRevision> sources,ObservationImpl output,ShardImpl shard) {
     var args=parameters(context,principal);
@@ -205,8 +246,10 @@ public final class RetainedCalculations {
     args.put("ports",result.evidence().ports().stream().map(p -> Map.of("name",p.port().name(),"id",p.port().observationId(),
         "revision",p.port().revision(),"activity",p.evidence().production().activityId())).toList());
     try (var session=driver.session()) {
-      return session.executeWrite(tx -> {
+      long cut=result.evidence().projectionRevision();
+      var completed=session.executeWrite(tx -> {
         lock(tx,args);
+        boolean last=false;
         var prior=tx.run("""
             MATCH (o:KlabOwnedCalculation {context:$context,key:$key}) OPTIONAL MATCH (o)-[:HAS_STORAGE_REVISION]->(r:StorageRevision {operation:$op})
             RETURN o.id AS id,o.definition AS definition,o.storageRevision AS head,r.federationResult AS stored,o.pending IS NOT NULL AS pending
@@ -216,11 +259,13 @@ public final class RetainedCalculations {
         if (prior.hasNext()) {
           var row=prior.single();
           if (!args.get("definition").equals(row.get("definition").asString())) throw new TwinComposition.Conflict("Output definition changed");
-          if (!row.get("stored").isNull()) return Utils.Json.parseObject(row.get("stored").asString(),Stored.class);
+          if (!row.get("stored").isNull())
+            return new Completed(Utils.Json.parseObject(row.get("stored").asString(),Stored.class),List.of());
           if (!Objects.equals(row.get("head").asString(null),shard.publication().parent())) throw new TwinComposition.Conflict("Output head changed");
           id=row.get("id").asLong(); activityId=RuntimeAssetSequence.reserve(tx,1);
           if (row.get("pending").asBoolean())
-            tx.run(INTENT+"SET c.pendingCount=c.pendingCount-1",args).consume();
+            last=tx.run(INTENT+"SET c.pendingCount=c.pendingCount-1 "
+                +"RETURN c.pendingCount=0 AND coalesce(c.watched,false) AS notify",args).single().get("notify").asBoolean();
         } else {
           if (!tx.run(INTENT+"WITH c WHERE coalesce(c.calculationCount,0)<64 SET c.calculationCount=coalesce(c.calculationCount,0)+1 RETURN c.context",args).hasNext())
             throw new SourceExport.Failure(SourceExport.Reason.TOO_LARGE);
@@ -246,18 +291,18 @@ public final class RetainedCalculations {
             CREATE (p)-[:HAS_ACTIVITY]->(a:Activity:KlabCalculationActivity {context:$context,ownerContextId:$context,id:$activity,
               urn:$context+'.'+toString($activity),type:$activityType,outcome:'SUCCESS',semanticEvidence:$semanticProof,
               federationPrincipal:$principal,delegation:$grant,coordinator:$host})
-            CREATE (a)-[:$($effect)]->(o) SET o.calculation=$request REMOVE o.pending,o.invalidated,o.missing
+            CREATE (a)-[:$($effect)]->(o) SET o.calculation=$request REMOVE o.pending,o.invalidated,o.missing,o.klabCurrent
             WITH a,o UNWIND $ports AS port MATCH (input:KlabProjectedObservation {context:$context,id:port.id,storageRevision:port.revision})
             CREATE (a)-[:FEDERATION_INPUT {port:port.name,revision:port.revision,sourceActivity:port.activity}]->(input)
             MERGE (o)-[b:FEDERATION_PORT {name:port.name}]->(input) SET b.revision=port.revision
             RETURN count(input) AS n
             """,args).single().get("n").asInt();
         if (mapped!=result.evidence().ports().size()) throw new TwinComposition.Conflict("The selected publications changed");
+        output.setResolvedCoverage(1);
         var publication=new RevisionPublication();
         publication.produced(activity,output,effect); publication.include(context,id,shard); publication.publish(tx,context,()->false);
         var version=new SourceValues.ResultVersion(request.key(),id,activityId,shard.getStorageRevision(),shard.publication().parent(),
             shard.publication().operation(),result.evidence(),result.count(),result.unit(),proof);
-        output.setResolvedCoverage(1);
         output.setStorageRevision(version.revision());
         var stored=new Stored(version,grant,List.copyOf(sources),detachedHeader(output,version.revision()));
         String encoded=Utils.Json.asString(stored);
@@ -267,8 +312,10 @@ public final class RetainedCalculations {
             MATCH (o:KlabOwnedCalculation {context:$context,id:$id})-[:HAS_STORAGE_REVISION]->(r:StorageRevision {operation:$op})
             SET r.federationResult=$stored,r.grant=$grant,r.submitted=$submitted,r:KlabCalculationRevision
             """,args).consume();
-        return stored;
+        return new Completed(stored,last ? FixedHostCompositions.journalCut(tx,context,cut) : List.of());
       });
+      notifyCommitted(context,cut,completed.recipients());
+      return completed.result();
     }
   }
 
@@ -278,17 +325,22 @@ public final class RetainedCalculations {
     args.put("key",request.key().toString()); args.put("root",stored.version().revision()); args.put("spec",Utils.Json.asString(request));
     args.put("ports",request.calculation().inputs().ports().stream().map(p -> Map.of("name",p.name(),"id",p.observationId(),"head",p.revision())).toList());
     try (var session=driver.session()) {
-      session.executeWriteWithoutResult(tx -> {
+      long cut=request.calculation().inputs().projectionRevision();
+      var recipients=session.executeWrite(tx -> {
         lock(tx,args);
-        var n=tx.run(INTENT+"""
+        var result=tx.run(INTENT+"""
             MATCH (o:KlabOwnedCalculation {context:$context,key:$key})-[:HAS_STORAGE_REVISION]->(:KlabCalculationRevision {root:$root,grant:$grant})
+            WITH c,o,o.pending IS NOT NULL AND c.pendingCount=1 AND coalesce(c.watched,false) AS notify
             SET c.pendingCount=coalesce(c.pendingCount,0)-CASE WHEN o.pending IS NULL THEN 0 ELSE 1 END,
-                o.storageRevision=$root,o.calculation=$spec REMOVE o.pending,o.invalidated,o.missing
-            WITH o UNWIND $ports AS port MATCH (o)-[b:FEDERATION_PORT {name:port.name}]->(p:KlabProjectedObservation {id:port.id,storageRevision:port.head})
-            SET b.revision=port.head RETURN count(p) AS n
-            """,args).single().get("n").asInt();
-        if (n!=request.calculation().inputs().ports().size()) throw new TwinComposition.Conflict("The inputs to the retained result changed");
+                o.storageRevision=$root,o.calculation=$spec REMOVE o.pending,o.invalidated,o.missing,o.klabCurrent
+            WITH o,notify UNWIND $ports AS port MATCH (o)-[b:FEDERATION_PORT {name:port.name}]->(p:KlabProjectedObservation {id:port.id,storageRevision:port.head})
+            SET b.revision=port.head RETURN count(p) AS n,notify
+            """,args).single();
+        if (result.get("n").asInt()!=request.calculation().inputs().ports().size())
+          throw new TwinComposition.Conflict("The inputs to the retained result changed");
+        return result.get("notify").asBoolean() ? FixedHostCompositions.journalCut(tx,context,cut) : List.<String>of();
       });
+      notifyCommitted(context,cut,recipients);
     }
   }
 
@@ -304,7 +356,7 @@ public final class RetainedCalculations {
         """,Map.of("context",context,"origin",origin,"keys",keys)).consume();
   }
 
-  static void enqueue(TransactionContext tx,String context,long revision) {
+  static int enqueue(TransactionContext tx,String context,long revision) {
     int pending=0;
     var rows=tx.run("""
         MATCH (o:KlabOwnedCalculation {context:$context,invalidated:true})-[b:FEDERATION_PORT]->(r)
@@ -332,10 +384,17 @@ public final class RetainedCalculations {
         }
       }
       args.put("work",work);
-      tx.run("MATCH (o:KlabOwnedCalculation {context:$context,key:$key}) SET o.pending=$work,o.missing=$missing REMOVE o.invalidated",args).consume();
+      // A restored input with a new head must not republish the obsolete output while work is pending.
+      tx.run("""
+          MATCH (o:KlabOwnedCalculation {context:$context,key:$key})
+          SET o.pending=$work,o.missing=$missing,
+              o.klabCurrent=CASE WHEN $missing THEN false WHEN $work IS NOT NULL THEN o.klabCurrent END
+          REMOVE o.invalidated
+          """,args).consume();
     }
     if(pending>0) tx.run("MATCH (c:KlabComposition {context:$context}) SET c.pendingCount=$pending",
         Map.of("context",context,"pending",pending)).consume();
+    return pending;
   }
 
   public List<SourceValues.Output> pending(FixedHostCompositions.Subscription subscription) {

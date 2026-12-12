@@ -1,5 +1,10 @@
 # Federated semantic digital twins implementation plan
 
+This document keeps the original two-source rollout and its acceptance gates.
+For current limits, additional sources, delegated nested views and cross-twin
+computation see the [communication contract](DIGITAL_TWIN_COMMUNICATION.md),
+[implementation](FEDERATED_TWINS_IMPLEMENTATION.md) and [operating guide](FEDERATED_TWINS_OPERATIONS.md).
+
 ## Composition contract
 
 Given two authorized, independently owned twins A and B, `A.connectReadOnly(B, key)` creates a
@@ -9,8 +14,19 @@ also admits a calculation requiring evidence from both sources.
 C owns the new observation, its execution, its provenance and its cross-source relationships.
 A and B continue to own their original observations, data, schedulers and lifetimes.
 
-**Status, 10 December 2026.** The source export, two-source projection and aligned numeric
-calculation run on disk-backed Neo4j. Deployment qualification and extensions are listed per stage.
+Use `A.connectReadOnlyOn(host, B, key)` or `A.connectOn(host, B, key)`
+to place C on a separate Runtime. Both A and B can themselves be whole
+compositions on distinct hosts with different creators. Each source
+[controls its outgoing links and approval of derived results](TWIN_LINK_PERMISSIONS.md).
+Each policy can select an account or an issuer-qualified Hub group. The
+delegation and replay cursor remain tied to an individual identity.
+[Cross-host recovery tests](FEDERATED_TWINS_IMPLEMENTATION.md#independent-federation-hosts)
+cover independent publisher checks, overlapping event routes and models that
+consume another federation's results. The [event contract](DIGITAL_TWIN_COMMUNICATION.md#where-and-when-a-storm-is-visible)
+covers modeled phases, spatial perception and replay through nested watches.
+
+**Status, 12 December 2026.** Source export, independent coordinator placement,
+multi-source projection and aligned numeric calculation run on disk-backed Neo4j. Deployment qualification and extensions are listed per stage.
 
 | Stage | Available in this tree | Qualification |
 | --- | --- | --- |
@@ -19,7 +35,7 @@ calculation run on disk-backed Neo4j. Deployment qualification and extensions ar
 | 3. Scientific execution | The public builder publishes a C-owned scalar observation, activity and numeric revision from two explicit source ports on a shared bearer | Qualify model discovery beyond named inputs, additional layouts and live deployment authorities |
 | 4. Following changes | A persisted dependency index and work queue preserve intermediate source transactions and recompute affected results without an Engine | Deploy with the actual Hub and service PKI. Disconnected semantic execution currently requires a co-resident Reasoner |
 | 5. Discovery | Certificate-scoped service leases, snapshot, watch and fixed placement on a ZooKeeper quorum | Deployment with the installed Hub and live service certificates |
-| 6. Nesting and relocation | Whole local read-only roots can share a leaf. The opt-in shared-store profile has a quorum ticket and a Neo4j writer fence | Qualify additional executors and their effect sinks before extending relocation to scientific work |
+| 6. Nesting and relocation | Independent fixed hosts can join whole compositions and share original feeds. A separate shared-store profile uses a quorum ticket and a Neo4j writer fence for handoff | Qualify additional executors and their effect sinks before extending relocation to scientific work |
 
 [Provider guide](FEDERATED_TWINS.md) · [Implementation contract](FEDERATED_TWINS_IMPLEMENTATION.md) · [Deployment and operations guide](FEDERATED_TWINS_OPERATIONS.md)
 
@@ -46,10 +62,10 @@ C leaves both source observations and their histories readable by their owners.
 | Operation | Behavior in this tree |
 | --- | --- |
 | `ClientContextScope.prepareComposition(other, key)` | Produces a version-1 `TwinComposition` from two attached scopes. Each source carries its hosting Runtime ID, context ID, ordered `within` path and optional persisted observer ID. Both selections can be inspected before sending anything. Differing recorded ontology sources fail locally. Missing commitments leave compatibility open for the source checks. |
-| `ContextScope.connect(other)` on a client | Generates a UUID for one intent. The overload `connect(other, key)` lets a caller retain the key across an ambiguous outcome. The left client submits the ordered pair under its user scope. The body contains IDs only. Its provenance identity comes from authentication. |
+| `ContextScope.connect(other)` on a client | Generates a UUID for one intent. The overload `connect(other, key)` lets a caller retain the key across an ambiguous outcome. The left client submits the ordered pair under its user scope. The [explicit coordinator API](FEDERATED_TWINS_IMPLEMENTATION.md#http-and-java-entry-points) also allows an independent host. The body contains IDs only. Its provenance identity comes from authentication. |
 | `GET /api/v1/twin-compositions/sources/{id}` on the source Runtime | Returns `SourceHeader(version, runtimeId, contextId, worldviewCommitmentFingerprint)` through the host's ordinary configuration access check, including the persisted lookup on a cold host. The fingerprint is nullable. The response is private to the request (`no-store`). A reader can inspect a known source without waking its scheduler or downloading its graph or ontology. |
-| `POST /api/v1/twin-compositions` on A | Version 2 serves `connectReadOnly(other, key)`. Version 1 serves `connect(other, key)` on a fixed host configured for scientific execution and source delegation. A host without the requested profile returns 501. |
-| `TwinComposition.Activated(requestId, runtimeId, contextId)` | A coordinator issuing this receipt promises that C is ready. The client checks the request ID, host and distinct twin identity, then calls the regular `connectContext` on A to attach to C. Registration and messaging use the authoritative C descriptor. Neither a source nor an unrelated attachment descriptor can satisfy the request. |
+| `POST /api/v1/twin-compositions` on the selected host | Version 2 serves `connectReadOnly(other, key)`. For three to sixteen inputs use version 4 for read-only access and version 3 for scientific execution. Version 1 serves `connect(other, key)` on a fixed host configured for scientific execution and source delegation. A host without the requested profile returns 501. |
+| `TwinComposition.Activated(requestId, runtimeId, contextId)` | A coordinator issuing this receipt promises that C is ready. The client checks the request ID, host and distinct twin identity, then calls the regular `connectContext` on the selected coordinator (A by default) to attach to C. Registration and messaging use the authoritative C descriptor. Neither a source nor an unrelated attachment descriptor can satisfy the request. |
 
 The prototype accepts two distinct source twins, including contexts with equal IDs on different
 hosts. It rejects transaction-, deployment- and cycle-bound handles, unresolved focus IDs, paired
@@ -124,7 +140,9 @@ alone cannot grant authority to supply an ontology or a code bridge. [Authority 
 
 ### 1. Export one authorized source on a fixed host
 
-The managed Neo4j host implements version 1 of `observation-headers-v1`. Its manifest enumerates
+The managed Neo4j host implements `observation-headers-v1` and the
+[authorized event profile](FEDERATED_TWINS_IMPLEMENTATION.md#observed-registrations-and-cut-notifications).
+The manifest enumerates
 the node types, node fields, edge types, edge fields and limits. It includes the source's recorded
 worldview commitment fingerprint when available. That fingerprint describes the context's ontology
 commitment. The scientific profile obtains producing semantic evidence and numeric windows on
@@ -215,7 +233,7 @@ revocation, expiry, resnapshot and deletion with both native sources still prese
 
 Implement `composeContexts` behind a fixed-host coordinator. Resolve each named host through the
 caller's authorized catalog and recheck the full selection on that host. Verify that the caller
-can create C in the destination session on A. A grant to read a shared source conveys only its
+can create C in the destination session on the chosen coordinator. A grant to read a shared source conveys only its
 declared source permissions. If the host cannot determine the destination session unambiguously,
 require a destination selector in a new request version. Give the operation a unique constraint
 on verified caller and request UUID. Bind it to the canonical ordered payload.
@@ -455,13 +473,15 @@ and a fence on output publication, pending work and executor effects. The qualif
 covers flat, on-demand read-only C. Independent stores also require a replicated recovery
 log and fencing during a partition.
 
-The nested read-only profile unfolds an existing local root to its authorized leaf selections.
-It preserves their origin generations, deduplicates identical leaves, and checks the chain of
-creator-owned ancestors on reads. A focused nested root, a delegated parent or two incompatible
-selections on the same origin requires an explicit richer profile. [Lineage rules][lineage]
+An independently hosted root can contribute its pinned selections and its
+own calculation stream to another composition. Each consumer checks the
+original providers, enrolls distinct generations and replays its own cursors.
+The [implemented contract](FEDERATED_TWINS_IMPLEMENTATION.md#discover-a-composed-input)
+covers overlapping input graphs, delegated following, observed event phases
+and chained calculations across restart. A focused composed root, a cycle
+or incompatible selections of one origin are rejected. Each publisher must
+remain available to validate its contribution. [Lineage rules][lineage]
 
-Flatten nested selections to stable leaf identities while retaining their selection paths and
-intersected rights. Deduplicate overlapping leaves and reject a cycle before acquiring leases.
 For automated reassignment, a quorum authority must conditionally grant one new ownership epoch.
 Enforce that fence at **each durable write and effect boundary**. An expired service lease alone
 cannot stop a paused writer. Restore and verify graph, storage, journals, plan compatibility and
@@ -534,7 +554,7 @@ one warm-up and three fresh sources per variant. Timings cover all eight commits
 
 ### 10 December qualification
 
-The complete services reactor compiled offline. The final regression run passed 335 tests
+The complete services reactor compiled offline. The initial qualification run passed 335 tests
 in 49 selected suites with zero skips.
 The separate matched writer benchmark, isolated two-source import rerun and two tests of the
 legacy Hub issuer and directory endpoint also passed.

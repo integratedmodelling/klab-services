@@ -7,8 +7,17 @@ user-specific observer; the registered shared twin scope remains neutral.
 This guide assesses reopening a twin after a runtime shutdown and records the incremental
 restoration work begun on 2026-09-05. See [DIGITALTWINS](DIGITALTWINS.md),
 [KNOWLEDGE_GRAPH](KNOWLEDGE_GRAPH.md), [STORAGE](STORAGE.md), and
-the [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md). Reopening stored observations and autonomously
-resuming a running simulation are different capabilities; the latter remains incomplete.
+the [federation implementation contract](FEDERATED_TWINS_IMPLEMENTATION.md).
+Automatic resumption of an arbitrary simulation remains incomplete.
+
+For a [live hierarchy or federation](DIGITAL_TWIN_COMMUNICATION.md), restore the
+private dependency links and event receipts along with the observations and
+their revision files. A live child checks outstanding inputs on owner reconnect.
+A delegated composition can resume pending calculations under its grant without
+an Engine connection. Both can process previously journaled behavior deliveries
+under their original authority. A missing interval of observed events requires
+reconciliation with the provider. Restoring a current observation snapshot alone
+cannot reproduce that interval.
 
 For the state that must be recovered together after data loss, see the
 [graph backup and restore boundary](KNOWLEDGE_GRAPH.md#backup-and-restore-boundary).

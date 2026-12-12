@@ -7,6 +7,7 @@ import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException;
 import org.integratedmodelling.klab.api.knowledge.Cohort;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
@@ -119,6 +120,15 @@ public abstract class AbstractKnowledgeGraph implements KnowledgeGraph {
               GraphModel.Fields.SEMANTICTYPE,
               SemanticType.fundamentalType(observation.getObservable().getSemantics().getType())
                   .name());
+          // Only a committed scheduler journal may stamp an occurrence boundary.
+          ret.remove("eventStartedAt");
+          ret.remove("eventEndedAt");
+          // Keep the source's occurrence test authoritative. Never infer it from coverage or metadata.
+          if ("EVENT".equals(ret.get(GraphModel.Fields.SEMANTICTYPE))) {
+            ret.put("individualEvent", ObservedEvent.individual(observation));
+          } else {
+            ret.remove("individualEvent");
+          }
           ret.put(GraphModel.Fields.SEMANTICS, observation.getObservable().getSemantics().getUrn());
           ret.put(GraphModel.Fields.OBSERVABLE, observation.getObservable().getUrn());
           ret.put(GraphModel.Fields.ID, observation.getId());

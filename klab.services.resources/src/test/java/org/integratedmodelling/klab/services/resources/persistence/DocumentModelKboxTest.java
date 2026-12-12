@@ -255,6 +255,10 @@ class DocumentModelKboxTest {
     when(project.getType()).thenReturn(ResolutionConstraint.Type.ResolutionProject);
     when(project.payload(String.class)).thenReturn(List.of("project"));
     assertTrue(ModelVisibility.accepts(model, observable, List.of(project)));
+    var deployment = ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, "project");
+    var lexical = ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "dependency");
+    assertTrue(ModelVisibility.accepts(model, observable, List.of(deployment, lexical)));
+    assertFalse(ModelVisibility.accepts(model, observable, List.of(lexical)));
     var scenario = mock(ResolutionConstraint.class);
     when(scenario.getType()).thenReturn(ResolutionConstraint.Type.Scenarios);
     when(scenario.payload(String.class)).thenReturn(List.of("ns"));

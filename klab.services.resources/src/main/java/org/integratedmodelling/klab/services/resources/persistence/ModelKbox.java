@@ -491,17 +491,15 @@ public class ModelKbox extends ObservableKbox implements ModelCatalog {
     String namespace =
         getConstraint(
             resolutionConstraints, ResolutionConstraint.Type.ResolutionNamespace, String.class);
-    String project =
-        getConstraint(
-            resolutionConstraints, ResolutionConstraint.Type.ResolutionProject, String.class);
+    var projects = new java.util.LinkedHashSet<>(getConstraints(
+        resolutionConstraints, ResolutionConstraint.Type.ResolutionProject, String.class));
+    projects.addAll(getConstraints(resolutionConstraints, ResolutionConstraint.Type.DeploymentProject, String.class));
+    var home = projects.isEmpty() ? null : "(" + joinStringConditions("model.projectid", List.copyOf(projects), "OR") + ")";
     String visibility = "(model.scope = 'PUBLIC' AND NOT model.inscenario)";
     if (namespace != null)
       visibility += " OR model.namespaceid = '" + Utils.Escape.forSQL(namespace) + "'";
-    if (project != null)
-      visibility +=
-          " OR (model.scope = 'PROJECT_PRIVATE' AND NOT model.inscenario AND model.projectid = '"
-              + Utils.Escape.forSQL(project)
-              + "')";
+    if (home != null)
+      visibility += " OR (model.scope = 'PROJECT_PRIVATE' AND NOT model.inscenario AND " + home + ")";
     var scenarios =
         getConstraints(resolutionConstraints, ResolutionConstraint.Type.Scenarios, String.class);
     if (!scenarios.isEmpty())
@@ -515,11 +513,9 @@ public class ModelKbox extends ObservableKbox implements ModelCatalog {
                 + "')";
     // Project-private models never escape their project, including explicit scenarios.
     ret +=
-        project == null
+        home == null
             ? " AND model.scope <> 'PROJECT_PRIVATE'"
-            : " AND (model.scope <> 'PROJECT_PRIVATE' OR model.projectid = '"
-                + Utils.Escape.forSQL(project)
-                + "')";
+            : " AND (model.scope <> 'PROJECT_PRIVATE' OR " + home + ")";
     if (observable.is(SemanticType.COUNTABLE)) {
       ret +=
           observable.getContextualization().isCollective()

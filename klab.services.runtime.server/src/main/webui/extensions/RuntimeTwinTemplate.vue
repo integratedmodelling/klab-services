@@ -7,11 +7,13 @@ import type { DashboardConfiguration } from "@klab-dashboard/types";
 
 type PromotionPolicy = { users: string[]; groups: string[] };
 type Template = { name: string; project: string | null; owner: boolean; withdrawn: boolean;
+  hierarchical?: boolean; live?: boolean; parentId?: string | null;
   needsExtent: boolean; idleTimeoutMinutes: number; promotionPolicy?: PromotionPolicy };
 type Status = { id: string; state: "INITIALIZING" | "READY" | "FAILED"; url: string | null; error: string | null };
 const props = defineProps<{ templateId: string }>();
 const endpoint = "api/v1/twin-templates/" + encodeURIComponent(props.templateId);
 const templateLink = new URL("dt-templates/" + encodeURIComponent(props.templateId), document.baseURI);
+const parentLink = (id: string) => new URL("dt/" + encodeURIComponent(id), document.baseURI).href;
 const manage = new URLSearchParams(location.search).get("manage") === "1";
 const picker = new URL("deployment-extent", document.baseURI).href;
 const controller = new AbortController();
@@ -179,8 +181,11 @@ onBeforeUnmount(() => {
     <p v-if="busy" role="status">{{ manage ? "Loading template…" : "Preparing your digital twin…" }}</p>
     <p v-if="withdrawn" role="status">The template link has been withdrawn.</p>
     <template v-if="authState.authenticated && template && templateAccount === authState.username">
+      <p v-if="template.live">Each sandbox follows the parent’s observations and events. Sandbox changes stay private.</p>
+      <p v-else-if="template.hierarchical">This older template shares a fixed starting state. Republish to create a live parent.</p>
       <p>Each new twin expires after {{ template.idleTimeoutMinutes }} minutes of inactivity.</p>
       <template v-if="manage && template.owner && template.project">
+        <q-btn v-if="template.parentId" :href="parentLink(template.parentId)" label="Open live parent" no-caps flat />
         <q-btn v-if="!withdrawn" :href="templateLink.href" label="Open template" no-caps flat />
         <q-btn :href="updateLink(template.project)" label="Update template" no-caps flat />
         <q-btn v-if="!withdrawn" label="Withdraw template" :disable="busy" no-caps flat @click="withdraw" />

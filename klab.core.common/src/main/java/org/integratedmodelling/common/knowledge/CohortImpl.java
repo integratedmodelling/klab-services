@@ -18,6 +18,13 @@ import java.util.Set;
 
 public class CohortImpl implements Cohort {
 
+  private boolean inherited;
+
+  @Override
+  public boolean isInherited() { return inherited; }
+
+  public void setInherited(boolean inherited) { this.inherited = inherited; }
+
   private Metadata metadata = Metadata.create();
   private Observable observable;
   private long id = Observation.UNASSIGNED_ID;

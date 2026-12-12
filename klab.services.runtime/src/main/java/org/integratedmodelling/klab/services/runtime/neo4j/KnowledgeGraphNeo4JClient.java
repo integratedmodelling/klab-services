@@ -53,6 +53,7 @@ public class KnowledgeGraphNeo4JClient extends KnowledgeGraphNeo4j implements Kn
       return this;
     }
 
+    driverOwner.ensureRuntimeIndexes(userScope);
     var ret = new KnowledgeGraphNeo4JClient(this, digitalTwinConfig.getId());
 
     ret.initializeContext(digitalTwinConfig, userScope, contextBinding);

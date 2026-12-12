@@ -2,13 +2,53 @@ package org.integratedmodelling.klab.api.services.runtime.objects;
 
 import java.util.List;
 import java.util.UUID;
+import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.scope.UserScope;
+import org.integratedmodelling.klab.api.services.RuntimeService;
 
-/** A request to compose two source selections. Each owning Runtime must authorize its selection. */
-public record TwinComposition(int version, UUID requestId, Source left, Source right) {
+/** Ordered sources. Each owning Runtime must authorize its selection. */
+public record TwinComposition(int version, UUID requestId, Source left, Source right,
+    List<Source> additional, String coordinatorId) {
   public static final int VERSION = 1;
 
   /** Explicit opt-in to a fixed-host, read-only observation-header projection. */
   public static final int READ_ONLY_VERSION = 2;
+
+  /** Scientific composition of three to sixteen whole roots. */
+  public static final int MULTI_SOURCE_VERSION = 3;
+  /** Ordered read-only selections, including independently hosted compositions. */
+  public static final int MULTI_READ_ONLY_VERSION = 4;
+  public static final int MAX_SOURCES = 16;
+
+  public enum Mode { READ_ONLY, SCIENTIFIC }
+
+  public TwinComposition(int version, UUID requestId, Source left, Source right, List<Source> additional) {
+    this(version, requestId, left, right, additional, null);
+  }
+
+  /** The left host remains the implicit coordinator for existing intents. */
+  public String hostId() {
+    return coordinatorId == null ? left.runtimeId() : coordinatorId;
+  }
+
+  public TwinComposition onHost(String runtimeId) {
+    if (runtimeId == null || runtimeId.isBlank()) throw new IllegalArgumentException("Missing coordinator");
+    return new TwinComposition(version, requestId, left, right, additional, runtimeId);
+  }
+
+  public TwinComposition(int version, UUID requestId, Source left, Source right) {
+    this(version, requestId, left, right, List.of());
+  }
+
+  public boolean scientific() {
+    return version == VERSION || version == MULTI_SOURCE_VERSION;
+  }
+
+  public List<Source> sources() {
+    return additional.isEmpty() ? List.of(left, right) :
+        java.util.stream.Stream.concat(java.util.stream.Stream.of(left, right), additional.stream()).toList();
+  }
 
   public static final String PROJECTION_PREFIX = ".federated-";
 
@@ -25,12 +65,31 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
   }
 
   public TwinComposition {
-    if (version != VERSION && version != READ_ONLY_VERSION)
+    if (version != VERSION && version != READ_ONLY_VERSION && version != MULTI_SOURCE_VERSION
+        && version != MULTI_READ_ONLY_VERSION)
       throw new IllegalArgumentException("Unsupported twin composition version");
     if (requestId == null || left == null || right == null)
       throw new IllegalArgumentException("A request ID and two twin selections are required");
     if (left.identifies(right.runtimeId(), right.contextId()))
       throw new IllegalArgumentException("Select two distinct source twins");
+    if (coordinatorId != null && (coordinatorId.isBlank() || !coordinatorId.equals(coordinatorId.trim())))
+      throw new IllegalArgumentException("Invalid coordinator Runtime ID");
+    if (left.runtimeId().equals(coordinatorId)) coordinatorId = null;
+    additional = additional == null ? List.of() : List.copyOf(additional);
+    boolean multiSource = !additional.isEmpty();
+    if (multiSource != (version == MULTI_SOURCE_VERSION || version == MULTI_READ_ONLY_VERSION)
+        || additional.size() > MAX_SOURCES - 2)
+      throw new IllegalArgumentException("Use versions 3 or 4 for three to sixteen source twins");
+    if (multiSource) {
+      record Route(String host, String context) {}
+      var seen = new java.util.HashSet<Route>();
+      for (var source : java.util.stream.Stream.concat(java.util.stream.Stream.of(left,right), additional.stream()).toList()) {
+        if (!seen.add(new Route(source.runtimeId(), source.contextId())))
+          throw new IllegalArgumentException("Select distinct source twins");
+        if (version == MULTI_SOURCE_VERSION && (!source.focusPath().isEmpty() || source.observerId() != null))
+          throw new IllegalArgumentException("Select whole roots for scientific composition");
+      }
+    }
   }
 
   /** Routing identities and durable observation IDs in the source twin's own namespace. */
@@ -50,7 +109,21 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
     }
   }
 
-  /** Issued after authorized activation and registration. The caller attaches on the left host. */
+  /**
+   * Connect by published routes. The consumer never needs an attached context or
+   * an impersonation credential on a partner's Runtime. Only the new root is opened.
+   */
+  public ContextScope connect(RuntimeService coordinator,UserScope caller) {
+    var id=activatedContextId(coordinator.composeContexts(this,caller));
+    var configuration=DigitalTwin.Configuration.builder().serviceId(hostId()).id(id).build();
+    var connected=coordinator.connectContext(configuration,caller);
+    if (connected==null || connected.isEmpty() || !id.equals(connected.getId())
+        || !hostId().equals(connected.getHostServiceId()))
+      throw new IllegalStateException("Could not attach to the activated twin for request "+requestId);
+    return connected;
+  }
+
+  /** Issued after authorized activation and registration. The caller attaches on the selected coordinator. */
   public record Activated(UUID requestId, String runtimeId, String contextId) {}
 
   public enum State {
@@ -66,7 +139,7 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
     DEGRADED
   }
 
-  /** One source's last complete sequence in the published cut, ordered left then right. */
+  /** One source's last complete sequence in the published cut, in request order. */
   public record Cut(UUID twin, UUID generation, long sequence) {}
 
   /** Only ACTIVE exposes an attachable context. Repeat the original POST to advance PREPARING. */
@@ -111,11 +184,10 @@ public record TwinComposition(int version, UUID requestId, Source left, Source r
   public String activatedContextId(Activated result) {
     if (result == null
         || !requestId.equals(result.requestId())
-        || !left.runtimeId().equals(result.runtimeId())
+        || !hostId().equals(result.runtimeId())
         || result.contextId() == null
         || result.contextId().isBlank()
-        || left.identifies(result.runtimeId(), result.contextId())
-        || right.identifies(result.runtimeId(), result.contextId()))
+        || sources().stream().anyMatch(s -> s.identifies(result.runtimeId(), result.contextId())))
       throw new IllegalStateException(
           "Expected a new context on the coordinating Runtime for request " + requestId);
     return result.contextId();

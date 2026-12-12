@@ -49,8 +49,31 @@ public final class AgentPerception {
         .intersects(target.getSpace().getGeometricShape());
   }
 
+  public static boolean forwardedOccurrence(ContextEvent.Fact fact) {
+    return fact.data().containsKey("sourceContextId")
+        && (fact.resolvedEvent() || ContextEvent.BOUNDARY.equals(fact.type()));
+  }
+
+  /** A projected subject number never establishes local ownership. Intersect the actual
+   * event geometry with agent perception or the occupied geometry of a passive task. */
+  public static boolean seesOccurrence(Scale domain, ContextEvent.Fact fact, Scale footprint) {
+    if (domain == null || footprint == null) return false;
+    if (fact.data().containsKey("sourceEventId")
+        && (domain.getSpace() == null || footprint.getSpace() == null)) return false;
+    Object instant = ContextEvent.BOUNDARY.equals(fact.type())
+        ? fact.data().get("instant") : fact.data().get("modelTime");
+    if (!(instant instanceof Number time) || fact.data().containsKey("offset"))
+      return sees(domain, footprint);
+    if (domain.getTime() != null && !overlaps(domain.getTime(), time.longValue(), time.longValue()))
+      return false;
+    if (domain.getSpace() == null || footprint.getSpace() == null)
+      return domain.getSpace() == null && footprint.getSpace() == null && domain.getTime() != null;
+    return domain.getSpace().getGeometricShape().intersects(footprint.getSpace().getGeometricShape());
+  }
+
   public static boolean visible(long binding, String kind, Scale domain, ContextEvent.Fact fact) {
     if (binding == 0) return true;
+    if (forwardedOccurrence(fact)) return seesOccurrence(domain, fact, scale(fact.geometry()));
     if (ContextEvent.ADVANCED.equals(fact.type()))
       return domain != null
           && overlaps(

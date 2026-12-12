@@ -26,7 +26,13 @@ public class ConfigurationImpl implements DigitalTwin.Configuration {
   public void deploymentSource(
       org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source source) {
     deploymentSource = source;
+    templateParentId = source == null ? null : source.parentId();
   }
+
+  // Client display and history replay only. The Runtime uses its own stored deployment source.
+  private String templateParentId;
+  @Override public String getTemplateParentId() { return templateParentId; }
+  void setTemplateParentId(String id) { templateParentId = id; }
 
   private ResourcePrivileges accessRights;
   private Persistence persistence;
@@ -306,6 +312,7 @@ public class ConfigurationImpl implements DigitalTwin.Configuration {
     this.gridUrn = descriptor.getGridUrn();
     setGridDefinition(descriptor.getGridDefinition());
     this.gridAlignment = descriptor.getGridAlignment();
+    this.templateParentId = descriptor.getTemplateParentId();
     this.observer = descriptor.getObserver();
     if (descriptor.getAccessRights() != null) {
       if (this.accessRights != null

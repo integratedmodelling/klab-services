@@ -34,6 +34,17 @@ import org.ojalgo.structure.Mutate1D;
 
 public class StorageImpl implements Storage {
 
+  private boolean inherited;
+  private long inheritedRevision;
+
+  boolean inheritedRevisionChanged() {
+    return inherited && inheritedRevision != scope.getDigitalTwin().getKnowledgeGraph().getSemanticRevision();
+  }
+
+  private void requireWritable() {
+    if (inherited) throw new KlabIllegalStateException("Inherited storage is read-only");
+  }
+
   private final Observation observation;
   private final ContextScope scope;
   private final Data.ShardingStrategy nativeShardingStrategy;
@@ -196,6 +207,8 @@ public class StorageImpl implements Storage {
       StorageManagerImpl storageManager,
       List<Shard> committedShards) {
     this.observation = observation;
+    inherited = observation.isInherited();
+    if (inherited) inheritedRevision = contextScope.getDigitalTwin().getKnowledgeGraph().getSemanticRevision();
     this.scope = contextScope;
     this.storageManager = storageManager;
     this.nativeShardingStrategy = shardingStrategy.copy().validate();
@@ -225,6 +238,7 @@ public class StorageImpl implements Storage {
               .source(observation).along(GraphModel.Relationship.HAS_DATA).run(contextScope)
           : committedShards;
       for (var shard : descriptors) {
+        if (shard instanceof ShardImpl descriptor && descriptor.templateOrigin() != null) inherited = true;
         if (shard.getGeometry() == null) {
           throw new KlabIllegalStateException(
               "Cannot reconstruct storage without shard geometry: " + shard.getUrn());
@@ -275,7 +289,7 @@ public class StorageImpl implements Storage {
       var restored = new HashSet<String>();
       for (var shard : allShards())
         if (restored.add(shard.getKeyDictionaryHash()))
-          key().restore(storageManager.readDictionary(shard.getKeyDictionaryHash()));
+          key().restore(storageManager.readDictionary(shard.getKeyDictionaryHash(), shard));
     }
   }
 
@@ -340,7 +354,7 @@ public class StorageImpl implements Storage {
 
   @Override
   public List<Shard> getNativeShards(Scheduler.Event event) {
-    return getNativeShards(event, event.getType() == Scheduler.Event.Type.INITIALIZATION);
+    return getNativeShards(event, !inherited && event.getType() == Scheduler.Event.Type.INITIALIZATION);
   }
 
   List<Shard> getNativeShards(Scheduler.Event event, boolean create) {
@@ -348,6 +362,7 @@ public class StorageImpl implements Storage {
   }
 
   private List<Shard> getNativeShards(Scheduler.Event event, boolean create, ShardImpl.Publication external) {
+    if (create) requireWritable();
 
     if (!event.hasTime()) {
       if (create)
@@ -419,6 +434,7 @@ public class StorageImpl implements Storage {
 
   @Override
   public List<StorageScan.Partition> writeLayout(Scheduler.Event event) {
+    requireWritable();
     if (event.getType() != Scheduler.Event.Type.INITIALIZATION)
       throw new UnsupportedOperationException("Temporal outputs require a write set");
     var scale = GeometryRepository.INSTANCE.scale(observation.getGeometry()).at(event.getTime());
@@ -516,6 +532,7 @@ public class StorageImpl implements Storage {
       Data.ShardingStrategy shardingStrategy,
       Class<T> scannerClass,
       boolean readOnly) {
+    if (!readOnly) requireWritable();
     Objects.requireNonNull(scannerClass, "scannerClass");
     shardingStrategy.validate();
     StorageScan.operation(
@@ -542,6 +559,8 @@ public class StorageImpl implements Storage {
 
   @Override
   public Storage.Scanner getNativeScanner(Shard shard) {
+    if (inherited && !readableShards.contains(shard.getUrn()))
+      throw new KlabIllegalStateException("Shard is outside the inherited observation");
     boolean immutable = frozenShard(shard);
     return getNativeScanner(shard, immutable, false);
   }
@@ -550,6 +569,7 @@ public class StorageImpl implements Storage {
    * Publishing any revision freezes both the new version and its original initialization baseline.
    */
   private boolean frozenShard(Shard shard) {
+    if (inherited) return true;
     if (shard instanceof ShardImpl d && d.getStorageRevision() != null) return true;
     return history.revisions().stream().anyMatch(r -> r.shards().contains(shard.getUrn()))
         || stateHistory.revisions().stream().anyMatch(r -> r.shards().contains(shard.getUrn()))
@@ -648,7 +668,7 @@ public class StorageImpl implements Storage {
       d.setHistogram(Utils.Data.adaptHistogram(state.histogram, state.coveredSize()));
       return state;
     }
-    var file = storageManager.getStorageFile(shard);
+    var file = inherited ? storageManager.readableFile(shard) : storageManager.getStorageFile(shard);
     if (!file.isFile()) {
       throw new KlabIllegalStateException("Cannot restore missing shard storage " + file);
     }
@@ -660,7 +680,7 @@ public class StorageImpl implements Storage {
         throw new KlabIllegalStateException("Cannot read shard data from local storage: " + file);
       }
       if (shard.getNativeType() == Type.KEYED) {
-        var dictionary = storageManager.readDictionary(shard.getKeyDictionaryHash());
+        var dictionary = storageManager.readDictionary(shard.getKeyDictionaryHash(), shard);
         for (long i = 0; i < ret.data.count(); i++)
           if (ret.data.intValue(i) < 0 || ret.data.intValue(i) > dictionary.entries().size()) {
             throw new IllegalStateException("Unknown code in keyed shard " + shard.getUrn());
@@ -1137,6 +1157,7 @@ public class StorageImpl implements Storage {
       java.util.function.BiFunction<Integer, Long, Object> value,
       org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction transaction,
       boolean timed) {
+    requireWritable();
     if (history.revisions().stream().anyMatch(r -> r.event().equals(event.toKey()))
         || stateHistory.revisions().stream().anyMatch(r -> r.id().equals(event.toKey())))
       throw new KlabIllegalStateException("State revision already committed: " + event.toKey());
@@ -1338,7 +1359,7 @@ public class StorageImpl implements Storage {
                     .Dictionary>();
         for (var shard : group.getValue())
           dictionaries.computeIfAbsent(
-              shard.getKeyDictionaryHash(), storageManager::readDictionary);
+              shard.getKeyDictionaryHash(), hash -> storageManager.readDictionary(hash, shard));
         var target =
             dictionaries.values().stream()
                 .max(Comparator.comparingInt(d -> d.entries().size()))
@@ -1463,6 +1484,7 @@ public class StorageImpl implements Storage {
 
   @Override
   public void finalizeRun(Scanner scanner) {
+    requireWritable();
     scanner = CoveredScanner.unwrap(scanner);
     if (!(scanner instanceof BaseScanner))
       throw new IllegalArgumentException("Finalization requires a native output scanner");
@@ -1565,6 +1587,7 @@ public class StorageImpl implements Storage {
 
   /** Seal outside the graph transaction, after every partition has finalized. */
   public void sealInitialization(Scheduler.Event event, org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction tx) {
+    requireWritable();
     if (storageManager.sharedWritesEnabled()) {
       var group = getNativeShards(event, false);
       if (!group.isEmpty() && group.getFirst() instanceof ShardImpl d && d.publication() != null

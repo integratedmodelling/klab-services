@@ -12,8 +12,13 @@ public final class TransitionHistory {
     this.contextId = Objects.requireNonNull(contextId);
   }
 
-  public synchronized boolean accept(TransitionCommit transition) {
-    if (!contextId.equals(transition.contextId()))
+  public boolean accept(TransitionCommit transition) {
+    return accept(transition, null);
+  }
+
+  /** Parent and child share a Runtime asset sequence. Preserve the origin of each commit. */
+  synchronized boolean accept(TransitionCommit transition, String templateParent) {
+    if (!contextId.equals(transition.contextId()) && !transition.contextId().equals(templateParent))
       throw new IllegalArgumentException("Foreign transition");
     var previous = commits.get(transition.commit().getId());
     if (previous != null) return false;

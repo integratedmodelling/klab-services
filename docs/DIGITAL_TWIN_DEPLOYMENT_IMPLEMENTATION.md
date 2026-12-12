@@ -14,6 +14,7 @@ Resources owns project admission and source acquisition. Runtime owns deployment
 | Execution and recovery | `RuntimeTwinDeploymentController` calls `RuntimeService.projectTwinDeployments()`. `ProjectTwinDeployments.prepare` validates the admitted plan and holds it for 15 minutes. `confirm` rechecks the revision and starts a journaled job or reserves a template. Initialization applies the grid through `RuntimeService.configureDeploymentGrid`, constructs the observer and submits other steps through normal observation resolution. |
 | Reconnection and behavior | `RuntimeService.getConfiguration` and `connectContext` recover stored state. `twinWebSource` checks the viewer's access and exposes the admitted interface internally. `createTwinApplication` opens that app on an authorized connection to the existing twin. `UiApplicationLauncher` handles admission and viewer-specific application lifetime. |
 | Template lifecycle | `ProjectTwinDeployments.template`, `launch`, `withdraw`, `setPromotionPolicy` and `promotion` implement the registry and instance operations. `RuntimeService` renews and expires temporary leases and synchronizes promotion with deletion and expiry. `KnowledgeGraphNeo4j` is the durable authority for the owner, lease, persistence and promotion event. |
+| Composition notifications | `RuntimeService.watchComposition` and `RuntimeClient.watchComposition` install or remove the watch at `TwinDeployment.FEDERATED_EVENTS` using the deployment and composition context IDs. |
 
 `GridAlignmentSupport` decodes the grid definition, and `ObservationBuilderImpl` reads authored observer geometry. `TableModel` and `TableObservation` adapt table definitions. Resource initializers supply semantics and contextualization. Initialize in the resulting twin's project and lexical namespace with the ordinary visibility rules. Each observation carries provenance metadata `im:deployment` and `im:deployment-step`.
 
@@ -53,6 +54,154 @@ During initialization the Runtime marks the graph context provisional. Ordinary 
 | `GET /public/twin-publications/{key}` | Anonymous, non-cacheable curated content. The opaque key is `published-` followed by 32 lowercase hexadecimal characters. Revoked keys return 404. The guest shell opens at `/dt/{key}`. |
 
 `RuntimeTwinPage.vue` owns the standalone shell's authentication and interface choice. The independently imported `RuntimeTwinMap.vue` and its explorer components are also used from the dashboard. The actor app renderer binds to an authorized Runtime connection through its own lifecycle. A guest publication uses a separate projection in `RuntimeTwinPublicationController`, with no context connection, application startup or observation submission. Ordinary authorization still applies to every live twin route. Publication content and revocation persist through Neo4j.
+
+## Hierarchical templates
+
+The optional boolean `digitalTwin.template.hierarchical` selects this mode. Its absence means
+independent initialization, including when reading older project manifests and registry records.
+Keep the Runtime, Resources, dashboard, CLI and IDE on a revision that understands the flag.
+An older project editor that rewrites the entire definition may lose the setting.
+
+| Operation | Contract |
+| --- | --- |
+| Prepare | `Preview.template` and `Preview.hierarchical` are true. `Preview.extentAtDeployment()` tells Java clients when to ask the publisher for bounds. |
+| Confirm or update | Supply bounds only if requested. Poll the returned job. A successful response names the template URL. Publishing a replacement creates a new generation before switching the registry. |
+| Inspect | `TemplateView.hierarchical` is true and `needsExtent` is false. `live` distinguishes a living parent from a legacy fixed base. Only the publisher's management response includes `parentId` for opening the parent. |
+| Launch | Send a new UUID and null bounds. Reuse that key for a retry. The normal owner, admission and capacity checks apply. The completed step list is empty because this launch ran no initialization declarations. |
+| Read | `Observation.isInherited()` and `Cohort.isInherited()` indicate a read-only projection in this scope. The same assets retain their IDs and URNs and are writable in the parent. |
+| Write | Store results in the sandbox. Referencing an inherited input or focusing a new observation on it leaves its original values, membership, observer geometry and semantics unchanged. Attempts to change the parent fail. |
+
+### Ownership and recovery
+
+1. `ProjectTwinDeployments.confirm` starts a publisher job with a `registrationId`.
+   A visitor job carries a `templateId`. Runtime creates a durable parent and evaluates
+   the project as the publisher. The parent and each child admit and run their own
+   context behavior. The publisher keeps a working twin with its own ACL and scheduler.
+2. `KnowledgeGraphNeo4j.stageTemplateParent` adds `TemplateBase` to the provisional
+   `Context` and records its registration, geometry and deployment source. The atomic
+   replacement of the template JSON is the publication point. Activation clears
+   `deploymentPending`. Startup reconciles an interrupted activation against the
+   journal. Legacy bases without `templateLive` retain their fixed snapshot. Making
+   them live automatically would expand the original publication grant.
+3. A launch rechecks the pinned project revision under the visitor's account. Up to 32
+   checks can overlap. Concurrent retries with the same key wait for the first admission.
+   If a publisher withdraws or replaces the template during a check, Runtime rejects the
+   stale launch. It checks capacity and registers the job under the same lock. The server
+   records `TwinDeployment.Source.parentId` and creates one `INHERITS` edge in the transaction
+   that creates the child. The graph verifies the registration, supplier, project, revision
+   and extent and restores the grid and worldview. On reopen it also checks the observer.
+   The server owns this binding. No request parameter can nominate a parent.
+4. Contextual reads cover the child and its one parent. The query compiler hides
+   internal links. A child-owned `SandboxFocus` anchors results on an inherited subject.
+   Membership, semantic changes, observer perception, cessation and data writes
+   require ownership. Inherited shard descriptors route reads to the parent's value
+   directory or shared revision store. New buffers, results and behaviors belong to
+   the child. Server checks enforce this even if a client removes the inherited flag.
+5. The normal lease, promotion and deletion paths apply to the child. Replacing or
+   withdrawing a template retires its live parent from launches. This preserves
+   the original link for earlier children. Retirement leaves the publisher's graph
+   and files intact. Deletion requires retirement and zero dependent children. Back
+   up the registry, journals, Neo4j, value storage and retained sources together.
+
+The launch contract is **one parent to many writable leaves**. A child cannot spawn,
+write back, change its parent or export a combined source. A native federation export
+of a linked sandbox returns `PROFILE`. A single grant cannot describe both owners.
+
+### Events and current reads
+
+- The native graph transaction locks the publisher root. When a write needs its
+  audience, `ContextEventJournal.pendingParent` reads eligible child IDs and the
+  union of handler keys once under that lock. Pending and expired children are
+  excluded. The writer persists `inheritanceRevision` with the usual last-update
+  timestamp. Catalog reads take the ordinary lock and skip both the child lookup
+  and notification. A failed write rolls back its revision with its events.
+- `ContextEventFacts` collects a batch once when there is interest. Each subscribing
+  child journals the matching facts with its own audience, perception, alarms and
+  cursor. The child envelope preserves the handler key, subject ID and source commit.
+  `data.sourceContextId` and `data.sourceRevision` identify the origin. Scheduled parent
+  occurrences use the parent clock. A rollback publishes neither facts nor wakeups.
+- After commit the graph advances the shared parent cache generation. Observation,
+  semantic and storage metadata refresh on subsequent reads. Existing scans keep
+  their pages. The generation is process-local. Durable identity and event ordering
+  come from Neo4j. Prior child calculations retain their history. To recompute, bind
+  a behavior to the relevant event and issue a new child request.
+- `RuntimeService.notifyDownstream` wakes any active behavior subscribers and posts
+  `DigitalTwin / UpstreamChanged` to the child's own AMQP exchange on `Queue.Events`.
+  REST connects a request copy to that exchange. The registered scope shares the
+  publisher for that context. The payload is
+  `ContextEvent.UpstreamChange(contextId, sourceContextId, revision)`.
+  `ClientDigitalTwin` passes accepted notices to its consumers. `ClientKnowledgeGraph`
+  discards duplicate and older hints per source and invalidates loaded entries and
+  adjacency lists. The next scoped query retrieves the current graph. The hint is
+  cumulative and carries no observation values, grants or actor messages.
+  In `klab-ide`, `IDEContextScope` forwards this notification to the existing
+  `knowledgeGraphModified` callback without selecting a new observation.
+- The Runtime descriptor returns `getTemplateParentId()` for history display. The
+  Runtime still determines graph access from the stored relationship. The client's
+  existing paged activity scan admits transitions from that parent and the child,
+  preserving their original context IDs and deduplicating by Runtime commit ID.
+  A direct activity message cannot add a foreign commit to the child's history.
+  The two schedulers and behavior checkpoints remain independent.
+- The AMQP hint is best effort. Reopen after a transport gap to read the current view.
+  Behavior replay uses the [context journal](AGENT_COMMUNICATION.md#subscriptions-delivery-and-restart),
+  with its existing retention, checkpoint and retry rules. Its private AMQP wakeups
+  remain separate from client fanout.
+- `RuntimeService.watchComposition` binds a deployed context to a local composition
+  after checking ownership and source authority. `FederatedEvents.publish` journals
+  registrations, modeled phases with spatial perception and the direct `CONTEXT_FEDERATION_ADVANCED` notification
+  when a complete revision and its pending outputs are ready. See the
+  [watch API](FEDERATED_TWINS.md#notify-a-deployed-twin).
+
+### Executable dependencies on inherited values
+
+In a live sandbox `CompiledDataflow` retains references to previously committed
+inputs. The compiler resolves each distinct reference once in the execution
+context. For a compiled quality prerequisite, `InheritedInputs.bind` verifies
+the plan, current values, issuer and account, and the same positive parent
+observation ID on the input and target. The child owns the `SandboxFocus` from
+which the visible `AFFECTS` link starts. The edge stores the plan hash and
+`inputSeen`. No new child links are attached to a parent observation.
+
+The live publisher stamps the affected observations in one batch when linking
+new value shards. `SchedulerImpl.parentCommitted` coalesces arrivals into one
+worker per connected child that has bindings. Metadata edits still refresh
+client views without waking the calculation worker. Owner reconnect also checks for
+missed work. `InheritedRecompute` groups dirty inputs by bearer and restores
+the affected plans in computational order, including local dependents whose
+input values changed. `LocalTemporalWriteSet` reads inherited storage through
+the read-only manager. It stages private outputs under their canonical owner.
+An untimed `INPUT_CHANGE` uses its state key. A timed input supplies the
+modeled instant.
+
+Publication locks the parent and then the child, checks both revisions and
+the previously consumed input versions, and commits the new values, activities
+and edge acknowledgements together. A failed attempt leaves the work pending.
+After three failed attempts the worker waits for the next value publication or reconnect.
+Use `SchedulerImpl.hasPendingParentWork` to check the graph backlog and local
+storage activation. A graph acknowledgement may be visible just before the
+in-memory storage callback runs. See the [communication contract](DIGITAL_TWIN_COMMUNICATION.md)
+for the difference between latest-state reconciliation and event replay.
+
+### Model selection
+
+`WorkspaceManager` applies the project manifest on startup, namespace replacement
+and a change in deployment mode. `KimNamespaceImpl.applyTwinProject` caps each
+`KimModelImpl` at `PROJECT_PRIVATE`, preserving `PRIVATE`. The workspace retains the
+authored scope, and field-based transport carries the effective scope.
+`NamespaceModelIndex` fingerprints the policy along with source and semantic evidence.
+An unchanged save leaves publication eligible for reuse.
+
+`ServiceContextScope.withDeploymentResolutionScope` obtains `DeploymentProject` from
+the server's deployment record. The root namespace and project set initial lexical
+scope. Nested models may change `ResolutionNamespace` and `ResolutionProject` while
+retaining the deployment project. `ModelCandidateRequest`, the document catalog and
+the SQL catalog include that project. `PrioritizerImpl` gives it priority within the
+eligible observer and semantic partitions. A private model needs the matching lexical
+namespace. Neither a parent edge nor a federation watch imports any additional project.
+
+This governs model discovery and ranking. Protect raw project source and shared data
+with their own access rules. Supplying an authorized namespace can include its entire
+syntax tree. A Hub grant for a named dependency revision still needs provider admission.
 
 ## Template and promotion API
 

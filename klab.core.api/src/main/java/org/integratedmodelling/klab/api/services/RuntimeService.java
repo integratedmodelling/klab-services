@@ -28,6 +28,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.Coordination;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
@@ -492,12 +493,22 @@ public interface RuntimeService extends KlabService {
   ContextScope connectContext(DigitalTwin.Configuration configuration, UserScope userScope);
 
   /**
-   * Coordinate a new twin on the left source's host. Implementations must authorize both
+   * Coordinate a new twin on its selected host (left by default). Implementations must authorize all
    * selections as the caller, bind retries to the caller, request ID and payload, and return a
    * receipt only after the new root is ready for ordinary {@link #connectContext} attachment.
    */
   default TwinComposition.Activated composeContexts(TwinComposition request, UserScope caller) {
     throw new UnsupportedOperationException("This Runtime does not support federated twin activation");
+  }
+
+  /** Read the export allowlist as the source owner. */
+  default TwinLinkPolicy twinLinks(String id, UserScope owner) {
+    throw new UnsupportedOperationException("Twin link policies are unavailable");
+  }
+
+  /** Replace the allowlist if its revision is still current. */
+  default TwinLinkPolicy setTwinLinks(String id, TwinLinkPolicy policy, UserScope owner) {
+    throw new UnsupportedOperationException("Twin link policies are unavailable");
   }
 
   default TwinComposition.Outcome compositionOutcome(java.util.UUID requestId, UserScope caller) {
@@ -555,6 +566,11 @@ public interface RuntimeService extends KlabService {
   default org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.Window readCompositionValues(UUID requestId,
       org.integratedmodelling.klab.api.services.runtime.objects.SourceValues.InProjection window,UserScope caller) {
     throw new UnsupportedOperationException("This Runtime does not provide projected value windows");
+  }
+
+  /** Subscribe an owned deployment to future revisions of an owned, local composition. */
+  default void watchComposition(String destination, String source, boolean subscribe, UserScope caller) {
+    throw new UnsupportedOperationException("This Runtime does not provide composition notifications");
   }
 
   /** Cancel a staged import or delete a composed twin. The source twins have independent lifetimes. */

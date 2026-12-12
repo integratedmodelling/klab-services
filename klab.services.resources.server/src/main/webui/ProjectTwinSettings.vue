@@ -6,7 +6,8 @@ defineProps<{ editable: boolean; behaviors: string[]; plan?: TwinInitializationP
 defineEmits<{ preview: [] }>();
 const definition = defineModel<DigitalTwinDefinition | null>({ required: true });
 const id = useId();
-const mode = computed(() => definition.value?.template ? "template" : definition.value ? "direct" : "none");
+const mode = computed(() => definition.value?.template?.hierarchical ? "hierarchical"
+  : definition.value?.template ? "template" : definition.value ? "direct" : "none");
 const timeoutPolicy = (policy: string | null | undefined) => policy === "IDLE_TIMEOUT" || policy === "REINITIALIZED_ON_TIMEOUT";
 const policies = [
   ["EXPLICIT_ACTION", "Until explicitly deleted"], ["IDLE_TIMEOUT", "Delete after inactivity"],
@@ -21,9 +22,9 @@ function patch(change: Partial<DigitalTwinDefinition>) {
 function changeMode(event: Event) {
   const choice = field(event);
   const { name, description, behaviorUrn, publicationDraft } = definition.value ?? {};
-  definition.value = choice === "none" ? null : choice === "template"
-    ? { name, description, behaviorUrn, publicationDraft,
-      template: { idleTimeoutMinutes: 60, persistentUsers: [], persistentGroups: [] } }
+  const template = definition.value?.template ?? { idleTimeoutMinutes: 60, persistentUsers: [], persistentGroups: [] };
+  definition.value = choice === "none" ? null : choice === "template" || choice === "hierarchical"
+    ? { name, description, behaviorUrn, publicationDraft, template: { ...template, hierarchical: choice === "hierarchical" } }
     : { name, description, behaviorUrn, publicationDraft, persistence: "EXPLICIT_ACTION" };
 }
 function patchPublication(change: { title?: string; summary?: string }) {
@@ -53,9 +54,15 @@ function changePrincipals(key: "persistentUsers" | "persistentGroups", event: Ev
     <h4 :id="`${id}-title`">Digital twin deployment</h4>
     <label>Deployment mode
       <select :value="mode" :disabled="!editable" @change="changeMode">
-        <option v-if="!authoring" value="none">Disabled</option><option value="direct">Digital twin</option><option value="template">Twin template</option>
+        <option v-if="!authoring" value="none">Disabled</option>
+        <option value="direct">Digital twin</option>
+        <option value="template">Independent template</option>
+        <option value="hierarchical">Hierarchical template</option>
       </select>
     </label>
+    <p v-if="mode === 'hierarchical'">You maintain a live parent twin. Visitors can read its current and future
+      observations and receive events. Each visitor’s changes stay in their own sandbox.</p>
+    <p v-else-if="mode === 'template'">Run initialization separately for each visitor.</p>
     <template v-if="definition">
       <label>Display name <input :value="definition.name ?? ''" :disabled="!editable" @input="patch({ name: field($event) })"/></label>
       <label>Description <textarea :value="definition.description ?? ''" :disabled="!editable" rows="2" @input="patch({ description: field($event) })"/></label>

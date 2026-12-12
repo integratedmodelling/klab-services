@@ -22,21 +22,37 @@ public class SourceExportProcedures {
   @Procedure(name = "klab.federation.guard", mode = Mode.WRITE)
   public Stream<ResultRow> guard(@Name("source") String source, @Name("watch") boolean watch) {
     var journal = database.getDependencyResolver().resolveDependency(SourceJournal.class);
-    var root = tx.findNode(SourceSelection.ROOT, "id", source);
+    var root = SourceSelection.root(tx,source);
     if (root == null) return result(Map.of("error", "NOT_FOUND"));
     long until = System.currentTimeMillis() + TTL;
     if (watch) journal.watch(database, source, until);
     // Linearize authorization, enrollment, page reads and policy changes on the authoritative root.
     tx.acquireWriteLock(root);
     var fields = new HashMap<>(root.getProperties("user", "rights", "ownerAccount", "deploymentPending", "templateDeadline", TWIN, GENERATION));
-    if (watch) fields.put("until", until);
+    if (root.hasLabel(SourceSelection.COMPOSITION)) {
+      var state = root.getProperty("state",null);
+      if ("DELETED".equals(state)) return result(Map.of("error","NOT_FOUND"));
+      if (root.hasProperty("fence")) return result(Map.of("error","FORBIDDEN"));
+      if (!root.hasProperty(GENERATION)) return result(Map.of("error","GENERATION"));
+      if (!"ACTIVE".equals(state) || root.hasProperty("historyGap")
+          || ((Number)root.getProperty("pendingCount",0L)).longValue()!=0
+          || "DEGRADED".equals(root.getProperty("followStatus",null)))
+        return result(Map.of("error","UNAVAILABLE"));
+      fields.put("composition",true);
+      fields.put("ownerAccount",root.getProperty("principal"));
+      fields.put("homeHost",root.getProperty("homeHost"));
+    }
+    if (watch) {
+      fields.put("until",until);
+      fields.put("observationFilter",true);
+    }
     return result(fields);
   }
 
   @Procedure(name = "klab.federation.exchange", mode = Mode.WRITE)
   public Stream<ResultRow> exchange(@Name("source") String source, @Name("caller") String caller,
       @Name("operation") String operation, @Name("options") Map<String,Object> options) throws Exception {
-    var root = tx.findNode(SourceSelection.ROOT, "id", source);
+    var root = SourceSelection.root(tx,source);
     if (root == null) return result(Map.of("error", "NOT_FOUND"));
     long now = System.currentTimeMillis();
     if (operation.equals("describe")) {
@@ -59,6 +75,10 @@ public class SourceExportProcedures {
       discard(tx, lease);
       return result(operation.equals("release") ? Map.of("released", true) : Map.of("error", "EXPIRED"));
     }
+    if (Boolean.TRUE.equals(lease.getProperty("events",false)) && !Boolean.TRUE.equals(options.get("allowEvents")))
+      return result(Map.of("error", "FORBIDDEN"));
+    if (Boolean.TRUE.equals(lease.getProperty("ports",false)) && !Boolean.TRUE.equals(options.get("allowPorts")))
+      return result(Map.of("error", "FORBIDDEN"));
     if (operation.equals("renew")) {
       long expiry = Math.min(until, (long) lease.getProperty("deadline"));
       lease.setProperty("expires", expiry);
@@ -72,17 +92,23 @@ public class SourceExportProcedures {
   }
 
   private Map<String,Object> open(Node root, String source, String caller, Map<String,Object> opts, long now) {
-    if (!"observation-headers-v1".equals(opts.get("profile"))) return Map.of("error", "PROFILE");
+    boolean events = "observation-events-v1".equals(opts.get("profile"));
+    if (events && !Boolean.TRUE.equals(opts.get("allowEvents"))) return Map.of("error", "FORBIDDEN");
+    if (!events && !"observation-headers-v1".equals(opts.get("profile"))) return Map.of("error", "PROFILE");
     int active = 0;
     for (var prior : leases(tx, source)) {
-      if ((long) prior.getProperty("expires") <= now) discard(tx, prior);
+      if ((long) prior.getProperty("expires") <= now || !prior.getProperty("generation").equals(root.getProperty(GENERATION,null)))
+        discard(tx, prior);
       else active++;
     }
     if (active >= MAX_LEASES) return Map.of("error", "LEASE_LIMIT");
     var focus = ((List<?>) opts.get("focus")).stream().mapToLong(n -> ((Number) n).longValue()).toArray();
     long observer = (long) opts.getOrDefault("observer", 0L);
     Map<String,String> snapshot;
-    try { snapshot = SourceSelection.snapshot(tx, source, focus, observer); }
+    boolean ports = root.hasLabel(SourceSelection.COMPOSITION) && Boolean.TRUE.equals(opts.get("allowPorts"));
+    long[] observations = opts.get("observations") instanceof List<?> ids
+        ? ids.stream().mapToLong(id -> ((Number)id).longValue()).sorted().toArray() : null;
+    try { snapshot = SourceSelection.snapshot(tx, source, focus, observer, events, ports, observations); }
     catch (SourceSelection.TooLarge limit) { return Map.of("error", "TOO_LARGE"); }
     if (snapshot == null) return Map.of("error", "SELECTION");
     if (!root.hasProperty(TWIN)) root.setProperty(TWIN, UUID.randomUUID().toString());
@@ -95,6 +121,9 @@ public class SourceExportProcedures {
     lease.setProperty("generation", root.getProperty(GENERATION));
     lease.setProperty("caller", caller);
     lease.setProperty("focus", focus);
+    if (events) lease.setProperty("events", true);
+    if (ports) lease.setProperty("ports",true);
+    if (observations!=null) lease.setProperty("observations",observations);
     lease.setProperty("observer", observer);
     lease.setProperty("cut", cut);
     lease.setProperty("snapshot", UUID.randomUUID().toString());
@@ -115,19 +144,23 @@ public class SourceExportProcedures {
     var ret = new HashMap<>(lease.getProperties("lease", "expires", "cut", "snapshot", "changesStart", "commitment"));
     ret.put("twin", root.getProperty(TWIN));
     ret.put("generation", root.getProperty(GENERATION));
-    ret.putAll(profile((long)lease.getProperty("maxLifetimeMillis",MAX_LIFETIME)));
+    ret.putAll(profile((long)lease.getProperty("maxLifetimeMillis",MAX_LIFETIME),
+        Boolean.TRUE.equals(lease.getProperty("events",false)), Boolean.TRUE.equals(lease.getProperty("ports",false))));
     return ret;
   }
 
   private static Map<String,Object> profile() {
-    return profile(MAX_LIFETIME);
+    return profile(MAX_LIFETIME,false,false);
   }
 
-  private static Map<String,Object> profile(long maxLifetime) {
-    return Map.of("name", "observation-headers-v1", "nodeTypes", List.of("Observation"),
+  private static Map<String,Object> profile(long maxLifetime, boolean events, boolean ports) {
+    var fields = (events ? SourceSelection.EVENT_FIELDS : SourceSelection.NODE_FIELDS).stream();
+    if (ports) fields = java.util.stream.Stream.concat(fields,java.util.stream.Stream.of("inputPorts"));
+    return Map.of("name", events ? "observation-events-v1" : "observation-headers-v1",
+        "nodeTypes", List.of("Observation"),
         "limits", Map.of("pageSize",MAX_PAGE,"pageBytes",PAGE_BYTES,"records",MAX_CHANGES,"headerChars",MAX_HEADER_CHARS,
             "activeLeases",MAX_LEASES,"ttlMillis",TTL,"maxLifetimeMillis",maxLifetime),
-        "nodeFields", SourceSelection.NODE_FIELDS.stream().sorted().toList(),
+        "nodeFields", fields.sorted().toList(),
         "edgeTypes", SourceSelection.EDGES.stream().sorted().toList(),
         "edgeFields", SourceSelection.EDGE_FIELDS.stream().sorted().toList());
   }
@@ -187,7 +220,7 @@ public class SourceExportProcedures {
     }
     for (String id : candidates) {
       try (var tx = database.beginTx()) {
-        var root = tx.findNode(SourceSelection.ROOT, "id", id);
+        var root = SourceSelection.root(tx,id);
         if (root != null) tx.acquireWriteLock(root);
         for (var lease : leases(tx, id))
           if ((long) lease.getProperty("expires") <= System.currentTimeMillis()) discard(tx, lease);

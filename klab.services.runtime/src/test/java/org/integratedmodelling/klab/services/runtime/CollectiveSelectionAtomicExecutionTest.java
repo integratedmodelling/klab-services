@@ -60,6 +60,7 @@ class CollectiveSelectionAtomicExecutionTest implements AutoCloseable {
     doReturn(mock(org.integratedmodelling.klab.api.configuration.Settings.class)).when(q.f.runtime).settings();
     var user=mock(org.integratedmodelling.klab.api.identities.UserIdentity.class);
     when(user.getUsername()).thenReturn("atomic-fixture-user");when(q.f.scope.getUser()).thenReturn(user);
+    when(q.f.scope.withDeploymentResolutionScope()).thenReturn(q.f.scope);
     when(q.f.scope.withCycleSubscriberCancellation(any())).thenReturn(q.f.scope);
     when(q.f.scope.withCancellation(any())).thenReturn(q.f.scope);
     when(q.f.scope.withoutConsequenceSubmissionAdmission()).thenReturn(q.f.scope);

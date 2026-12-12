@@ -26,6 +26,7 @@ import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.data.Storage;
@@ -67,8 +68,10 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.services.runtime.objects.SessionInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -90,6 +93,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private static final Set<String> OBSERVATION_PROPERTIES =
       Set.of(
           Queries.OWNER_CONTEXT,
+          "templateOrigin",
+          "inputRevision",
+          "inputInstant",
+          "individualEvent",
+          "eventStartedAt",
+          "eventEndedAt",
           "storageRevision",
           "perceptionRevision",
           "semanticRevision",
@@ -141,6 +150,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return Neo4jSourceExport.authorizeWindow(driver,request,caller);
   }
 
+  public TwinLinkPolicy twinLinks(String context,String host,UserScope caller,TwinLinkPolicy replacement) {
+    return TwinLinks.manage(driver,context,host,caller,replacement);
+  }
+
   public void setSourcePolicy(String context,UUID grant,org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy policy,
                               UserScope owner) {
     SourceExportPolicies.set(driver,context,grant,policy,owner);
@@ -160,11 +173,18 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   public void checkSourcePolicy(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision) {
+    checkSourcePolicy(decision,null);
+  }
+
+  public void checkSourcePolicy(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision decision,
+                                TwinLinkPolicy.Identity resultReader) {
     String context = decision.selection().source().contextId();
     try (var session = driver.session();var tx = session.beginTransaction()) {
       var guard = tx.run("CALL klab.federation.guard($context,false) YIELD value RETURN value",Map.of("context",context))
           .single().get("value").asMap();
-      SourceExportPolicies.authorize(tx,context,guard,decision);
+      var consent=SourceExportPolicies.authorize(tx,context,guard,decision);
+      if (resultReader!=null && consent.policy().publishTo().stream().noneMatch(resultReader::matches))
+        throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
       tx.commit();
     }
   }
@@ -205,6 +225,36 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   protected Agent user;
   protected Agent klab;
   protected String rootContextId;
+  private String templateParentId;
+  // Shared only by the graph handles for a live parent and its children on this Runtime.
+  private static final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.atomic.AtomicLong>
+      PARENT_REVISIONS = new com.google.common.collect.MapMaker().weakValues().makeMap();
+  private java.util.concurrent.atomic.AtomicLong parentRevision;
+  private boolean liveParent;
+  private volatile boolean hasInheritedInputs;
+
+  public boolean hasLiveParent() {
+    return templateParentId != null && parentRevision != null;
+  }
+
+  public boolean followsInputsFrom(String source) {
+    return hasInheritedInputs && Objects.equals(templateParentId, source);
+  }
+
+  public List<InheritedInputs.Change> pendingInputs(ServiceContextScope scope) {
+    if (!hasInheritedInputs || !rootContextId.equals(scope.getId())) return List.of();
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      var changes = InheritedInputs.pending(tx, scope);
+      tx.commit();
+      return changes;
+    }
+  }
+
+  public boolean isLiveParent() { return liveParent; }
+
+  private void bindParentRevision(String id) {
+    parentRevision = PARENT_REVISIONS.computeIfAbsent(id, key -> new java.util.concurrent.atomic.AtomicLong());
+  }
   private final RuntimeAsset contextNode = RuntimeAsset.CONTEXT_ASSET;
   private final RuntimeAsset dataflowNode = RuntimeAsset.DATAFLOW_ASSET;
   private final RuntimeAsset provenanceNode = RuntimeAsset.PROVENANCE_ASSET;
@@ -216,7 +266,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   @Override
   public long getSemanticRevision() {
-    return SEMANTIC_CACHE_REVISION.get();
+    return SEMANTIC_CACHE_REVISION.get() + (templateParentId == null || parentRevision == null ? 0 : parentRevision.get());
   }
 
   private Cache<Long, RuntimeAsset> assetCache =
@@ -319,7 +369,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             + GraphModel.Fields.ID
             + ": $"
             + GraphModel.Fields.ID
-            + "}) SET n += $"
+            + "}) WHERE n.templateOrigin IS NULL SET n += $"
             + GraphModel.Fields.PROPERTIES
             + " RETURN n");
     String[] INITIALIZATION_QUERIES =
@@ -417,7 +467,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                   + GraphModel.Fields.USER
                   + "),\n")
               + ("\t(ctx)<-[:" + GraphModel.Relationship.CREATED.name() + "]-(creation),\n")
-              + ("(prov)-[:" + GraphModel.Relationship.HAS_CHILD.name() + "]->(creation) SET ctx.ownerAccount=$ownerAccount")
+              + ("(prov)-[:" + GraphModel.Relationship.HAS_CHILD.name() + "]->(creation) ")
+              + "SET ctx.ownerAccount=$ownerAccount, creation.ownerContextId=ctx.id, "
+              + "prov.ownerContextId=ctx.id, df.ownerContextId=ctx.id"
         };
   }
 
@@ -429,18 +481,48 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return Neo4jSourceExport.exchange(driver, request, caller);
   }
 
-  class TransactionImpl implements Transaction {
+  public class TransactionImpl implements Transaction {
+
+    private List<Map<String,Object>> inputBindings;
+    private Map<Long,Long> publishedInputs;
+
+    public void bindInherited(ObservationImpl input, Observation target, Actuator plan, Object... properties) {
+      if (closed || templateParentId == null || parentRevision == null)
+        throw new KlabStorageException("A live parent is required for inherited computations");
+      if (inputBindings == null) inputBindings = new ArrayList<>();
+      inputBindings.add(InheritedInputs.binding(input,target,plan,asParameters(null,properties)));
+    }
+
+    public void acknowledgeInputs(List<InheritedInputs.Change> changes) {
+      if (closed || !hasInheritedInputs) throw new KlabStorageException("No inherited computations");
+      InheritedInputs.acknowledge(transaction, (ServiceContextScope)contextScope, changes);
+    }
     @Override
     public void bindObservation(long id, String urn, String kind, String revision, String authority) {
       ObservationBindingStore.insert(transaction, rootContextId, id, urn, kind, revision, authority);
     }
 
 
-    private final java.util.Set<String> eventInterests;
-    private final ContextGraphChanges graphChanges;
+    private java.util.Set<String> eventInterests;
+    private ContextGraphChanges graphChanges;
+    private ContextEventJournal.Downstream downstream;
+    private boolean linkedOrPublished;
     private long graphChangeCommit;
 
-    @Override public java.util.Set<String> contextEventInterests() { return eventInterests; }
+    // Discovery also opens native transactions. Only a writer needs to inspect the children.
+    @Override public java.util.Set<String> contextEventInterests() {
+      if (liveParent && downstream == null) {
+        downstream = ContextEventJournal.pendingParent(transaction, rootContextId);
+        setInterests(downstream.interests());
+      }
+      return eventInterests;
+    }
+
+    private void setInterests(java.util.Set<String> interests) {
+      eventInterests = interests;
+      if (graphChanges == null && (interests.contains(ContextEvent.MEMBERSHIP) || interests.contains(ContextEvent.PERCEPTION)))
+        graphChanges = new ContextGraphChanges();
+    }
 
     @Override public Map<Long,Map<String,Object>> contextObservationState(Collection<Long> ids) {
       if (ids.isEmpty()) return Map.of();
@@ -471,7 +553,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
     @Override
     public void stageStartedEventMemberships(Collection<Long> observationIds) {
-      if (!eventInterests.contains(ContextEvent.MEMBERSHIP) || observationIds.isEmpty()) return;
+      if (observationIds.isEmpty() || !contextEventInterests().contains(ContextEvent.MEMBERSHIP)) return;
       var placements = transaction.run("""
           UNWIND $ids AS id
           MATCH (:Context {id:$context})-[:HAS_CHILD]->(c:Cohort)-[:HAS_MEMBER]->(o:Observation {id:id})
@@ -489,13 +571,27 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
     }
 
+    /** Publish source-owned event phases even when no native behavior is subscribed. */
+    @Override public void publishEventBoundaries(List<org.integratedmodelling.klab.api.digitaltwin.SchedulerJournal> entries) {
+      FederatedEvents.recordBoundaries(transaction, rootContextId, entries);
+    }
+
     @Override public boolean appendContextEvents(long commit, List<ContextEvent.Fact> facts) {
-      if (graphChanges == null) return ContextEventJournal.append(transaction, rootContextId, commit, facts);
-      var changes = graphChanges.drain();
-      if (changes.isEmpty()) return ContextEventJournal.append(transaction, rootContextId, commit, facts);
-      var batch = new ArrayList<>(facts);
-      batch.addAll(changes);
-      return ContextEventJournal.append(transaction, rootContextId, commit, batch);
+      if (graphChanges != null) {
+        var changes = graphChanges.drain();
+        if (!changes.isEmpty()) {
+          facts = new ArrayList<>(facts);
+          facts.addAll(changes);
+        }
+      }
+      if (facts.isEmpty()) return false;
+      linkedOrPublished = true;
+      if (liveParent) {
+        contextEventInterests();
+        downstream.append(transaction, rootContextId, commit, facts);
+      }
+      return (downstream == null || !downstream.local().isEmpty())
+          && ContextEventJournal.append(transaction, rootContextId, commit, facts);
     }
 
     private final org.neo4j.driver.Transaction transaction;
@@ -511,15 +607,20 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     private final ContextScope contextScope;
 
     TransactionImpl(ContextScope contextScope) {
+      this(contextScope,false);
+    }
+
+    TransactionImpl(ContextScope contextScope, boolean readsParent) {
       this.contextScope = contextScope;
       this.session = driver.session(); // new session should make this thread safe
       this.transaction =
           this.session.beginTransaction(
               TransactionConfig.builder().withTimeout(Duration.ZERO).build());
       try {
-        eventInterests = lockContext(transaction, rootContextId);
-        graphChanges = eventInterests.contains(ContextEvent.MEMBERSHIP) || eventInterests.contains(ContextEvent.PERCEPTION)
-            ? new ContextGraphChanges() : null;
+        // Parent publications lock the parent before appending facts to child journals.
+        // Keep this order for cross-twin publication, after computation has finished.
+        if (readsParent) lockContext(transaction,templateParentId);
+        setInterests(lockContext(transaction, rootContextId));
       } catch (RuntimeException e) {
         try {
           transaction.close();
@@ -740,14 +841,21 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       .thenComparing(selection -> selection.direction().name()))
               .toList();
       var assets = new ArrayList<ConsequenceAssetSnapshot>();
+      // Only a live sandbox may capture its parent's current observations as read evidence.
+      // Mutating operations still use their own local ownership guards.
+      var parentInput = templateParentId == null ? "" :
+          " OR (n:Observation AND coalesce(n.klabCurrent,true) AND EXISTS { "
+          + "MATCH (c:Context {id:$context})-[:INHERITS]->(p:Context:TemplateBase {templateLive:true}) "
+          + "WHERE c.templateParentId=p.id AND n.ownerContextId=p.id "
+          + "AND (c.templateDeadline IS NULL OR c.templateDeadline>timestamp()) })";
       for (long id : ids) {
         var rows =
             transaction
                 .run(
-                    "MATCH (n {id:$id}) WHERE (n:Observation OR n:Cohort OR n:Activity) AND "
+                    "MATCH (n {id:$id}) WHERE (n:Observation OR n:Cohort OR n:Activity) AND (("
                         + "coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context AND (coalesce(n.ownerContextId,n.`im:context-id`)=$context OR EXISTS { "
                         + "MATCH (:Context {id:$context})-[:HAS_CHILD|HAS_MEMBER*1..]->(n) } OR (n:Activity AND EXISTS { MATCH (:Context {id:$context})-[:HAS_PROVENANCE]->(:Provenance)-[:HAS_CHILD|TRIGGERED*1..]->(n) })) "
-                        + "WITH n OPTIONAL MATCH (n)-[:HAS_GEOMETRY]->(g:Geometry) "
+                        + ")" + parentInput + ") WITH n OPTIONAL MATCH (n)-[:HAS_GEOMETRY]->(g:Geometry) "
                         + "OPTIONAL MATCH (n)-[:PERCEIVES_GEOMETRY]->(p:Geometry) "
                         + "RETURN elementId(n) AS element,labels(n) AS labels,properties(n) AS properties, "
                         + "g.definition AS geometry,p.definition AS perceived",
@@ -787,7 +895,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (a)-[r]->(b) WHERE elementId(r)=$element SET r.id=r.id "
-                        + "RETURN elementId(a) AS sourceElement,a.id AS sourceId,labels(a) AS sourceLabels, "
+                        + "RETURN elementId(a) AS sourceElement,CASE WHEN a:SandboxFocus THEN a.focusId ELSE a.id END AS sourceId,"
+                        + "CASE WHEN a:SandboxFocus THEN ['Observation'] ELSE labels(a) END AS sourceLabels, "
                         + "elementId(b) AS targetElement,b.id AS targetId,labels(b) AS targetLabels, "
                         + "type(r) AS relationship,properties(r) AS properties",
                     Map.of("element", id))
@@ -1220,7 +1329,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           if (!current.edges().equals(originalEdges))
             throw new KlabStorageException(
                 "Cessation target acquired a new placement/necessary endpoint after capture; no committed beforeimage exists for that joint change");
-          if (eventInterests.contains(ContextEvent.MEMBERSHIP)
+          if (contextEventInterests().contains(ContextEvent.MEMBERSHIP)
               && !Boolean.TRUE.equals(prior.properties().get(ObservedEvent.PENDING))) {
             graphChangeCommit = cessation.commitId();
             for (var edge : originalEdges) {
@@ -1240,7 +1349,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
               transaction
                   .run(
                       """
-                      MATCH (n:Observation {id:$id}) WHERE coalesce(n.klabCurrent,true)
+                      MATCH (n:Observation {id:$id}) WHERE n.templateOrigin IS NULL AND coalesce(n.klabCurrent,true)
+                        AND coalesce(n.ownerContextId,n.`im:context-id`,$ctx)=$ctx
                       SET n.klabCessationHistory=coalesce(n.klabCessationHistory,[])+[$history],
                           n.klabCurrent=false, n.klabCeasedAtCommit=$commit
                       WITH n
@@ -1253,6 +1363,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                       Map.of(
                           "id",
                           cessation.observationId(),
+                          "ctx", rootContextId,
                           "history",
                           history,
                           "commit",
@@ -1301,8 +1412,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           var changed =
               transaction
                   .run(
-                      "MATCH(c:Cohort{id:$id}) WHERE coalesce(c.klabMembershipRevision,0)=$previous SET c.klabMembershipRevision=$next,c.childrenCount=$size RETURN c.id AS id",
-                      Map.of(
+                      "MATCH(c:Cohort{id:$id}) WHERE c.templateOrigin IS NULL AND coalesce(c.ownerContextId,c.`im:context-id`,$ctx)=$ctx AND coalesce(c.klabMembershipRevision,0)=$previous SET c.klabMembershipRevision=$next,c.childrenCount=$size RETURN c.id AS id",
+                      Map.of("ctx", rootContextId,
                           "id",
                           id,
                           "previous",
@@ -1479,11 +1590,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           var changed =
               transaction
                   .run(
-                      "MATCH(n:Observation{id:$id}) WHERE coalesce(n.configurationRevision,0)=$previous AND n.observable=$observable "
+                      "MATCH(n:Observation{id:$id}) WHERE n.templateOrigin IS NULL AND coalesce(n.ownerContextId,n.`im:context-id`,$ctx)=$ctx AND coalesce(n.configurationRevision,0)=$previous AND n.observable=$observable "
                           + "SET n += $properties, n.configurationRevision=$revision, n.configurationHistory=coalesce(n.configurationHistory,[])+[$history] RETURN n.id AS id",
                       Map.of(
                           "id",
                           replacement.getId(),
+                          "ctx", rootContextId,
                           "previous",
                           write.previous(),
                           "observable",
@@ -1590,7 +1702,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         }
         stored.add(asset);
         idCache.put(id, asset);
-        if (eventInterests.contains(ContextEvent.PERCEPTION) && asset instanceof Observation observer
+        if (asset instanceof Observation observer && contextEventInterests().contains(ContextEvent.PERCEPTION)
             && observer.getObservable().is(SemanticType.AGENT)) {
           var perceived = observer.geometry(Observation.GeometryRelationship.PERCEIVES);
           if (perceived != null) {
@@ -1634,16 +1746,15 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (n:Observation {id: $id}) "
-                        + "SET n.id = n.id "
+                        + writableObservationFilter() + " SET n.id = n.id "
                         + "WITH n OPTIONAL MATCH (n)-[:PERCEIVES_GEOMETRY]->(g:Geometry) "
                         + "RETURN g.definition AS geometry, n.perceptionRevision AS revision"
-                        + (eventInterests.contains(ContextEvent.PERCEPTION)
+                        + (liveParent || eventInterests.contains(ContextEvent.PERCEPTION)
                             ? ", (coalesce(n.ownerContextId,n.`im:context-id`,'')=$ctx OR "
                                 + "(n.ownerContextId IS NULL AND n.`im:context-id` IS NULL AND EXISTS { "
                                 + "MATCH (:Context {id:$ctx})-[:HAS_CHILD]->(:Cohort)-[:HAS_MEMBER]->(n) })) AS inTwin"
                             : ""),
-                    eventInterests.contains(ContextEvent.PERCEPTION)
-                        ? Map.of("id", observer.getId(), "ctx", rootContextId) : Map.of("id", observer.getId()))
+                    Map.of("id", observer.getId(), "ctx", rootContextId))
                 .list();
         if (rows.size() != 1)
           throw new KlabStorageException("Missing or ambiguous observer geometry");
@@ -1725,7 +1836,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           """, Map.of("id", observer.getId(), "revision", revision + 1)).consume();
       storeGeometry(replacement, observer, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY, after);
       semanticUpdates.add(observer.getId());
-      if (eventInterests.contains(ContextEvent.PERCEPTION) && previous.get("inTwin").asBoolean()) {
+      if (contextEventInterests().contains(ContextEvent.PERCEPTION) && previous.get("inTwin").asBoolean()) {
         graphChanges.perception(observer.getId(), observer.getObservable().getUrn(), before,
             before == null ? null : revision, after, revision + 1);
       }
@@ -1739,9 +1850,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (n:Observation {id:$id}) "
-                        + "SET n.perceptionRevision = coalesce(n.perceptionRevision,0) "
+                        + writableObservationFilter() + " SET n.perceptionRevision = coalesce(n.perceptionRevision,0) "
                         + "RETURN n.metadata AS metadata",
-                    Map.of("id", agent.getId()))
+                    Map.of("id", agent.getId(), "ctx", rootContextId))
                 .list();
         if (row.size() != 1) throw new KlabStorageException("Missing agent");
         Map<String, Object> metadata =
@@ -1778,9 +1889,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             transaction
                 .run(
                     "MATCH (n:Observation {id: $id}) "
-                        + "SET n.semanticRevision = coalesce(n.semanticRevision, 0) "
+                        + writableObservationFilter() + " SET n.semanticRevision = coalesce(n.semanticRevision, 0) "
                         + "WITH n WHERE coalesce(n.klabCurrent,true)=true RETURN n.observable AS observable",
-                    Map.of("id", observation.getId()))
+                    Map.of("id", observation.getId(), "ctx", rootContextId))
                 .list();
         if (row.size() != 1
             || !Objects.equals(expectedObservable, row.getFirst().get("observable").asString()))
@@ -1827,7 +1938,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       try {
         if (relationship == GraphModel.Relationship.HAS_MEMBER) {
-          boolean capture = eventInterests.contains(ContextEvent.MEMBERSHIP)
+          boolean capture = contextEventInterests().contains(ContextEvent.MEMBERSHIP)
               && source instanceof Cohort && destination instanceof Observation;
           String lock = "MATCH (:Context {id:$context})-[:HAS_CHILD]->(c:Cohort {id:$cohort}) SET c.id=c.id ";
           var owner = capture
@@ -1858,6 +1969,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           revisions.produced(producer,output,relationship);
         KnowledgeGraphNeo4j.this.link(
             transaction, source, destination, relationship, userScope, additionalProperties);
+        if (liveParent && relationship == GraphModel.Relationship.HAS_DATA
+            && source instanceof Observation && destination instanceof Storage.Shard) {
+          if (publishedInputs == null) publishedInputs = new TreeMap<>();
+          Long instant = null;
+          for (int k=0;k+1<additionalProperties.length;k+=2)
+            if ("end".equals(additionalProperties[k]) && additionalProperties[k+1] instanceof Number time)
+              instant = time.longValue();
+          publishedInputs.put(source.getId(),instant);
+        }
+        linkedOrPublished = true;
         if (relationship == GraphModel.Relationship.HAS_CHILD
             || relationship == GraphModel.Relationship.HAS_MEMBER) {
           links.add(Pair.of(source.getId(), destination.getId()));
@@ -1912,14 +2033,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
       try {
         flushParentIds();
-
-        // update time of last successful operation
-        var props = Map.of(GraphModel.Fields.LAST_UPDATE, System.currentTimeMillis());
-        query(
-            transaction,
-            Queries.UPDATE_PROPERTIES.replace("{type}", GraphModel.Labels.CONTEXT),
-            Map.of(GraphModel.Fields.ID, rootContextId, GraphModel.Fields.PROPERTIES, props),
-            userScope);
+        if (inputBindings != null)
+          InheritedInputs.bind(transaction, (ServiceContextScope)contextScope, inputBindings);
 
         commitTransaction();
       } catch (RuntimeException e) {
@@ -1950,9 +2065,44 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         if (!revisions.owners().isEmpty()) revisions.publish(transaction, rootContextId, contextScope::isInterrupted);
         // Explicit perception edits and reuse can commit directly, outside a digital-twin dataflow.
         var changes = graphChanges == null ? List.<ContextEvent.Fact>of() : graphChanges.drain();
-        boolean wake = !changes.isEmpty() && ContextEventJournal.append(transaction, rootContextId,
+        boolean wake = !changes.isEmpty() && appendContextEvents(
             graphChangeCommit == 0 ? nextKey() : graphChangeCommit, changes);
+
+        // Publish the revision with the existing timestamp update only for effective writes.
+        long now = System.currentTimeMillis();
+        Map<String, Long> props;
+        if (liveParent && (linkedOrPublished || !stored.isEmpty() || !semanticUpdates.isEmpty())) {
+          contextEventInterests();
+          props = Map.of(GraphModel.Fields.LAST_UPDATE, now, "inheritanceRevision", downstream.revision());
+          if (publishedInputs != null) {
+            // One statement per value-producing commit, independent of partitions and subscribers.
+            var ids = List.copyOf(publishedInputs.keySet());
+            long stamped = transaction.run("""
+                UNWIND range(0,size($ids)-1) AS k
+                MATCH (o:Observation {ownerContextId:$context,id:$ids[k]})
+                SET o.inputRevision=$revision, o.inputInstant=$times[k]
+                RETURN count(o) AS n
+                """,Map.of("context",rootContextId,"revision",downstream.revision(),"ids",ids,
+                    "times",new ArrayList<>(publishedInputs.values()))).single().get("n").asLong();
+            if (stamped!=ids.size()) throw new KlabStorageException("Missing parent input publication");
+          }
+        } else {
+          downstream = null;
+          props = Map.of(GraphModel.Fields.LAST_UPDATE, now);
+        }
+        var update = Queries.UPDATE_PROPERTIES.replace("{type}", GraphModel.Labels.CONTEXT);
+        if (templateParentId != null && (hasInheritedInputs || inputBindings != null)
+            && (linkedOrPublished || !stored.isEmpty() || !semanticUpdates.isEmpty() || inputBindings != null))
+          update = "MATCH (n:Context {id:$id}) WHERE n.templateOrigin IS NULL "
+              + "SET n += $properties, n.inputEpoch=coalesce(n.inputEpoch,0)+1 RETURN n";
+        var updated = query(
+            transaction, update,
+            Map.of(GraphModel.Fields.ID, rootContextId, GraphModel.Fields.PROPERTIES, props),
+            userScope);
+        if (downstream != null) requireSingleWrite(updated, "publishing the parent revision");
         transaction.commit();
+        if (inputBindings != null) hasInheritedInputs = true;
+        if (downstream != null && parentRevision != null) parentRevision.incrementAndGet();
         for (var link : links) {
           var asset = idCache.get(link.getSecond());
           if (asset != null) setParentId(asset, link.getFirst());
@@ -1961,8 +2111,11 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         revisions.owners().forEach(assetCache::invalidate);
         semanticUpdates.forEach(assetCache::invalidate);
         if (!semanticUpdates.isEmpty()) SEMANTIC_CACHE_REVISION.incrementAndGet();
-        if (wake && contextScope.getDigitalTwin() instanceof org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl twin) {
-          twin.contextEventsCommitted();
+        if ((wake || downstream != null && !downstream.children().isEmpty())
+            && contextScope.getDigitalTwin() instanceof org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl twin) {
+          if (wake) twin.contextEventsCommitted();
+          if (downstream != null)
+            twin.notifyChildren(downstream.children(), downstream.revision(), publishedInputs != null);
         }
       } finally {
         clearTransactionState();
@@ -2033,6 +2186,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   @Override
   public Transaction createTransaction(ContextScope contextScope) {
     return new TransactionImpl(contextScope);
+  }
+
+  public Transaction createParentReadTransaction(ContextScope child) {
+    if (!hasLiveParent() || !rootContextId.equals(child.getId()))
+      throw new IllegalStateException("Expected a live sandbox");
+    return new TransactionImpl(child,true);
   }
 
   protected synchronized EagerResult query(
@@ -2154,6 +2313,109 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       result.consume();
       transaction.commit();
     }
+  }
+
+  /** Preserve the original Context, including its writer, behaviors and durable storage. */
+  public void stageTemplateParent(String id, String registration, TwinDeployment.Source source,
+      org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication.Content draft) {
+    if (source.pending() || source.parentId() != null || source.templateId() != null)
+      throw new IllegalArgumentException("Only a completed independent twin can become a parent.");
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      var rows = tx.run("""
+          MATCH (c:Context {id:$id}) WHERE c.deploymentPending AND c.templateParentId IS NULL
+          SET c:TemplateBase, c.templateRegistration=$registration, c.deploymentSource=$source,
+              c.deploymentGeometry=$geometry, c.templateLive=true, c.inheritanceRevision=0
+          FOREACH (_ IN CASE WHEN $draft = '' THEN [] ELSE [1] END | SET c.publicationDraft=$draft)
+          RETURN c.id AS id
+          """, Map.of("id", id, "registration", registration, "source", Utils.Json.asString(source),
+              "geometry", source.geometry(), "draft", draft == null ? "" : Utils.Json.asString(draft))).list();
+      if (rows.size() != 1) throw new IllegalStateException("Provisional template is unavailable.");
+      tx.commit();
+    }
+  }
+
+  public void activateTemplateParent(String id) {
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      tx.run("""
+          MATCH (c:Context:TemplateBase {id:$id,templateLive:true})
+          SET c.deploymentPending=false RETURN c.id
+          """, Map.of("id", id)).single();
+      tx.commit();
+    }
+  }
+
+  public void retireTemplateParent(String id) {
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      tx.run("MATCH (c:Context:TemplateBase {id:$id}) SET c.templateRetired=true", Map.of("id", id)).consume();
+      tx.commit();
+    }
+  }
+
+  public boolean isTemplateParent(String id) {
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      return tx.run("MATCH (b:TemplateBase {id:$id}) RETURN b.id AS id", Map.of("id", id)).hasNext();
+    }
+  }
+
+  public Map<String, String> unreferencedTemplateParents() {
+    var candidates = new HashMap<String, String>();
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      for (var row : tx.run("""
+          MATCH (b:TemplateBase) WHERE (NOT b:Context OR b.deploymentPending)
+              AND NOT EXISTS { (:Context)-[:INHERITS]->(b) }
+          RETURN b.id AS id, b.templateRegistration AS registration
+          """, Map.of()).list())
+        candidates.put(row.get("id").asString(), row.get("registration").asString());
+    }
+    return candidates;
+  }
+
+  /** Return an unused generation to the provisional cleanup path. Never detach a live sandbox. */
+  public boolean releaseTemplateParent(String id) {
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      var rows = tx.run("""
+          MATCH (b:TemplateBase {id:$id}) SET b.id=b.id
+          WITH b WHERE (NOT b:Context OR b.deploymentPending)
+            AND NOT EXISTS { (:Context)-[:INHERITS]->(b) }
+          SET b:Context REMOVE b:TemplateBase, b.templateLive, b.templateRegistration
+          RETURN b.id AS id
+          """, Map.of("id", id)).list();
+      tx.commit();
+      return rows.size() == 1;
+    }
+  }
+
+  private void inheritTemplate(org.neo4j.driver.Transaction tx, DigitalTwin.Configuration configuration,
+      TwinDeployment.Source source, boolean create) {
+    var rows = tx.run("""
+        MATCH (c:Context {id:$id}), (b:TemplateBase {id:$parent, templateRegistration:$template})
+        """ + (create ? """
+        SET b.id=b.id WITH c,b WHERE b:TemplateBase AND c.deploymentPending AND c.templateParentId IS NULL
+          AND (NOT b:Context OR (b.templateLive AND NOT b.deploymentPending AND NOT coalesce(b.templateRetired,false)))
+        CREATE (c)-[:INHERITS]->(b)
+        SET c.templateParentId=b.id, c.gridAlignment=b.gridAlignment, c.gridFrozen=true,
+            c.worldviewCommitment=b.worldviewCommitment
+        """ : """
+        WHERE c.templateParentId=b.id AND (c)-[:INHERITS]->(b)
+        """) + """
+        RETURN b.deploymentSource AS source, c.gridAlignment AS grid, c.worldviewCommitment AS worldview,
+               b.templateLive AS live, c.inheritedInputs AS inputs
+        """, Map.of("id", rootContextId, "parent", source.parentId(), "template", source.templateId())).list();
+    if (rows.size() != 1) throw new IllegalStateException("The read-only template generation is unavailable.");
+    var row = rows.getFirst();
+    var base = Utils.Json.parseObject(row.get("source").asString(), TwinDeployment.Source.class);
+    if (!base.revision().equals(source.revision()) || !base.supplier().equals(source.supplier())
+        || !base.project().equals(source.project()) || !base.geometry().equals(source.geometry())
+        || !create && !Objects.equals(base.observer(), source.observer()))
+      throw new IllegalStateException("The sandbox does not match its template generation.");
+    templateParentId = source.parentId();
+    hasInheritedInputs = row.get("inputs").asBoolean(false);
+    if (row.get("live").asBoolean(false)) bindParentRevision(templateParentId);
+    restoreGrid(configuration, row.get("grid"));
+    if (!row.get("worldview").isNull())
+      ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
+          .setWorldviewCommitment(Utils.Json.parseObject(row.get("worldview").asString(),
+              org.integratedmodelling.klab.api.knowledge.WorldviewCommitment.class));
   }
 
   public boolean isPublishedDeployment(String id) {
@@ -2282,8 +2544,18 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     this.klab = getOrCreateAgent("k.LAB", "AI");
     this.user = getOrCreateAgent(scope.getUser().getUsername(), "USER");
 
-    ensureRuntimeIndexes(scope);
+    for (int attempt = 0; !initializeContextAttempt(configuration, scope, contextBinding, attempt < 3); attempt++) {
+      try {
+        Thread.sleep(5L << attempt);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new KlabStorageException("Interrupted while creating a spatial layer");
+      }
+    }
+  }
 
+  private boolean initializeContextAttempt(DigitalTwin.Configuration configuration, UserScope scope,
+      ObservationBindingStore.Binding contextBinding, boolean mayRetryLayer) {
     try (var session = driver.session();
         var transaction = session.beginTransaction()) {
       var result =
@@ -2298,6 +2570,14 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
             .setBehaviorUrn(contextNode.get("behaviorUrn").asString(null));
         restoreGrid(configuration, contextNode.get("gridAlignment"));
+        if (contextNode.get("templateLive").asBoolean(false)) {
+          liveParent = true;
+          bindParentRevision(rootContextId);
+        }
+        if (!contextNode.get("templateParentId").isNull()) {
+          var source = Utils.Json.parseObject(contextNode.get("deploymentSource").asString(), TwinDeployment.Source.class);
+          inheritTemplate(transaction, configuration, source, false);
+        }
         var persisted = contextNode.get("worldviewCommitment");
         if (!persisted.isNull()) {
           var commitment =
@@ -2313,6 +2593,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       if (newContext) {
 
+        if (rootContextId.contains(".base-") && isTemplateParent(rootContextId))
+          throw new IllegalStateException("A sealed template cannot be opened as a context.");
+        // Spatial's dynamic-layer lookup can open another context's R-tree read-only while
+        // its writer is replacing nodes. Discard this transaction before retrying. No context
+        // rows, bindings or initialization steps have been written yet. Never retry a commit.
+        try {
+          ensureSpatialLayer(transaction, configuration.getId(), true);
+        } catch (RuntimeException failure) {
+          String message = failure.getMessage();
+          if (!mayRetryLayer || message == null || !message.contains("spatial.addLayer")
+              || !message.contains("Index is read only")) throw failure;
+          return false;
+        }
         long timestamp = System.currentTimeMillis();
         var activityId = nextKey();
 
@@ -2360,6 +2653,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 "source", Utils.Json.asString(implementation.deploymentSource()),
                 "timeout", configuration.getTimeoutUnit() == null ? 0
                     : configuration.getTimeoutUnit().toMinutes(configuration.getTimeout()))).consume();
+        liveParent = rootContextId.contains(".base-") && implementation.deploymentSource().templateId() == null;
+        if (liveParent) bindParentRevision(rootContextId);
+        if (implementation.deploymentSource().parentId() != null)
+          inheritTemplate(transaction, configuration, implementation.deploymentSource(), true);
       }
       if (newContext && configuration.getSessionFederationId() != null) {
         transaction
@@ -2376,7 +2673,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     configuration.getSessionFederationId()))
             .consume();
       }
-      if (newContext && configuration.getGridUrn() != null) {
+      if (newContext && templateParentId == null && configuration.getGridUrn() != null) {
         var grid =
             configuration.getGridDefinition() == null
                 ? org.integratedmodelling.klab.runtime.scale.space.GridAlignmentSupport.resolve(
@@ -2391,8 +2688,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
             .setGridAlignment(grid);
       }
-      ensureSpatialLayer(transaction, configuration.getId(), newContext);
+      if (!newContext) ensureSpatialLayer(transaction, configuration.getId(), false);
       transaction.commit();
+      return true;
     }
   }
 
@@ -2474,25 +2772,20 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
   }
 
+  // WKB layers created by the bundled Neo4j Spatial plugin use Constants.LABEL_LAYER and
+  // PROP_LAYER. spatial.layers() opens every layer, including unrelated indexes being written
+  // by other contexts. Only inspect the requested layer's registration in this transaction.
+  private static boolean hasSpatialLayer(org.neo4j.driver.Transaction tx, String layer) {
+    return tx.run("MATCH (l:SpatialLayer {layer:$layer}) RETURN count(l)>0 AS present",
+        Map.of("layer", layer)).single().get("present").asBoolean();
+  }
+
   static void ensureSpatialLayer(
       org.neo4j.driver.Transaction transaction, String contextId, boolean newContext) {
     // Existing twins must not silently acquire an empty spatial index.
     // Validate the layer on every reopen, in the same transaction as initialization.
     String layerName = getShapeLayerName(contextId);
-    var layerCheck =
-        transaction.run(
-            ("CALL spatial.layers() YIELD "
-                + GraphModel.Fields.NAME
-                + " WHERE "
-                + GraphModel.Fields.NAME
-                + " = $"
-                + GraphModel.Fields.LAYER_NAME
-                + " RETURN count("
-                + GraphModel.Fields.NAME
-                + ") > 0 AS "
-                + GraphModel.Fields.EXISTS),
-            Map.of(GraphModel.Fields.LAYER_NAME, layerName));
-    boolean layerExists = layerCheck.single().get(GraphModel.Fields.EXISTS).asBoolean();
+    boolean layerExists = hasSpatialLayer(transaction, layerName);
     if (newContext && layerExists) {
       throw new KlabStorageException(
           "Spatial layer already exists for new context "
@@ -2520,11 +2813,20 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
   }
 
-  private void ensureRuntimeIndexes(Scope scope) {
+  private org.neo4j.driver.Driver indexedDriver;
+
+  /** Install schema once per database connection owner, including after a Runtime restart. */
+  protected final synchronized void ensureRuntimeIndexes(Scope scope) {
+    if (driver != null && driver == indexedDriver) return;
+    boolean complete = true;
     for (var statement :
         List.of(
             "CREATE CONSTRAINT twin_publication_key IF NOT EXISTS FOR (c:Context) REQUIRE c.publicationKey IS UNIQUE",
             "CREATE INDEX template_instance_deadline IF NOT EXISTS FOR (c:Context) ON (c.templateDeadline)",
+            "CREATE INDEX context_id IF NOT EXISTS FOR (c:Context) ON (c.id)",
+            "CREATE INDEX klab_spatial_layer_name IF NOT EXISTS FOR (l:SpatialLayer) ON (l.layer)",
+            "CREATE INDEX template_instance_owner_deadline IF NOT EXISTS FOR (c:Context) ON (c.user,c.templateDeadline)",
+            "CREATE CONSTRAINT template_base_id IF NOT EXISTS FOR (b:TemplateBase) REQUIRE b.id IS UNIQUE",
             "CREATE CONSTRAINT observation_behavior_identity IF NOT EXISTS FOR (b:ObservationBehavior) REQUIRE (b.ownerContextId,b.observationId) IS UNIQUE",
             "CREATE CONSTRAINT context_behavior_identity IF NOT EXISTS FOR (b:ContextBehavior) REQUIRE b.ownerContextId IS UNIQUE",
             "CREATE CONSTRAINT context_event_identity IF NOT EXISTS FOR (e:ContextEvent) REQUIRE (e.ownerContextId,e.eventId) IS UNIQUE",
@@ -2588,8 +2890,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 + ") ON (n."
                 + GraphModel.Fields.URN
                 + ")"))) {
-      query(statement, Map.of(), scope);
+      if (query(statement, Map.of(), scope) == null) complete = false;
     }
+    // A transient failure must leave the next open eligible to retry.
+    if (complete) indexedDriver = driver;
   }
 
   protected Agent getOrCreateAgent(String name, String ai) {
@@ -2619,7 +2923,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   /** Lock the durable context for the full write transaction, including commit/rollback. */
-  static java.util.Set<String> lockContext(org.neo4j.driver.Transaction transaction, String contextId) {
+  static java.util.Set<String> lockContext(org.neo4j.driver.SimpleQueryRunner transaction, String contextId) {
     var result =
         transaction.run(
             "MATCH (ctx:"
@@ -2649,19 +2953,30 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     deleteContextAtomically(contextScope.getConfiguration().getId());
   }
 
+  /** Refuse disposal before disconnecting a parent's actors. Recheck under the delete lock. */
+  public void requireRemovable() {
+    if (!liveParent) return;
+    try (var session = driver.session(); var tx = session.beginTransaction()) {
+      requireParentRemovable(tx, rootContextId);
+    }
+  }
+
+  private static void requireParentRemovable(org.neo4j.driver.Transaction tx, String id) {
+    if (tx.run("""
+        MATCH (b:TemplateBase {id:$id}) WHERE NOT coalesce(b.templateRetired,false)
+          OR EXISTS { (:Context)-[:INHERITS]->(b) } RETURN b.id
+        """, Map.of("id", id)).hasNext())
+      throw new KlabStorageException("Withdraw the template and delete all its children before deleting its parent.");
+  }
+
   private void deleteContextAtomically(String contextId) {
     try (var session = driver.session();
         var transaction = session.beginTransaction()) {
       lockContext(transaction, contextId);
+      if (contextId.contains(".base-")) requireParentRemovable(transaction, contextId);
       var layerName = getShapeLayerName(contextId);
-      var layers =
-          transaction.run(
-              "CALL spatial.layers() YIELD name WHERE name = $name RETURN name",
-              Map.of("name", layerName));
-      boolean layerExists = layers.hasNext();
-      layers.consume();
       // A missing index must prevent reopening, but must not prevent disposal of the assets.
-      if (layerExists) {
+      if (hasSpatialLayer(transaction, layerName)) {
         transaction
             .run(
                 "CALL spatial.removeLayer($" + GraphModel.Fields.LAYER_NAME + ")",
@@ -2755,6 +3070,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       } else if (Cohort.class.isAssignableFrom(cls)) {
 
         var instance = new CohortImpl();
+        instance.setInherited(inheritedOrigin(node) != null);
         var reasoner = scope.getService(Reasoner.class);
 
         instance.setObservable(
@@ -2977,6 +3293,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         shardingStrategy.setMinSplitSize(node.get(GraphModel.Fields.MIN_SPLIT_SIZE).asLong());
 
         var instance = new ShardImpl();
+        instance.templateOrigin(inheritedOrigin(node));
         instance.setUrn(node.get(GraphModel.Fields.URN).asString());
         instance.setId(node.get(GraphModel.Fields.ID).asLong());
         instance.setShardCount(node.get(GraphModel.Fields.SHARD_COUNT).asInt());
@@ -3054,8 +3371,18 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   @SuppressWarnings("unchecked")
+  /** Ownership is relative to the reader. A parent's own view must remain writable. */
+  private String inheritedOrigin(Value node) {
+    if (templateParentId != null && templateParentId.equals(node.get("ownerContextId").asString(null)))
+      return templateParentId;
+    return node.get("templateOrigin").asString(null); // Legacy frozen bases.
+  }
+
   private ObservationImpl restoreObservationProperties(Value node, Scope scope) {
     var instance = new ObservationImpl();
+    instance.setInherited(inheritedOrigin(node) != null);
+    if (instance.isInherited())
+      instance.inheritedInputRevision(node.get("inputRevision").asLong(0));
 
     instance.setName(node.get(GraphModel.Fields.NAME).asString());
     instance.setObservable(restoreObservable(node.get(GraphModel.Fields.OBSERVABLE).asString(), scope));
@@ -3432,7 +3759,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var label = assetClass == RuntimeAsset.class ? "" : ":" + getLabel(assetClass);
     var parameters = new HashMap<String, Object>();
     parameters.put(GraphModel.Fields.KEY, key);
-    var ownership = ownedAssetFilter("n", parameters);
+    var ownership = readableAssetFilter("n", parameters);
     var result =
         query(
             "MATCH (n" + label + " {" + field + ":$" + GraphModel.Fields.KEY + "})"
@@ -3448,11 +3775,30 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return adapted.isEmpty() ? null : adapted.getFirst();
   }
 
+  private String readableAssetFilter(String alias, Map<String, Object> parameters) {
+    var owned = ownedAssetFilter(alias, parameters);
+    if (templateParentId == null) return owned;
+    parameters.put("parent", templateParentId);
+    return " AND coalesce(" + alias + ".ownerContextId," + alias
+        + ".`im:context-id`, $assetOwnerContext) IN [$assetOwnerContext,$parent]";
+  }
+
   private String ownedAssetFilter(String alias, Map<String, Object> parameters) {
     if (rootContextId == null) return "";
     parameters.put("assetOwnerContext", rootContextId);
     return " AND coalesce(" + alias + ".ownerContextId, " + alias
         + ".`im:context-id`, $assetOwnerContext) = $assetOwnerContext";
+  }
+
+  private static String writableObservationFilter() {
+    return "WHERE n.templateOrigin IS NULL AND coalesce(n.ownerContextId,n.`im:context-id`,$ctx)=$ctx";
+  }
+
+  private String readableObservation() {
+    var owned = "coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context AND "
+        + "(coalesce(n.ownerContextId,n.`im:context-id`)=$context OR EXISTS{MATCH(ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(n)})";
+    return templateParentId == null ? owned : "((" + owned
+        + ") OR coalesce(n.ownerContextId,n.`im:context-id`)=ctx.templateParentId)";
   }
 
   @Override
@@ -3474,7 +3820,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var rows =
         query(
             "MATCH(ctx:Context{id:$context}),(n:Observation{id:$id}) WHERE coalesce(n.klabCurrent,true)=true AND "
-                + "coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context AND (coalesce(n.ownerContextId,n.`im:context-id`)=$context OR EXISTS{MATCH(ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(n)}) RETURN n.id AS id",
+                + readableObservation() + " RETURN n.id AS id",
             Map.of("context", rootContextId, "id", observation.getId()),
             scope);
     if (rows == null) throw new KlabStorageException("Current observation status is unavailable");
@@ -3493,11 +3839,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         UNWIND $ids AS id
         MATCH (n:Observation{id:id})
         WHERE coalesce(n.klabCurrent,true) AND NOT coalesce(n.`klab.event.pending`,false)
-          AND coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context
-          AND (coalesce(n.ownerContextId,n.`im:context-id`)=$context
-            OR EXISTS{MATCH(ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(n)})
+          AND %s
         RETURN n.id AS id
-        """, Map.of("context", rootContextId, "ids", List.copyOf(ids)), scope);
+        """.formatted(readableObservation()), Map.of("context", rootContextId, "ids", List.copyOf(ids)), scope);
     if (rows == null) throw new KlabStorageException("Current observation status is unavailable");
     var result = new HashSet<Long>();
     for (var row : rows.records())
@@ -3512,8 +3856,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       throw new KlabStorageException("History requires its owning durable context");
     var result =
         query(
-            "MATCH(ctx:Context{id:$context}),(n:Observation{id:$id}) WHERE coalesce(n.ownerContextId,n.`im:context-id`,$context)=$context AND "
-                + "(coalesce(n.ownerContextId,n.`im:context-id`)=$context OR EXISTS{MATCH(ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(n)}) RETURN coalesce(n.klabCessationHistory,[]) AS history",
+            "MATCH(ctx:Context{id:$context}),(n:Observation{id:$id}) WHERE "
+                + readableObservation() + " RETURN coalesce(n.klabCessationHistory,[]) AS history",
             Map.of("id", id, "context", rootContextId),
             scope);
     if (result.records().isEmpty()) return List.of();
@@ -3561,7 +3905,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   protected long store(RuntimeAsset asset, Scope scope, Object... additionalProperties) {
 
     var type = getLabel(asset);
+
     var props = asParameters(asset, additionalProperties);
+    props.remove("templateOrigin");
     if (rootContextId != null && !(asset instanceof Agent)) {
       props.put(Queries.OWNER_CONTEXT, rootContextId);
     }
@@ -3613,7 +3959,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Object... additionalProperties) {
 
     var type = getLabel(asset);
+
     var props = asParameters(asset, additionalProperties);
+    props.remove("templateOrigin");
     var perceived = asset instanceof Observation observation && observation.getObservable().is(SemanticType.AGENT)
         ? observation.geometry(Observation.GeometryRelationship.PERCEIVES) : null;
     if (perceived != null) props.put("perceptionRevision", 1L);
@@ -3702,12 +4050,33 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Scope scope,
       Object... additionalProperties) {
 
+    if (templateParentId != null && relationship == GraphModel.Relationship.HAS_CHILD
+        && source instanceof Observation focus && focus.isInherited() && destination instanceof Observation) {
+      // A new quality can describe an inherited subject. Both the edge and its anchor belong
+      // to the sandbox, so this write cannot alter the publisher's child count or relationships.
+      var rows = transaction.run("""
+          MATCH (c:Context {id:$context})-[:INHERITS]->(b:TemplateBase),
+                (o:Observation {id:$focus}), (n:Observation {id:$child,ownerContextId:$context})
+          WHERE o.ownerContextId=b.id AND coalesce(o.klabCurrent,true) AND n.templateOrigin IS NULL
+          MERGE (c)-[:HAS_FOCUS]->(f:SandboxFocus {ownerContextId:$context,focusId:$focus})
+          CREATE (f)-[r:HAS_CHILD]->(n) SET r=$properties
+          RETURN n.id AS id
+          """, Map.of("context", rootContextId, "focus", source.getId(), "child", destination.getId(),
+              "properties", asParameters(null, additionalProperties))).list();
+      if (rows.size() != 1) throw new KlabStorageException("Unavailable inherited focus or private child");
+      return;
+    }
     lockConsequenceStructuralEndpoints(transaction, source, destination, relationship);
 
     // find out if the internal ID or what stored ID should be used
-    var sourceQuery = matchAsset(source, "n", GraphModel.Fields.SOURCE_ID);
-    var targetQuery = matchAsset(destination, "c", GraphModel.Fields.TARGET_ID);
-    var props = asParameters(null, additionalProperties);
+    var parameters = new HashMap<String, Object>();
+    parameters.put(GraphModel.Fields.SOURCE_ID, getId(source));
+    parameters.put(GraphModel.Fields.TARGET_ID, getId(destination));
+    parameters.put(GraphModel.Fields.PROPERTIES, asParameters(null, additionalProperties));
+    var sourceQuery = matchAsset(source, "n", GraphModel.Fields.SOURCE_ID)
+        + " AND n.templateOrigin IS NULL" + ownedAssetFilter("n", parameters);
+    var targetQuery = matchAsset(destination, "c", GraphModel.Fields.TARGET_ID)
+        + referenceGuard(relationship, parameters);
     var query =
         ("MATCH (n:{fromLabel}), (c:{toLabel}) WHERE {sourceQuery} AND {targetQuery} CREATE (n)"
                 + ("-[r:{relationshipLabel}]->(c) SET r = $"
@@ -3723,10 +4092,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         query(
             transaction,
             query,
-            Map.of(
-                GraphModel.Fields.SOURCE_ID, getId(source),
-                GraphModel.Fields.TARGET_ID, getId(destination),
-                GraphModel.Fields.PROPERTIES, props),
+            parameters,
             scope);
     requireSingleWrite(result, "creating " + relationship + " relationship");
     if (source instanceof Cohort
@@ -4000,7 +4366,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Scope scope,
       Object... additionalProperties) {
 
-    if (relationship == GraphModel.Relationship.HAS_MEMBER && scope instanceof ContextScope context) {
+    if ((liveParent || relationship == GraphModel.Relationship.HAS_MEMBER) && scope instanceof ContextScope context) {
       try (var tx = createTransaction(context)) {
         tx.link(source, destination, relationship, additionalProperties);
       } catch (IOException failure) {
@@ -4008,7 +4374,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       return;
     }
-    if (!consequenceStructuralEndpoints(source, destination, relationship).isEmpty()) {
+    if (templateParentId != null || !consequenceStructuralEndpoints(source, destination, relationship).isEmpty()) {
       try (var session = driver.session();
           var transaction =
               session.beginTransaction(
@@ -4021,8 +4387,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
 
     // find out if the internal ID or what stored ID should be used
-    var sourceQuery = matchAsset(source, "n", GraphModel.Fields.SOURCE_ID);
-    var targetQuery = matchAsset(destination, "c", GraphModel.Fields.TARGET_ID);
+    var sourceQuery = matchAsset(source, "n", GraphModel.Fields.SOURCE_ID) + " AND n.templateOrigin IS NULL";
+    var targetQuery = matchAsset(destination, "c", GraphModel.Fields.TARGET_ID) + " AND c.templateOrigin IS NULL";
     var props = asParameters(null, additionalProperties);
     var query =
         ("match (n:{fromLabel}), (c:{toLabel}) WHERE {sourceQuery} AND {targetQuery} CREATE (n)"
@@ -4045,6 +4411,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             GraphModel.Fields.PROPERTIES,
             props),
         scope);
+  }
+
+  private String referenceGuard(GraphModel.Relationship relationship, Map<String, Object> parameters) {
+    // A reference to an inherited input is owned by its consumer. Containment and effects never are.
+    if (templateParentId != null && switch (relationship) {
+      case HAS_OBSERVER, HAS_CONTEXT, HAS_RELATIONSHIP_SOURCE, HAS_RELATIONSHIP_TARGET,
+          HAS_RELATIONSHIP_PARTICIPANT, EMERGED_FROM -> true;
+      default -> false;
+    }) return readableAssetFilter("c", parameters);
+    return " AND c.templateOrigin IS NULL" + ownedAssetFilter("c", parameters);
   }
 
   private String matchAsset(RuntimeAsset asset, String name, String queryVariable) {
@@ -4262,6 +4638,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Object... parameters) {
     var props = asParameters(runtimeAsset, parameters);
     props.remove(GraphModel.Fields.ID);
+    props.remove("templateOrigin");
     props.remove(Queries.OWNER_CONTEXT);
     props.remove("im:context-id");
     var bindings = new HashMap<String, Object>();
@@ -4272,7 +4649,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         ? " SET n.id=n.id WITH n WHERE coalesce(n.klabCurrent,true)"
         : "";
     var statement =
-        "MATCH(n:" + getLabel(runtimeAsset) + "{id:$id}) WHERE true"
+        "MATCH(n:" + getLabel(runtimeAsset) + "{id:$id}) WHERE n.templateOrigin IS NULL"
             + ownership + observationLock + " SET n += $properties RETURN n.id";
     requireSingleWrite(
         query(transaction, statement, bindings, scope), "updating " + getLabel(runtimeAsset));
@@ -4290,18 +4667,28 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   //  @Override
   public void update(RuntimeAsset runtimeAsset, Scope scope, Object... parameters) {
+    if (liveParent && scope instanceof ContextScope context && Objects.equals(rootContextId, context.getId())) {
+      try (var tx = createTransaction(context)) {
+        tx.update(runtimeAsset, parameters);
+      } catch (IOException failure) {
+        throw new KlabStorageException(failure);
+      }
+      return;
+    }
     var props = asParameters(runtimeAsset, parameters);
     props.remove(GraphModel.Fields.ID);
-    var statement =
-        runtimeAsset instanceof Observation
-            ? "MATCH(n:Observation{id:$id}) SET n.id=n.id WITH n WHERE coalesce(n.klabCurrent,true)=true SET n += $properties RETURN n.id AS id"
-            : Queries.UPDATE_PROPERTIES.replace("{type}", getLabel(runtimeAsset));
-    var result =
-        query(
-            statement,
-            Map.of(GraphModel.Fields.ID, runtimeAsset.getId(), GraphModel.Fields.PROPERTIES, props),
-            scope);
-    if (runtimeAsset instanceof Observation && (result == null || result.records().size() != 1))
+    props.remove("templateOrigin");
+    props.remove(Queries.OWNER_CONTEXT);
+    props.remove("im:context-id");
+    var bindings = new HashMap<String, Object>();
+    bindings.put(GraphModel.Fields.ID, runtimeAsset.getId());
+    bindings.put(GraphModel.Fields.PROPERTIES, props);
+    var statement = "MATCH(n:" + getLabel(runtimeAsset) + "{id:$id}) WHERE n.templateOrigin IS NULL"
+        + ownedAssetFilter("n", bindings)
+        + (runtimeAsset instanceof Observation ? " SET n.id=n.id WITH n WHERE coalesce(n.klabCurrent,true)" : "")
+        + " SET n += $properties RETURN n.id AS id";
+    var result = query(statement, bindings, scope);
+    if (result == null || result.records().size() != 1)
       throw new KlabStorageException("Current observation update target is no longer operative");
   }
 
@@ -4716,7 +5103,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   public record TwinObservationDetails(
       String urn, String observable, String semanticType, boolean resolved, boolean hasValues,
-      String geometry, String perceivedGeometry, Map<String, Object> metadata) {}
+      String geometry, String perceivedGeometry, Map<String, Object> metadata, boolean inherited) {
+    public TwinObservationDetails(String urn, String observable, String semanticType, boolean resolved,
+        boolean hasValues, String geometry, String perceivedGeometry, Map<String, Object> metadata) {
+      this(urn, observable, semanticType, resolved, hasValues, geometry, perceivedGeometry, metadata, false);
+    }
+  }
 
   public record TwinObserver(String id, String name, String cohort, boolean requesterDefault) {}
 
@@ -4814,28 +5206,32 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   public TwinGraph getTwinGraph(String twinId, TwinGraphKind kind, Scope scope) {
     var result = executeStandaloneQuery(
         """
-        MATCH (:Context {id:$id})-[:%s]->(root:%s)
-        CALL (root) {
-          MATCH path = ANY (root)
+        MATCH (c:Context {id:$id})-[:%s]->(root:%s)
+        OPTIONAL MATCH (c)-[:INHERITS]->(parent:TemplateBase)-[:%s]->(base:%s)
+        CALL (root, base, parent) {
+          UNWIND [root,base] AS origin
+          WITH origin, parent WHERE origin IS NOT NULL
+          MATCH path = ANY (origin)
             ((source)-[link:%s]->(target)
               WHERE (%s)
-                AND (target:Agent OR coalesce(target.ownerContextId,target.`im:context-id`,$id)=$id))+
+                AND (target:Agent OR coalesce(target.ownerContextId,target.`im:context-id`,$id) IN [$id,parent.id]))+
             (node)
-          WHERE node <> root
-          WITH node, length(path) AS hops, last(relationships(path)) AS incoming
+          WHERE node <> origin
+          WITH node, min(length(path)) AS hops, head(collect(last(relationships(path)))) AS incoming
           ORDER BY hops, elementId(node)
           LIMIT $nodeLimit
           RETURN collect({node:node, incoming:incoming}) AS descendants
         }
-        WITH root, descendants, descendants[..$nodeLimit - 1] AS visible
-        WITH root, size(descendants) >= $nodeLimit AS moreNodes,
+        WITH root, base, descendants, descendants[..$nodeLimit - 1] AS visible
+        WITH root, base, size(descendants) >= $nodeLimit AS moreNodes,
           [root] + [item IN visible | item.node] AS nodes,
           [item IN visible | item.incoming] AS treeLinks
-        CALL (nodes, treeLinks) {
-          UNWIND nodes AS source
+        CALL (root, base, nodes, treeLinks) {
+          UNWIND nodes + [base] AS source
           MATCH (source)-[link:%s]->(target)
           WHERE target IN nodes AND (%s)
-          WITH source, target, link, link IN treeLinks AS primary
+          WITH CASE WHEN source=base THEN root ELSE source END AS source,
+            target, link, link IN treeLinks AS primary
           ORDER BY primary DESC, elementId(source), elementId(target), elementId(link)
           LIMIT $linkSample
           RETURN collect({id:elementId(link), source:elementId(source), target:elementId(target),
@@ -4847,7 +5243,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             kind:head([label IN labels(node) WHERE label IN ['Dataflow','Provenance','Actuator','Activity','Agent']]),
             detail:substring(coalesce(node.type,node.observable,''),0,160)}] AS nodes,
           links[..$linkLimit] AS links, moreNodes OR size(links) > $linkLimit AS truncated
-        """.formatted(kind.rootLink, kind.rootLabel, kind.links, kind.step, kind.links, kind.step),
+        """.formatted(kind.rootLink, kind.rootLabel, kind.rootLink, kind.rootLabel,
+            kind.links, kind.step, kind.links, kind.step),
         Map.of("id", twinId, "nodeLimit", TWIN_GRAPH_NODES,
             "linkLimit", TWIN_GRAPH_LINKS, "linkSample", TWIN_GRAPH_LINKS + 1), scope);
     if (result == null) throw new KlabStorageException("The twin graph is unavailable");
@@ -4869,17 +5266,20 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     params.put("parent", parentId);
     var result = executeStandaloneQuery(
         (parentId == null
-                ? "MATCH (parent:Context {id:$id}) "
+                ? "MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx) WITH ctx,ctx AS parent "
                 : """
-                  MATCH (ctx:Context {id:$id}), (parent {id:$parent})
-                  WHERE (parent:Cohort OR parent:Observation)
-                    AND coalesce(parent.ownerContextId,parent.`im:context-id`,$id)=$id
-                    AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(parent) }
+                  MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx), (subject {id:$parent})
+                  WHERE (subject:Cohort OR subject:Observation)
+                    AND coalesce(subject.ownerContextId,subject.`im:context-id`,ctx.id)=ctx.id
+                    AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER|HAS_FOCUS*1..]->(subject) }
+                  OPTIONAL MATCH (own:Context {id:$id})-[:HAS_FOCUS]->(focus:SandboxFocus {focusId:$parent})
+                  UNWIND [subject,focus] AS parent
+                  WITH parent, CASE WHEN parent=focus THEN own ELSE ctx END AS ctx
                   """)
             + """
               MATCH (parent)-[:HAS_CHILD|HAS_MEMBER]->(child)
               WHERE (child:Cohort OR child:Observation) AND coalesce(child.klabCurrent,true)
-                AND coalesce(child.ownerContextId,child.`im:context-id`,$id)=$id
+                AND coalesce(child.ownerContextId,child.`im:context-id`,ctx.id)=ctx.id
               RETURN DISTINCT toString(child.id) AS id, coalesce(child.name,child.observable,toString(child.id)) AS name,
                 CASE WHEN child:Cohort THEN 'cohort' ELSE 'observation' END AS kind
               ORDER BY name,id LIMIT 2001
@@ -4893,9 +5293,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   public List<TwinTreeRow> searchTwinTree(String twinId, String text, Scope scope) {
     var result = executeStandaloneQuery(
         """
-        MATCH (:Context {id:$id})-[:HAS_CHILD|HAS_MEMBER*1..]->(child)
+        MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx)-[:HAS_CHILD|HAS_MEMBER|HAS_FOCUS*1..]->(child)
         WHERE (child:Cohort OR child:Observation) AND coalesce(child.klabCurrent,true)
-          AND coalesce(child.ownerContextId,child.`im:context-id`,$id)=$id
+          AND coalesce(child.ownerContextId,child.`im:context-id`,ctx.id)=ctx.id
           AND (toLower(coalesce(child.name,'')) CONTAINS toLower($text)
             OR toLower(coalesce(child.observable,'')) CONTAINS toLower($text))
         RETURN DISTINCT toString(child.id) AS id, coalesce(child.name,child.observable,toString(child.id)) AS name,
@@ -4908,10 +5308,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   }
 
   private static final String TWIN_CURRENT_OBSERVATION = """
-        MATCH (ctx:Context {id:$id}), (observation:Observation {id:$observation})
+        MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx), (observation:Observation {id:$observation})
         WHERE coalesce(observation.klabCurrent,true)
-          AND coalesce(observation.ownerContextId,observation.`im:context-id`,$id)=$id
-          AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER*1..]->(observation) }
+          AND coalesce(observation.ownerContextId,observation.`im:context-id`,ctx.id)=ctx.id
+          AND EXISTS { MATCH (ctx)-[:HAS_CHILD|HAS_MEMBER|HAS_FOCUS*1..]->(observation) }
         """;
 
   /** Inspect one committed observation without restoring its semantics or reading its values. */
@@ -4925,6 +5325,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         RETURN DISTINCT observation.urn AS urn, observation.observable AS observable,
           observation.semantictype AS type, coalesce(observation.resolved,false) AS resolved,
           EXISTS { MATCH (observation)-[:HAS_DATA]->() } AS hasValues,
+          ctx.id <> $id AS inherited,
           geometry.definition AS geometry, perceived.definition AS perceived,
           CASE WHEN $includeMetadata THEN observation.metadata ELSE null END AS metadata
         """, Map.of("id", twinId, "observation", observationId, "includeMetadata", includeMetadata), scope);
@@ -4938,7 +5339,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         row.get("observable").asString(null), row.get("type").asString(null),
         row.get("resolved").asBoolean(), row.get("hasValues").asBoolean(),
         row.get("geometry").asString(null), row.get("perceived").asString(null),
-        metadata == null ? Map.of() : Utils.Json.parseObject(metadata, Map.class));
+        metadata == null ? Map.of() : Utils.Json.parseObject(metadata, Map.class), row.get("inherited").asBoolean());
   }
 
   /** Read the current observation's own support without loading observation state or values. */
@@ -4966,7 +5367,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         AND observation.semantictype IN $qualities
         AND EXISTS { MATCH (observation)-[:HAS_DATA]->() }
         MATCH (observation)-[:HAS_GEOMETRY]->(geometry:Geometry)
-        RETURN DISTINCT observation, geometry.definition AS definition
+        RETURN DISTINCT observation, geometry.definition AS definition, ctx.id <> $id AS inherited
         """, Map.of("id", twinId, "observation", observationId,
             "qualities", SemanticType.ALL_QUALITY_TYPES.stream().map(SemanticType::name).toList()), scope);
     if (result == null || result.records().size() > 1) {
@@ -4975,6 +5376,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     if (result.records().isEmpty()) return null;
     var row = result.records().getFirst();
     var observation = restoreObservationProperties(row.get("observation"), scope);
+    observation.setInherited(row.get("inherited").asBoolean(false));
     observation.setGeometry(Geometry.create(row.get("definition").asString()));
     return observation;
   }
@@ -4984,17 +5386,23 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var result = executeStandaloneQuery(
         TWIN_CURRENT_OBSERVATION + """
         MATCH (observation)-[:HAS_DATA]->(shard)
-        WHERE coalesce(shard.ownerContextId,shard.`im:context-id`,$id)=$id
-        RETURN DISTINCT shard
+        WHERE coalesce(shard.ownerContextId,shard.`im:context-id`,ctx.id)=ctx.id
+        RETURN DISTINCT shard, ctx.id AS origin
         """, Map.of("id", twinId, "observation", observationId), scope);
     if (result == null) throw new KlabStorageException("The quality shards are unavailable");
-    return adapt(result, Storage.Shard.class, scope);
+    var shards = adapt(result, Storage.Shard.class, scope);
+    if (!shards.isEmpty()) {
+      var origin = result.records().getFirst().get("origin").asString();
+      if (!twinId.equals(origin))
+        for (var shard : shards) ((ShardImpl) shard).templateOrigin(origin);
+    }
+    return shards;
   }
 
   private static final String TWIN_OBSERVERS = """
-      MATCH (:Context {id:$id})-[:HAS_CHILD]->(cohort:Cohort)-[:HAS_MEMBER]->(agent:Observation)
+      MATCH (:Context {id:$id})-[:INHERITS*0..1]->(ctx)-[:HAS_CHILD]->(cohort:Cohort)-[:HAS_MEMBER]->(agent:Observation)
       WHERE agent.semantictype='AGENT' AND coalesce(agent.klabCurrent,true)
-        AND coalesce(agent.ownerContextId,agent.`im:context-id`,$id)=$id
+        AND coalesce(agent.ownerContextId,agent.`im:context-id`,ctx.id)=ctx.id
       """;
 
   public List<TwinObserver> getTwinObservers(String twinId, String defaultUrn, Scope scope) {
@@ -5356,7 +5764,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       throw new QueryException(
           QueryException.Code.INVALID_QUERY, "Query requires the owning context scope");
     }
-    return executeGraphRead(Neo4jQueryCompiler.compile(query, rootContextId), resultClass, context);
+    return executeGraphRead(Neo4jQueryCompiler.compile(query, rootContextId, false, templateParentId), resultClass, context);
   }
 
   /** Read committed classification provenance for a cohort with the normal query visibility rules. */
@@ -5367,7 +5775,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
     if (memberIds.isEmpty()) return List.of();
     return executeGraphRead(
-        Neo4jQueryCompiler.classificationActivities(memberIds, rootContextId), Activity.class, scope);
+        Neo4jQueryCompiler.classificationActivities(memberIds, rootContextId, templateParentId), Activity.class, scope);
   }
 
   private <T extends RuntimeAsset> List<T> executeGraphRead(
@@ -5429,10 +5837,34 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
   }
 
+  private String localRoot(String id) {
+    return templateParentId != null && (id.equals(templateParentId) || id.equals(templateParentId + ".DATAFLOW")
+        || id.equals(templateParentId + ".PROVENANCE")) ? rootContextId + id.substring(templateParentId.length()) : id;
+  }
+
+  private String linkAnchor(String label, Map<String, Object> parameters) {
+    if (templateParentId != null) {
+      if (GraphModel.Labels.OBSERVATION.equals(label)) {
+        parameters.put("child", rootContextId);
+        return "MATCH (o:Observation {id:$id}) OPTIONAL MATCH (:Context {id:$child})-[:HAS_FOCUS]->"
+            + "(f:SandboxFocus {focusId:$id}) UNWIND [o,f] AS n MATCH ";
+      }
+      if (GraphModel.Labels.CONTEXT.equals(label))
+        return "MATCH (:Context {id:$id})-[:INHERITS*0..1]->(n) MATCH ";
+      if (GraphModel.Labels.DATAFLOW.equals(label) || GraphModel.Labels.PROVENANCE.equals(label)) {
+        parameters.put("parentRoot", templateParentId + "." + label.toUpperCase(Locale.ROOT));
+        return "MATCH (n:{label}) WHERE n.id IN [$id,$parentRoot] MATCH ";
+      }
+    }
+    return "MATCH (n:{label} {id:$id}) MATCH ";
+  }
+
   private RuntimeAsset queryEndpoint(Value value, ContextScope scope) {
     var key = value.get(GraphModel.Fields.ID);
+    if (templateParentId != null && key.isNull() && !value.get("focusId").isNull())
+      key = value.get("focusId");
     if (key.type().name().equals("STRING")) {
-      var id = key.asString();
+      var id = localRoot(key.asString());
       if (id.equals(rootContextId)) return RuntimeAsset.CONTEXT_ASSET;
       if (id.equals(rootContextId + ".DATAFLOW")) return RuntimeAsset.DATAFLOW_ASSET;
       if (id.equals(rootContextId + ".PROVENANCE")) return RuntimeAsset.PROVENANCE_ASSET;
@@ -5495,17 +5927,17 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
     var parameters = new HashMap<String, Object>();
     parameters.put(GraphModel.Fields.ID, sourceKey);
-    var ownership = ownedAssetFilter("n", parameters) + ownedAssetFilter("m", parameters);
+    var ownership = readableAssetFilter("n", parameters) + readableAssetFilter("m", parameters)
+        + " AND NOT type(r) IN ['INHERITS','HAS_FOCUS','WATCHES_COMPOSITION']";
     String query =
-        (("MATCH (n:{label} {" + GraphModel.Fields.ID + ": $" + GraphModel.Fields.ID + "}) MATCH ")
+        (linkAnchor(sourceLabel, parameters)
                 + pattern
                 + " WHERE true" + ownership
                 + (" RETURN type(r) AS "
                     + GraphModel.Fields.RTYPE
                     + ", properties(r) AS "
                     + GraphModel.Fields.RPROPS
-                    + ", m."
-                    + GraphModel.Fields.ID
+                    + (templateParentId == null ? ", m.id" : ", coalesce(m.id,m.focusId)")
                     + " AS "
                     + GraphModel.Fields.MID))
             .replace("{label}", sourceLabel);
@@ -5559,7 +5991,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       return id.asLong();
     }
     if (id.type().name().equalsIgnoreCase("STRING")) {
-      var stringId = id.asString();
+      var stringId = localRoot(id.asString());
       if (rootContextId.equals(stringId)) {
         return RuntimeAsset.CONTEXT_ASSET_ID;
       }
@@ -5681,9 +6113,10 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var parameters = new HashMap<String, Object>();
     parameters.put(GraphModel.Fields.ID, idValue);
     if (!replaced.isEmpty()) parameters.put("configurationReplacements", List.copyOf(replaced));
-    var ownership = ownedAssetFilter("n", parameters) + ownedAssetFilter("m", parameters);
+    var ownership = readableAssetFilter("n", parameters) + readableAssetFilter("m", parameters)
+        + " AND NOT type(r) IN ['INHERITS','HAS_FOCUS','WATCHES_COMPOSITION']";
     String query =
-        (("MATCH (n:{label} {" + GraphModel.Fields.ID + ": $" + GraphModel.Fields.ID + "}) MATCH ")
+        (linkAnchor(sourceLabel, parameters)
                 + pattern
                 + replacementFilter
                 + ownership
@@ -5691,8 +6124,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                     + GraphModel.Fields.RTYPE
                     + ", properties(r) AS "
                     + GraphModel.Fields.RPROPS
-                    + ", m."
-                    + GraphModel.Fields.ID
+                    + (templateParentId == null ? ", m.id" : ", coalesce(m.id,m.focusId)")
                     + " AS "
                     + GraphModel.Fields.MID))
             .replace("{label}", sourceLabel);

@@ -47,6 +47,7 @@ import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
 import org.integratedmodelling.klab.services.runtime.MemberClassifierExecutor;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.SchedulerImpl;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
+import org.integratedmodelling.klab.services.runtime.neo4j.InheritedInputs;
 import org.integratedmodelling.klab.services.runtime.neo4j.ObservationBindingStore;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -189,6 +190,7 @@ public class DigitalTwinImpl implements DigitalTwin {
   }
 
   private final KnowledgeGraphNeo4j knowledgeGraph;
+  private final org.integratedmodelling.klab.services.runtime.RuntimeService hostingRuntime;
   private final ObservationBehaviors observationBehaviors;
   private ObservationBehaviors.Prepared newContextBehavior;
   private final StorageManager storageManager;
@@ -1658,6 +1660,26 @@ public class DigitalTwinImpl implements DigitalTwin {
       }
     }
 
+    private List<InheritedInputs.Change> inputChanges;
+    private boolean bindsParent;
+
+    /** A parent commit invalidates graph handles even though the child's own storage stays open. */
+    public void retainOutputOwner(Observation target) {
+      synchronized (graph) {
+        requireOpen();
+        if (target.isInherited() || target.getId() <= 0 || checkPresentAsset(target) != target)
+          throw new IllegalStateException("Conflicting storage owner for child computation");
+        graph.addVertex(target);
+      }
+    }
+
+    public void acknowledgeInherited(List<InheritedInputs.Change> changes) {
+      requireOpen();
+      if (parent!=null || inputChanges!=null || changes.isEmpty())
+        throw new IllegalStateException("Expected a single root input-change transaction");
+      inputChanges = List.copyOf(changes);
+    }
+
     /** Claim a single semantic writer in this transaction and the committed graph. */
     /**
      * Exact portable collective-input association; existing consumers retain their normal plan and
@@ -2280,6 +2302,8 @@ public class DigitalTwinImpl implements DigitalTwin {
         classificationMutationStamp[0]++;
         var source = checkPresentAsset(sourceOrig);
         var destination = checkPresentAsset(destinationOrig);
+        if (relationship==GraphModel.Relationship.AFFECTS && source instanceof Observation input && input.isInherited())
+          rootAttempt().bindsParent=true;
 
         graph.addVertex(source);
         graph.addVertex(destination);
@@ -2289,6 +2313,10 @@ public class DigitalTwinImpl implements DigitalTwin {
         if (source instanceof ObservationImpl sourceObs
             && destination instanceof ObservationImpl targetObs
             && relationship == GraphModel.Relationship.HAS_CHILD) {
+          if (sourceObs.isInherited()) {
+            targetObs.setParentTransientId(sourceObs.getTransientId());
+            return;
+          }
           int previousCount = sourceObs.getChildrenCount();
           sourceObs.setChildrenCount(previousCount + 1);
           classificationChildDeltas.merge(sourceObs, 1, Integer::sum);
@@ -3886,11 +3914,14 @@ public class DigitalTwinImpl implements DigitalTwin {
         for (var guard : List.copyOf(classificationLocalGuards)) guard.run();
         prepareObservationsForStorage(commitId);
         var activeObserver = scope.getObserver();
-        var kgTransaction = knowledgeGraph.createTransaction(scope);
+        var kgTransaction = bindsParent || inputChanges!=null
+            ? knowledgeGraph.createParentReadTransaction(scope) : knowledgeGraph.createTransaction(scope);
         var stored = new ArrayList<RuntimeAsset>();
         var linked = new ArrayList<Triple<Long, Long, String>>();
         try (kgTransaction) {
           try {
+            if (inputChanges!=null)
+              ((KnowledgeGraphNeo4j.TransactionImpl) kgTransaction).acknowledgeInputs(inputChanges);
             var interests = kgTransaction.contextEventInterests();
             var eventUpdates = interests.contains(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.COMMITTED)
                 ? payloadUpdates.stream().filter(Observation.class::isInstance).map(RuntimeAsset::getId).filter(id -> id > 0).sorted().toList()
@@ -4104,13 +4135,18 @@ public class DigitalTwinImpl implements DigitalTwin {
                                     configurationRevisions.keySet().stream(),
                                     configurationBirths.keySet().stream())
                                 .anyMatch(configuration -> configuration.getId() == target.getId());
-                if (!replacedConfigurationEdge)
+                if (edge.relationship == GraphModel.Relationship.AFFECTS
+                    && source instanceof ObservationImpl input && input.isInherited()
+                    && target instanceof Observation result) {
+                  ((KnowledgeGraphNeo4j.TransactionImpl) kgTransaction)
+                      .bindInherited(input,result,getInputPlan(result),relationshipData);
+                } else if (!replacedConfigurationEdge)
                   kgTransaction.link(source, target, edge.relationship, relationshipData);
                 // Only advertise relationships that were actually persisted. In particular, trivial
                 // transactions contain transient activity edges that are intentionally skipped.
                 linked.add(Triple.of(source.getId(), target.getId(), edge.relationship.name()));
               }
-              if (activeObserver != null
+              if (activeObserver != null && !activeObserver.isInherited()
                   && target != null
                   && activeObserver.getId() != target.getId()) {
                 if (schedulerJournal.isEmpty()) {
@@ -4148,6 +4184,7 @@ public class DigitalTwinImpl implements DigitalTwin {
                   afterCommitActions.add(observationBehaviors::wakeSubscribers);
               }
               if (!schedulerJournal.isEmpty()) {
+                kgTransaction.publishEventBoundaries(schedulerJournal);
                 var snapshot =
                     createCommit(commitId, scope.getUser().getUsername(), stored, modified, linked);
                 decorateBookkeepingCommit(snapshot);
@@ -4748,6 +4785,7 @@ public class DigitalTwinImpl implements DigitalTwin {
         .deploymentSource(((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
             scope.getConfiguration()).deploymentSource());
     var localRuntime = service instanceof org.integratedmodelling.klab.services.runtime.RuntimeService local ? local : null;
+    hostingRuntime = localRuntime;
     ObservationBindingStore.Binding contextBinding = null;
     if (configuration.getBehaviorUrn() != null && creating) {
       if (localRuntime == null || !(userScope instanceof org.integratedmodelling.klab.services.scopes.ServiceUserScope caller))
@@ -4793,6 +4831,8 @@ public class DigitalTwinImpl implements DigitalTwin {
   }
 
   public synchronized void connectObservationBehaviors(ServiceContextScope requester, boolean newTwin) {
+    if (!newTwin && requester.getConfiguration().getTemplateParentId()!=null)
+      ((SchedulerImpl)scheduler).parentCommitted(requester.getConfiguration().getTemplateParentId(),requester);
     if (observationBehaviors == null) return;
     if (newContextBehavior != null) {
       var prepared = newContextBehavior;
@@ -4819,19 +4859,33 @@ public class DigitalTwinImpl implements DigitalTwin {
   }
 
   public void releaseContextAlarms(long through) {
-    if (observationBehaviors != null) observationBehaviors.releaseAlarms(through);
+    if (observationBehaviors != null) observationBehaviors.releaseAlarms(through, this);
+  }
+
+  /** Clock advances and alarm releases carry events without a new value publication. */
+  public void notifyChildren(Collection<String> children, long revision) {
+    notifyChildren(children, revision, false);
   }
 
   /** Wake subscribers after a standalone native write has durably published its outbox. */
+  public void notifyChildren(Collection<String> children, long revision, boolean valuesChanged) {
+    if (hostingRuntime != null)
+      hostingRuntime.notifyDownstream(rootScope.getId(), children, revision, valuesChanged);
+  }
+
   public void contextEventsCommitted() {
     if (observationBehaviors != null) observationBehaviors.wakeSubscribers();
+  }
+
+  public void parentValuesCommitted(String source, ServiceContextScope recipient) {
+    ((SchedulerImpl)scheduler).parentCommitted(source, recipient);
   }
 
   public boolean hasContextClock() { return observationBehaviors != null && observationBehaviors.clockObserved(); }
 
   public void publishModeledAdvance(long from, long to) {
     if (observationBehaviors != null && observationBehaviors.clockObserved()
-        && observationBehaviors.advance(knowledgeGraph.nextKey(), from, to)) observationBehaviors.wakeSubscribers();
+        && observationBehaviors.advance(knowledgeGraph.nextKey(), from, to, this)) observationBehaviors.wakeSubscribers();
   }
 
   public ResolutionCycles getResolutionCycles() {
@@ -4901,6 +4955,7 @@ public class DigitalTwinImpl implements DigitalTwin {
 
   @Override
   public void dispose() {
+    knowledgeGraph.requireRemovable();
     if (observationBehaviors != null) observationBehaviors.close(false);
     resolutionCycles.close();
     ((SchedulerImpl) scheduler).close();

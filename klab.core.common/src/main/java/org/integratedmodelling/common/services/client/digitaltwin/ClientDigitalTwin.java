@@ -109,10 +109,18 @@ public class ClientDigitalTwin implements DigitalTwin {
    *
    * @param event
    */
-  public synchronized void ingest(Message event) {
+  public void ingest(Message event) {
+    ingest(event, null);
+  }
+
+  private synchronized void ingest(Message event, String templateParent) {
     if(recovery.isShutdown()) return;
 
     switch (event.getMessageType()) {
+      case UpstreamChanged -> {
+        if (!knowledgeGraph.upstreamChanged(event.getPayload(
+            org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange.class))) return;
+      }
       case ConsequenceCommitted -> knowledgeGraph.ingestConsequence(
           event.getPayload(org.integratedmodelling.klab.api.digitaltwin.Consequence.Commit.class));
       case ConsequenceDecision -> {
@@ -127,7 +135,7 @@ public class ClientDigitalTwin implements DigitalTwin {
         if(encoded!=null && activity.getOutcome()==Activity.Outcome.SUCCESS) {
           var transition=Utils.Json.parseObject(encoded.toString(),org.integratedmodelling.klab.api.digitaltwin.TransitionCommit.class);
           if(transitionHistory.containsCommit(transition.commit().getId())) return;
-          knowledgeGraph.ingestTransition(transition);
+          knowledgeGraph.ingestTransition(transition, templateParent);
           // Do not acknowledge UI consumption until changed quality snapshots are fetchable.
           // Graph application is independently idempotent, so recovery retries failed fetches.
           for(var delta:transition.qualities())
@@ -138,7 +146,7 @@ public class ClientDigitalTwin implements DigitalTwin {
             if (observed != null && knowledgeGraph.getAsset(observed.observationId(), scope, Observation.class) == null)
               throw new IllegalStateException("Started event is temporarily unavailable: " + observed.observationId());
           }
-          transitionHistory.accept(transition);
+          transitionHistory.accept(transition, templateParent);
         }
       }
       case ObserverResolved, ObserverGeometryChanged ->
@@ -165,6 +173,10 @@ public class ClientDigitalTwin implements DigitalTwin {
   public void recoverTransitions() {
     if(recovery.isShutdown() || !recovering.compareAndSet(false,true)) return;
     try {
+      // Only a scoped history read can contribute parent transitions. A message on the
+      // child's exchange cannot grant another context permission to publish commits.
+      var descriptor = scope.getConfiguration();
+      var templateParent = descriptor == null ? null : descriptor.getTemplateParentId();
       for(long offset=0;!recovery.isShutdown();offset+=256) {
         var activities=knowledgeGraph.query(Activity.class,scope)
             .order(org.integratedmodelling.klab.api.data.KnowledgeGraph.Query.Order.ascending(GraphModel.Fields.ID))
@@ -172,7 +184,8 @@ public class ClientDigitalTwin implements DigitalTwin {
         if(activities==null) throw new IllegalStateException("Transition history is unavailable");
         for(var activity:activities) if(activity.getMetadata().containsKey(
             org.integratedmodelling.klab.api.digitaltwin.TransitionCommit.METADATA_KEY))
-          ingest(Message.create(scope,Message.MessageClass.DigitalTwin,Message.MessageType.ActivityFinished,activity));
+          ingest(Message.create(scope,Message.MessageClass.DigitalTwin,Message.MessageType.ActivityFinished,activity),
+              templateParent);
         if(activities.size()<256) break;
       }
       recoveryFailures=0;lastRecoveryFailure=null;nextRecoveryAttempt=0;

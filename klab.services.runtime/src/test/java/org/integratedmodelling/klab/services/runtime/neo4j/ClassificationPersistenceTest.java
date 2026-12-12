@@ -318,6 +318,7 @@ class ClassificationPersistenceTest {
     var tx = mock(org.neo4j.driver.Transaction.class, withSettings().extraInterfaces(TransactionContext.class));
     var open = new java.util.concurrent.atomic.AtomicBoolean(true);
     when(tx.isOpen()).thenAnswer(ignored -> open.get());
+    when(tx.run(anyString())).thenAnswer(call -> tx.run(call.getArgument(0, String.class), Map.of()));
     when(tx.run(anyString(), anyMap())).thenAnswer(call -> {
       var records = new ArrayList<org.neo4j.driver.Record>();
       try (var result = embedded.execute(call.getArgument(0), call.getArgument(1))) {

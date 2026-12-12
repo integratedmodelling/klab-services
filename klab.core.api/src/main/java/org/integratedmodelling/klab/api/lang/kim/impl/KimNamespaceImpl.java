@@ -23,6 +23,19 @@ public class KimNamespaceImpl extends KlabDocumentImpl<KlabStatement> implements
   private List<Pair<String, String>> owlImports = new ArrayList<>();
   private List<Pair<String, List<String>>> vocabularyImports = new ArrayList<>();
   private boolean scenario;
+  private transient volatile boolean twinProject;
+
+  /** Apply the owning manifest once at namespace admission or on a change of deployment mode. */
+  public void applyTwinProject(boolean enabled) {
+    if (twinProject == enabled) return;
+    for (var statement : statements)
+      if (statement instanceof KimModelImpl model) model.twinProject(enabled);
+    twinProject = enabled;
+  }
+
+  public boolean twinProject() {
+    return twinProject;
+  }
   private String scriptId;
   private String testCaseId;
   private boolean worldviewBound;

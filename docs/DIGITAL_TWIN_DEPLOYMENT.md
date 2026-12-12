@@ -1,10 +1,18 @@
 # Deploying digital twins from k.LAB projects
 
-A standard k.IM project can create one digital twin on a chosen Runtime or provide a template that creates a new twin for each deliberate visit. The Runtime assigns each twin its own URL and stores its state. Keep the **twin URL** to revisit that instance, the **template URL** to create another instance, or the **read-only publication URL** to share selected information with guests.
+A k.IM project can supply a running twin or a starting point for many twins. Decide who should own the initial results and whether each visitor needs a different area.
+
+| Deployment mode | When initialization runs | Who chooses missing bounds | Typical use |
+| --- | --- | --- | --- |
+| **Digital twin** | Once, when you deploy | Publisher | One working record that authorized people reopen |
+| **Independent template** | Once per visit, as the visitor | Visitor | Different regions, private inputs, editable starting data |
+| **Hierarchical template** | Once per published version, as the publisher | Publisher | Many private scenarios using one live parent’s observations, values and events read-only |
+
+Keep the **twin URL** to revisit an instance, the **template URL** to create another instance, or the **read-only publication URL** to share selected information with guests. For combining existing twins from different providers, see [choosing a topology](DIGITALTWINS.md#choose-a-topology).
 
 ## Set up the project
 
-Open the project's settings in the IDE workspace editor or in Resources **Workspaces**. Enable **Digital twin** and choose a direct twin or a template. Save the settings and use **Check saved initialization** to review the root namespace, step order and source diagnostics. Save source edits before checking. You can edit or remove the deployment definition later. Existing instances keep their deployed configuration and source revision.
+Open project settings in the **klab-ide** workspace editor or in Resources **Workspaces**. Under **Digital twin deployment**, choose one of the three modes above. Save the settings and source edits. Use **Check saved initialization** to review the root namespace, step order and diagnostics. Changing or removing the project's deployment settings leaves existing instances on their deployed revision.
 
 The settings live in the `digitalTwin` section of `META-INF/manifest.json`. Its presence makes a project deployable.
 
@@ -16,6 +24,7 @@ The settings live in the `digitalTwin` section of `META-INF/manifest.json`. Its 
 | `persistence` | Direct-twin lifetime. The default is `EXPLICIT_ACTION`. See the table below. |
 | `idleTimeoutMinutes` | Positive whole minutes for a direct twin using `IDLE_TIMEOUT` or `REINITIALIZED_ON_TIMEOUT`. Required for those two policies. |
 | `template` | Selects template mode. It requires its own `idleTimeoutMinutes` and accepts the optional `persistentUsers` and `persistentGroups` lists. Omit the direct-twin persistence and timeout fields in this mode. |
+| `template.hierarchical` | Set to `true` to share a live parent read-only with every sandbox. Omit it or use `false` for independent initialization. |
 | `publicationDraft` | Optional starter content for the owner's read-only publication. Publication requires an explicit action on each twin. |
 
 | Direct-twin persistence | Lifetime |
@@ -33,6 +42,8 @@ Choose **Build twin project** in Resources Workspaces, or run the interactive co
 ```text
 klab project create --digital-twin --service LOCAL_RESOURCES
 ```
+
+At the CLI deployment mode prompt enter `direct` (the default), `template` or `hierarchical`. Both template modes ask for the timeout and keeping policy. The web builder offers the same choices as the project editor.
 
 Review the generated manifest, namespace and diagnostics, then confirm creation. Resources can create the workspace as part of this action. Open the workspace from the same Resources service in the IDE to edit the generated settings and k.IM source. Deployment is a separate action.
 
@@ -92,17 +103,69 @@ klab scope deploy --service LOCAL_RUNTIME --extent=-3.2,43.0,-2.5,43.5 --no-open
 klab scope deploy --service MY_RUNTIME --credential MY_GIT_CREDENTIAL https://git.example.org/example.water.basin.git#develop
 ```
 
-Omit `--service` when exactly one eligible Runtime is available. If a direct twin requires space, the interactive CLI opens the Runtime extent picker and asks you to paste the selected coordinates. Use `--extent=west,south,east,north` for unattended deployment. Use WGS84 degrees with increasing west/east and south/north values within longitude and latitude limits. The CLI prints the resulting URL and opens it unless you use `--no-open`. For a template it opens the management page and prints the separate launch URL. Each visitor chooses their own extent when the template needs one.
+Omit `--service` when exactly one eligible Runtime is available. If a direct twin or hierarchical template requires space, the interactive CLI opens the Runtime extent picker and asks you to paste the selected coordinates. Use `--extent=west,south,east,north` for unattended deployment. Use WGS84 degrees with increasing west/east and south/north values within longitude and latitude limits. The CLI prints the resulting URL and opens it unless you use `--no-open`. For a template it opens the management page and prints the separate launch URL. Only independent templates collect missing bounds from each visitor.
 
 The Runtime URL is `<runtime-base>/dt/<twin-id>`. It opens directly and also works for existing twins created without a project. Copy it from the dashboard or browser. A private twin requires an account with access. If the behavior URN resolves to an admitted web app, the Runtime opens it for the authorized viewer. Use **Open standard explorer** to switch, or **Open application** to return. The explorer also opens when the configured app is unavailable.
 
 Resources retains a ZIP of the admitted source. Each deployment records its exact project revision and archive digest, plus the full commit ID for Git. A moving branch or saved project edit affects future deployments. Deploy a new revision explicitly to get a new twin. An installed project with conflicting files can block Git acquisition. After the catalog moves away from a twin's revision, its existing state can still open, while new semantic submissions require the matching revision. Reopening stored state does not run `@init` again.
 
+## Follow a live parent
+
+For example, to prepare a common basin for a workshop, add this section to the project manifest. Keep the project's other manifest fields.
+
+```json
+{
+  "digitalTwin": {
+    "name": "Basin workshop",
+    "template": {
+      "hierarchical": true,
+      "idleTimeoutMinutes": 90,
+      "persistentGroups": ["instructors"]
+    }
+  }
+}
+```
+
+1. Check that all visitors may read **current and future** observations, values, provenance and events from the parent. A visitor who keeps a child keeps that access. The keeping policy controls lifetime only.
+2. Deploy and confirm the common extent. Runtime evaluates the grid, observer and `@init` steps with your permissions. A failed initialization leaves the previous version available.
+3. On the management page choose **Open live parent**. Keep the parent URL for the publisher. Share the **template URL** with visitors. Each launch checks access to the project, the source revision and capacity. It creates a private twin using the same grid, extent, initial observer and observation IDs without repeating the declarations or copying the graph and value files.
+4. Add a measurement in the parent. In a sandbox, open its details and look for **Template · read-only**. Visitors can use inherited subjects as the focus for local results. Use the usual [context handlers](AGENT_COMMUNICATION.md) to react to parent events. A newly published fact can trigger a sandbox action even if the publisher has no handler for it.
+5. Update the template only to establish another generation. New visitors use the replacement parent. Existing sandboxes continue following their original parent. Withdrawal stops launches. It leaves access for earlier sandboxes intact. Delete a retired parent only after all of its children are gone.
+
+Older installations may have published fixed baselines. These stay fixed. Publish a new version to opt in to sharing future changes and give users the launch link for a new sandbox. A child URL always reopens that child. It cannot spawn another generation.
+
+To keep a local model up to date, use the actual inherited observation as its
+input on the same inherited subject. With an executable saved plan the child
+can update local values automatically and keep its own result history. No
+handler or extra configuration is required for this calculation. A disconnected
+child catches up on owner reconnect. For each storm or other distinct occurrence,
+use a semantic handler. A bare handler sees registration. To react at the
+modeled start and end, use `@handle({{ earth:Storm }}, phase = BOTH)` with
+the project's storm concept. Put it on the observation behavior for each
+site that should react within its perception. Put it on the context behavior
+to cover the entire authorized feed. See the [elevation and storm examples](DIGITAL_TWIN_COMMUNICATION.md).
+
+For multiple hosts see [Runtime hosting private sandboxes](DEPLOYMENT.md#runtime-hosting-private-sandboxes) and the [32-visitor test](DIGITAL_TWIN_DEPLOYMENT_ARCHITECTURE.md#concurrent-launch-verification). To react to independent sources see [federated notifications](FEDERATED_TWINS.md#notify-a-deployed-twin).
+
+Keep the admitted project available. Reopening stored results does not rerun initialization. New work that needs a retained project revision still checks the installed catalog. If a replacement changes that revision, use a separate project or supplier for the new version to keep the older exercises executable.
+
+## Model visibility for every deployment mode
+
+Declaring `digitalTwin` in the project manifest applies the project boundary to all
+k.IM models when Resources loads the project or saves the settings. This includes
+models outside the root namespace, even before anyone launches a twin. A declared
+`private` model remains namespace-only. All others have at most `project private`
+visibility. A child resolves within the defining project and prefers eligible local
+models. Public dependencies remain available as fallback. Federation does not add
+source projects to the resolver's scope. Put models intended for general network
+discovery in a separate project. Removing the DT definition restores authored
+visibility on the next catalog update.
+
 ## Offer a template
 
 In project settings choose template mode and enter a positive idle timeout in whole minutes. Set **Persistent users** and **Persistent groups** to exact, case-sensitive names. Either list can grant permission. Empty lists mean no owner can make a twin permanent. Use explicit names, without wildcards or exclusions.
 
-Deploy the project and share the reserved `<runtime-base>/dt-templates/<template-id>` link. Signed-in visitors launch under their own permissions. Opening the link in an active tab starts initialization when the required inputs are available and redirects to a new twin URL. Refreshing a launch in progress returns to the same job. A fresh visit creates a separate twin. The Runtime allows up to five pending or unexpired temporary instances per owner and up to 32 simultaneous template initializations.
+Deploy the project and share the `<runtime-base>/dt-templates/<template-id>` link. Opening the link in an active tab starts an authenticated launch and redirects to a new twin URL. An independent template runs the project under the visitor's permissions. A hierarchical template attaches the prepared state. Refreshing a launch in progress returns to the same job. A fresh visit creates a separate twin. The Runtime allows up to five pending or unexpired temporary instances per owner and up to 32 simultaneous template initializations.
 
 Each instance has its own idle deadline. Active owner use can refresh it. The Runtime tracks the deadline across restarts and removes expired state. Use the publisher's management page, at the same template link with `?manage=1`, for these actions.
 

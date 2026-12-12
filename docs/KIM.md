@@ -204,8 +204,15 @@ private model calibration:Coefficient;
 void model earth:DeprecatedIndicator;
 ```
 
-Visibility affects discoverability; it does not change the semantics of the
-model's observable.
+Visibility controls discovery. It leaves the semantics of the observable unchanged.
+
+In a [project defining a digital twin](DIGITAL_TWIN_DEPLOYMENT.md#model-visibility-for-every-deployment-mode),
+every model in every k.IM namespace has at most `project private` visibility.
+This includes an explicit `public` declaration. A `private` model remains confined
+to its own namespace. Eligible project models have priority in the twin and its
+children. A parent or a federated source gains no access to a downstream project's
+models through the connection. For general publication, put reusable models in a
+separate project.
 
 ### 4.3 Dependencies
 

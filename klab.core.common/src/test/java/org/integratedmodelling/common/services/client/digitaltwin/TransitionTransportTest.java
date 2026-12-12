@@ -146,6 +146,41 @@ class TransitionTransportTest {
       verify(runtime,never()).getCommit(anyLong(),any());
     } finally { twin.dispose(); }
   }
+  @Test void sandboxReplaysBothTimelinesOnlyThroughItsAuthorizedGraph() throws Exception {
+    var descriptor = (org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+        DigitalTwin.Configuration.builder().id("context").build();
+    descriptor.deploymentSource(new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source(
+        "project", "revision", "private-supplier", "namespace", "T0(1)", null, false,
+        null, null, "template", "parent"));
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var wire = mapper.writeValueAsString(descriptor);
+    assertFalse(wire.contains("private-supplier"));
+    var configuration = DigitalTwin.Configuration.builder(
+        mapper.readValue(wire, DigitalTwin.Configuration.class)).build();
+    assertEquals("parent", configuration.getTemplateParentId());
+
+    var scope = mock(ContextScope.class);
+    when(scope.getId()).thenReturn("context");
+    when(scope.getConfiguration()).thenReturn(configuration);
+    var runtime = mock(RuntimeClient.class);
+    when(scope.getService(RuntimeService.class)).thenReturn(runtime);
+    var published = transition(20, "upstream", false, Scheduler.Event.Type.EVENT);
+    var parent = activity(new TransitionCommit(1, "parent", published.commit(), published.journals(), List.of()));
+    var local = activity(transition(21, "local", false, Scheduler.Event.Type.EVENT));
+    when(runtime.queryKnowledgeGraph(any(), eq(scope))).thenReturn((List) List.of(parent, local));
+    var twin = new ClientDigitalTwin(scope, "context", false);
+    try {
+      assertThrows(IllegalArgumentException.class, () -> twin.ingest(message(parent)));
+      twin.recoverTransitions();
+      twin.recoverTransitions();
+      assertEquals(List.of("parent", "context"), twin.getTransitionHistory().commits().stream()
+          .map(TransitionCommit::contextId).toList());
+      assertEquals(2, twin.getTransitionHistory().timeline().size());
+      verify(runtime, times(2)).queryKnowledgeGraph(any(), eq(scope));
+      verify(runtime, never()).getCommit(anyLong(), any());
+    } finally { twin.dispose(); }
+  }
+
   @Test void failedActivitiesCannotPublishPreparedEnvelopes() {
     var scope=mock(ContextScope.class);when(scope.getId()).thenReturn("context");
     var runtime=mock(RuntimeClient.class);when(scope.getService(RuntimeService.class)).thenReturn(runtime);

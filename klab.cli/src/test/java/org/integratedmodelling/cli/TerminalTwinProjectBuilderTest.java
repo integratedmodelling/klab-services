@@ -39,17 +39,23 @@ class TerminalTwinProjectBuilderTest {
   }
 
   @Test void decliningTemplatePreviewLeavesResourcesUntouched() {
+    checkTemplatePreview("template");
+    checkTemplatePreview("hierarchical");
+  }
+
+  private void checkTemplatePreview(String mode) {
     var resources = mock(ResourcesService.class);
     var user = mock(UserScope.class);
     when(resources.previewTwinProject(any(), same(user))).thenReturn(new TwinProjectBuilder.Preview(
         "revision", "water.basin", Map.of(), List.of(), List.of()));
-    var answers = new ArrayDeque<>(List.of("", "example.water.basin", "", "", "template", "90",
+    var answers = new ArrayDeque<>(List.of("", "example.water.basin", "", "", mode, "90",
         "alice", "reviewers", "", "", "", "", "no"));
     assertEquals("Project creation cancelled.",
         TerminalTwinProjectBuilder.create(resources, user, prompt -> answers.removeFirst(), ignored -> {}));
     var input = ArgumentCaptor.forClass(TwinProjectBuilder.Request.class);
     verify(resources).previewTwinProject(input.capture(), same(user));
     var template = input.getValue().definition().template();
+    assertEquals(mode.equals("hierarchical"), template.hierarchical());
     assertEquals(90, template.idleTimeoutMinutes());
     assertEquals(List.of("alice"), template.persistentUsers());
     assertEquals(List.of("reviewers"), template.persistentGroups());

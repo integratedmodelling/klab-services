@@ -72,7 +72,17 @@ class BulkShardStorageTest {
   }
 
   @Test void persistedObservationReopensThroughPlannedAndNativeReads() throws Exception {
+    verifyReopen(false);
+  }
+
+  @Test void sandboxReadsFrozenShardsWithoutCopyingOrReopeningWriters() throws Exception {
+    verifyReopen(true);
+  }
+
+  private void verifyReopen(boolean inherited) throws Exception {
     var scope = scope();
+    var origin = "publisher.base-" + java.util.UUID.randomUUID();
+    if (inherited) when(scope.getId()).thenReturn(origin);
     var concept = new ConceptImpl(); concept.setUrn("test:Elevation"); concept.setName("Elevation");
     concept.getType().add(SemanticType.QUALITY);
     var observation = new ObservationImpl(); observation.setId(101); observation.setUrn("test:bulk-elevation");
@@ -107,6 +117,11 @@ class BulkShardStorageTest {
 
     // Graph order is not storage traversal order; descriptors survive, original buffers do not.
     Collections.reverse(descriptors);
+    if (inherited) {
+      when(scope.getId()).thenReturn("visitor");
+      observation.setInherited(true);
+      descriptors.forEach(shard -> ((ShardImpl) shard).templateOrigin(origin));
+    }
     var reader = new MemoryManager(scope, directory.resolve("scratch-read"), dataDirectory);
     try {
       var restored = reader.getStorage(observation);
@@ -124,6 +139,22 @@ class BulkShardStorageTest {
       for (var scanner : restored.scan(INIT, layout, Storage.DoubleScanner.class, true)) cells += verifyValues(scanner);
       assertEquals(128L * 257, cells);
       assertEquals(descriptors.size(), reader.durablePageFileOpens(), "Native scans reuse the same pages");
+      if (inherited) {
+        assertSame(restored, reader.getStorage(observation));
+        when(scope.getDigitalTwin().getKnowledgeGraph().getSemanticRevision()).thenReturn(1L);
+        var refreshed = reader.getStorage(observation);
+        assertNotSame(restored, refreshed);
+        assertSame(refreshed, reader.getStorage(observation));
+        assertEquals(descriptors.size(), reader.durablePageFileOpens());
+        assertThrows(IllegalArgumentException.class, () -> reader.createStorage(observation));
+        assertThrows(RuntimeException.class, () -> restored.scan(INIT, layout, Storage.DoubleScanner.class, false));
+        var scanner = (Storage.DoubleScanner) restored.getNativeScanner(descriptors.getFirst());
+        assertThrows(RuntimeException.class, () -> scanner.add(1.0));
+        for (var shard : descriptors) {
+          assertTrue(Files.exists(dataDirectory.resolve(origin).resolve(shard.getUrn() + ".dat")));
+          assertFalse(Files.exists(dataDirectory.resolve("visitor").resolve(shard.getUrn() + ".dat")));
+        }
+      }
       assertEquals(0, reader.allocations);
       System.out.println("BULK SHARD I/O: " + descriptors.size() + " shards / " + cells
           + " cells persisted, closed, reopened and verified through planned and native reads (including missing values).");

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import java.util.Map;
 import org.integratedmodelling.klab.api.digitaltwin.ContextEvent;
+import org.integratedmodelling.klab.services.runtime.digitaltwin.AgentPerception;
 import org.junit.jupiter.api.*;
 import org.neo4j.driver.Driver;
 
@@ -64,6 +65,58 @@ class ContextEventJournalTest {
       else tx.commit();
       return recorded;
     }
+  }
+
+  @Test
+  void parentCommitReplaysOnTheChildAndParentClockControlsInheritedAlarms() {
+    var selector = new ContextEvent.Selector("earth:Storm", ContextEvent.Phase.BEFORE_START, 100);
+    var stopped = store.transition(binding, SUSPENDED, null, null);
+    var subscribed = new java.util.ArrayList<>(keys);
+    subscribed.add(selector.key());
+    binding = store.transition(stopped, RUNNING, null, null, subscribed);
+    ClassificationPersistenceTest.rows("""
+        MATCH (p:Context{id:'other'}), (c:Context{id:'test'})
+        SET c.templateParentId=p.id,p.templateLive=true
+        CREATE (c)-[:INHERITS]->(p),(:Context{id:'expired',templateDeadline:0})-[:INHERITS]->(p),
+               (:Observation{ownerContextId:p.id,id:42})
+        """, Map.of());
+    for (boolean abort : List.of(true, false)) {
+      try (var session = driver.session(); var tx = session.beginTransaction()) {
+        KnowledgeGraphNeo4j.lockContext(tx, "other");
+        var route = ContextEventJournal.pendingParent(tx, "other");
+        tx.run("MATCH (p:Context{id:'other'}) SET p.inheritanceRevision=$revision",
+            Map.of("revision", route.revision())).consume();
+        assertTrue(route.local().isEmpty());
+        assertTrue(route.interests().contains(ContextEvent.COMMITTED));
+        assertEquals(List.of("test"), route.children());
+        assertEquals(1, route.revision());
+        route.append(tx, "other", 11, List.of(
+            new ContextEvent.Fact(ContextEvent.COMMITTED, 42, "earth:Storm", null, false, Map.of()),
+            new ContextEvent.Fact(ContextEvent.REGISTERED, 42, "earth:Storm", null, true,
+                Map.of("phase", "BEFORE_START", "offset", 100, "modelTime", 400))));
+        if (abort) tx.rollback(); else tx.commit();
+      }
+      if (abort) assertNull(journal.next(binding));
+    }
+    var offline = new ContextEventJournal(driver, "test");
+    var event = offline.next(binding);
+    assertEquals("test", event.event().contextId());
+    assertEquals("other", event.event().data().get("sourceContextId"));
+    assertEquals(1, ((Number) event.event().data().get("sourceRevision")).longValue());
+    assertEquals(42, event.subject());
+    assertTrue(offline.acknowledge(binding, event.position(), "received"));
+    assertNull(journal.next(binding));
+    assertFalse(offline.releaseDue(500));
+    var parent = new ContextEventJournal(driver, "other");
+    var destinations = new java.util.ArrayList<String>();
+    assertFalse(parent.releaseDue(400, (children, revision) -> destinations.addAll(children)));
+    assertEquals(List.of("test"), destinations);
+    var alarm = journal.next(binding);
+    assertEquals(List.of(selector.key()), alarm.keys());
+    assertTrue(journal.acknowledge(binding, alarm.position(), "prepared"));
+    assertFalse(parent.advance(12, 300, 500, (children, revision) -> destinations.addAll(children)));
+    assertEquals("other", journal.next(binding).event().data().get("timeline"));
+    assertEquals(List.of("test", "test"), destinations);
   }
 
   @Test
@@ -264,9 +317,11 @@ class ContextEventJournalTest {
       tx.link(first, member, link);
       tx.link(second, member, link);
       tx.link(first, member, link);
-      tx.link(first, foreign, link);
       assertTrue(tx.appendContextEvents(91, List.of()));
     }
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabStorageException.class, () -> {
+      try (var tx = graph.createTransaction(scope)) { tx.link(first, foreign, link); }
+    });
     var counts = journalCounts();
     assertEquals(2L, counts.get("rows"));
     assertEquals(2L, counts.get("deliveries"));
@@ -358,10 +413,27 @@ class ContextEventJournalTest {
             .get("r"));
     ClassificationPersistenceTest.rows(
         "MATCH(o:Observation{id:41}) SET o.ownerContextId='other'", Map.of());
-    try (var tx = graph.createTransaction(scope)) {
-      tx.perceive(observer, fixture.geometry(0, 40));
-    }
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabStorageException.class, () -> {
+      try (var tx = graph.createTransaction(scope)) { tx.perceive(observer, fixture.geometry(0, 40)); }
+    });
     assertNull(journal.next(binding));
+  }
+
+  @Test
+  void forwardedPhasesRecheckSpaceAndPhaseInstantRegardlessOfTheLocalId() {
+    var area = "S2(1,1){proj=EPSG:4326,shape=EPSG:4326 POLYGON ((0 0&comma;0 2&comma;2 0&comma;0 0))}";
+    var away = "S2(1,1){proj=EPSG:4326,shape=EPSG:4326 POLYGON ((2 2&comma;2 3&comma;3 2&comma;2 2))}";
+    var period = "T0(1){ttype=PHYSICAL,tstart=1000,tend=2000}";
+    var data = Map.<String,Object>of("phase","END","modelTime",2000L,"sourceEventId","native/o:42");
+    var end = new ContextEvent.Fact(ContextEvent.REGISTERED,42,"earth:Storm",period+area,true,data)
+        .fromSource("weather",3);
+    assertTrue(AgentPerception.visible(10,"BEHAVIOR",AgentPerception.scale(area),end));
+    assertFalse(AgentPerception.visible(42,"BEHAVIOR",AgentPerception.scale(away),end));
+    assertFalse(AgentPerception.visible(42,"TASK",AgentPerception.scale(period+area),end));
+    assertTrue(AgentPerception.visible(42,"TASK",AgentPerception.scale(
+        "T0(1){ttype=PHYSICAL,tstart=2000,tend=3000}"+area),end));
+    assertFalse(AgentPerception.visible(42,"BEHAVIOR",null,end));
+    assertTrue(AgentPerception.visible(0,"BEHAVIOR",null,end));
   }
 
   @Test

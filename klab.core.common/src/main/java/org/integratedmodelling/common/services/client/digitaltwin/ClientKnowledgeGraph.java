@@ -81,6 +81,23 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
 
   /** Assets whose cached representation must not be reused after a modifying commit. */
   private final Set<Long> invalidatedAssets = new HashSet<>();
+  private final Map<String, Long> upstreamRevisions = new HashMap<>();
+
+  /** A cumulative hint can arrive late or twice. Refresh lazily via the recipient's own ACL. */
+  public synchronized boolean upstreamChanged(
+      org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange change) {
+    if (change == null || !java.util.Objects.equals(scope.getId(), change.contextId())
+        || change.sourceContextId() == null
+        || change.revision() <= upstreamRevisions.getOrDefault(change.sourceContextId(), 0L)) return false;
+    upstreamRevisions.put(change.sourceContextId(), change.revision());
+    synchronized (graph) {
+      var affected = assetCache.asMap().keySet().stream().filter(id -> id > 0).toList();
+      assetCache.invalidateAll(affected);
+      loadedAdjacencies.clear();
+      semanticCacheRevision.incrementAndGet();
+    }
+    return true;
+  }
 
   /** Commit IDs are the idempotency key for AMQP redelivery and local/remote duplicate events. */
   private final Map<Long, KnowledgeGraph.Commit> appliedCommits = new HashMap<>();
@@ -144,9 +161,14 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
   /**
    * Apply a durable transition without a cache-only commit lookup or stale observation snapshot.
    */
-  public synchronized boolean ingestTransition(
+  public boolean ingestTransition(
       org.integratedmodelling.klab.api.digitaltwin.TransitionCommit transition) {
-    if (!Objects.equals(scope.getId(), transition.contextId()))
+    return ingestTransition(transition, null);
+  }
+
+  synchronized boolean ingestTransition(
+      org.integratedmodelling.klab.api.digitaltwin.TransitionCommit transition, String templateParent) {
+    if (!Objects.equals(scope.getId(), transition.contextId()) && !transition.contextId().equals(templateParent))
       throw new IllegalArgumentException("Transition belongs to another digital twin");
     var commit = transition.commit();
     synchronized (graph) {
@@ -782,7 +804,8 @@ public class ClientKnowledgeGraph implements KnowledgeGraph {
       return false;
     }
     var cachedAsset = assetCache.getIfPresent(asset.getId());
-    if (invalidatedAssets.contains(asset.getId())) {
+    if (invalidatedAssets.contains(asset.getId())
+        || cachedAsset == null && asset.getId() > 0 && !upstreamRevisions.isEmpty()) {
       cachedAsset = retrieveFromGraph(asset.getId(), RuntimeAsset.class, requestScope);
       if (!isExpectedAsset(cachedAsset, asset.getId())) {
         return false;

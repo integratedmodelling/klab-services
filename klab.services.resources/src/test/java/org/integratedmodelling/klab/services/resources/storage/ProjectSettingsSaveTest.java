@@ -186,6 +186,12 @@ class ProjectSettingsSaveTest {
     assertEquals(Set.of("trusted-service"), info.getRights().getAllowedServices());
   }
   @Test void twinOnlySettingsUseTheManifestWithoutUpdatingCatalogRights() throws Exception {
+    var local = new org.integratedmodelling.klab.api.lang.kim.impl.KimNamespaceImpl();
+    var other = new org.integratedmodelling.klab.api.lang.kim.impl.KimNamespaceImpl();
+    local.setProjectName("project");
+    other.setProjectName("other");
+    set(manager, "_namespaceMap", Map.of("a", local, "b", other));
+    set(manager, "_namespaceOrder", List.of(local, other));
     var before = settings(null);
     assertFalse(Utils.Notifications.hasErrors(
         manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
@@ -196,6 +202,16 @@ class ProjectSettingsSaveTest {
         manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
     assertEquals(twin, org.integratedmodelling.common.utils.Utils.Json.load(
         root.resolve("META-INF/manifest.json").toUri().toURL(), ProjectImpl.ManifestImpl.class).getDigitalTwin());
+    assertTrue(local.twinProject());
+    assertFalse(other.twinProject());
+    before.setDigitalTwin(null);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
+    assertTrue(local.twinProject(), "Omitting a DT definition preserves its visibility policy");
+    before.setRemoveDigitalTwin(true);
+    assertFalse(Utils.Notifications.hasErrors(
+        manager.replaceProjectSettings("workspace", "project", before, user).getNotifications()));
+    assertFalse(local.twinProject());
     verify(catalog, never()).putStatus(any());
     verify(manager, never()).getNamespaces();
   }

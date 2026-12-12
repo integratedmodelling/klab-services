@@ -36,6 +36,7 @@ public class PrioritizerImpl implements Prioritizer<Model> {
   private final Map<Model, double[]> spatial = new HashMap<>(), temporal = new HashMap<>();
   private final Set<String> scenarios = new HashSet<>();
   private final String namespace, project;
+  private String deploymentProject;
 
   public PrioritizerImpl(ContextScope scope, Scale scale, Map<String, Integer> criteria,
       Observable observable, Concept contextObservable) {
@@ -51,6 +52,7 @@ public class PrioritizerImpl implements Prioritizer<Model> {
     for (var constraint : scope.getResolutionConstraints()) {
       switch (constraint.getType()) {
         case Scenarios -> scenarios.addAll(constraint.payload(String.class));
+        case DeploymentProject -> deploymentProject = constraint.payload(String.class).getFirst();
         case ResolutionNamespace -> { var values = constraint.payload(String.class); if (namespace == null && !values.isEmpty()) namespace = values.getFirst(); }
         case ResolutionProject -> { var values = constraint.payload(String.class); if (project == null && !values.isEmpty()) project = values.getFirst(); }
         default -> {}
@@ -145,6 +147,12 @@ public class PrioritizerImpl implements Prioritizer<Model> {
     if(perspective!=0)return perspective;
     int joint = Integer.compare(jointChangePreference(second), jointChangePreference(first));
     if (joint != 0) return joint;
+    // Admission and observer compatibility still apply. Specialization precedes numeric weights.
+    if (deploymentProject != null) {
+      int home = Boolean.compare(deploymentProject.equals(second.getProjectName()),
+          deploymentProject.equals(first.getProjectName()));
+      if (home != 0) return home;
+    }
     var left = computeCriteria(first); var right = computeCriteria(second);
     for (var criterion : order) {
       int comparison = Double.compare(left.get(criterion), right.get(criterion));

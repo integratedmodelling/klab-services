@@ -674,13 +674,26 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
 
   public ServiceContextScope withDeploymentResolutionScope() {
     if (!(configuration instanceof ConfigurationImpl implementation)
-        || implementation.deploymentSource() == null) return this;
+        || implementation.deploymentSource() == null) {
+      // Only a server-side deployment record establishes a retained project.
+      if (!resolutionConstraints.containsKey(ResolutionConstraint.Type.DeploymentProject)) return this;
+      var clean = new ServiceContextScope(this);
+      clean.resolutionConstraints.remove(ResolutionConstraint.Type.DeploymentProject);
+      return clean;
+    }
     var source = implementation.deploymentSource();
-    boolean needsProject = !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionProject);
+    boolean needsDeployment = !List.of(source.project()).equals(
+        getConstraints(ResolutionConstraint.Type.DeploymentProject, String.class));
+    boolean root = currentTransaction == null && getResolutionCycle() == null;
+    boolean needsProject = !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionProject)
+        || root && !source.project().equals(getConstraint(ResolutionConstraint.Type.ResolutionProject, String.class));
     boolean needsNamespace = source.namespace() != null
-        && !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionNamespace);
-    if (!needsProject && !needsNamespace) return this;
-    var constraints = new ArrayList<ResolutionConstraint>(2);
+        && (!resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionNamespace)
+            || root && !source.namespace().equals(getConstraint(ResolutionConstraint.Type.ResolutionNamespace, String.class)));
+    if (!needsProject && !needsNamespace && !needsDeployment) return this;
+    var constraints = new ArrayList<ResolutionConstraint>(3);
+    if (needsDeployment)
+      constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, source.project()));
     if (needsProject)
       constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, source.project()));
     if (needsNamespace)
@@ -1518,6 +1531,15 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
               "urn",
               KnowledgeGraph.Query.Operator.EQUALS,
               ObservationImpl.catalogUrn(getId(), observation.getUrn()));
+      if (configuration instanceof ConfigurationImpl config && config.deploymentSource() != null
+          && config.deploymentSource().parentId() != null && observation.getUrn() != null) {
+        var parent = config.deploymentSource().parentId();
+        query = query.or(digitalTwin.getKnowledgeGraph().query(Observation.class, this)
+            .source(contextObservation == null ? this : contextObservation)
+            .along(GraphModel.Relationship.HAS_CHILD)
+            .where("urn", KnowledgeGraph.Query.Operator.EQUALS,
+                ObservationImpl.catalogUrn(parent, observation.getUrn())));
+      }
     } else {
       query =
           query.where(

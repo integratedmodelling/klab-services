@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.api.knowledge.WorldviewCommitment;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.services.application.controllers.KlabErrorHandler;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
@@ -54,8 +55,74 @@ class RuntimeTwinCompositionControllerTest {
     var server = mock(RuntimeServer.class);
     when(server.klabService()).thenReturn(runtime);
     when(runtime.serviceId()).thenReturn("runtime-a");
-    mvc = MockMvcBuilders.standaloneSetup(new RuntimeTwinCompositionController(server))
+    mvc = MockMvcBuilders.standaloneSetup(new RuntimeTwinCompositionController(server),
+            new RuntimeTwinDeploymentController(server))
         .setControllerAdvice(new KlabErrorHandler()).build();
+  }
+
+  @Test void linkPolicyAcceptsExactlyOneSelectorAndKeepsLegacyAccountBodies() throws Exception {
+    var path=ServicesAPI.RUNTIME.TWIN_LINKS;
+    var id="session.source";
+    var body="""
+        {"revision":2,"rules":[{"reader":{"issuer":"hub","group":"HYDRO"},
+        "expires":2000000000000,"exposure":"PUBLISHED","permissions":["HEADERS"],"observations":[]}]}
+        """;
+    var account=body.replace("\"group\":\"HYDRO\"","\"subject\":\"HYDRO\"");
+    var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+    var groupRule=mapper.readValue(body,TwinLinkPolicy.class);
+    var userRule=mapper.readValue(account,TwinLinkPolicy.class);
+    assertNotEquals(groupRule.rules().getFirst().reader().principal(),userRule.rules().getFirst().reader().principal());
+    for (var invalid:List.of(body.replace("\"revision\":2,",""),body.replace("\"group\"","\"groups\""),
+        body.replace("\"group\"","\"subject\":\"alice\",\"group\""),body.replace("HYDRO","*"),
+        body.replace(",\"group\":\"HYDRO\"",""),body.replace("\"issuer\":\"hub\",",""))) {
+      mvc.perform(post(path,id).principal(principal).contentType(MediaType.APPLICATION_JSON).content(invalid))
+          .andExpect(status().isBadRequest());
+    }
+    verify(runtime,never()).setTwinLinks(any(),any(),any());
+    for (var json:List.of(body,account)) {
+      var policy=mapper.readValue(json,TwinLinkPolicy.class);
+      var expected=new TwinLinkPolicy(3,policy.rules());
+      when(runtime.setTwinLinks(id,policy,caller)).thenReturn(expected);
+      var response=mvc.perform(post(path,id).principal(principal).contentType(MediaType.APPLICATION_JSON).content(json))
+          .andExpect(status().isOk()).andReturn().getResponse();
+      assertEquals(expected,mapper.readValue(response.getContentAsString(),TwinLinkPolicy.class));
+    }
+  }
+
+  @Test void onlyAnAuthenticatedOwnerCanReplaceTheExactLinkPolicy() throws Exception {
+    var policy=new TwinLinkPolicy(0,List.of(new TwinLinkPolicy.Rule(new TwinLinkPolicy.Account("hub","recipient"),
+        2000000000000L,TwinLinkPolicy.Exposure.PUBLISHED,
+        Set.of(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Permission.HEADERS),List.of(8L,7L))));
+    var installed=new TwinLinkPolicy(1,policy.rules());
+    var path=ServicesAPI.RUNTIME.TWIN_LINKS;
+    var id="session.source";
+    var body=Utils.Json.asString(policy);
+    when(runtime.setTwinLinks(id,policy,caller)).thenReturn(installed);
+    when(runtime.twinLinks(id,caller)).thenReturn(installed);
+    mvc.perform(get(path,id)).andExpect(status().isForbidden());
+    mvc.perform(post(path,id).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+    for (var invalid:List.of(body.replace("observations","other"),body.replace("HEADERS","ADMIN"),
+        body.replace("PUBLISHED","ALL"),body.replace("\"revision\":0","\"revision\":0,\"revision\":1"))) {
+      mvc.perform(post(path,id).principal(principal).contentType(MediaType.APPLICATION_JSON).content(invalid))
+          .andExpect(status().isBadRequest());
+    }
+    verify(runtime,never()).setTwinLinks(any(),any(),any());
+    var written=mvc.perform(post(path,id).principal(principal).contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    assertEquals(installed,Utils.Json.parseObject(written.getContentAsString(),TwinLinkPolicy.class));
+    var read=mvc.perform(get(path,id).principal(principal)).andExpect(status().isOk()).andReturn().getResponse();
+    assertEquals("no-store",read.getHeader("Cache-Control"));
+    assertEquals(installed,Utils.Json.parseObject(read.getContentAsString(),TwinLinkPolicy.class));
+  }
+
+  @Test void watchRequiresUserAndPreservesBothContextIdentifiers() throws Exception {
+    String path = "/api/v1/twin-deployments/session.child/federated-events/session.composed";
+    mvc.perform(put(path)).andExpect(status().isForbidden());
+    verify(runtime, never()).watchComposition(any(), any(), anyBoolean(), any());
+    mvc.perform(put(path).principal(principal)).andExpect(status().isNoContent());
+    mvc.perform(delete(path).principal(principal)).andExpect(status().isNoContent());
+    verify(runtime).watchComposition("session.child", "session.composed", true, caller);
+    verify(runtime).watchComposition("session.child", "session.composed", false, caller);
   }
 
   @Test void headerUsesRuntimeConfigurationAccessWithoutAttachingOrDisclosingTheDescriptor() throws Exception {
@@ -152,6 +219,20 @@ class RuntimeTwinCompositionControllerTest {
     verify(graph).getAuthorizedConfiguration("session.cold", caller);
     verifyNoMoreInteractions(graph);
     verify(runtime, never()).connectContext(any(), any());
+  }
+
+  @Test void explicitCoordinatorIsPartOfTheAuthenticatedIntent() throws Exception {
+    var intent = new TwinComposition(2, request.requestId(), request.right(),
+        new TwinComposition.Source("runtime-c","session.remote",java.util.List.of(),null)).onHost("runtime-a");
+    when(runtime.composeContexts(intent,caller)).thenReturn(
+        new TwinComposition.Activated(intent.requestId(),"runtime-a","session.joint"));
+    mvc.perform(post(ServicesAPI.RUNTIME.COMPOSE_CONTEXTS).principal(principal)
+        .contentType(MediaType.APPLICATION_JSON).content(Utils.Json.asString(intent)))
+        .andExpect(status().isOk());
+    mvc.perform(post(ServicesAPI.RUNTIME.COMPOSE_CONTEXTS).principal(principal)
+        .contentType(MediaType.APPLICATION_JSON).content(Utils.Json.asString(intent.onHost("runtime-d"))))
+        .andExpect(status().isBadRequest());
+    verify(runtime).composeContexts(intent,caller);
   }
 
   @Test void readOnlyProfileReportsRetryConflictAndPrivateOutcome() throws Exception {

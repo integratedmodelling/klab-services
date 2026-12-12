@@ -84,6 +84,19 @@ class PrioritizerContractTest {
     assertEquals(List.of("im:lexical-scope","im:space-coverage"),tied.listCriteria());
     assertThrows(org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException.class,()->rank(Map.of("typo",1)));
   }
+  @Test void deploymentProjectTakesPrecedenceEvenInsideAnotherLexicalNamespace() {
+    when(scope.getResolutionConstraints()).thenReturn(List.of(
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "dependency"),
+        ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, "home")));
+    var rank = rank(Map.of());
+    var local = model("z", Map.of());
+    var external = model("a", Map.of());
+    when(local.getProjectName()).thenReturn("home");
+    when(external.getProjectName()).thenReturn("dependency");
+    assertTrue(rank.compare(local, external) < 0);
+    assertTrue(rank.compare(external, local) > 0);
+  }
+
   @Test void sharedOverrideAndUnsupportedCriteriaAreVisible() {
     namespacePolicy("caller",Map.of("im:semantic-concordance",0));
     var rank=rank(Map.of("im:semantic-concordance",1,"im:reliability",2));

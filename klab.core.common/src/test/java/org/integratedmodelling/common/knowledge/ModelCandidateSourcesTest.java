@@ -55,6 +55,26 @@ class ModelCandidateSourcesTest {
     assertEquals(3, calls.get());
   }
 
+  @Test void twinProjectCapsVisibilityThroughTransportAndRestoresAuthoredScopes() {
+    var source = namespace();
+    var outside = ModelCandidateRequest.from(null);
+    var home = new ModelCandidateRequest(1, List.of(), List.of("project"), List.of());
+    var lexical = new ModelCandidateRequest(1, List.of("ns"), List.of("project"), List.of());
+    var other = new ModelCandidateRequest(1, List.of(), List.of("another"), List.of("ns"));
+    source.applyTwinProject(true);
+    assertTrue(ModelCandidateSources.capture(List.of(source), outside, "s", null).isEmpty());
+    assertTrue(ModelCandidateSources.capture(List.of(source), other, "s", null).isEmpty());
+    var captured = ModelCandidateSources.capture(List.of(source), home, "s", null);
+    assertEquals(2, captured.getResults().size());
+    var copy = ModelCandidateSources.read(captured.getResults().iterator().next());
+    for (var statement : copy.getStatements())
+      assertEquals(statement.getUrn().endsWith(".PRIVATE") ? KlabStatement.Scope.PRIVATE
+          : KlabStatement.Scope.PROJECT_PRIVATE, statement.getScope());
+    assertEquals(3, ModelCandidateSources.capture(List.of(source), lexical, "s", null).getResults().size());
+    source.applyTwinProject(false);
+    assertEquals(1, ModelCandidateSources.capture(List.of(source), outside, "s", null).getResults().size());
+  }
+
   @Test void compactCatalogRoundTripRestoresDetachedSources() {
     var request = new ModelCandidateRequest(2, List.of("ns"), List.of("project"), List.of());
     var compact = ModelCandidateSources.capture(List.of(namespace()), request, "provider", null);

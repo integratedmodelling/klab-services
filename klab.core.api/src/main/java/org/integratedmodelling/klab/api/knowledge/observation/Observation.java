@@ -57,6 +57,9 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
  */
 public interface Observation extends Knowledge, Artifact, Resolvable, RuntimeAsset {
 
+  /** True when this scope reads the observation from a parent and cannot modify it. */
+  default boolean isInherited() { return false; }
+
   /**
    * The relationship between an observation and its geometry. The default {@link #getGeometry()}
    * reports the OCCUPIES relationship.
@@ -415,6 +418,7 @@ public interface Observation extends Knowledge, Artifact, Resolvable, RuntimeAss
         .forEach((key, value) -> metadata.put(key, Geometry.valueForTransport(value)));
     ret.setMetadata(metadata);
     ret.setId(observation.getId());
+    ret.setInherited(observation.isInherited());
     ret.setUrn(observation.getUrn());
     ret.setValue(Geometry.valueForTransport(observation.getValue()));
     var histograms = new java.util.TreeMap<Long, Histogram>();

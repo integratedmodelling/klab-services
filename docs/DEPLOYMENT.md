@@ -175,6 +175,59 @@ WantedBy=multi-user.target
 2. Check the Runtime's `serviceId`, `available` and `operational`. Ask the network operator to check that an authorized Engine receives the intended Runtime and peer URLs from the Hub. Test those network routes from the hosts that use them. A local status request alone cannot establish that a remote client's service selection works. [Service advertisement and propagation](SCOPES.md)
 3. For a host that promises persistence, keep the ID of an existing, authorized test twin with an explicit retention policy. During a scheduled restart check that it reopens at the same address with its existing IDs, values and read permissions. A twin configured to expire at shutdown is unsuitable for this check. [Twin lifetime policies](DIGITAL_TWIN_DEPLOYMENT.md) · [Graph recovery boundary](KNOWLEDGE_GRAPH.md#backup-and-restore-boundary)
 
+### Runtime hosting private sandboxes
+
+A [hierarchical template](DIGITAL_TWIN_DEPLOYMENT.md#follow-a-live-parent) lets a
+team work in private sessions that follow a changing parent. One Runtime hosts the
+graph and value store. The Hub and routed services supply identity and project access.
+This topology needs no CDS or ZooKeeper.
+
+- Publish only data the full set of child owners may continue to read. A new
+  template version changes the parent for future launches. Withdrawing the launch
+  link leaves existing children connected to their original parent.
+- Configure the usual AMQP transport for live clients. Check connections, consumer
+  queues and publish errors on the child exchanges. A small notice per connected
+  child signals a committed change. Look for `Unable to notify downstream context`
+  or AMQP transport errors if clients lag. Reconnect to restore a fresh view.
+- Monitor pending behavior deliveries, oldest unacknowledged event and journal
+  retention alongside AMQP. A quiet queue alone cannot establish that handlers
+  have checkpointed. See [handler recovery](AGENT_COMMUNICATION.md#subscriptions-delivery-and-restart).
+  Include parent update frequency and subscriber counts in capacity tests.
+- Back up `twin-deployments/`, Neo4j, the value store and the Resources source archives at
+  a consistent recovery point. Keep the parent data directories even if no corresponding
+  twin appears on the dashboard. Old generations may still serve kept sandboxes.
+- Monitor launch latency, failed jobs, temporary and kept instances, open file counts,
+  graph memory and free space. A baseline is shared, but every active instance still
+  needs a context, scheduler, private graph state and space for its own results.
+- The Runtime admits up to 32 simultaneous template initializations and five pending
+  or unexpired temporary instances per owner. Allow for one worker thread per active
+  initialization and up to 32 simultaneous revision checks against Resources. These are
+  admission limits. Size the host using a representative project and concurrent workload.
+- To distribute load, publish the same project on each Runtime and direct **new visits**
+  to the corresponding host-specific launch URLs. Keep the selected route for launch
+  retries and subsequent access to that twin. Each host stores its own initialized
+  generation. A child URL always opens the existing sandbox. Children cannot spawn
+  descendants or transfer ownership to another host.
+
+To check one sandbox after a reported delay, use a read-only Neo4j session on the
+Runtime store. Bind `$child` to the authorized sandbox ID. This query reads the
+parent revision and counts outstanding behavior deliveries for that child.
+
+```cypher
+MATCH (c:Context {id:$child})-[:INHERITS]->(p:TemplateBase)
+OPTIONAL MATCH ()-[r:PENDING_EVENT]->(e:ContextEvent {ownerContextId:c.id})
+RETURN p.id AS parent, coalesce(p.templateLive, false) AS live,
+       p.inheritanceRevision AS parentRevision, count(r) AS pending,
+       min(e.created) AS oldestPendingEpochMillis
+```
+
+A rising revision with a growing backlog points to behavior delivery or
+checkpointing. Check for suspended handlers, missing authority and replay gaps
+before restarting. Zero pending deliveries is normal when the child has no
+matching handler. It says nothing about a particular AMQP client. A legacy fixed
+base has `live=false`. Republish the template for future visits if the publisher
+agrees to share future updates.
+
 ### Full stack or workstation
 
 1. Decide who supervises the processes. A workstation Engine can launch installed local products. For an always-on site, run the selected products under service accounts and have clients use the advertised instances. Avoid running two supervisors for the same address or writable data root.
@@ -192,6 +245,25 @@ WantedBy=multi-user.target
 ### Federated twins
 
 Twin federation connects records that different Runtimes already host. For example, two agencies can each retain control of its source twin while a third twin presents a combined, read-only view. A connected Engine can refresh a fixed-host composition using the existing authenticated routes. This is a separate choice from spreading the four ordinary services across multiple machines.
+
+A fixed host can combine up to 16 independent source selections. A scientific
+host can recalculate a result from aligned measurements. A watched composition
+can inform other deployed twins about events such as storms across multiple
+source connections. The coordinator may have its own Runtime with no native
+inputs. For a storm feed, authorize `EVENTS` on the participating providers
+to deliver modeled boundaries to observations in its path while unattended.
+With stable authenticated routes, these arrangements can
+operate without CDS or ZooKeeper. A federation can join another federation
+on a different host with a separate database and a different owner. Agree on
+[which results or feeds to share](TWIN_LINK_PERMISSIONS.md) before connecting
+organizations. Owners can authorize individual accounts or
+[Hub groups](TWIN_LINK_PERMISSIONS.md#manage-access-through-hub-groups).
+A publisher can keep its own inputs private. The downstream
+host needs authenticated routes to each included provider. Count one selection
+per distinct included feed and one for each remote federation, even if its own
+publication stream is empty. Each composition has one writer. Coordinated replacement is qualified only
+for flat, on-demand read-only compositions.
+[Choose a topology and see what crosses each connection](DIGITAL_TWIN_COMMUNICATION.md).
 
 The ordinary server build includes federation support. Add **Hub-issued, revocable delegation** when the composition must continue to follow its sources after the user disconnects. Each source enforces its own export policy. Add the **Coordination and Discovery Service (CDS)** and its **ZooKeeper quorum** when the installation needs dynamic discovery or coordinated transfer of ownership. The qualified replacement-host arrangement uses a shared authoritative Neo4j database and shared revision storage. Size and back up those systems alongside the Runtimes. For installation, certificate and policy setup, quorum maintenance, monitoring, recovery drills and the supported handoff limits, use the [federated twins operations guide](FEDERATED_TWINS_OPERATIONS.md).
 

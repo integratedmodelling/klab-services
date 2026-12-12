@@ -173,6 +173,7 @@ public interface Message extends Serializable {
     DigitalTwinCreated(Queue.Events, DigitalTwin.Configuration.class),
     DigitalTwinDeleted(Queue.Events, DigitalTwin.Configuration.class),
     DigitalTwinConnected(Queue.Events, DigitalTwin.Configuration.class),
+    UpstreamChanged(Queue.Events, org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange.class),
 
     /** A post-commit consequence decision, including deferred or failed evaluation. */
     ConsequenceDecision(Queue.Events, org.integratedmodelling.klab.api.digitaltwin.Consequence.Decision.class),

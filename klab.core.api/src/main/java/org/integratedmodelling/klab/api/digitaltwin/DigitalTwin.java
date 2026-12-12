@@ -33,6 +33,11 @@ public interface DigitalTwin extends RuntimeAsset {
    * connection.
    */
   interface Configuration {
+    /** Read-only origin for this sandbox's inherited activity history. Grants no direct access. */
+    default String getTemplateParentId() {
+      return null;
+    }
+
     /** URN of the single k.IM define grid instruction requested for this twin. */
     default String getGridUrn() {
       return null;

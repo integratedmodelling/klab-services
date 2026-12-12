@@ -27,6 +27,29 @@ class ComputationalClosureTest {
     target.getMetadata().put(Scheduler.PLAN_METADATA_KEY, Utils.Json.asString(CompiledDataflow.portableOccurrencePlan(plan)));
   }
 
+  @Test void inheritedClosureRequiresTheActualBearerAndDeduplicatesConvergingPaths() {
+    var first=OccurrenceRegistrationTest.observation("elevation",SemanticType.QUALITY,1);
+    var second=OccurrenceRegistrationTest.observation("surface",SemanticType.QUALITY,2);
+    var depth=OccurrenceRegistrationTest.observation("depth",SemanticType.QUALITY,3);
+    var risk=OccurrenceRegistrationTest.observation("risk",SemanticType.QUALITY,4);
+    var elsewhere=OccurrenceRegistrationTest.observation("otherSite",SemanticType.QUALITY,5);
+    for (var o:List.of(first,second,depth,risk)) o.setParentId(10);
+    first.setInherited(true); second.setInherited(true); elsewhere.setParentId(20);
+    plan(depth,first,second); plan(risk,depth,second);
+    var edges=List.of(ConsequenceClosureTest.link(first,depth,ProcessPlan.PREREQUISITE,10),
+        ConsequenceClosureTest.link(second,depth,ProcessPlan.PREREQUISITE,10),
+        ConsequenceClosureTest.link(second,risk,ProcessPlan.PREREQUISITE,10),
+        ConsequenceClosureTest.link(depth,risk,ProcessPlan.PREREQUISITE,10),
+        ConsequenceClosureTest.link(first,elsewhere,ProcessPlan.PREREQUISITE,20));
+    var graph=mock(KnowledgeGraph.class); var scope=mock(ContextScope.class);
+    when(graph.isObservationCurrent(any(),same(scope))).thenReturn(true);
+    when(graph.getLinks(any(),eq(GraphModel.Relationship.Direction.OUTGOING),same(scope),eq(GraphModel.Relationship.AFFECTS)))
+        .thenAnswer(call -> edges.stream().filter(e -> e.source()==call.getArgument(0)).toList());
+    assertEquals(List.of(depth,risk),ComputationalClosure.inherited(List.of(first,second),10,graph,scope));
+    assertThrows(IllegalStateException.class,() -> ComputationalClosure.inherited(List.of(first),20,graph,scope));
+    verify(graph,times(4)).getLinks(any(),eq(GraphModel.Relationship.Direction.OUTGOING),same(scope),eq(GraphModel.Relationship.AFFECTS));
+  }
+
   @Test void semanticCyclesDoNotExecuteButOriginalComputationPathsDo() {
     var process = OccurrenceRegistrationTest.observation("process",SemanticType.PROCESS,1);
     var a = OccurrenceRegistrationTest.observation("a",SemanticType.QUALITY,2);

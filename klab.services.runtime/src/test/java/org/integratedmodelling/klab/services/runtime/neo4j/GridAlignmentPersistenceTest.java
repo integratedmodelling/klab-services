@@ -51,6 +51,7 @@ class GridAlignmentPersistenceTest {
     when(graph.driver.session()).thenReturn(session);when(session.beginTransaction()).thenReturn(tx);
     when(tx.run(anyString(),anyMap())).thenReturn(result);when(result.hasNext()).thenReturn(true);
     when(result.single()).thenReturn(record);
+    when(record.get("interests")).thenReturn(Values.NULL);
     var nodeValue=mock(Value.class);when(nodeValue.asNode()).thenReturn(node);when(record.get(0)).thenReturn(nodeValue);
     when(record.get("occupied")).thenReturn(Values.value(false));when(node.get(anyString())).thenReturn(Values.NULL);
     var first=grid("test.grid",50);

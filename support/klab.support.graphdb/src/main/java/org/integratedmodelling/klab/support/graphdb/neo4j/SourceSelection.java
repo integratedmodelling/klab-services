@@ -12,9 +12,27 @@ import org.neo4j.graphdb.*;
 final class SourceSelection {
   static final Label OBS = Label.label("Observation");
   static final Label ROOT = Label.label("Context");
+  static final Label COMPOSITION = Label.label("KlabComposition");
+
+  // Keep the plugin independent of the Runtime class loader. Match TwinComposition.isProjection.
+  private static final String COMPOSED = ".federated-";
+  static boolean projection(String context) {
+    int suffix = context.length()-36;
+    if (suffix<=COMPOSED.length() || !context.startsWith(COMPOSED,suffix-COMPOSED.length())) return false;
+    String uuid = context.substring(suffix);
+    try { return UUID.fromString(uuid).toString().equals(uuid); }
+    catch (IllegalArgumentException invalid) { return false; }
+  }
+
+  static Node root(Transaction tx,String context) {
+    return projection(context) ? tx.findNode(COMPOSITION,"context",context) : tx.findNode(ROOT,"id",context);
+  }
   static final Label EDGE_ID = Label.label("KlabExportEdge");
   static final Set<String> NODE_FIELDS = Set.of("name", "urn", "observable", "semantictype", "type",
-      "resolved", "resolvedCoverage", "storageRevision", "semanticRevision", "perceptionRevision");
+      "resolved", "resolvedCoverage", "storageRevision", "semanticRevision", "perceptionRevision", "individualEvent");
+  static final Set<String> EVENT_FIELDS = java.util.stream.Stream.concat(
+      NODE_FIELDS.stream(), java.util.stream.Stream.of("eventGeometry","eventStartedAt","eventEndedAt"))
+      .collect(java.util.stream.Collectors.toUnmodifiableSet());
   static final Set<String> EDGE_FIELDS = Set.of("role", "rank", "sequence", "weight", "type");
   static final Set<String> EDGES = Set.of("HAS_CHILD", "HAS_MEMBER", "AFFECTS", "HAS_OBSERVER",
       "HAS_RELATIONSHIP_SOURCE", "HAS_RELATIONSHIP_TARGET", "HAS_RELATIONSHIP_PARTICIPANT");
@@ -45,13 +63,36 @@ final class SourceSelection {
     return "o:" + assetId(n);
   }
 
-  static String header(Entity entity) {
+  static String header(Entity entity, boolean events, boolean ports) {
     var fields = entity instanceof Node ? NODE_FIELDS : EDGE_FIELDS;
     var properties = new TreeMap<String, Object>();
     for (String field : fields) {
       var value = entity.getProperty(field, null);
       if (value instanceof String || value instanceof Number || value instanceof Boolean)
         properties.put(field, value);
+    }
+    // Resolve only the occupied geometry of an authorized individual. Capture the evidence
+    // inside the source transaction, while the actual path for this phase is still available.
+    if (events && entity instanceof Node observation && Boolean.TRUE.equals(properties.get("individualEvent"))
+        && "EVENT".equals(properties.get("semantictype")) && "EVENT".equals(properties.get("type"))) {
+      var edge = observation.getSingleRelationship(withName("HAS_GEOMETRY"), OUTGOING);
+      if (edge != null && edge.getEndNode().getProperty("definition", null) instanceof String geometry)
+        properties.put("eventGeometry", geometry);
+      properties.putAll(observation.getProperties("eventStartedAt", "eventEndedAt"));
+    }
+    // Only the producer's own retained outputs can describe dependencies. The export
+    // references native identities and immutable heads, never this host's projection IDs.
+    if (ports && entity instanceof Node result && result.hasLabel(Label.label("KlabOwnedCalculation"))) {
+      var inputs = new ArrayList<String>();
+      try (var links = result.getRelationships(OUTGOING,withName("FEDERATION_PORT"))) {
+        for (var link : links) {
+          var input = link.getEndNode();
+          inputs.add(input.getProperty("origin")+"/"+input.getProperty("key")+"/"
+              +link.getProperty("revision")+"/"+link.getProperty("name"));
+        }
+      }
+      inputs.sort(String::compareTo);
+      properties.put("inputPorts",inputs);
     }
     var record = new TreeMap<String, Object>();
     record.put("properties", properties);
@@ -77,7 +118,9 @@ final class SourceSelection {
   }
 
   /** Return null if a named selector has ceased to be valid. */
-  static Map<String,String> snapshot(Transaction tx, String context, long[] focus, long observerId) {
+  static Map<String,String> snapshot(Transaction tx, String context, long[] focus, long observerId,
+                                     boolean events, boolean ports, long[] observations) {
+    boolean published = projection(context);
     var owned = new HashMap<Long, Node>();
     for (String field : List.of("ownerContextId", "im:context-id")) {
       try (var it = tx.findNodes(OBS, field, context)) {
@@ -85,6 +128,9 @@ final class SourceSelection {
           var n = it.next();
           var id = assetId(n);
           if (id == null || !current(n, context)) continue;
+          if (observations!=null && Arrays.binarySearch(observations,id)<0) continue;
+          if (published && !(n.hasLabel(Label.label("KlabOwnedCalculation"))
+              || n.hasLabel(Label.label("KlabStudyArea")))) continue;
           var prior = owned.put(id, n);
           if (prior != null && !prior.equals(n)) return null;
           if (owned.size() > SourceJournal.MAX_CHANGES) throw new TooLarge();
@@ -134,12 +180,12 @@ final class SourceSelection {
     }
     var result = new TreeMap<String,String>();
     for (var n : visible) {
-      result.put(nodeKey(n), header(n));
+      result.put(nodeKey(n), header(n, events, ports));
       if (result.size() > SourceJournal.MAX_CHANGES) throw new TooLarge();
       try (var outgoing = n.getRelationships(OUTGOING)) {
         for (var r : outgoing) {
           if (!EDGES.contains(r.getType().name()) || !visible.contains(r.getEndNode())) continue;
-          result.put(edgeKey(tx, r, context, true), header(r));
+          result.put(edgeKey(tx, r, context, true), header(r, false, false));
           if (result.size() > SourceJournal.MAX_CHANGES) throw new TooLarge();
         }
       }

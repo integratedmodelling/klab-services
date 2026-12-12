@@ -1833,6 +1833,7 @@ public class WorkspaceManager {
                   kimProjects.get(syntax.getUrn()),
                   notifications,
                   lastUpdates.get(syntax.getUrn()));
+          applyModelVisibility(namespace);
           preserveDocumentSource(namespace, od.getFirst());
           validateSemanticAsset(namespace);
           documentURLs.put(namespace.getUrn(), urlCache.get(namespace.getUrn()));
@@ -2322,7 +2323,7 @@ public class WorkspaceManager {
       if (projectDescriptor != null && (change.getFirst() == ProjectStorage.ResourceType.MANIFEST
           || change.getFirst() == ProjectStorage.ResourceType.PROJECT_SETTINGS)) {
         if (change.getFirst() == ProjectStorage.ResourceType.MANIFEST) {
-          projectDescriptor.manifest = readManifest(projectDescriptor.storage);
+          refreshManifest(projectDescriptor);
           manifestChanged = true;
         }
         settingsChanged = true;
@@ -3488,6 +3489,25 @@ public class WorkspaceManager {
     return readNamespace(source, 0, name, urn);
   }
 
+  private void applyModelVisibility(KimNamespace namespace) {
+    var descriptor = projectDescriptors.get(namespace.getProjectName());
+    if (namespace instanceof KimNamespaceImpl syntax && descriptor != null && descriptor.manifest != null)
+      syntax.applyTwinProject(descriptor.manifest.getDigitalTwin() != null);
+  }
+
+  /** A manifest-only edit changes discovery even when every k.IM file is byte-identical. */
+  private void refreshManifest(ProjectDescriptor descriptor) {
+    var previous = descriptor.manifest;
+    descriptor.manifest = readManifest(descriptor.storage);
+    boolean wasTwin = previous != null && previous.getDigitalTwin() != null;
+    if (wasTwin == (descriptor.manifest.getDigitalTwin() != null) || _namespaceMap == null) return;
+    for (var namespace : _namespaceMap.values())
+      if (descriptor.name.equals(namespace.getProjectName())) applyModelVisibility(namespace);
+    if (_namespaceOrder != null)
+      for (var namespace : _namespaceOrder)
+        if (descriptor.name.equals(namespace.getProjectName())) applyModelVisibility(namespace);
+  }
+
   private KimNamespace readNamespace(
       String input, long timestamp, String projectName, String fallbackUrn) {
 
@@ -3563,6 +3583,7 @@ public class WorkspaceManager {
       if (!errors.get()) {
         ret =
             LanguageAdapter.INSTANCE.adaptNamespace(syntax, projectName, notifications, timestamp);
+        applyModelVisibility(ret);
         preserveDocumentSource(ret, parsed);
         if (ret instanceof KimNamespaceImpl kActorsBehavior) {
           kActorsBehavior.setServiceId(service.serviceId());
@@ -4436,7 +4457,7 @@ public class WorkspaceManager {
         return ResourceSet.empty(Notification.error("Default observer settings require a project defining a worldview"));
       }
       ProjectSettingsIO.write(storage, settings, () -> updateProjectCatalogSettings(projectName, settings));
-      descriptor.manifest = readManifest(storage);
+      refreshManifest(descriptor);
       if (settings.getDefinedWorldview() != null) {
         refreshWorldviewMembership();
       }

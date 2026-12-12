@@ -112,7 +112,14 @@ public final class DefaultObserver {
     if (user.isAnonymous() || user.getUsername() == null || user.getUsername().isBlank()) {
       throw new IllegalArgumentException("A default observer requires an authenticated username");
     }
-    String key = authority.length() + ":" + authority + user.getUsername();
+    return accountIdentity(user.getUsername(), authority);
+  }
+
+  /** Stable account key for a subject and issuer verified by the delegation authority. */
+  public static String accountIdentity(String username, String authority) {
+    if (username == null || username.isBlank() || authority == null)
+      throw new IllegalArgumentException("Expected an authenticated account");
+    String key = authority.length() + ":" + authority + username;
     return "klab.user:" + UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
   }
 }

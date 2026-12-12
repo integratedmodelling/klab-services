@@ -79,6 +79,19 @@ public class StorageManagerImpl implements StorageManager {
   }
   private final boolean sharedWrites;
   private volatile SharedRevisionStore shared;
+  private SharedRevisionStore inheritedStore;
+  private String inheritedContext;
+
+  private synchronized SharedRevisionStore readableStore(ShardImpl shard) {
+    var origin = shard.templateOrigin();
+    if (origin == null) return sharedStore();
+    if (inheritedStore == null) {
+      inheritedStore = openSharedStore(sharedUri, origin, pilotSettings, configurationOwner);
+      inheritedContext = origin;
+    }
+    if (!origin.equals(inheritedContext)) throw new IllegalStateException("Mixed template generations");
+    return inheritedStore;
+  }
 
   private static java.net.URI sharedLocation() {
     String location = System.getProperty("klab.storage.shared.uri");
@@ -153,9 +166,9 @@ public class StorageManagerImpl implements StorageManager {
         && descriptor.getStorageRevision() != null) {
       if (sharedUri == null) throw new IllegalStateException("Shared storage endpoint required for revision " + descriptor.getStorageRevision());
       return pages.new Buffer(null, shard.getNativeType(), shard.getGeometry().size(), true,
-          sharedStore().source(descriptor.getStorageRevision(), shard));
+          readableStore(descriptor).source(descriptor.getStorageRevision(), shard));
     }
-    return pages.new Buffer(getStorageFile(shard), shard.getNativeType(), shard.getGeometry().size(), true);
+    return pages.new Buffer(readableFile(shard), shard.getNativeType(), shard.getGeometry().size(), true);
   }
 
   /** High-water mark of allocated payload pages, excluding descriptors and the OS file cache. */
@@ -389,6 +402,11 @@ public class StorageManagerImpl implements StorageManager {
 
   org.integratedmodelling.klab.api.data.mediation.classification.KeyedData.Dictionary
       readDictionary(String hash) {
+    return readDictionary(hash, null);
+  }
+
+  org.integratedmodelling.klab.api.data.mediation.classification.KeyedData.Dictionary
+      readDictionary(String hash, Storage.Shard shard) {
     if (hash == null || !hash.matches("[0-9a-f]{64}"))
       throw new IllegalStateException("Missing or invalid keyed dictionary reference");
     synchronized (dictionaryCache) {
@@ -397,7 +415,7 @@ public class StorageManagerImpl implements StorageManager {
     }
     var dictionary =
         readJson(
-            new File(getContextStorageDirectory(), "key-" + hash + ".json"),
+            new File(readableDirectory(shard), "key-" + hash + ".json"),
             org.integratedmodelling.klab.api.data.mediation.classification.KeyedData.Dictionary
                 .class);
     if (!hash.equals(dictionary.fingerprint()))
@@ -465,6 +483,7 @@ public class StorageManagerImpl implements StorageManager {
     shardMaintenance.shutdown();
     pages.close();
     if (shared != null) shared.close();
+    if (inheritedStore != null) inheritedStore.close();
     try {
       if (!shardMaintenance.awaitTermination(30, TimeUnit.SECONDS)) {
         shardMaintenance.shutdownNow();
@@ -528,6 +547,11 @@ public class StorageManagerImpl implements StorageManager {
     if (observation.getId() == Observation.QUERY_ID)
       return getStorage(StorageReads.source(observation, contextScope));
     var ret = this.storage.get(observation.getId());
+    if (ret instanceof StorageImpl cached && cached.inheritedRevisionChanged()) {
+      // Reconstruct metadata on demand. A scan already in flight keeps its own immutable pages.
+      this.storage.remove(observation.getId(), cached);
+      ret = null;
+    }
     if (sharedUri != null && ret instanceof StorageImpl cached && cached.temporalOwner() != observation
         && cached.temporalOwner() instanceof org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl previous
         && observation instanceof org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl requested
@@ -565,6 +589,7 @@ public class StorageManagerImpl implements StorageManager {
 
   @Override
   public Storage createStorage(Observation observation) {
+    if (observation.isInherited()) throw new IllegalArgumentException("Inherited observations are read-only");
     if (observation.getId() == Observation.QUERY_ID)
       throw new IllegalArgumentException("Detached queries cannot own storage");
     var cd = observation.getContextualizationData();
@@ -853,7 +878,22 @@ public class StorageManagerImpl implements StorageManager {
     return new File(persistentSpace, contextScope.getId());
   }
 
+  private File readableDirectory(Storage.Shard shard) {
+    if (!(shard instanceof ShardImpl descriptor) || descriptor.templateOrigin() == null)
+      return getContextStorageDirectory();
+    var origin = descriptor.templateOrigin();
+    if (!origin.matches("[^/\\\\:]+\\.base-[0-9a-f-]{36}"))
+      throw new IllegalArgumentException("Invalid template storage origin");
+    return new File(persistentSpace, origin);
+  }
+
+  File readableFile(Storage.Shard shard) {
+    return new File(readableDirectory(shard), shard.getUrn() + ".dat");
+  }
+
   public File getStorageFile(Storage.Shard shard) {
+    if (shard instanceof ShardImpl descriptor && descriptor.templateOrigin() != null)
+      throw new IllegalArgumentException("Inherited shards are read-only");
     return new File(getContextStorageDirectory(), shard.getUrn() + ".dat");
   }
 

@@ -77,6 +77,7 @@ export interface DigitalTwinDefinition {
     idleTimeoutMinutes: number | null;
     persistentUsers: string[];
     persistentGroups: string[];
+    hierarchical?: boolean;
   } | null;
 }
 

@@ -9,6 +9,7 @@ import org.integratedmodelling.klab.api.services.runtime.objects.Coordination.Wr
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.TransactionContext;
 
@@ -21,6 +22,10 @@ public final class FixedHostCompositions {
   public record Subscription(String principal, UUID request, String context, UUID grant, TwinComposition.FollowStatus status,
                              String homeHost,List<TwinDelegation.Dependency> dependencies,String checkedBoot,long checkedRevision,
                              boolean scientific,int pending) {}
+  @FunctionalInterface public interface Notifications {
+    void committed(String source, Collection<String> destinations, long revision);
+  }
+  private final Notifications notifications;
   private final Driver driver;
   private final int pageSize;
   private final Writer writer;
@@ -33,12 +38,15 @@ public final class FixedHostCompositions {
     this.driver = driver;
     this.pageSize = pageSize;
     this.writer = null;
+    this.notifications = null;
     this.host = null;
     for (String schema : List.of(
         "CREATE CONSTRAINT klab_composition_request IF NOT EXISTS FOR (c:KlabComposition) REQUIRE (c.principal,c.request) IS UNIQUE",
         "CREATE CONSTRAINT klab_composition_context IF NOT EXISTS FOR (c:KlabComposition) REQUIRE c.context IS UNIQUE",
         "CREATE CONSTRAINT klab_composition_branch IF NOT EXISTS FOR (b:KlabImport) REQUIRE (b.context,b.side) IS UNIQUE",
         "CREATE CONSTRAINT klab_projection_origin IF NOT EXISTS FOR (r:KlabProjectionRecord) REQUIRE (r.context,r.origin,r.key) IS UNIQUE",
+        "CREATE CONSTRAINT klab_event_receipt IF NOT EXISTS FOR (r:KlabEventReceipt) REQUIRE (r.ownerContextId,r.identity) IS UNIQUE",
+        "CREATE INDEX klab_published_result IF NOT EXISTS FOR (o:KlabPublishedResult) ON (o.context)",
         "CREATE INDEX klab_projection_asset IF NOT EXISTS FOR (o:KlabProjectedObservation) ON (o.context,o.id)",
         "CREATE CONSTRAINT klab_composition_cut IF NOT EXISTS FOR (h:KlabCompositionCut) REQUIRE (h.context,h.revision,h.origin) IS UNIQUE",
         "CREATE CONSTRAINT klab_calculation_key IF NOT EXISTS FOR (o:KlabOwnedCalculation) REQUIRE (o.context,o.key) IS UNIQUE",
@@ -47,6 +55,11 @@ public final class FixedHostCompositions {
   }
 
   private FixedHostCompositions(FixedHostCompositions base,String host,Writer writer) {
+    this(base, host, writer, base.notifications);
+  }
+
+  private FixedHostCompositions(FixedHostCompositions base, String host, Writer writer, Notifications notifications) {
+    this.notifications = notifications;
     this.driver = base.driver;
     this.pageSize = base.pageSize;
     this.writer = writer;
@@ -58,11 +71,47 @@ public final class FixedHostCompositions {
 
   public FixedHostCompositions onHost(String runtimeId) { return new FixedHostCompositions(this,runtimeId,null); }
 
+  public FixedHostCompositions notifying(Notifications listener) {
+    return new FixedHostCompositions(this, host, writer, listener);
+  }
+
   public Writer writer() { return writer; }
+
+  /** An owner may subscribe a deployed context to coherent cuts. No values or grants cross this edge. */
+  public void watch(String context, String principal, String destination, boolean subscribe, long authorizedCut) {
+    var args = Map.<String,Object>of("context", context, "principal", principal, "id", destination,
+        "revision", authorizedCut);
+    write(tx -> {
+      var row = tx.run(INTENT + """
+          WHERE c.principal=$principal
+          SET c.state=c.state WITH c
+          MATCH (n:Context {id:$id,ownerAccount:$principal})
+          WHERE n.deploymentSource IS NOT NULL AND NOT coalesce(n.deploymentPending,false)
+            AND (n.templateDeadline IS NULL OR n.templateDeadline>timestamp())
+          RETURN c.fence AS fence, c.state AS state, c.revision AS revision
+          """, args);
+      if (!row.hasNext()) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+      var current = row.single();
+      checkFence(context, current.get("fence").asString(null));
+      if (subscribe && (!"ACTIVE".equals(current.get("state").asString())
+          || current.get("revision").asLong() != authorizedCut)) throw new TwinComposition.Pending();
+      tx.run(INTENT + "MATCH (n:Context {id:$id}) " + (subscribe
+          ? "MERGE (n)-[w:WATCHES_COMPOSITION]->(c) ON CREATE SET w.since=c.revision SET c.watched=true"
+          : "OPTIONAL MATCH (n)-[r:WATCHES_COMPOSITION]->(c) DELETE r WITH c "
+              + "SET c.watched=EXISTS { (:Context)-[:WATCHES_COMPOSITION]->(c) }"), args).consume();
+      if (!subscribe)
+        tx.run(INTENT+"WHERE NOT c.watched MATCH (c)-[q:QUEUED_REGISTRATION]->() DELETE q",args).consume();
+      return null;
+    });
+  }
+
+  static List<String> journalCut(TransactionContext tx, String context, long revision) {
+    return FederatedEvents.publish(tx,context,revision);
+  }
 
   public RetainedCalculations calculations() {
     if (writer!=null) throw new UnsupportedOperationException("Scientific publications require their original fixed host");
-    return new RetainedCalculations(driver,host);
+    return new RetainedCalculations(driver,host,notifications);
   }
 
   private void checkHost(String original,String context,String fence) {
@@ -109,10 +158,35 @@ public final class FixedHostCompositions {
   private static final String RETURN_INTENT = " RETURN c.context AS context,c.state AS state,c.payload AS payload,c.revision AS revision,"
       + "c.delegation AS grant,c.leaves AS leaves,c.fence AS fence,c.pendingCount AS pending,c.historyGap IS NOT NULL AS historyGap," + CompositionLineage.VISIBLE + " AS eligible";
 
-  private Intent reserve(String principal, String sessionId, TwinComposition request) {
+  public SourceExport.Reply lineage(String principal,TwinComposition.Source source) {
+    return lineage(new TwinLinkPolicy.Identity(principal,List.of()),source);
+  }
+
+  public SourceExport.Reply lineage(TwinLinkPolicy.Identity reader,TwinComposition.Source source) {
+    if (host==null || !host.equals(source.runtimeId()) || writer!=null)
+      throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+    return write(tx -> CompositionLineage.describe(tx,reader,source));
+  }
+
+  private Intent reserve(TwinLinkPolicy.Identity reader, String sessionId, TwinComposition request, Sources sources) {
+    var principal=reader.principal();
     String candidate = sessionId + TwinComposition.PROJECTION_PREFIX + UUID.randomUUID();
+    var remote = new HashMap<TwinComposition.Source,SourceExport.Reply>();
+    if (CompositionLineage.nested(request)) {
+      var parents = request.sources().stream().filter(s -> TwinComposition.isProjection(s.contextId())
+          && !request.hostId().equals(s.runtimeId())).toList();
+      // No network access inside a retryable Neo4j transaction. Existing intents always
+      // resume their own pins and cursors, even if a parent has since changed.
+      if (!parents.isEmpty() && !read(tx -> tx.run("""
+          MATCH (c:KlabComposition {principal:$principal,request:$request}) RETURN c.context
+          """,Map.of("principal",principal,"request",request.requestId().toString())).hasNext())) {
+        var user = sources.open(candidate,null);
+        for (var parent : parents) remote.put(parent,exchange(user,SourceExport.Request.lineage(parent)));
+      }
+    }
     var parameters = Map.<String,Object>of("principal", principal, "request", request.requestId().toString(),
-        "context", candidate, "payload", Utils.Json.asString(request),"host",request.left().runtimeId(),"scientific",request.version()==TwinComposition.VERSION);
+        "context", candidate, "payload", Utils.Json.asString(request),"host",request.hostId(),
+        "scientific",request.scientific(),"lastSide",request.sources().size()-1);
     return write(tx -> {
       var stored = intent(tx.run("""
           MERGE (c:KlabComposition {principal:$principal,request:$request})
@@ -120,14 +194,14 @@ public final class FixedHostCompositions {
               c.scientific=CASE WHEN $scientific THEN true END
           """ + RETURN_INTENT, parameters).single());
       checkFence(stored.context(),stored.fence());
-      checkHost(stored.payload().left().runtimeId(),stored.context(),stored.fence());
+      checkHost(stored.payload().hostId(),stored.context(),stored.fence());
       if (!request.equals(stored.payload()))
         throw new TwinComposition.Conflict("The request ID already identifies different source selections");
       if (stored.state() == TwinComposition.State.DELETED)
         throw new TwinComposition.Conflict("The composed twin was deleted");
       if (candidate.equals(stored.context())) {
         if (CompositionLineage.nested(request)) {
-          var plan = CompositionLineage.expand(tx,principal,candidate,request);
+          var plan = CompositionLineage.expand(tx,reader,candidate,request,remote);
           var nested = new HashMap<>(parameters);
           nested.put("leaves",Utils.Json.asString(plan.leaves()));
           nested.put("parents",plan.parents());
@@ -136,7 +210,7 @@ public final class FixedHostCompositions {
           return intent(tx.run(INTENT + "SET c.leaves=$leaves,c.parents=$parents" + RETURN_INTENT,nested).single());
         }
         tx.run("""
-            UNWIND [0,1] AS side CREATE (:KlabImport {context:$context,side:side,phase:'OPEN'})
+            UNWIND range(0,$lastSide) AS side CREATE (:KlabImport {context:$context,side:side,phase:'OPEN'})
             """, parameters).consume();
       }
       return stored;
@@ -149,7 +223,7 @@ public final class FixedHostCompositions {
           Map.of("principal",principal,"value",value));
       if (!rows.hasNext()) throw new SourceExport.Failure(SourceExport.Reason.NOT_FOUND);
       var found = intent(rows.single());
-      checkHost(found.payload().left().runtimeId(),found.context(),found.fence());
+      checkHost(found.payload().hostId(),found.context(),found.fence());
       return found;
     });
   }
@@ -209,12 +283,25 @@ public final class FixedHostCompositions {
     return reply;
   }
 
+  private static SourceExport.Reply openSelection(Function<SourceExport.Request,SourceExport.Reply> source,
+                                                  TwinComposition.Source selection) {
+    try {
+      return exchange(source, SourceExport.Request.openEvents(selection));
+    } catch (SourceExport.Failure unsupported) {
+      // An older HTTP peer maps an unsupported profile to the same 422 as a bad selection.
+      if (unsupported.reason != SourceExport.Reason.PROFILE && unsupported.reason != SourceExport.Reason.SELECTION)
+        throw unsupported;
+      return exchange(source, SourceExport.Request.open(selection));
+    }
+  }
+
   private void enroll(String context, int side, CompositionLineage.Leaf selection,UUID expectedGrant,
                       Function<SourceExport.Request,SourceExport.Reply> source) {
-    var manifest = exchange(source, SourceExport.Request.open(selection.source()));
+    var manifest = openSelection(source, selection.source());
     var grant = manifest.grant();
     if (grant == null || grant.lease() == null || grant.snapshot() == null || grant.changesStart() == null
-        || manifest.profile() == null || !SourceExport.PROFILE.equals(manifest.profile().name()))
+        || manifest.profile() == null || !(SourceExport.PROFILE.equals(manifest.profile().name())
+            || SourceExport.EVENT_PROFILE.equals(manifest.profile().name())))
       throw new IllegalStateException("The source did not grant the requested export profile");
     if (selection.twin() != null && (!selection.twin().equals(manifest.twin()) || !selection.generation().equals(manifest.generation()))) {
       source.apply(manifest.resume(SourceExport.Operation.RELEASE,null,0));
@@ -232,7 +319,12 @@ public final class FixedHostCompositions {
 
   public TwinComposition.Activated compose(String principal, String session, TwinComposition request,
                                          Sources source) {
-    return finish(principal, reserve(principal,session,request), source);
+    return compose(new TwinLinkPolicy.Identity(principal,List.of()),session,request,source);
+  }
+
+  public TwinComposition.Activated compose(TwinLinkPolicy.Identity reader, String session, TwinComposition request,
+                                           Sources source) {
+    return finish(reader.principal(), reserve(reader,session,request,source), source);
   }
 
   private TwinComposition.Activated finish(String principal, Intent stored,
@@ -250,9 +342,9 @@ public final class FixedHostCompositions {
       if (branches.size() != stored.leaves().size()) throw new TwinComposition.Conflict("The composition was deleted");
       if (stored.state() == TwinComposition.State.ACTIVE) {
         for (var b : branches) validateGrant(context,b,source,true);
-        return new TwinComposition.Activated(request.requestId(),request.left().runtimeId(),context);
+        return new TwinComposition.Activated(request.requestId(),request.hostId(),context);
       }
-      // Acquire and persist both manifests before consuming either snapshot.
+      // Acquire all manifests before consuming the first snapshot.
       var open = branches.stream().filter(b -> b.phase().equals("OPEN")).findFirst();
       if (open.isPresent()) {
         int side = open.get().side();
@@ -263,11 +355,11 @@ public final class FixedHostCompositions {
           if (!origins.add(branch.manifest().twin())) throw new TwinComposition.Conflict("Multiple routes identify the same source twin");
         var pending = branches.stream().filter(b -> !b.phase().equals("READY")).findFirst();
         if (pending.isPresent()) {
-          advance(context,pending.get(),source,request.version()==TwinComposition.VERSION);
+          advance(context,pending.get(),source,request.scientific());
         } else {
           for (var b : branches) validateGrant(context,b,source,true);
           if (publish(context,branches))
-            return new TwinComposition.Activated(request.requestId(),request.left().runtimeId(),context);
+            return new TwinComposition.Activated(request.requestId(),request.hostId(),context);
         }
       }
       if (System.nanoTime() >= deadline) throw new TwinComposition.Pending();
@@ -276,7 +368,7 @@ public final class FixedHostCompositions {
     throw new TwinComposition.Conflict("The composed twin was deleted");
   }
 
-  /** A page may end inside a source transaction. The entire graph stays private until both cuts close. */
+  /** A page may end inside a source transaction. Keep the import private until all cuts close. */
   private void advance(String context, Branch branch, Function<SourceExport.Request,SourceExport.Reply> source,boolean scientific) {
     var page = fetch(context,branch,source,scientific);
     if (page == null) return;
@@ -340,19 +432,24 @@ public final class FixedHostCompositions {
         SET b.cursor=$cursor,b.phase=$phase,b.sequence=$sequence,b.complete=$complete,b.boundary=$boundary
         RETURN b.side AS side
         """,args).hasNext()) {
-      if (ProjectionRecords.apply(tx,context,origin(branch),page.data().records()))
+      FederatedEvents.stage(tx, context, origin(branch), page.data().records(), "SNAPSHOT".equals(branch.phase()),
+          SourceExport.EVENT_PROFILE.equals(branch.manifest().profile().name()));
+      boolean ports=TwinComposition.isProjection(branch.manifest().contextId())
+          && branch.manifest().profile().nodeFields()!=null
+          && branch.manifest().profile().nodeFields().contains("inputPorts");
+      if (ProjectionRecords.apply(tx,context,origin(branch),page.data().records(),ports))
         tx.run(INTENT + "SET c.topologyDirty=true",args).consume();
       if (scientific) RetainedCalculations.markChanges(tx,context,origin(branch),page.data().records());
     }
   }
 
-  /** Poll both durable cursors under the current viewer. An unchanged cut keeps its revision. */
+  /** Poll each durable cursor under the current viewer. An unchanged cut keeps its revision. */
   public TwinComposition.Outcome refresh(String principal, UUID request, Sources sources) {
     var stored = find(principal,"request",request.toString());
     checkFence(stored.context(),stored.fence());
     stored.requireAncestors();
     String context = stored.context();
-    boolean scientific=stored.payload().version()==TwinComposition.VERSION;
+    boolean scientific=stored.payload().scientific();
     if (stored.historyGap()) throw new SourceExport.Failure(SourceExport.Reason.EXPIRED);
     if (stored.pending()>0) {
       authorize(context,principal,sources);
@@ -360,8 +457,8 @@ public final class FixedHostCompositions {
     }
     if (stored.state() == TwinComposition.State.ACTIVE) {
       var source = sources.open(context,stored.grant());
-      var pages = new ArrayList<Page>(2);
       var branches = branches(context);
+      var pages = new ArrayList<Page>(branches.size());
       if (branches.size() != stored.leaves().size() || branches.stream().anyMatch(b -> !b.phase().equals("READY")))
         throw new TwinComposition.Pending();
       for (var b : branches) {
@@ -372,7 +469,9 @@ public final class FixedHostCompositions {
       if (pages.stream().anyMatch(page -> !page.data().records().isEmpty())) {
         if (scientific && pages.stream().filter(p -> !p.data().records().isEmpty()).count()>1) {
           // Give each origin a turn while preserving every observable source transaction as a separate C cut.
-          var chosen=pages.get((int)(stored.revision()%pages.size()));
+          int start=(int)(stored.revision()%pages.size());
+          while (pages.get(start).data().records().isEmpty()) start=(start+1)%pages.size();
+          var chosen=pages.get(start);
           pages.removeIf(p -> p!=chosen && !p.data().records().isEmpty());
         }
         var args = Map.<String,Object>of("context",context,"revision",stored.revision());
@@ -404,21 +503,24 @@ public final class FixedHostCompositions {
   private static String origin(Branch b) { return b.manifest().twin() + "/" + b.manifest().generation(); }
 
   private boolean publish(String context, List<Branch> branches) {
-    return write(tx -> {
+    record Publication(long revision, List<String> recipients) {}
+    Publication cutPublished = write(tx -> {
       var cut = branches.stream().map(b -> new TwinComposition.Cut(b.manifest().twin(),b.manifest().generation(),b.sequence())).toList();
       var args = Map.<String,Object>of("context",context,"cursors",branches.stream().map(b -> b.cursor().toString()).toList(),
           "cut",Utils.Json.asString(cut));
-      if (!preparing(tx,args)) return false;
+      if (!preparing(tx,args)) return null;
       long ready = tx.run("""
           MATCH (b:KlabImport {context:$context,phase:'READY'}) WHERE b.cursor=$cursors[b.side] RETURN count(b) AS n
           """,args).single().get("n").asLong();
-      if (ready != branches.size()) return false;
-      var state = tx.run(INTENT + "RETURN coalesce(c.topologyDirty,true) AS dirty,c.historySides AS history,c.delegation AS grant,c.calculationCount AS outputs",args).single();
+      if (ready != branches.size()) return null;
+      var state = tx.run(INTENT + "RETURN coalesce(c.topologyDirty,true) AS dirty,c.historySides AS history,c.delegation AS grant,c.calculationCount AS outputs,c.watched AS watched,"
+          + CompositionLineage.VISIBLE+" AS eligible",args).single();
+      if (!state.get("eligible").asBoolean()) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
       if (state.get("dirty").asBoolean())
         ProjectionRecords.publish(tx,context);
       long revision = tx.run(INTENT + "SET c.state='ACTIVE',c.revision=coalesce(c.revision,0)+1,c.cut=$cut,c.topologyDirty=false RETURN c.revision AS revision",args)
           .single().get("revision").asLong();
-      if (state.get("outputs").asInt(0)>0) RetainedCalculations.enqueue(tx,context,revision);
+      int pending = state.get("outputs").asInt(0)>0 ? RetainedCalculations.enqueue(tx,context,revision) : 0;
       if (!state.get("history").isNull()) {
         var sides = state.get("history").asList(org.neo4j.driver.Value::asInt);
         var positions = branches.stream().filter(b -> sides.contains(b.side())).map(b -> Map.of(
@@ -432,11 +534,16 @@ public final class FixedHostCompositions {
               Map.of("context",context,"old",revision-256)).consume();
         }
       }
-      return true;
+      return new Publication(revision, pending==0 && state.get("watched").asBoolean(false)
+          ? journalCut(tx, context, revision) : List.of());
     });
+    if (cutPublished == null) return false;
+    if (notifications != null && !cutPublished.recipients().isEmpty())
+      notifications.committed(context, cutPublished.recipients(), cutPublished.revision());
+    return true;
   }
 
-  /** Verify both source authorities for this viewer, including on an already attached scope. */
+  /** Verify all source authorities for this viewer, including on an already attached scope. */
   public long authorize(String context, String principal, Sources sources) {
     var stored = find(principal,"context",context);
     checkFence(context,stored.fence());
@@ -507,8 +614,10 @@ public final class FixedHostCompositions {
     var args = Map.<String,Object>of("context",context,"side",b.side(),"old",b.cursor().toString(),"origin",origin(b),
         "sequence",b.sequence());
     boolean historyGap = write(tx -> {
-      // A new baseline cannot recover intermediate scientific results once the source journal is gone.
-      var gap = tx.run(INTENT + "SET c.state=c.state WITH c WHERE c.state <> 'DELETED' AND c.calculationCount>0 " + BRANCH + """
+      // Neither missed source computations nor observed events can be recovered from a baseline.
+      var gap = tx.run(INTENT + "SET c.state=c.state WITH c WHERE c.state <> 'DELETED' AND (c.calculationCount>0 OR "
+          + "EXISTS { MATCH (n:Context)-[:INHERITS*0..1]->(:Context)-[:WATCHES_COMPOSITION]->(c) "
+          + "WHERE n.ownerAccount=c.principal AND any(k IN n.agentEventTypes WHERE k STARTS WITH '@event:' OR k='CONTEXT_OCCURRENCE_BOUNDARY') }) " + BRANCH + """
           WHERE b.cursor=$old SET c.historyGap=$origin,c.gapSequence=$sequence,c.followStatus='DEGRADED'
           RETURN c.fence AS fence
           """,args);
@@ -518,7 +627,8 @@ public final class FixedHostCompositions {
       }
       var found = tx.run(INTENT + "SET c.state=c.state WITH c WHERE c.state <> 'DELETED' " + BRANCH + """
           WHERE b.cursor=$old SET c.state='PREPARING',c.topologyDirty=true,b.phase='OPEN',b.cursor=null,b.manifest=null,
-            b.sequence=null,b.boundary=null,b.complete=null RETURN c.fence AS fence
+            b.sequence=null,b.boundary=null,b.complete=null
+          REMOVE c.klabExportGeneration RETURN c.fence AS fence
           """,args);
       if (found.hasNext()) {
         checkFence(context,found.single().get("fence").asString(null));
@@ -539,6 +649,7 @@ public final class FixedHostCompositions {
       checkFence(context,row.get("fence").asString(null));
       var grant = row.get("grant");
       if (row.get("scientific").asBoolean(false)) RetainedCalculations.clear(tx,context);
+      tx.run(INTENT + "MATCH (:Context)-[r:WATCHES_COMPOSITION]->(c) DELETE r", args).consume();
       ProjectionRecords.delete(tx,args);
       return new Cleanup(grant.isNull() ? null : UUID.fromString(grant.asString()),branches(tx,context));
     });
@@ -571,7 +682,7 @@ public final class FixedHostCompositions {
     if (unavailable != null) throw unavailable;
   }
 
-  /** The owner has obtained matching Hub and source consent for both branches. Re-enroll under the new grant. */
+  /** The owner has matching Hub and source consent for every branch. Re-enroll under the new grant. */
   public void bind(String principal, UUID request, UUID grant,long revision, Sources sources) {
     bind(principal,request,new TwinDelegation.Binding(grant,List.of()),revision,sources);
   }
@@ -602,13 +713,14 @@ public final class FixedHostCompositions {
       var previous = row.get("previous").asString(null);
       if (!Objects.equals(previous,Objects.toString(stored.grant(),null))) throw new TwinComposition.Pending();
       var branches = branches(tx,stored.context());
-      if (previous!=null && stored.payload().version()==TwinComposition.VERSION) RetainedCalculations.clear(tx,stored.context());
+      if (previous!=null && stored.payload().scientific()) RetainedCalculations.clear(tx,stored.context());
+      FederatedEvents.discard(tx,stored.context());
       tx.run("MATCH (h:KlabCompositionCut {context:$context}) DELETE h",args).consume();
       for (var branch : branches) ProjectionRecords.reset(tx,Map.of("context",stored.context(),"origin",origin(branch)));
       tx.run(INTENT + """
           SET c.state='PREPARING',c.delegation=$grant,c.dependencies=$assets,c.topologyDirty=true,c.followStatus='RESYNCING',
               c.historySides=CASE WHEN size($history)>0 THEN $history END
-          REMOVE c.dependencyBoot,c.dependencyRevision,c.pendingCount,c.calculationCount,c.historyGap,c.gapSequence
+          REMOVE c.dependencyBoot,c.dependencyRevision,c.pendingCount,c.calculationCount,c.historyGap,c.gapSequence,c.klabExportGeneration
           WITH c MATCH (b:KlabImport {context:c.context})
           SET b.delegation=$grant,b.phase='OPEN',b.cursor=null,b.manifest=null,b.sequence=null,b.boundary=null,b.complete=null
           """,args).consume();
@@ -622,6 +734,56 @@ public final class FixedHostCompositions {
         org.integratedmodelling.common.logging.Logging.INSTANCE.warn("A superseded source lease will expire");
       }
     }
+  }
+
+  /** Retained for callers predating independent publication streams. */
+  public List<TwinComposition.Source> nativeSources(String principal,UUID id) {
+    return origins(principal,id);
+  }
+
+  /** Ordered export origins, including independently owned composition publications. */
+  public List<TwinComposition.Source> origins(String principal,UUID id) {
+    var intent=find(principal,"request",id.toString());
+    intent.requireAncestors();
+    return intent.leaves().stream().map(CompositionLineage.Leaf::source).toList();
+  }
+
+  public record PublicationAuthority(String producer,UUID grant,List<SourceExport.Origin> origins,
+                                     List<TwinDelegation.Dependency> dependencies,Set<String> contributors) {}
+
+  /** One local read. Recheck a producer's own delegation outside the graph transaction. */
+  public Optional<PublicationAuthority> publicationAuthority(TwinLinkPolicy.Identity reader,TwinComposition.Source input,
+                                                             UUID generation,String beneficiary) {
+    return read(tx -> {
+      var rows=tx.run("""
+          MATCH (c:KlabComposition {context:$context,homeHost:$host,state:'ACTIVE',klabExportGeneration:$generation})
+          WHERE c.fence IS NULL AND """+" "+CompositionLineage.VISIBLE+"""
+          RETURN c.delegation AS grant,c.dependencies AS dependencies,c.payload AS payload,c.leaves AS leaves,c.cut AS cut,
+                 c.principal AS producer,c.klabLinkRevision AS revision,c.calculationCount AS results
+          """,Map.of("context",input.contextId(),"host",host,"generation",generation.toString()));
+      if (!rows.hasNext()) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+      var row=rows.single();
+      String producer=row.get("producer").asString();
+      var access=TwinLinks.access(tx,input.contextId(),reader,producer,!row.get("revision").isNull());
+      if (row.get("grant").isNull()) return Optional.empty();
+      Set<String> contributors=Set.of();
+      if (!producer.equals(beneficiary) && row.get("results").asLong(0)>0) {
+        // Only the inputs actually bound to exported calculations need permission for
+        // onward publication. Group all their ports by origin before contacting providers.
+        var ids=access.rule()==null ? List.<Long>of() : access.rule().observations();
+        contributors=Set.copyOf(tx.run("""
+            MATCH (o:KlabOwnedCalculation {context:$context})-[:FEDERATION_PORT]->(i:KlabProjectionRecord)
+            WHERE size($ids)=0 OR o.id IN $ids
+            RETURN DISTINCT i.origin AS origin
+            """,Map.of("context",input.contextId(),"ids",ids)).list(r -> r.get("origin").asString()));
+      }
+      var inputs=CompositionLineage.origins(row,input);
+      if (!contributors.isEmpty() && !inputs.stream().map(pin -> pin.twin()+"/"+pin.generation())
+          .collect(java.util.stream.Collectors.toSet()).containsAll(contributors))
+        throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+      return Optional.of(new PublicationAuthority(producer,UUID.fromString(row.get("grant").asString()),
+          inputs,dependencies(row.get("dependencies")),contributors));
+    });
   }
 
   public TwinComposition request(String principal,UUID id) { return find(principal,"request",id.toString()).payload(); }
@@ -752,7 +914,7 @@ public final class FixedHostCompositions {
   }
 
   private static String homeHost(org.neo4j.driver.Record row) {
-    return row.get("host").isNull() ? Utils.Json.parseObject(row.get("legacy").asString(),TwinComposition.class).left().runtimeId()
+    return row.get("host").isNull() ? Utils.Json.parseObject(row.get("legacy").asString(),TwinComposition.class).hostId()
         : row.get("host").asString();
   }
 

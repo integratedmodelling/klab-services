@@ -108,6 +108,25 @@ public final class ComputationalClosure {
           && edge.target() instanceof Observation quality
           && eligible(quality, bearer, seed.getId(), support)) roots.put(quality.getId(), quality);
     }
+    return ordered(roots,seed,bearer,support,graph,scope,false);
+  }
+
+  /** One topological order for all changed inputs of a bearer, including diamonds. */
+  static List<Observation> inherited(Collection<Observation> inputs, long bearer,
+      KnowledgeGraph graph, ContextScope scope) {
+    var roots = new TreeMap<Long, org.integratedmodelling.klab.api.data.RuntimeAsset>();
+    for (var input : inputs) {
+      if (!input.isInherited() || input.getParentId()!=bearer || bearer<=0)
+        throw new IllegalStateException("Changed input has a different native bearer");
+      roots.put(input.getId(),input);
+    }
+    return ordered(roots,roots.firstEntry().getValue(),bearer,null,graph,scope,true);
+  }
+
+  private static List<Observation> ordered(
+      Map<Long, org.integratedmodelling.klab.api.data.RuntimeAsset> roots,
+      org.integratedmodelling.klab.api.data.RuntimeAsset seed, long bearer, Geometry support,
+      KnowledgeGraph graph, ContextScope scope, boolean inherited) {
     var queue = new ArrayDeque<>(roots.values());
     var visited = new HashSet<Long>();
     var selected = new TreeMap<Long, Observation>();
@@ -124,7 +143,10 @@ public final class ComputationalClosure {
         if (!ProcessPlan.PREREQUISITE.equals(edge.properties().get(ProcessPlan.EDGE_ROLE))
             || !(edge.target() instanceof Observation target)
             || roots.containsKey(target.getId())
-            || !eligible(target, bearer, seed.getId(), support, seed instanceof Cohort)
+            || target.isInherited()
+            || (inherited && target.getParentId()!=bearer)
+            || !eligible(target, bearer, seed.getId(),
+                inherited ? ((Observation)source).getGeometry() : support, seed instanceof Cohort)
             || !graph.isObservationCurrent(target, scope)) continue;
         var encoded = target.getMetadata().get(Scheduler.PLAN_METADATA_KEY);
         if (encoded == null)

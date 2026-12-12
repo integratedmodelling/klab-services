@@ -778,6 +778,10 @@ public interface KnowledgeGraph {
       throw new UnsupportedOperationException("Context membership publication unavailable");
     }
 
+    /** Stores that export occurrence phases must stamp the observed transitions in this transaction. */
+    default void publishEventBoundaries(
+        java.util.List<org.integratedmodelling.klab.api.digitaltwin.SchedulerJournal> entries) {}
+
     default boolean appendContextEvents(long commitId,
         java.util.List<org.integratedmodelling.klab.api.digitaltwin.ContextEvent.Fact> facts) {
       if (facts.isEmpty()) return false;

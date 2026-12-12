@@ -59,13 +59,18 @@ public final class SharedProjectionPlacement {
       return session.executeWrite(tx -> {
         var rows = tx.run("""
             MATCH (c:KlabComposition {principal:$principal,request:$request,context:$context}) SET c.state=c.state
-            WITH c WHERE c.state='ACTIVE' AND c.delegation IS NULL AND c.scientific IS NULL AND size(coalesce(c.parents,[]))=0
+            WITH c WHERE c.state='ACTIVE' AND c.delegation IS NULL AND c.scientific IS NULL AND c.leaves IS NULL
+              AND size(coalesce(c.parents,[]))=0
+              AND NOT EXISTS {
+                MATCH (l:KlabExportLease {source:c.context})
+                WHERE l.generation=c.klabExportGeneration AND l.expires>timestamp()
+              }
             RETURN c.payload AS payload,c.fence AS fence,c.placementGeneration AS generation,c.storageWitness AS witness
             """,Map.of("principal",principal,"request",request.toString(),"context",context));
         if (!rows.hasNext()) throw new TwinComposition.Conflict("Only an active on-demand leaf composition can enroll");
         var row = rows.single();
         var original = Utils.Json.parseObject(row.get("payload").asString(),TwinComposition.class);
-        if (!original.left().runtimeId().equals(host)) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+        if (!original.hostId().equals(host)) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
         String generation = row.get("generation").asString(null);
         String proof = row.get("witness").asString(null);
         if (generation == null) {

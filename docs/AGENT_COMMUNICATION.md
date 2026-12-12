@@ -20,17 +20,17 @@ context events.
 | --- | --- |
 | Context behavior | All matching facts visible to its original principal in this twin. Its `self` is the unfocused Context peer. A context-level `task` has the same event visibility under that principal and retains read-only twin access. |
 | Behavior on an agent observation | Facts about its own observation and facts inside that agent's committed perception. Relationship and membership events also require visibility of the parties disclosed. A clock subscription follows the agent's perceived modeled time. |
-| Task on a passive observation | Facts about its host observation, including its visible membership changes. A clock subscription covers its host's modeled interval. A task has no independent observer perception. |
+| Task on a passive observation | Facts about its host observation, including its visible membership changes. A clock subscription covers its host's modeled interval. A task has no independent observer perception. For a forwarded occurrence it uses the host’s occupied geometry. |
 
 A binding can narrow a subscription by subject, semantics, area or modeled interval. A
 wider monitoring assignment, including twin-wide coverage for a particular event type, requires an
 explicit grant from the twin owner within the original principal's existing read rights. Declaring a
 handler or borrowing a differently focused Context peer confers no additional visibility. Unbound session
-agents continue to use direct messages.
+agents continue to use direct messages. A monitor cannot bypass the spatial check for a forwarded occurrence.
 
 ### Canonical event catalogue
 
-The Runtime publishes six canonical event types. Each has the same durable envelope and its own
+The Runtime publishes seven canonical event types. Each has the same durable envelope and its own
 `data` fields.
 
 | `@handle` constant | When the fact becomes visible | Event-specific `data` |
@@ -38,6 +38,7 @@ The Runtime publishes six canonical event types. Each has the same durable envel
 | `CONTEXT_OBSERVATION_COMMITTED` | An observation first becomes visible to authorized graph queries, or a commit updates its observable state, occupied geometry or data revision. Emit once per observation per commit. | `observationId`, canonical `observableUrn`, `operation` (`CREATED` or `UPDATED`), and `changed` listing the changed fields. Include a storage revision reference for a value change. For a relationship, use its observation ID for an authorized participant query. |
 | `CONTEXT_OBSERVATION_CEASED` | A committed cessation changes a current observation to historical. This is its lifecycle event for that commit. Match perception against the last visible occupied footprint. Retirement also stops the subject actor, so another subscriber must handle any cleanup that requires delivery. | `observationId`, `observableUrn`, the cessation `activityId`, and the effective modeled time when recorded. Keep scientific evidence in its authorized provenance record. |
 | `CONTEXT_TIME_ADVANCED` | The twin's committed modeled-time frontier moves forward. Emit once for the advance, after the facts made visible by that advance. Rebuilding the scheduler and completing several registrations at the same instant generate no extra ticks. | `from`, `to` and a timeline identifier. An interval subscription matches an advance that crosses it. Both endpoints are modeled instants. |
+| `CONTEXT_FEDERATION_ADVANCED` | A [watched composition](FEDERATED_TWINS.md#notify-a-deployed-twin) publishes a new coherent revision. Use a context behavior for this twin-wide fact. | `sourceContextId` and `sourceRevision`. Read the composition through its authorized API. |
 | `CONTEXT_COHORT_MEMBERSHIP_CHANGED` | A commit adds or removes a member. One record per changed pair keeps payload size bounded. Deliver to a subscriber that can see the cohort and member and whose scope includes the member or the monitored cohort. | `cohortId`, `memberId`, `operation` (`ADDED` or `REMOVED`). Removal uses the last visible membership. |
 | `CONTEXT_PERCEPTION_CHANGED` | A committed observation, reuse, query or explicit edit actually changes an observer's perceived extent. Deliver to that observer and authorized context monitors. | `observerId`, `previousRevision` (nullable on first assignment), `revision`, and `dimensions` such as `SPACE` or `TIME`. Fetch geometry separately if needed. |
 | `CONTEXT_OCCURRENCE_BOUNDARY` | The scheduler commits `START` or `END` for an individual modeled event. Match the event's occupied support and boundary instant. This lets a behavior react to a flood starting even when the clock also advances. | `observationId`, `observableUrn`, `boundary`, `instant`, and the scheduler's stable `boundaryId`. |
@@ -147,6 +148,60 @@ and console output. A reply is consumed by its matching request once. Late or du
 discarded. Ordinary AMQP publications retain their origin tag and suppress their own broker echo.
 The Runtime sends a journal wakeup to its exclusive broker queue. Its one-use ticket belongs to the
 current incarnation. Applications can use `eventId` to deduplicate external effects.
+
+## Live parent events
+
+A [hierarchical child](DIGITALTWINS.md#how-a-hierarchy-works) uses the same handlers
+for local and parent facts. For example, `@handle(CONTEXT_OBSERVATION_COMMITTED)`
+can react to an inherited reading by its usual observation ID. Check
+`data.sourceContextId` for the parent and `data.sourceRevision` for the change.
+The envelope's `contextId` is the child. Event IDs include the origin so one child
+can distinguish local and inherited events. Treat the ID as opaque. An ongoing
+subscription begins with new facts. The client can display earlier transitions from
+both timelines without submitting past events to a newly installed behavior.
+
+The source write and downstream pending deliveries commit together. Visibility
+uses the child's own audience and perception. For a forwarded modeled start
+or end, time-bounded recipients must cover the actual instant. An observation
+uses its perceived area and a passive task its occupied area. A monitoring
+grant cannot override this check. An offset on a parent occurrence
+follows the parent's modeled clock. Behaviors and direct messages stay in their
+own twin. A handler can add a local result without changing an inherited subject.
+
+The public client hint `UpstreamChanged` only invalidates a cached view. Actor
+delivery still uses a private wakeup and a journal checkpoint. A broker reconnect
+may coalesce or miss client hints. Reopen to read a fresh view and use the journal
+when each occurrence matters.
+
+## Observed events from a federation
+
+Install a [watch](FEDERATED_TWINS.md#notify-a-deployed-twin) on a local composition.
+A context behavior can use `@handle({{ earth:Storm }})` with its own worldview's
+concept. This receives the registration of an individual storm. A separate
+`@handle(CONTEXT_FEDERATION_ADVANCED)` receives a revision notice for each
+directly watched view. The composition waits for any pending calculations
+on that revision before publishing either kind of notification.
+
+Use `data.sourceEventId` to recognize the same event across compositions.
+`sourceContextId` and `sourceRevision` identify the delivering composition.
+`originId` and `sourceSequence` identify the source observation and replay position.
+The optional `observationId` belongs to the delivering composition.
+
+For a source exporting event evidence, use the same `phase = START`, `END` or
+`BOTH` selectors as for native observations. A bare selector still means
+registration. Each phase carries `data.sourcePhaseId` and a modeled boundary
+carries `data.modelTime`. The general `@handle(CONTEXT_OCCURRENCE_BOUNDARY)`
+receives `boundary`, `instant` and `boundaryId` for that same transition.
+Subscribing to both mechanisms can run two handlers. Offset alarms remain local
+to native scheduling. A context behavior sees the authorized feed. Observation
+behaviors and passive tasks need an intersecting perceived or occupied footprint
+respectively. This applies even to a monitor and is checked again on replay.
+Header-only exports have no shape or phase evidence.
+
+The same account's live child can receive semantic phases through a watched
+parent. Register a separate authorized watch for another account. Receipts collapse
+duplicate delivery paths to a single occurrence per recipient and phase. Checkpoint
+retries can still repeat an external action. See the [multi-hop storm example](DIGITAL_TWIN_COMMUNICATION.md#federated-registrations-across-hops).
 
 ## Subscriptions, delivery and restart
 

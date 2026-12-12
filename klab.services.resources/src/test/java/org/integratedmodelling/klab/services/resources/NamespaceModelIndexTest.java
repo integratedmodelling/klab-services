@@ -358,12 +358,13 @@ class NamespaceModelIndexTest {
   }
 
   @Test void namespaceConfigurationChangesInvalidateDetachedClaimsAndReindexWithoutTextChanges() {
-    for(String configuration:List.of("scenario","scope","criteria","disjoint","imports")) {
+    for(String configuration:List.of("scenario","scope","criteria","disjoint","imports","twin")) {
       var source=source("configured");var index=new NamespaceModelIndex(5);var catalog=mock(ModelCatalog.class);
       index.reconcile(List.of(source),catalog,scope,7,0);
       assertTrue(index.forTransport(source).getMetadata().containsKey(ResourcesService.NAMESPACE_ADMISSION_METADATA));
       switch(configuration) {
         case "scenario" -> source.setScenario(true);
+        case "twin" -> source.applyTwinProject(true);
         case "scope" -> source.setScope(KlabStatement.Scope.PRIVATE);
         case "criteria" -> source.getResolutionCriteria().put("lexical",1);
         case "disjoint" -> source.getDisjointNamespaces().add("other");

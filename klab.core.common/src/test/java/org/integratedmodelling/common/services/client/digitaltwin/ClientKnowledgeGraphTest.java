@@ -1,6 +1,7 @@
 package org.integratedmodelling.common.services.client.digitaltwin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,6 +79,25 @@ class ClientKnowledgeGraphTest {
     graph.ingestTransition(new org.integratedmodelling.klab.api.digitaltwin.TransitionCommit(
         1, "context", commit, List.of(journal), List.of()));
     assertSame(fresh, graph.getAsset(42, scope, RuntimeAsset.class));
+  }
+
+  @Test
+  void upstreamHintsInvalidateOnceAndOnlyForTheAddressedChild() {
+    when(scope.getId()).thenReturn("child");
+    var before = observation(421, null);
+    var after = observation(421, null);
+    graph.ingest(before);
+    var change = new org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange("child", "parent", 7);
+    var other = new org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange("other", "parent", 9);
+    assertFalse(graph.upstreamChanged(other));
+    assertSame(before, graph.getAsset(421, scope, RuntimeAsset.class));
+    long revision = graph.getSemanticRevision();
+    assertTrue(graph.upstreamChanged(change));
+    assertFalse(graph.upstreamChanged(change));
+    assertEquals(revision + 1, graph.getSemanticRevision());
+    when(runtime.getAsset(421, RuntimeAsset.class, scope)).thenReturn(after);
+    assertSame(after, graph.getAsset(421, scope, RuntimeAsset.class));
+    verify(runtime, times(1)).getAsset(421, RuntimeAsset.class, scope);
   }
 
   @Test

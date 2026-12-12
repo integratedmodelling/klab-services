@@ -44,8 +44,13 @@ public record DigitalTwinDefinition(
   }
 
   public record Template(
-      Integer idleTimeoutMinutes, List<String> persistentUsers, List<String> persistentGroups)
+      Integer idleTimeoutMinutes, List<String> persistentUsers, List<String> persistentGroups,
+      boolean hierarchical)
       implements Serializable {
+    public Template(Integer idleTimeoutMinutes, List<String> persistentUsers, List<String> persistentGroups) {
+      this(idleTimeoutMinutes, persistentUsers, persistentGroups, false);
+    }
+
     public Template {
       requireTimeout(idleTimeoutMinutes);
       persistentUsers = principals(persistentUsers);

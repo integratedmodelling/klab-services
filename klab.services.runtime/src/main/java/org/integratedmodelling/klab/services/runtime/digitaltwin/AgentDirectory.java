@@ -184,6 +184,8 @@ final class AgentDirectory {
         && !semantic(caller, next.observable(), ContextEvent.Selector.parse(key).concept(), true))
       return false;
     if (!(next.filters().get(key) instanceof Map<?, ?> options)) return true;
+    // The projected number is in the delivering composition's namespace.
+    if (options.containsKey("subject") && next.event().data().containsKey("sourceEventId")) return false;
     if (options.get("subject") instanceof Number id
         && id.longValue() != next.subject()
         && !(next.event().data().get("cohortId") instanceof Number cohort
@@ -206,6 +208,10 @@ final class AgentDirectory {
         long boundary = instant(next.event().data().get("instant"));
         return from <= boundary && boundary < to;
       }
+      if (next.event().data().containsKey("sourceContextId")
+          && next.event().data().get("modelTime") instanceof Number at
+          && !next.event().data().containsKey("offset"))
+        return from <= at.longValue() && at.longValue() < to;
       return scale != null && AgentPerception.overlaps(scale.getTime(), from, to);
     }
     return true;

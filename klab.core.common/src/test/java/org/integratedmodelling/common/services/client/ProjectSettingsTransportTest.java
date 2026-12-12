@@ -63,7 +63,7 @@ class ProjectSettingsTransportTest {
       var definition = new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition(
           "Basin", null, "demo.drainage", null, null,
           new org.integratedmodelling.klab.api.settings.DigitalTwinDefinition.Template(
-              90, java.util.List.of("alice"), java.util.List.of("Researchers")));
+              90, java.util.List.of("alice"), java.util.List.of("Researchers"), true));
       project.getSettings().setDigitalTwin(definition);
       assertTrue(client.submit(project, ResourcesService.SubmissionMode.REPLACE, null).isEmpty());
       assertEquals("/resources/api/v1/submit/PROJECT/REPLACE/imod", path.get());

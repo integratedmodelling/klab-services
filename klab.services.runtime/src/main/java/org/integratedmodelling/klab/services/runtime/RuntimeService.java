@@ -81,6 +81,7 @@ import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4JCl
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation;
 import org.integratedmodelling.klab.services.runtime.neo4j.FixedHostCompositions;
@@ -148,6 +149,7 @@ public class RuntimeService extends BaseService
   private java.util.concurrent.ScheduledFuture<?> directoryHeartbeat;
   private DelegatedSources delegatedSources;
   private ScheduledExecutorService federationReplay;
+  private int federationReplayBatch;
   private String lastSubscription = "";
   private String federationBoot;
 
@@ -302,8 +304,10 @@ public class RuntimeService extends BaseService
     if (System.getProperty("klab.federation.delegations.hub") != null && delegatedSources == null) {
       delegatedSources = new DelegatedSources(this::delegatedSourceRoute,this::dependencyProviderRoute);
       federationBoot = UUID.randomUUID().toString();
+      int delay = replaySetting("delaySeconds", 5, 60);
+      federationReplayBatch = replaySetting("batch", 8, 64);
       federationReplay = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("klab-federation-replay").factory());
-      federationReplay.scheduleWithFixedDelay(this::followCompositions,5,5,TimeUnit.SECONDS);
+      federationReplay.scheduleWithFixedDelay(this::followCompositions,delay,delay,TimeUnit.SECONDS);
     }
     projectTwinDeployments().recover();
     nextTemplateDeadline = knowledgeGraph.nextTemplateDeadline();
@@ -1057,14 +1061,14 @@ public class RuntimeService extends BaseService
                 "Existing-result causal admission returned no guard");
     boolean promote =
         !nested
-            && explicitAgent
+            && explicitAgent && !result.isInherited()
             && result.getId() > 0
             && !Boolean.TRUE.equals(
                 result
                     .getMetadata()
                     .get(org.integratedmodelling.klab.api.knowledge.DefaultObserver.EXPLICIT));
     var activeObserver = nested ? null : scope.getObserver();
-    boolean perceive = activeObserver != null && result.getGeometry() != null;
+    boolean perceive = activeObserver != null && !activeObserver.isInherited() && result.getGeometry() != null;
     if (existingGuard == null && !promote && !perceive) return result;
     var graph = scope.getDigitalTwin().getKnowledgeGraph();
     try (var transaction = graph.createTransaction(scope)) {
@@ -3365,14 +3369,17 @@ public class RuntimeService extends BaseService
       return null;
     }
 
-    for (var sibling :
-        submissionScope
-            .getDigitalTwin()
-            .getKnowledgeGraph()
-            .query(Observation.class, submissionScope)
-            .source(cohort)
-            .along(GraphModel.Relationship.HAS_MEMBER)
-            .run(submissionScope)) {
+    var graph = submissionScope.getDigitalTwin().getKnowledgeGraph();
+    var members = graph.query(Observation.class, submissionScope)
+        .source(cohort).along(GraphModel.Relationship.HAS_MEMBER);
+    var parent = templateParent(submissionScope);
+    if (parent != null && observation.getUrn() != null) {
+      // Preserve named identity across the two catalogs in the same graph request.
+      members = members.or(graph.query(Observation.class, submissionScope).where(
+          GraphModel.Fields.URN, KnowledgeGraph.Query.Operator.EQUALS,
+          ObservationImpl.catalogUrn(parent, observation.getUrn())));
+    }
+    for (var sibling : members.run(submissionScope)) {
       if (identificationStrategy.compare(observation, sibling) == 0) {
         return sibling;
       }
@@ -3862,6 +3869,21 @@ public class RuntimeService extends BaseService
     return cohortFor(observable, scope, addCohortIfMissing, true);
   }
 
+  private static String templateParent(ContextScope scope) {
+    return scope.getConfiguration() instanceof ConfigurationImpl config && config.deploymentSource() != null
+        ? config.deploymentSource().parentId() : null;
+  }
+
+  private static List<Cohort> matchingCohorts(KnowledgeGraph graph, ContextScope scope,
+      String observable, boolean writable) {
+    var candidates = graph.query(Cohort.class, scope).source(RuntimeAsset.CONTEXT_ASSET)
+        .along(GraphModel.Relationship.HAS_CHILD)
+        .where(GraphModel.Cohort.OBSERVABLE_FIELD, KnowledgeGraph.Query.Operator.EQUALS, observable)
+        .run(scope);
+    if (!writable) return candidates;
+    return candidates.stream().filter(cohort -> !cohort.isInherited()).toList();
+  }
+
   private Cohort cohortFor(
       Semantics observable,
       ContextScope scope,
@@ -3891,6 +3913,7 @@ public class RuntimeService extends BaseService
       }
       var canonicalCohortObservable = cohortObservable;
 
+      boolean writable = addCohortIfMissing && templateParent(scope) != null;
       // local uncommitted
       for (var transaction = scope.getCurrentTransaction();
           transaction != null;
@@ -3900,6 +3923,7 @@ public class RuntimeService extends BaseService
                 .filter(
                     a ->
                         a instanceof Cohort cohort
+                            && (!writable || !cohort.isInherited())
                             && cohort
                                 .getObservable()
                                 .getUrn()
@@ -3913,16 +3937,7 @@ public class RuntimeService extends BaseService
       }
 
       var knowledgeGraph = scope.getDigitalTwin().getKnowledgeGraph();
-      var result =
-          knowledgeGraph
-              .query(Cohort.class, scope)
-              .source(RuntimeAsset.CONTEXT_ASSET)
-              .along(GraphModel.Relationship.HAS_CHILD)
-              .where(
-                  GraphModel.Cohort.OBSERVABLE_FIELD,
-                  KnowledgeGraph.Query.Operator.EQUALS,
-                  canonicalCohortObservable.getUrn())
-              .run(scope);
+      var result = matchingCohorts(knowledgeGraph, scope, canonicalCohortObservable.getUrn(), writable);
 
       if (result.isEmpty() && !configurationRoot) {
         /*
@@ -3939,6 +3954,7 @@ public class RuntimeService extends BaseService
                 .stream()
                 .filter(
                     cohort -> {
+                      if (writable && cohort.isInherited()) return false;
                       var existingBase =
                           reasoner.baseSubstantialType(
                               cohort.getObservable().getSemantics(), scope);
@@ -3966,16 +3982,7 @@ public class RuntimeService extends BaseService
            * the observation that first required it later fails.
            */
           synchronized (knowledgeGraph) {
-            result =
-                knowledgeGraph
-                    .query(Cohort.class, scope)
-                    .source(RuntimeAsset.CONTEXT_ASSET)
-                    .along(GraphModel.Relationship.HAS_CHILD)
-                    .where(
-                        GraphModel.Cohort.OBSERVABLE_FIELD,
-                        KnowledgeGraph.Query.Operator.EQUALS,
-                        canonicalCohortObservable.getUrn())
-                    .run(scope);
+            result = matchingCohorts(knowledgeGraph, scope, canonicalCohortObservable.getUrn(), writable);
             if (!result.isEmpty()) {
               return result.getFirst();
             }
@@ -3986,16 +3993,7 @@ public class RuntimeService extends BaseService
               throw new KlabIllegalStateException(e);
             }
 
-            result =
-                knowledgeGraph
-                    .query(Cohort.class, scope)
-                    .source(RuntimeAsset.CONTEXT_ASSET)
-                    .along(GraphModel.Relationship.HAS_CHILD)
-                    .where(
-                        GraphModel.Cohort.OBSERVABLE_FIELD,
-                        KnowledgeGraph.Query.Operator.EQUALS,
-                        canonicalCohortObservable.getUrn())
-                    .run(scope);
+            result = matchingCohorts(knowledgeGraph, scope, canonicalCohortObservable.getUrn(), writable);
             if (result.isEmpty()) {
               throw new KlabIllegalStateException(
                   "Cohort transaction completed without persisting "
@@ -5430,7 +5428,7 @@ public class RuntimeService extends BaseService
           results.add(candidate);
         }
       } catch (SourceExport.Failure denied) {
-        // A listing may only include entries for which both source authorities still answer.
+        // A listing may only include entries for which all source authorities still answer.
         if (denied.reason != SourceExport.Reason.FORBIDDEN && denied.reason != SourceExport.Reason.NOT_FOUND
             && denied.reason != SourceExport.Reason.EXPIRED && denied.reason != SourceExport.Reason.GENERATION) throw denied;
       }
@@ -5523,21 +5521,29 @@ public class RuntimeService extends BaseService
 
   @Override
   public TwinComposition.Activated composeContexts(TwinComposition request, UserScope caller) {
-    if (request == null || request.version()!=TwinComposition.READ_ONLY_VERSION &&
+    if (request == null || request.scientific() &&
         !(Boolean.getBoolean("klab.federation.science.enabled") && delegatedSources!=null
-            && request.version()==TwinComposition.VERSION && StorageManagerImpl.canPublishSharedRevisions(this)
-            && List.of(request.left(),request.right()).stream().allMatch(s -> s.focusPath().isEmpty()
-                && s.observerId()==null && !TwinComposition.isProjection(s.contextId()))))
+            && StorageManagerImpl.canPublishSharedRevisions(this)
+            && request.sources().stream().allMatch(s -> s.focusPath().isEmpty()
+                && s.observerId()==null)))
       throw new UnsupportedOperationException("Request the fixed-host read-only composition profile");
-    if (!serviceId().equals(request.left().runtimeId()))
-      throw new IllegalArgumentException("The coordinating Runtime must host the left source");
+    if (!serviceId().equals(request.hostId()))
+      throw new IllegalArgumentException("Send the composition request to its selected coordinator");
     String principal = compositionPrincipal(caller);
     // The verified caller's default session is independent of either source's owner.
     var session = caller.getUserSession(this);
     if (!(session instanceof ServiceSessionScope destination) || !ScopeManager.allowsManagedScope(destination,caller)
         || !serviceId().equals(destination.getHostServiceId()))
       throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
-    return coordinator(principal,request.requestId(),null).compose(principal,session.getId(),request,compositionSources(caller));
+    var coordinator=coordinator(principal,request.requestId(),null);
+    if (request.sources().stream().noneMatch(s -> serviceId().equals(s.runtimeId()) && TwinComposition.isProjection(s.contextId())))
+      return coordinator.compose(principal,session.getId(),request,compositionSources(caller));
+    return coordinator.compose(linkReader(caller,principal),session.getId(),request,compositionSources(caller));
+  }
+
+  private static TwinLinkPolicy.Identity linkReader(UserScope caller,String principal) {
+    var scope=(ServiceUserScope)caller;
+    return TwinLinkPolicy.Identity.verified(principal,scope.authenticatedIssuer(),scope.authenticatedGroupNames());
   }
 
   private static String compositionPrincipal(UserScope caller) {
@@ -5555,10 +5561,10 @@ public class RuntimeService extends BaseService
       if (managed != null) {
         var writer = compositionDirectory.writer(managed);
         if (!serviceId().equals(writer.placement().host())) throw new TwinComposition.Conflict("The composition moved to another host");
-        return coordinator.asWriter(writer);
+        return coordinator.asWriter(writer).notifying(this::notifyDownstream);
       }
     }
-    return coordinator.onHost(serviceId());
+    return coordinator.onHost(serviceId()).notifying(this::notifyDownstream);
   }
 
   private void requireSharedPlacement() {
@@ -5614,6 +5620,16 @@ public class RuntimeService extends BaseService
     return window;
   }
 
+  @Override public TwinLinkPolicy twinLinks(String id,UserScope owner) {
+    compositionPrincipal(owner);
+    return knowledgeGraph.twinLinks(id,serviceId(),owner,null);
+  }
+
+  @Override public TwinLinkPolicy setTwinLinks(String id,TwinLinkPolicy policy,UserScope owner) {
+    compositionPrincipal(owner);
+    return knowledgeGraph.twinLinks(id,serviceId(),owner,Objects.requireNonNull(policy));
+  }
+
   public void setSourcePolicy(String id,UUID grant,org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy policy,
                               UserScope caller) {
     compositionPrincipal(caller);
@@ -5638,7 +5654,79 @@ public class RuntimeService extends BaseService
     if (!before.grant().equals(after.grant()) || !before.selection().equals(after.selection())
         || !operation.equals(sequence==null ? knowledgeGraph.delegatedWindow(request,after) : knowledgeGraph.delegatedWindow(request,after,sequence)))
       throw new TwinComposition.Conflict("The source changed while reading a delegated window");
+    verifyUpstreamResult(request.publication(),after,null);
     return window;
+  }
+
+  public SourceExport.Reply exportDelegated(SourceExport.Request request,TwinDelegation.Decision reader) {
+    var reply=knowledgeGraph.delegatedExport(request,reader);
+    if (!TwinComposition.isProjection(request.source().contextId())) return reply;
+    return releasePublication(request,reply,reader.reader(),release -> knowledgeGraph.delegatedExport(release,reader));
+  }
+
+  /** Recheck a producer before handing out a page, including between follower sweeps. */
+  private SourceExport.Reply releasePublication(SourceExport.Request request,SourceExport.Reply reply,TwinLinkPolicy.Identity reader,
+                                                java.util.function.Consumer<SourceExport.Request> discard) {
+    if (request.operation()==SourceExport.Operation.RELEASE) return reply;
+    try {
+      confirmPublisher(request.source(),reply.generation(),reader,reader);
+      return reply;
+    } catch (RuntimeException denied) {
+      if (request.operation()==SourceExport.Operation.OPEN) {
+        try { discard.accept(reply.resume(SourceExport.Operation.RELEASE,null,0)); }
+        catch (RuntimeException cleanup) { denied.addSuppressed(cleanup); }
+      }
+      throw denied;
+    }
+  }
+
+  /** A producer may name a new recipient only with the contributing providers' approval.
+   * No new reader acquires another account's credentials or context privileges. */
+  public void checkPublicationPolicy(TwinDelegation.Decision decision,TwinLinkPolicy.Identity beneficiary) {
+    knowledgeGraph.checkSourcePolicy(decision,beneficiary);
+    var input=decision.selection().source();
+    if (beneficiary!=null && TwinComposition.isProjection(input.contextId())) {
+      confirmPublisher(input,decision.selection().generation(),decision.reader(),beneficiary);
+    }
+  }
+
+  private void confirmPublisher(TwinComposition.Source source,UUID generation,TwinLinkPolicy.Identity reader,
+                                TwinLinkPolicy.Identity beneficiary) {
+    var binding=knowledgeGraph.compositions().onHost(serviceId()).publicationAuthority(reader,source,generation,beneficiary.principal());
+    if (binding.isEmpty()) return;
+    if (delegatedSources==null) throw new SourceExport.Failure(SourceExport.Reason.UNAVAILABLE);
+    var authority=binding.get();
+    for (var origin : authority.origins()) {
+      boolean contributes=authority.contributors().contains(origin.twin()+"/"+origin.generation());
+      confirmOrigin(authority.producer(),source.contextId(),authority.grant(),origin.source(),origin.twin(),
+          origin.generation(),contributes ? beneficiary : null);
+    }
+    checkDependencies(source.contextId(),authority.grant(),authority.dependencies());
+  }
+
+  public SourceValues.Evidence readDelegatedEvidence(TwinDelegation.Provenance call,TwinDelegation.Decision authority) {
+    var evidence=knowledgeGraph.productionEvidence(call,authority);
+    verifyUpstreamResult(call.revision(),authority,call.bearer());
+    return evidence;
+  }
+
+  /** Downstream consent cannot outlive the actual producer's input and dependency proofs. */
+  private void verifyUpstreamResult(SourceValues.Revision revision,TwinDelegation.Decision reader,
+                                    SourceValues.AuthorityIdentity bearer) {
+    if (!TwinComposition.isProjection(revision.source().contextId())) return;
+    if (delegatedSources==null) throw new SourceExport.Failure(SourceExport.Reason.UNAVAILABLE);
+    var recipient=reader.reader();
+    var owner=knowledgeGraph.compositions().onHost(serviceId());
+    String context=revision.source().contextId();
+    var publication=owner.calculations().exported(recipient,revision);
+    String principal=publication.producer();
+    var stored=publication.stored();
+    if (bearer!=null && stored.version().evidence().ports().stream()
+        .anyMatch(p -> !bearer.equals(p.evidence().bearerIdentity())))
+      throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+    var request=owner.requestId(context,principal);
+    owner.authorize(context,principal,compositionSources(null));
+    checkResultEvidence(request,stored,owner,principal,principal.equals(recipient.principal()) ? null : recipient);
   }
 
   private java.util.function.Function<SourceExport.Request,SourceExport.Reply> sourceExchange(UserScope caller) {
@@ -5699,7 +5787,7 @@ public class RuntimeService extends BaseService
     return java.net.URI.create(url);
   }
 
-  /** Redeem only a Hub grant that both sources recognize for the creator and this published cut. */
+  /** Redeem only a Hub grant that each source recognizes for the creator and this published cut. */
   @Override public TwinComposition.Outcome bindCompositionDelegation(UUID request,UUID grant,UserScope caller) {
     if (grant==null) throw new SourceExport.Failure(SourceExport.Reason.INVALID);
     return bindDependencies(request,new TwinDelegation.Binding(grant,List.of()),caller);
@@ -5719,30 +5807,36 @@ public class RuntimeService extends BaseService
         throw new TwinComposition.Conflict("The grant already has a different dependency manifest");
       return coordinator.refresh(principal,request,compositionSources(caller));
     }
-    var selected = coordinator.request(principal,request);
-    if (TwinComposition.isProjection(selected.left().contextId()) || TwinComposition.isProjection(selected.right().contextId()))
-      throw new UnsupportedOperationException("Nested inputs currently require the creator's online source authority");
+    // A nested subscription needs new authority for every original selection, even when two
+    // routes reach the same native source. No parent's delegation is inherited by a descendant.
+    var branches = coordinator.origins(principal,request);
     var cut = coordinator.outcome(principal,request);
     if (cut.state() != TwinComposition.State.ACTIVE) throw new TwinComposition.Pending();
-    var branches = List.of(selected.left(),selected.right());
+    if (branches.size()!=cut.sources().size()) throw new TwinComposition.Pending();
     var historySides = new ArrayList<Integer>();
     for (int i = 0; i < branches.size(); i++) {
       var source = branches.get(i);
-      var decision = delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(grant,cut.contextId(),
-          source.contextId(),TwinDelegation.Permission.HEADERS));
       var origin = cut.sources().get(i);
-      if (decision == null || !grant.equals(decision.grant()) || !serviceId().equals(decision.host())
-          || !cut.contextId().equals(decision.context()) || !caller.getUser().getUsername().equals(decision.subject())
-          || !Objects.equals(((ServiceUserScope)caller).authenticatedIssuer(),decision.issuer())
-          || decision.permission() != TwinDelegation.Permission.HEADERS || decision.expires() <= System.currentTimeMillis()
-          || !source.equals(decision.selection().source()) || !origin.twin().equals(decision.selection().twin())
-          || !origin.generation().equals(decision.selection().generation()))
-        throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+      var decision = confirmOrigin(principal,cut.contextId(),grant,source,origin.twin(),origin.generation(),null);
       if (decision.selection().permissions().contains(TwinDelegation.Permission.HISTORY)) historySides.add(i);
     }
     checkDependencies(cut.contextId(),grant,binding.dependencies());
     coordinator.bind(principal,request,binding,cut.projectionRevision(),compositionSources(caller),historySides);
     return coordinator.refresh(principal,request,compositionSources(caller));
+  }
+
+  private TwinDelegation.Decision confirmOrigin(String principal,String context,UUID grant,
+                                                 TwinComposition.Source source,UUID twin,UUID generation,TwinLinkPolicy.Identity beneficiary) {
+    var decision = delegatedSources.check(source.runtimeId(),TwinDelegation.Authorization.release(grant,context,
+        source.contextId(),TwinDelegation.Permission.HEADERS,beneficiary));
+    if (decision == null || !grant.equals(decision.grant()) || !serviceId().equals(decision.host())
+        || !context.equals(decision.context()) || decision.permission()!=TwinDelegation.Permission.HEADERS
+        || !principal.equals(org.integratedmodelling.klab.api.knowledge.DefaultObserver.accountIdentity(
+            decision.subject(),decision.issuer())) || decision.expires()<=System.currentTimeMillis()
+        || !source.equals(decision.selection().source()) || !twin.equals(decision.selection().twin())
+        || !generation.equals(decision.selection().generation()))
+      throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+    return decision;
   }
 
   private void checkDependencies(String context,UUID grant,List<TwinDelegation.Dependency> dependencies) {
@@ -5752,9 +5846,17 @@ public class RuntimeService extends BaseService
     }
   }
 
+  private static int replaySetting(String name,int fallback,int maximum) {
+    String key="klab.federation.replay."+name;
+    int configured=Integer.parseInt(System.getProperty(key,Integer.toString(fallback)));
+    if (configured<1 || configured>maximum) throw new IllegalArgumentException(key+" must be between 1 and "+maximum);
+    return configured;
+  }
+
   private void followCompositions() {
     try {
-      lastSubscription = knowledgeGraph.compositions().onHost(serviceId()).follow(lastSubscription,8,compositionSources(null),
+      lastSubscription = knowledgeGraph.compositions().onHost(serviceId()).notifying(this::notifyDownstream)
+          .follow(lastSubscription,federationReplayBatch,compositionSources(null),
           federationBoot, s -> checkDependencies(s.context(),s.grant(),s.dependencies()),this::recomputePending);
     } catch (RuntimeException unavailable) {
       Logging.INSTANCE.warn("Could not read the composition replay queue",unavailable);
@@ -5766,20 +5868,22 @@ public class RuntimeService extends BaseService
     var coordinator=knowledgeGraph.compositions().onHost(serviceId());
     var store=coordinator.calculations();
     var jobs=store.pending(subscription);
+    if (jobs.isEmpty()) return;
+    if (!Boolean.getBoolean("klab.federation.science.enabled")) throw new SourceExport.Failure(SourceExport.Reason.UNAVAILABLE);
+    // The intent's routes are immutable. Recheck permissions for each actual execution.
+    var origins=coordinator.origins(subscription.principal(),subscription.request());
     for (var output : jobs) {
-      if (!Boolean.getBoolean("klab.federation.science.enabled")) throw new SourceExport.Failure(SourceExport.Reason.UNAVAILABLE);
-      var intent=coordinator.request(subscription.principal(),subscription.request());
       var actorId=output.calculation().inputs().bearer().authority().provider();
       var reasoner=serviceScope().getServices(Reasoner.class).stream().filter(r -> r instanceof org.integratedmodelling.klab.services.base.BaseService
           && actorId.equals(r.serviceId())).findFirst().orElseThrow(() -> new SourceExport.Failure(SourceExport.Reason.UNAVAILABLE));
       TwinDelegation.Decision principal=null;
       var groups=new HashSet<String>();
-      for (var source : List.of(intent.left(),intent.right())) {
+      for (var source : origins) {
         var decision=delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(subscription.grant(),subscription.context(),
-            source.contextId(),TwinDelegation.Permission.DERIVE));
+            source.contextId(),TwinDelegation.Permission.HEADERS));
         if (decision==null || !subscription.grant().equals(decision.grant()) || !serviceId().equals(decision.host())
             || !subscription.context().equals(decision.context()) || decision.expires()<=System.currentTimeMillis()
-            || !source.equals(decision.selection().source()) || decision.permission()!=TwinDelegation.Permission.DERIVE)
+            || !source.equals(decision.selection().source()) || decision.permission()!=TwinDelegation.Permission.HEADERS)
           throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
         if (principal==null) { principal=decision; groups.addAll(decision.groups()); }
         else {
@@ -5882,7 +5986,7 @@ public class RuntimeService extends BaseService
     String principal = compositionPrincipal(caller);
     if (delegatedSources == null) throw new UnsupportedOperationException("Delegated source evidence is disabled");
     var coordinator = coordinator(principal,requestId,null);
-    if (calculation!=null && (!Boolean.getBoolean("klab.federation.science.enabled") || coordinator.request(principal,requestId).version()!=TwinComposition.VERSION))
+    if (calculation!=null && (!Boolean.getBoolean("klab.federation.science.enabled") || !coordinator.request(principal,requestId).scientific()))
       throw ProjectionGraph.readOnly();
     var cut = coordinator.outcome(principal,requestId);
     if (cut.contextId() == null) throw new TwinComposition.Pending();
@@ -5904,8 +6008,6 @@ public class RuntimeService extends BaseService
         throw new TwinComposition.Conflict("One observation has two requested publications at this cut");
     }
     var selected = coordinator.selectedRevisions(principal,requestId,inputs.projectionRevision(),heads);
-    if (inputs.model()!=null && selected.values().stream().map(s -> s.revision().twin()).distinct().count()!=2)
-      throw new TwinComposition.Conflict("The selected model requires contributions from both source twins");
     var grant = selected.values().iterator().next().grant();
     if (grant==null) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
     var dependencies = coordinator.dependencies(principal,requestId,grant);
@@ -6020,11 +6122,16 @@ public class RuntimeService extends BaseService
   }
 
   private void checkDerivation(TwinComposition.Source source,UUID grant,String context,boolean releaseValues,boolean retain) {
+    checkDerivation(source,grant,context,releaseValues,retain,null);
+  }
+
+  private void checkDerivation(TwinComposition.Source source,UUID grant,String context,boolean releaseValues,
+                               boolean retain,TwinLinkPolicy.Identity beneficiary) {
     delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(grant,context,source.contextId(),TwinDelegation.Permission.DERIVE));
     if (releaseValues)
       delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(grant,context,source.contextId(),TwinDelegation.Permission.VALUES));
     if (retain) {
-      delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(grant,context,source.contextId(),TwinDelegation.Permission.RETAIN));
+      delegatedSources.check(source.runtimeId(),TwinDelegation.Authorization.release(grant,context,source.contextId(),TwinDelegation.Permission.RETAIN,beneficiary));
       delegatedSources.check(source.runtimeId(),new TwinDelegation.Authorization(grant,context,source.contextId(),TwinDelegation.Permission.HISTORY));
     }
   }
@@ -6049,6 +6156,11 @@ public class RuntimeService extends BaseService
   }
 
   private void checkResultEvidence(UUID request,RetainedCalculations.Stored stored,FixedHostCompositions coordinator,String principal) {
+    checkResultEvidence(request,stored,coordinator,principal,null);
+  }
+
+  private void checkResultEvidence(UUID request,RetainedCalculations.Stored stored,FixedHostCompositions coordinator,
+                                   String principal,TwinLinkPolicy.Identity beneficiary) {
     var evidence=stored.version().evidence();
     var context=evidence.context();
     var dependencies=coordinator.dependencies(principal,request,stored.grant());
@@ -6057,7 +6169,7 @@ public class RuntimeService extends BaseService
       var input=source.input().revision();
       var expected=evidence.ports().stream().map(SourceValues.VerifiedPort::evidence).filter(p -> p.twin().equals(input.twin())
           && p.generation().equals(input.generation()) && p.observationId()==input.observationId() && p.revision().equals(input.revision())).findFirst().orElseThrow();
-      checkDerivation(input.source(),stored.grant(),context,true,true);
+      checkDerivation(input.source(),stored.grant(),context,true,true,beneficiary);
       var actual=delegatedSources.evidence(context,stored.grant(),input,expected.bearerIdentity(),source.sequence()).verify(input,expected.bearerIdentity());
       if (!expected.equals(actual)) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
     }
@@ -6152,6 +6264,36 @@ public class RuntimeService extends BaseService
     finally { if (outcome.contextId() != null) getScopeManager().releaseScope(outcome.contextId()); }
   }
 
+  /** A signal-only watch must be explicitly installed by the owner of both contexts. */
+  @Override
+  public void watchComposition(String destination, String source, boolean subscribe, UserScope caller) {
+    String principal = compositionPrincipal(caller);
+    var host = coordinator(principal, null, source);
+    long authorized = subscribe ? host.authorize(source, principal, compositionSources(caller)) : 0;
+    host.watch(source, principal, destination, subscribe, authorized);
+  }
+
+  /** Only called after commit. Offline contexts consume their durable handler backlog on reopen. */
+  public void notifyDownstream(String source, Collection<String> destinations, long revision) {
+    notifyDownstream(source, destinations, revision, false);
+  }
+
+  public void notifyDownstream(String source, Collection<String> destinations, long revision,
+                               boolean parentValuesChanged) {
+    for (String id : destinations) {
+      try {
+        var scope = getScopeManager().getScope(id, ServiceContextScope.class);
+        if (scope == null || !(scope.getDigitalTwin() instanceof DigitalTwinImpl twin)) continue;
+        if (parentValuesChanged) twin.parentValuesCommitted(source, scope);
+        twin.contextEventsCommitted();
+        scope.publishUpstream(new org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange(
+            id, source, revision));
+      } catch (RuntimeException failure) {
+        Logging.INSTANCE.warn("Unable to notify downstream context " + id + ": " + failure.getMessage());
+      }
+    }
+  }
+
   private long authorizeProjection(String id, UserScope caller) {
     String principal = compositionPrincipal(caller);
     return coordinator(principal,null,id).authorize(id,principal,compositionSources(caller));
@@ -6191,8 +6333,16 @@ public class RuntimeService extends BaseService
     if (request == null || !serviceId().equals(request.source().runtimeId()))
       throw new SourceExport.Failure(SourceExport.Reason.INVALID);
     var id = request.source().contextId();
+    if (TwinComposition.isProjection(id)) {
+      var reader=linkReader(caller,compositionPrincipal(caller));
+      var publication=request.operation()==SourceExport.Operation.LINEAGE
+          ? knowledgeGraph.compositions().onHost(serviceId()).lineage(reader,request.source())
+          : knowledgeGraph.exportSource(request,caller);
+      return releasePublication(request,publication,reader,release -> knowledgeGraph.exportSource(release,caller));
+    }
     var live = getScopeManager().getScope(id, ContextScope.class);
-    if (live != null && authorizedLiveConfiguration(id, caller, live) == null)
+    if (live != null && authorizedLiveConfiguration(id, caller, live,
+        caller instanceof ServiceUserScope service ? service.authenticatedGroups() : caller.getUser().getGroups()) == null)
       throw new SourceExport.Failure(SourceExport.Reason.NOT_FOUND);
     var reply = knowledgeGraph.exportSource(request, caller);
     if (compositionDirectory != null && request.operation() == SourceExport.Operation.OPEN) {
@@ -6237,6 +6387,11 @@ public class RuntimeService extends BaseService
   }
 
   private DigitalTwin.Configuration authorizedLiveConfiguration(String scopeId, UserScope scope, ContextScope contextScope) {
+    return authorizedLiveConfiguration(scopeId,scope,contextScope,scope.getUser().getGroups());
+  }
+
+  private DigitalTwin.Configuration authorizedLiveConfiguration(String scopeId,UserScope scope,ContextScope contextScope,
+      java.util.Collection<org.integratedmodelling.klab.api.identities.Group> groups) {
     var configuration = contextScope.getConfiguration();
     if (templateInstance(configuration) && !knowledgeGraph.isPublishedDeployment(scopeId)) return null;
     var requestingUser = scope.getUser();
@@ -6245,7 +6400,7 @@ public class RuntimeService extends BaseService
     if ((owner != null && owner.equals(requestingUser.getUsername()))
         || (accessRights != null
             && accessRights.checkAuthorization(
-                requestingUser.getUsername(), requestingUser.getGroups()))) {
+                requestingUser.getUsername(), groups))) {
       return configuration;
     }
 

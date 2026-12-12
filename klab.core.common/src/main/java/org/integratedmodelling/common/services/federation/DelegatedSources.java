@@ -41,8 +41,23 @@ public final class DelegatedSources implements AutoCloseable {
     };
   }
 
+  // Preserve earlier request shapes when no additional approval is required.
+  // A strict peer must reject an unsupported release check.
+  static Map<String,Object> authorizationBody(Authorization permission) {
+    var body=new java.util.LinkedHashMap<String,Object>();
+    body.put("grant",permission.grant());
+    body.put("context",permission.context());
+    body.put("sourceContext",permission.sourceContext());
+    body.put("permission",permission.permission());
+    if (permission.resultReader()!=null) body.put("resultReader",permission.resultReader());
+    if (!permission.resultGroups().isEmpty()) body.put("resultGroups",permission.resultGroups());
+    return body;
+  }
+
   public Decision check(String runtime,Authorization permission) {
-    try { return transport(runtime).call("POST",ServicesAPI.RUNTIME.DELEGATED_AUTHORIZATION,permission,Decision.class); }
+    try {
+      return transport(runtime).call("POST",ServicesAPI.RUNTIME.DELEGATED_AUTHORIZATION,authorizationBody(permission),Decision.class);
+    }
     catch (FederationHttp.Failure failure) { throw sourceFailure(failure); }
   }
   public SourceValues.Window values(String context,UUID grant,SourceValues.Request request) {

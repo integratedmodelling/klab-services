@@ -79,7 +79,7 @@ public class DelegatedSourceController implements AutoCloseable {
     if (call.request() == null || !server.klabService().serviceId().equals(call.request().source().runtimeId()))
       throw new SourceExport.Failure(SourceExport.Reason.INVALID);
     var authority = decision(call.grant(),call.context(),call.request().source().contextId(),Permission.HEADERS,tls);
-    var reply = server.klabService().getMainKnowledgeGraph().delegatedExport(call.request(),authority);
+    var reply = server.klabService().exportDelegated(call.request(),authority);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reply);
   }
   @PostMapping(ServicesAPI.RUNTIME.DELEGATED_VALUES)
@@ -95,7 +95,7 @@ public class DelegatedSourceController implements AutoCloseable {
   public ResponseEntity<Decision> authorization(@RequestBody String json,HttpServletRequest tls) {
     var call = body(json,Authorization.class);
     var authority = decision(call.grant(),call.context(),call.sourceContext(),call.permission(),tls);
-    server.klabService().getMainKnowledgeGraph().checkSourcePolicy(authority);
+    server.klabService().checkPublicationPolicy(authority,call.recipient());
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(authority);
   }
   @PostMapping(ServicesAPI.RUNTIME.DELEGATED_PROVENANCE)
@@ -105,7 +105,7 @@ public class DelegatedSourceController implements AutoCloseable {
     if (revision == null || !server.klabService().serviceId().equals(revision.source().runtimeId()))
       throw new SourceExport.Failure(SourceExport.Reason.INVALID);
     var authority = decision(call.grant(),call.context(),revision.source().contextId(),Permission.PROVENANCE,tls);
-    var evidence = server.klabService().getMainKnowledgeGraph().productionEvidence(call,authority);
+    var evidence = server.klabService().readDelegatedEvidence(call,authority);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(evidence);
   }
   @Override public void close() { hub.close(); }

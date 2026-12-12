@@ -30,6 +30,7 @@ import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +43,30 @@ class ClientTwinCompositionTest {
   private ClientUserScope caller;
   private RuntimeClient a, b;
   private ClientContextScope left, right;
+
+  @Test void compositionWatchUsesAuthenticatedBodylessRequests() throws Exception {
+    var calls = new CopyOnWriteArrayList<String>();
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      calls.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+          + exchange.getRequestHeaders().getFirst("Authorization") + " " + exchange.getRequestBody().readAllBytes().length);
+      exchange.sendResponseHeaders(204, -1);
+      exchange.close();
+    });
+    server.start();
+    try (var http = Utils.Http.getClient("http://127.0.0.1:" + server.getAddress().getPort(), null)) {
+      var field = BaseServiceClient.class.getDeclaredField("client");
+      field.setAccessible(true);
+      field.set(a, http);
+      doCallRealMethod().when(a).watchComposition(anyString(), anyString(), anyBoolean(), any());
+      a.watchComposition("session.child", "session.composed", true, caller);
+      a.watchComposition("session.child", "session.composed", false, caller);
+      var expected = " /api/v1/twin-deployments/session.child/federated-events/session.composed caller-credential 0";
+      assertEquals(List.of("PUT" + expected, "DELETE" + expected), calls);
+    } finally {
+      server.stop(0);
+    }
+  }
 
   private ClientUserScope caller() {
     var identity = mock(UserIdentity.class);
@@ -89,6 +114,36 @@ class ClientTwinCompositionTest {
     var observation = new ObservationImpl();
     observation.setId(id);
     return observation;
+  }
+
+  @Test void linkManagementSendsOwnerCredentialsAndPreservesAnExplicitEmptyList() throws Exception {
+    var calls=new CopyOnWriteArrayList<String>();
+    var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+    var initial=new TwinLinkPolicy(0,List.of());
+    var installed=new TwinLinkPolicy(1,List.of());
+    server.createContext(ServicesAPI.RUNTIME.TWIN_LINKS.replace("{id}",left.getId()),exchange -> {
+      var method=exchange.getRequestMethod();
+      calls.add(method+" "+exchange.getRequestHeaders().getFirst("Authorization"));
+      if (method.equals("POST")) calls.add(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
+      var body=Utils.Json.asString(method.equals("POST") ? installed : initial).getBytes(StandardCharsets.UTF_8);
+      exchange.getResponseHeaders().set("Content-Type","application/json");
+      exchange.sendResponseHeaders(200,body.length);
+      try (var out=exchange.getResponseBody()) { out.write(body); }
+    });
+    server.start();
+    try (var http=Utils.Http.getClient("http://127.0.0.1:"+server.getAddress().getPort(),null)) {
+      var field=BaseServiceClient.class.getDeclaredField("client");
+      field.setAccessible(true);
+      field.set(a,http);
+      doCallRealMethod().when(a).twinLinks(any(),any());
+      doCallRealMethod().when(a).setTwinLinks(any(),any(),any());
+      assertEquals(initial,a.twinLinks(left.getId(),caller));
+      assertEquals(installed,a.setTwinLinks(left.getId(),initial,caller));
+      assertEquals(List.of("GET caller-credential","POST caller-credential"),calls.subList(0,2));
+      assertEquals(initial,new com.fasterxml.jackson.databind.ObjectMapper()
+          .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+          .readValue(calls.get(2),TwinLinkPolicy.class));
+    } finally { server.stop(0); }
   }
 
   @Test void sourceExportUsesTheAuthenticatedUserAndPreservesAnExpiredCursor() throws Exception {
@@ -218,13 +273,94 @@ class ClientTwinCompositionTest {
         return new TwinComposition.Activated(request.requestId(), "runtime-a", results.next().getId());
       });
       when(a.connectContext(any(), same(caller))).thenReturn(first, second);
+      clearInvocations(a);
       assertSame(first, left.connect(right));
       assertSame(second, left.connect(right));
       assertEquals(2, keys.size());
+      verify(a,never()).serviceId(); // Already captured by the attached source handle.
     } finally {
       first.closePeer();
       second.closePeer();
     }
+  }
+
+  @Test void composedHandlesKeepTheirOwnRoutesWhenJoinedOnAThirdHost() throws Exception {
+    var coordinator=runtime("runtime-c");
+    var west=source(caller,a,"west"+TwinComposition.PROJECTION_PREFIX+UUID.randomUUID());
+    var east=source(caller,b,"east"+TwinComposition.PROJECTION_PREFIX+UUID.randomUUID());
+    var joint=source(caller,coordinator,"joint"+TwinComposition.PROJECTION_PREFIX+UUID.randomUUID());
+    try {
+      var request=new TwinComposition(TwinComposition.READ_ONLY_VERSION,KEY,
+          new TwinComposition.Source("runtime-a",west.getId(),List.of(),null),
+          new TwinComposition.Source("runtime-b",east.getId(),List.of(),null)).onHost("runtime-c");
+      when(coordinator.composeContexts(request,caller)).thenReturn(
+          new TwinComposition.Activated(KEY,"runtime-c",joint.getId()));
+      when(coordinator.connectContext(any(),same(caller))).thenReturn(joint);
+      assertSame(joint,west.connectReadOnlyOn(coordinator,east,KEY));
+      assertSame(joint,request.connect(coordinator,caller));
+      verify(a,never()).connectContext(any(),any());
+      verify(b,never()).connectContext(any(),any());
+      verify(a,never()).composeContexts(any(),any());
+      verify(b,never()).composeContexts(any(),any());
+    } finally {
+      west.closePeer();
+      east.closePeer();
+      joint.closePeer();
+    }
+  }
+
+  @Test void explicitCoordinatorReceivesAndAttachesWithoutOwningAnInput() throws Exception {
+    var coordinator = runtime("runtime-c");
+    var composed = source(caller,coordinator,"session.composed");
+    var extra = source(caller,b,"session.more");
+    try {
+      var pair = left.prepareComposition(right, KEY);
+      assertFalse(Utils.Json.asString(pair).contains("coordinatorId"));
+      assertEquals(pair, pair.onHost("runtime-a"));
+      var selected = pair.onHost("runtime-c");
+      assertEquals(selected,Utils.Json.parseObject(Utils.Json.asString(selected),TwinComposition.class));
+      var activated = new TwinComposition.Activated(KEY,"runtime-c",composed.getId());
+      when(coordinator.composeContexts(selected,caller)).thenReturn(
+          new TwinComposition.Activated(KEY,"runtime-a",composed.getId()), activated);
+      when(coordinator.connectContext(any(),same(caller))).thenReturn(composed);
+      assertThrows(IllegalStateException.class, () -> left.connectOn(coordinator,right,KEY));
+      verify(coordinator,never()).connectContext(any(),any());
+      assertSame(composed,left.connectOn(coordinator,right,KEY));
+      var multi = new TwinComposition(4, UUID.randomUUID(), pair.left(),pair.right(),
+          List.of(left.prepareComposition(extra,KEY).right()),"runtime-c");
+      when(coordinator.composeContexts(multi,caller)).thenReturn(
+          new TwinComposition.Activated(multi.requestId(),"runtime-c",composed.getId()));
+      assertSame(composed,left.connectOn(coordinator,List.of(right,extra),TwinComposition.Mode.READ_ONLY,multi.requestId()));
+      verify(coordinator,times(2)).connectContext(argThat(c -> "runtime-c".equals(c.getServiceId())),same(caller));
+      verify(a,never()).composeContexts(any(),any());
+      verify(b,never()).composeContexts(any(),any());
+    } finally {
+      composed.closePeer();
+      extra.closePeer();
+    }
+  }
+
+  @Test void multiSourceIntentKeepsOrderAndPairWireFormat() {
+    var third=source(caller,b,"session.third");
+    var composed=source(caller,a,"session.composed");
+    try {
+      var pair=left.prepareComposition(right,KEY);
+      var wire=Utils.Json.asString(pair);
+      assertFalse(wire.contains("additional"));
+      assertEquals(pair,Utils.Json.parseObject(wire,TwinComposition.class));
+      var request=new TwinComposition(3,KEY,pair.left(),pair.right(),
+          List.of(left.prepareComposition(third,KEY).right()));
+      assertEquals(request,Utils.Json.parseObject(Utils.Json.asString(request),TwinComposition.class));
+      assertThrows(IllegalArgumentException.class,() -> left.connectAll(List.of(right,right),KEY));
+      assertThrows(IllegalArgumentException.class,() -> left.connectAll(java.util.Collections.nCopies(16,third),KEY));
+      assertThrows(IllegalArgumentException.class,() -> new TwinComposition(2,KEY,pair.left(),pair.right(),request.additional()));
+      verify(a,never()).composeContexts(any(),any());
+      var activation=new TwinComposition.Activated(KEY,a.serviceId(),composed.getId());
+      when(a.composeContexts(request,caller)).thenReturn(activation);
+      when(a.connectContext(any(),same(caller))).thenReturn(composed);
+      assertSame(composed,left.connectAll(List.of(right,third),KEY));
+      verify(a).composeContexts(request,caller);
+    } finally { third.closePeer(); composed.closePeer(); }
   }
 
   @Test void explicitlyRequestsReadOnlyAndRechecksCachedProjectionReads() {

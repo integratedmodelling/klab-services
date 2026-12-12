@@ -9,6 +9,7 @@ type Preview = {
   name: string;
   needsExtent: boolean;
   template: boolean;
+  hierarchical?: boolean;
   initialization: { steps: { urn: string; kind: string }[]; diagnostics: { message: string; offset: number }[] };
 };
 type Status = { id: string; state: "INITIALIZING" | "READY" | "FAILED"; url: string | null; error: string | null };
@@ -52,7 +53,7 @@ async function prepare() {
 
 async function deploy() {
   if (!preview.value) return;
-  const bounds = preview.value.needsExtent && !preview.value.template
+  const bounds = preview.value.needsExtent && (!preview.value.template || preview.value.hierarchical)
     ? extent.value.split(",").map(value => Number(value.trim())) : null;
   if (bounds && (!extent.value.trim() || bounds.length !== 4 || !bounds.every(Number.isFinite))) {
     error.value = "Enter west, south, east and north in WGS84.";
@@ -104,7 +105,9 @@ onBeforeUnmount(() => controller.abort());
       <ol v-else-if="preview.initialization.steps.length">
         <li v-for="step in preview.initialization.steps" :key="step.urn">{{ step.urn }}</li>
       </ol>
-      <template v-if="preview.needsExtent && !preview.template && !preview.initialization.diagnostics.length">
+      <p v-if="preview.hierarchical">Publishing gives every sandbox read access to this parent’s current and
+        future observations, values and events. Updating the template creates a new parent for future launches.</p>
+      <template v-if="preview.needsExtent && (!preview.template || preview.hierarchical) && !preview.initialization.diagnostics.length">
         <a :href="picker" target="_blank" rel="noopener">Choose extent on the map</a>
         <q-input v-model="extent" dense outlined label="West, south, east, north (WGS84)" :disable="busy" />
       </template>
@@ -116,7 +119,8 @@ onBeforeUnmount(() => controller.abort());
         :label="preview?.template ? 'Open template' : 'Open twin'" />
       <q-btn v-else-if="preview && !preview.initialization.diagnostics.length && job?.state !== 'FAILED'"
         color="primary" unelevated no-caps
-        :label="preview.template ? (templateId ? 'Update template' : 'Reserve template link') : 'Deploy twin'"
+        :label="preview.hierarchical ? 'Publish hierarchical template'
+          : preview.template ? (templateId ? 'Update template' : 'Reserve template link') : 'Deploy twin'"
         :loading="busy" @click="deploy" />
       <q-btn v-else color="primary" unelevated no-caps label="Preview deployment" :loading="busy"
         :disable="!source.trim()" @click="prepare" />

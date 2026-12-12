@@ -20,6 +20,11 @@ public record ContextEvent(
     data = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(data));
   }
 
+  /** A hint on the recipient's own AMQP exchange. Read values through the authorized graph. */
+  public record UpstreamChange(String contextId, String sourceContextId, long revision)
+      implements java.io.Serializable {}
+
+  public static final String FEDERATION = "CONTEXT_FEDERATION_ADVANCED";
   public static final String COMMITTED = "CONTEXT_OBSERVATION_COMMITTED";
   public static final String CEASED = "CONTEXT_OBSERVATION_CEASED";
   public static final String ADVANCED = "CONTEXT_TIME_ADVANCED";
@@ -36,6 +41,7 @@ public record ContextEvent(
         && (COMMITTED.equals(key)
             || CEASED.equals(key)
             || ADVANCED.equals(key)
+            || FEDERATION.equals(key)
             || MEMBERSHIP.equals(key)
             || PERCEPTION.equals(key)
             || BOUNDARY.equals(key)
@@ -143,6 +149,14 @@ public record ContextEvent(
       this(type, subject, observable, geometry, resolvedEvent, data, null);
     }
 
+    /** Preserve the semantic handler key and event-time evidence in a downstream journal. */
+    public Fact fromSource(String source, long revision) {
+      var details = new LinkedHashMap<>(data);
+      details.put("sourceContextId", source);
+      details.put("sourceRevision", revision);
+      return new Fact(type, subject, observable, geometry, resolvedEvent, details, cohortGeometry);
+    }
+
     public ContextEvent envelope(String context, long commit, long timestamp) {
       String phase = (String) data.get("phase");
       String discriminator =
@@ -151,6 +165,8 @@ public record ContextEvent(
               : type + "/" + phase + "/" + data.getOrDefault("offset", 0);
       if (MEMBERSHIP.equals(type)) discriminator += "/" + data.get("cohortId");
       if (BOUNDARY.equals(type)) discriminator += "/" + data.get("boundary");
+      if (data.containsKey("sourceContextId")) discriminator += "/from/" + data.get("sourceContextId");
+      if (data.containsKey("sourceEventId")) discriminator += "/event/" + data.get("sourceEventId");
       return new ContextEvent(
           type,
           1,

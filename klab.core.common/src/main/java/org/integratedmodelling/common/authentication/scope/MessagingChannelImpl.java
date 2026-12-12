@@ -2,7 +2,6 @@ package org.integratedmodelling.common.authentication.scope;
 
 import java.util.*;
 
-import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.identities.Federation;
 import org.integratedmodelling.klab.api.identities.Identity;
 import org.integratedmodelling.klab.api.scope.ContextScope;
@@ -26,6 +25,9 @@ public abstract class MessagingChannelImpl extends ChannelImpl implements Messag
   private boolean sender;
   private boolean receiver;
   private AMQPChannel amqpChannel = null;
+  // The Runtime registers the root before REST connects a request copy to its context exchange.
+  // Never publish upstream hints to a session/user exchange inherited by a scope copy.
+  private java.util.concurrent.atomic.AtomicReference<AMQPChannel> contextPublisher;
 
   //  private static final Map<String, Map<String, List<Consumer<Message>>>> queueConsumers =
   //      new HashMap<>();
@@ -36,6 +38,7 @@ public abstract class MessagingChannelImpl extends ChannelImpl implements Messag
     super(identity);
     this.sender = isSender;
     this.receiver = isReceiver;
+    this.contextPublisher = new java.util.concurrent.atomic.AtomicReference<>();
   }
 
   protected MessagingChannelImpl(MessagingChannelImpl other) {
@@ -43,10 +46,14 @@ public abstract class MessagingChannelImpl extends ChannelImpl implements Messag
     this.amqpChannel = other.amqpChannel;
     this.sender = other.sender;
     this.receiver = other.receiver;
+    this.contextPublisher = other instanceof ContextScope ? other.contextPublisher
+        : new java.util.concurrent.atomic.AtomicReference<>();
   }
 
   protected void copyMessagingSetup(MessagingChannelImpl parent) {
     this.amqpChannel = parent.amqpChannel;
+    if (this instanceof ContextScope && parent instanceof ContextScope)
+      this.contextPublisher = parent.contextPublisher;
     copyListeners(parent);
   }
 
@@ -106,7 +113,20 @@ public abstract class MessagingChannelImpl extends ChannelImpl implements Messag
             this,
             this.receiver ? this::messageHandler : null);
 
-    return setupQueues(queues);
+    var result = setupQueues(queues);
+    if (this instanceof ContextScope && Objects.equals(ownId, getId()) && sender)
+      contextPublisher.set(amqpChannel);
+    return result;
+  }
+
+  /** Local listeners and one fanout publication per child, even with multiple open clients. */
+  public void publishUpstream(org.integratedmodelling.klab.api.digitaltwin.ContextEvent.UpstreamChange change) {
+    if (!(this instanceof ContextScope) || !Objects.equals(change.contextId(), getId()))
+      throw new IllegalArgumentException("Invalid upstream event destination");
+    var message = Message.create(this, Message.MessageClass.DigitalTwin, Message.MessageType.UpstreamChanged, change);
+    var publisher = contextPublisher.get();
+    if (publisher != null) publisher.post(message);
+    super.send(message);
   }
 
   /**
@@ -120,9 +140,6 @@ public abstract class MessagingChannelImpl extends ChannelImpl implements Messag
   }
 
   private void messageHandler(Message message) {
-
-    Logging.INSTANCE.info("ZIO PERA " + message);
-
     for (var listener : getListeners(message.getQueue()).values()) {
       listener.accept(this, message);
     }

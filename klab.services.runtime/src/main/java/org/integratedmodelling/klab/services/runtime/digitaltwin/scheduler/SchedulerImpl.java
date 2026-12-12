@@ -115,6 +115,53 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
     initializeScheduler();
   }
 
+  private final java.util.concurrent.atomic.AtomicReference<ServiceContextScope> parentWork =
+      new java.util.concurrent.atomic.AtomicReference<>();
+  private final java.util.concurrent.atomic.AtomicBoolean drainingParent = new java.util.concurrent.atomic.AtomicBoolean();
+  private volatile boolean stopped;
+
+  /**
+   * An empty Neo4j backlog alone does not imply the local storage activation has completed.
+   * Check both sides of the read since the worker can commit while this thread reads the graph.
+   */
+  public boolean hasPendingParentWork(ServiceContextScope scope) {
+    return knowledgeGraph instanceof org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j graph
+        && (drainingParent.get() || parentWork.get() != null || !graph.pendingInputs(scope).isEmpty()
+            || drainingParent.get() || parentWork.get() != null);
+  }
+
+  /** One coalescing worker per active sandbox. A parent never waits for a child's execution. */
+  public void parentCommitted(String source, ServiceContextScope recipient) {
+    if (stopped || !(knowledgeGraph instanceof org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j graph)
+        || !graph.followsInputsFrom(source) || recipient.getUser()==null
+        || !Objects.equals(recipient.getUser().getUsername(),recipient.getConfiguration().getOwner())) return;
+    parentWork.set(recipient);
+    if (drainingParent.compareAndSet(false,true)) Thread.startVirtualThread(() -> {
+      try {
+        int failures=0;
+        ServiceContextScope scope;
+        while (!stopped && (scope=parentWork.getAndSet(null))!=null) {
+          try {
+            InheritedRecompute.execute(this,graph,scope);
+            failures=0;
+          } catch (RuntimeException failure) {
+            if (stopped) return;
+            if (++failures>=3) {
+              scope.warn("Child computation is still pending for "+source,failure);
+              continue;
+            }
+            parentWork.compareAndSet(null,scope);
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100L*failures));
+          }
+        }
+      } finally {
+        drainingParent.set(false);
+        var next = parentWork.get();
+        if (next!=null) parentCommitted(source,next);
+      }
+    });
+  }
+
   private void initializeScheduler() {
     // The INIT event is created before anything happens and applies to every new observation
     // registered.
@@ -1047,7 +1094,9 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         continue;
       }
 
-      if (checkEvent((Observation) affecting.source(), causingEvent)) {
+      // INIT consumes the committed parent value. Only its owning scheduler can execute it.
+      if (affecting.source() instanceof Observation inherited && inherited.isInherited()
+          || checkEvent((Observation) affecting.source(), causingEvent)) {
         continue;
       }
 
@@ -1253,6 +1302,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
 
   @Override
   public void close() {
+    stopped=true;
+    parentWork.set(null);
     timeEmitter.close();
     subscriptions.dispose();
     processor.tryEmitComplete();

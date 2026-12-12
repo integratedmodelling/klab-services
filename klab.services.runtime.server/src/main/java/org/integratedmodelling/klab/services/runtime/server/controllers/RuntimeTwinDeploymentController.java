@@ -50,6 +50,18 @@ public class RuntimeTwinDeploymentController {
     return status;
   }
 
+  @PutMapping(TwinDeployment.FEDERATED_EVENTS)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void watch(@PathVariable("id") String id, @PathVariable("composition") String source, Principal principal) {
+    server.klabService().watchComposition(id, source, true, RuntimeDashboardController.requester(principal));
+  }
+
+  @DeleteMapping(TwinDeployment.FEDERATED_EVENTS)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void unwatch(@PathVariable("id") String id, @PathVariable("composition") String source, Principal principal) {
+    server.klabService().watchComposition(id, source, false, RuntimeDashboardController.requester(principal));
+  }
+
   @GetMapping(TwinDeployment.TEMPLATE)
   public org.springframework.http.ResponseEntity<TwinDeployment.TemplateView> template(
       @PathVariable("id") String id, @RequestParam(name = "manage", defaultValue = "false") boolean manage,

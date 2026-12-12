@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabServiceAccessException;
 import org.integratedmodelling.klab.api.identities.Federation;
+import org.integratedmodelling.klab.api.identities.Group;
 import org.integratedmodelling.klab.api.identities.Identity;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
@@ -53,6 +54,8 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   protected Parameters<String> data;
   private UserIdentity user;
   private String credentialIssuer;
+  // A managed scope can outlive a token. Keep the verified claims on its request copy only.
+  private List<String> credentialGroups;
   protected ServiceUserScope parentScope;
   private Status status = Status.STARTED;
   private Collection<Role> roles;
@@ -159,6 +162,22 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     return credentialIssuer != null ? credentialIssuer : user.getServerURL();
   }
 
+  public List<String> authenticatedGroupNames() {
+    if (credentialGroups!=null) return credentialGroups;
+    // Embedded identities and isolated Hub web sessions have no managed credential copy.
+    return user.getGroups().stream().map(group -> group.getName()).toList();
+  }
+
+  /** Native federation ACLs must use the same membership as the link check. */
+  public Collection<Group> authenticatedGroups() {
+    if (credentialGroups==null) return user.getGroups();
+    return credentialGroups.stream().<Group>map(name -> {
+      var group=new org.integratedmodelling.klab.rest.GroupImpl(name);
+      group.setName(name);
+      return group;
+    }).toList();
+  }
+
   public JobManager getJobManager() {
     return jobManager;
   }
@@ -190,6 +209,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     identity.getData().putAll(user.getData());
     String issuer = Optional.ofNullable(authorization.getPartnerId()).map(Object::toString).orElse("");
     var ret = new ServiceUserScope(identity, service, issuer);
+    ret.credentialGroups = List.copyOf(authorization.authenticatedGroupNames());
     ret.setId(getId());
     ret.setHostServiceId(getHostServiceId());
     ret.data.putAll(data);
@@ -218,6 +238,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     setIdentity(requester.getUser());
     setUser(requester.getUser());
     this.credentialIssuer = requester.credentialIssuer;
+    this.credentialGroups = requester.credentialGroups;
     setRoles(List.copyOf(requester.getRoles()));
     setPermissions(requester.getPermissions());
     setLocal(requester.isLocal());
@@ -243,6 +264,7 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
     this.setHostServiceId(parent.getHostServiceId());
     this.user = parent.user;
     this.credentialIssuer = parent.credentialIssuer;
+    this.credentialGroups = parent.credentialGroups;
     this.parentScope = parent;
     this.data = parent.data;
     this.roles = parent.roles;
@@ -344,7 +366,10 @@ public class ServiceUserScope extends AbstractReactiveScopeImpl
   }
 
   protected void setUser(UserIdentity user) {
-    if (this.user != user) this.credentialIssuer = null;
+    if (this.user != user) {
+      this.credentialIssuer = null;
+      this.credentialGroups = null;
+    }
     this.user = user;
   }
 

@@ -11,6 +11,7 @@ import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resolver.objects.ResolutionRequest;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
 import org.integratedmodelling.klab.api.services.runtime.objects.Coordination;
@@ -81,6 +82,28 @@ public class RuntimeTwinCompositionController {
         server.klabService().acceptCompositionHandoff(claim,RuntimeDashboardController.requester(principal)));
   }
 
+  @GetMapping(ServicesAPI.RUNTIME.TWIN_LINKS)
+  public ResponseEntity<TwinLinkPolicy> links(@PathVariable("id") String id,Principal principal) {
+    var caller=RuntimeDashboardController.requester(principal);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(server.klabService().twinLinks(id,caller));
+  }
+
+  // A reader may omit either subject or group. Keep the revision mandatory even on first write.
+  private record LinkUpdate(Long revision,java.util.List<TwinLinkPolicy.Rule> rules) {}
+
+  @PostMapping(value=ServicesAPI.RUNTIME.TWIN_LINKS,consumes=MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<TwinLinkPolicy> links(@PathVariable("id") String id,@RequestBody String body,Principal principal)
+      throws JsonProcessingException {
+    var caller=RuntimeDashboardController.requester(principal);
+    if (body.length()>262144) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+    var update=EXPORT.forType(LinkUpdate.class).<LinkUpdate>readValue(body);
+    if (update==null || update.revision()==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    final TwinLinkPolicy policy;
+    try { policy=new TwinLinkPolicy(update.revision(),update.rules()); }
+    catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,invalid.getMessage()); }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(server.klabService().setTwinLinks(id,policy,caller));
+  }
+
   @GetMapping(ServicesAPI.RUNTIME.COMPOSITION_SOURCE)
   public ResponseEntity<TwinComposition.SourceHeader> sourceHeader(
       @PathVariable("id") String contextId, Principal principal) {
@@ -101,8 +124,8 @@ public class RuntimeTwinCompositionController {
     TwinComposition request = REQUEST.readValue(body);
     if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing composition request");
     var runtime = server.klabService();
-    if (!request.left().runtimeId().equals(runtime.serviceId()))
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The left source must be hosted here");
+    if (!request.hostId().equals(runtime.serviceId()))
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Send the request to its selected coordinator");
     try {
       var result = runtime.composeContexts(request, caller);
       request.activatedContextId(result);

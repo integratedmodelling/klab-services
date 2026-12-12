@@ -537,6 +537,28 @@ public class JacksonConfiguration {
     boolean nonAdditive();
   }
 
+  // Keep the account-only wire format readable by earlier strict policy readers.
+  private interface TwinReaderMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String subject();
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String group();
+  }
+
+  private interface SourceReplyMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    java.util.List<org.integratedmodelling.klab.api.services.runtime.objects.SourceExport.Origin> lineage();
+  }
+
+  private interface TwinCompositionMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String coordinatorId();
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    java.util.List<org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.Source> additional();
+  }
+
   private interface DigitalTwinDefinitionMixin {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     TwinPublication.Content publicationDraft();
@@ -551,6 +573,14 @@ public class JacksonConfiguration {
 
     SimpleModule module = new SimpleModule();
     module.setMixInAnnotation(ObservationTableResult.Header.class, ObservationTableHeaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.class,
+        TwinCompositionMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.SourceExport.Reply.class,
+        SourceReplyMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy.Account.class,
+        TwinReaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
+        TwinReaderMixin.class);
     module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
     module.setSerializerModifier(new com.fasterxml.jackson.databind.ser.BeanSerializerModifier() {
       @Override public JsonSerializer<?> modifySerializer(SerializationConfig config,
@@ -809,6 +839,14 @@ public class JacksonConfiguration {
     resolver.addMapping(Flow.InitializationRequest.class, FlowImpl.InitializationRequestImpl.class);
     var module = new SimpleModule();
     module.setAbstractTypes(resolver);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.class,
+        TwinCompositionMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.SourceExport.Reply.class,
+        SourceReplyMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy.Account.class,
+        TwinReaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
+        TwinReaderMixin.class);
     module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
     mapper.registerModule(module);
     mapper.registerModule(new JavaTimeModule());

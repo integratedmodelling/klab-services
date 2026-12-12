@@ -104,6 +104,8 @@ public class SubmissionNativeFixture extends SubmissionOntologyFixture {
       field(reasoner,ReasonerService.class,"knowledgeReady",true);
       field(reasoner,ReasonerService.class,"worldview",mock(Worldview.class));
       for(var name:List.of("concepts","observables","subsumption"))field(reasoner,ReasonerService.class,name,com.github.benmanes.caffeine.cache.Caffeine.newBuilder().build());
+      field(reasoner,ReasonerService.class,"attributionRules",Map.of());
+      field(reasoner,ReasonerService.class,"enclosedPredicateRoots",new java.util.concurrent.ConcurrentHashMap<>());
       field(reasoner,ReasonerService.class,"coreConceptPeers",new HashMap<>());
       field(reasoner,ReasonerService.class,"declarationDomains",new HashMap<>());
       field(reasoner,ReasonerService.class,"loadedOntologyDiagnostics",new HashMap<>());

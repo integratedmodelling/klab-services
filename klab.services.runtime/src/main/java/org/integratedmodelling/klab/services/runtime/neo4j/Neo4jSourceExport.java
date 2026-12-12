@@ -7,6 +7,8 @@ import org.integratedmodelling.klab.api.knowledge.DefaultObserver;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Decision;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Permission;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
@@ -22,6 +24,11 @@ final class Neo4jSourceExport {
   static SourceExport.Reply exchange(Driver driver, SourceExport.Request request, UserScope caller,Decision delegated) {
     String source = request.source().contextId();
     var op = request.operation();
+    String actor = delegated==null ? principal(caller) : null;
+    boolean composed = TwinComposition.isProjection(source);
+    if (op==SourceExport.Operation.LINEAGE || composed && (!request.source().focusPath().isEmpty()
+        || request.source().observerId()!=null))
+      throw new SourceExport.Failure(SourceExport.Reason.SELECTION);
     var options = new HashMap<String,Object>();
     if (op == SourceExport.Operation.OPEN) {
       options.put("profile", request.profile());
@@ -41,29 +48,57 @@ final class Neo4jSourceExport {
       if (watch) {
         // Only authorized principals may enroll a source in commit capture. Check again under
         // the lock because the durable policy can change while draining earlier commits.
-        var rows = tx.run("""
+        var rows = tx.run(composed ? """
+            MATCH (c:KlabComposition {context:$source})
+            RETURN c{composition:true,ownerAccount:c.principal,.homeHost,.klabLinkRevision,.klabExportTwin,.klabExportGeneration} AS policy
+            """ : """
             MATCH (c:Context {id:$source})
-            RETURN c{.user,.rights,.deploymentPending,.templateDeadline,.klabExportTwin,.klabExportGeneration} AS policy
+            RETURN c{.user,.ownerAccount,.rights,.deploymentPending,.templateDeadline,.templateParentId,.klabLinkRevision,.klabExportTwin,.klabExportGeneration} AS policy
             """, Map.of("source", source));
         if (!rows.hasNext()) throw new SourceExport.Failure(SourceExport.Reason.NOT_FOUND);
         var policy = rows.single().get("policy").asMap();
-        if (delegated == null) authorize(policy,caller);
+        if (delegated == null) interactive(tx,source,policy,caller,actor);
         else SourceExportPolicies.authorize(tx,source,policy,delegated);
+        // This profile captures one native writer. It cannot grant export of a publisher's
+        // inherited observations, or silently deliver only the private half of a sandbox.
+        if (policy.get("templateParentId") != null) throw new SourceExport.Failure(SourceExport.Reason.PROFILE);
       }
-      var guard = tx.run("CALL klab.federation.guard($source,$watch) YIELD value RETURN value",
-          Map.of("source", source, "watch",watch))
+      // Read the policy marker independently of the plugin version. A pre-filter plugin
+      // must fail closed when a rule selects only specific observations.
+      var guard = tx.run("CALL klab.federation.guard($source,$watch) YIELD value WITH value OPTIONAL "
+          + TwinLinks.root(composed) + "RETURN value{.*,klabLinkRevision:c.klabLinkRevision} AS value",
+          Map.of("context",source,"source", source, "watch",watch))
           .single().get("value").asMap();
       check(guard);
+      if (composed && (!request.source().runtimeId().equals(guard.get("homeHost"))
+          || !Boolean.TRUE.equals(guard.get("composition")) || delegated==null && !tx.run(
+              "MATCH (c:KlabComposition {context:$source}) WHERE "+CompositionLineage.VISIBLE+" RETURN c.context",
+              Map.of("source",source)).hasNext()))
+        throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
       String account;
+      TwinLinks.Access access;
       if (delegated == null) {
-        authorize(guard,caller);
-        account = principal(caller);
+        access=interactive(tx,source,guard,caller,actor);
+        account = access.leaseOwner(actor);
+        if (access.permits(Permission.EVENTS)) options.put("allowEvents",true);
+        else if (SourceExport.EVENT_PROFILE.equals(request.profile())) options.put("profile",SourceExport.PROFILE);
       } else {
         if (delegated.permission() != Permission.HEADERS
             || op == SourceExport.Operation.OPEN && !request.source().equals(delegated.selection().source()))
           throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
         var consent=SourceExportPolicies.authorize(tx,source,guard,delegated);
         account = consent.principal();
+        access=consent.access();
+        if (composed && access.inputs() && consent.policy().selection().permissions().contains(Permission.PROVENANCE)
+            && delegated.selection().permissions().contains(Permission.PROVENANCE))
+          options.put("allowPorts",true);
+        boolean events = consent.policy().selection().permissions().contains(Permission.EVENTS)
+            && delegated.selection().permissions().contains(Permission.EVENTS);
+        if (events) options.put("allowEvents", true);
+        else if (SourceExport.EVENT_PROFILE.equals(request.profile())) {
+          // A combined view can contain both event providers and header-only sources.
+          options.put("profile", SourceExport.PROFILE);
+        }
         if (watch) {
           long until=Math.min(consent.policy().expires(),delegated.expires());
           options.put("until",Math.min(until,(long)guard.get("until")));
@@ -71,7 +106,17 @@ final class Neo4jSourceExport {
               && delegated.selection().permissions().contains(Permission.HISTORY)) options.put("historyUntil",until);
         }
       }
-      if (watch) options.putIfAbsent("until", guard.get("until"));
+      if (watch) {
+        options.putIfAbsent("until",guard.get("until"));
+        if (access.rule()!=null) {
+          options.put("until",Math.min(access.rule().expires(),(long)options.get("until")));
+          if (!access.rule().observations().isEmpty()) {
+            if (!Boolean.TRUE.equals(guard.get("observationFilter")))
+              throw new SourceExport.Failure(SourceExport.Reason.PROFILE);
+            options.put("observations",access.rule().observations());
+          }
+        }
+      }
       var result = tx.run("CALL klab.federation.exchange($source,$caller,$op,$options) YIELD value RETURN value",
           Map.of("source",source, "caller",account, "op",op.name().toLowerCase(Locale.ROOT),
               "options",options)).single().get("value").asMap();
@@ -183,9 +228,9 @@ final class Neo4jSourceExport {
       check(guard);
       SourceExportPolicies.Authorized consent = null;
       if (delegated == null) {
-        authorize(guard,caller);
         String owner = principal(caller);
-        if (!caller.getUser().getUsername().equals(guard.get("user")) || !owner.equals(guard.get("ownerAccount")))
+        interactive(tx,context,guard,caller,owner);
+        if (TwinComposition.isProjection(context) || !caller.getUser().getUsername().equals(guard.get("user")) || !owner.equals(guard.get("ownerAccount")))
           throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
         args.put("principal",owner);
       } else {
@@ -208,9 +253,9 @@ final class Neo4jSourceExport {
         if (consent==null || !consent.policy().selection().permissions().contains(Permission.HISTORY)
             || !delegated.selection().permissions().contains(Permission.HISTORY)) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
         args.put("sequence",sequence);
-        if (!tx.run("""
-            MATCH (l:KlabExportLease {lease:$lease}), (c:Context {id:$source})
-            WHERE l.cut<=$sequence AND $sequence<=coalesce(c.klabExportSequence,0) RETURN l.lease
+        String anchor = TwinComposition.isProjection(context) ? "(c:KlabComposition {context:$source})" : "(c:Context {id:$source})";
+        if (!tx.run("MATCH (l:KlabExportLease {lease:$lease}), "+anchor+"""
+             WHERE l.cut<=$sequence AND $sequence<=coalesce(c.klabExportSequence,0) RETURN l.lease
             """,args).hasNext()) throw new SourceExport.Failure(SourceExport.Reason.SELECTION);
         body = headerAt(tx,args,"o:"+request.observationId());
         if (body==null) throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
@@ -244,10 +289,20 @@ final class Neo4jSourceExport {
     }
   }
 
-  private static void authorize(Map<String,Object> fields, UserScope caller) {
+  private static TwinLinks.Access interactive(org.neo4j.driver.SimpleQueryRunner tx,String context,
+                                               Map<String,Object> fields,UserScope caller,String actor) {
     requireAvailable(fields);
-    if (!KnowledgeGraphNeo4j.authorizesPersistedContext(fields, caller))
-      throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+    if (!Boolean.TRUE.equals(fields.get("composition"))) {
+      var groups=caller instanceof ServiceUserScope service ? service.authenticatedGroups() : caller.getUser().getGroups();
+      if (!KnowledgeGraphNeo4j.authorizesPersistedContext(fields,caller.getUser().getUsername(),groups))
+        throw new SourceExport.Failure(SourceExport.Reason.FORBIDDEN);
+    }
+    Object owner=fields.get("ownerAccount");
+    boolean configured=fields.get("klabLinkRevision")!=null;
+    if (!configured || actor.equals(owner) || !(caller instanceof ServiceUserScope scope))
+      return TwinLinks.access(tx,context,actor,List.of(),owner,configured);
+    return TwinLinks.access(tx,context,TwinLinkPolicy.Identity.verified(actor,scope.authenticatedIssuer(),
+        scope.authenticatedGroupNames()),owner,true);
   }
 
   static void requireAvailable(Map<String,Object> fields) {

@@ -12,6 +12,8 @@ import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.Provenance;
+import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Report;
@@ -253,6 +255,32 @@ public interface ContextScope extends SessionScope {
   /** Retry the same composition intent with the same caller, selections and request ID. */
   default ContextScope connect(ContextScope remoteContext, java.util.UUID requestId) {
     throw new UnsupportedOperationException("This scope does not support keyed twin composition");
+  }
+
+  /** Include this host's root first. Preserve source order and request ID on retry. */
+  default ContextScope connectAll(java.util.List<? extends ContextScope> peers, java.util.UUID requestId) {
+    if (peers != null && peers.size() == 1) return connect(peers.getFirst(), requestId);
+    throw new UnsupportedOperationException("This scope does not support multi-source composition");
+  }
+
+  /**
+   * Compose this selection and the ordered peers on a chosen Runtime, which may own none
+   * of the sources. For a partner that grants only export rights, use
+   * {@link TwinComposition#connect(RuntimeService, UserScope)} with its published
+   * route. The coordinator checks each included source and publisher independently.
+   * Keep the coordinator, UUID, mode and order fixed when retrying an interrupted request.
+   */
+  default ContextScope connectOn(RuntimeService coordinator, java.util.List<? extends ContextScope> peers,
+                                 TwinComposition.Mode mode, java.util.UUID requestId) {
+    throw new UnsupportedOperationException("This scope cannot choose a composition host");
+  }
+
+  default ContextScope connectOn(RuntimeService coordinator, ContextScope other, java.util.UUID requestId) {
+    return connectOn(coordinator, java.util.Collections.singletonList(other), TwinComposition.Mode.SCIENTIFIC, requestId);
+  }
+
+  default ContextScope connectReadOnlyOn(RuntimeService coordinator, ContextScope other, java.util.UUID requestId) {
+    return connectOn(coordinator, java.util.Collections.singletonList(other), TwinComposition.Mode.READ_ONLY, requestId);
   }
 
   /** Open a read-only projection of the two selections in the caller's session on this host. */

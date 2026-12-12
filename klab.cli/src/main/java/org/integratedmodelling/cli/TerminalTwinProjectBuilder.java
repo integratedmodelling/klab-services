@@ -21,15 +21,16 @@ final class TerminalTwinProjectBuilder {
     var project = ask(input, "Project name (for example example.water.basin): ");
     var name = orDefault(ask(input, "Display name [" + project + "]: "), project);
     var description = ask(input, "Description [none]: ");
-    var mode = orDefault(ask(input, "Deployment mode (direct or template) [direct]: "), "direct");
+    var mode = orDefault(ask(input, "Deployment mode (direct, template or hierarchical) [direct]: "), "direct");
     DigitalTwinDefinition.Template template = null;
     Persistence persistence = null;
     Integer timeout = null;
     switch (mode.toLowerCase(Locale.ROOT)) {
-      case "template" -> template = new DigitalTwinDefinition.Template(
+      case "template", "hierarchical" -> template = new DigitalTwinDefinition.Template(
           integer(orDefault(ask(input, "Instance idle timeout in minutes [60]: "), "60"), "idle timeout"),
           principals(ask(input, "Users who can keep their instances (comma-separated) [none]: ")),
-          principals(ask(input, "Groups who can keep their instances (comma-separated) [none]: ")));
+          principals(ask(input, "Groups who can keep their instances (comma-separated) [none]: ")),
+          mode.equalsIgnoreCase("hierarchical"));
       case "direct" -> {
         var choice = orDefault(ask(input, "Persistence (durable, idle, session, shutdown, reset) [durable]: "), "durable");
         persistence = switch (choice.toLowerCase(Locale.ROOT)) {
@@ -43,9 +44,11 @@ final class TerminalTwinProjectBuilder {
         if (persistence == Persistence.IDLE_TIMEOUT || persistence == Persistence.REINITIALIZED_ON_TIMEOUT)
           timeout = integer(orDefault(ask(input, "Idle timeout in minutes [60]: "), "60"), "idle timeout");
       }
-      default -> throw new IllegalArgumentException("Choose direct or template.");
+      default -> throw new IllegalArgumentException("Choose direct, template or hierarchical.");
     }
 
+    if (template != null && template.hierarchical())
+      output.accept("Visitors can read current and future observations, values and events from the live parent. Sandbox changes stay private.");
     TwinProjectBuilder.Observer observer = null;
     var observerSemantics = ask(input, "Observer observable (singular agent) [Runtime default]: ");
     if (!observerSemantics.isEmpty()) {

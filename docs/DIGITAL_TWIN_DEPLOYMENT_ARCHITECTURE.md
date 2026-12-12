@@ -1,6 +1,6 @@
 # Project-based digital twin deployment
 
-A standard k.IM project can define a digital twin (DT) or a template that creates new twins on demand. The project carries the desired configuration and the definitions used to initialize each twin. The chosen Runtime owns the deployed instance, including its access policy, knowledge graph, lifecycle and browser URL. A user can open a twin's URL directly, including for a twin created without a project.
+A standard k.IM project can define a digital twin (DT) or a template that creates new twins on demand. A direct twin runs the project's initialization once. Independent templates run it per visitor. Hierarchical templates connect private sandboxes to one live, publisher-owned parent. The chosen Runtime owns access, storage, lifecycle and browser URLs. See [choosing a topology](DIGITALTWINS.md#choose-a-topology) for collaboration, federation and guest access.
 
 See the [provider guide](DIGITAL_TWIN_DEPLOYMENT.md) for authoring and deployment options and the [implementation reference](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md) for APIs, conventions and Java entry points.
 
@@ -18,7 +18,7 @@ See the [provider guide](DIGITAL_TWIN_DEPLOYMENT.md) for authoring and deploymen
 
 Add an optional, typed `digitalTwin` section to the project settings. Its presence enables deployment. The section carries a display name and description, a requested persistence policy and idle timeout where applicable, and an optional behavior URN. The deployer supplies Runtime and session selection and confirms access settings through the Runtime's normal policy. Runtime-assigned values such as twin ID, owner, service URL and frozen grid alignment belong to the instance. Existing projects load without the section. Settings updates distinguish an omitted field, a new value and explicit removal, so an older client can still edit unrelated settings. Removing the section affects future deployments. Existing twins keep their deployment records.
 
-Include an optional `template` definition inside `digitalTwin` in the Stage 2 schema. Its presence selects template deployment. Both modes use the same project definition, root namespace, `@init` declarations and behavior URN. The template supplies the initial idle timeout and the users and groups eligible to keep their own instances permanently. The settings editors should show the selected mode and the persistence fields that apply to it. Validate the template timeout and principal references with the same rules in Resources, the IDE and the deployment preview. An empty promotion allowlist grants no promotion rights.
+An optional `template` object inside `digitalTwin` selects template deployment. It supplies the initial idle timeout and the users and groups eligible to keep their own instances permanently. An empty promotion list grants no promotion rights. The optional boolean `template.hierarchical` selects a live parent visible read-only from each child. Its default is false so existing deployments continue to evaluate `@init` separately for each visitor. All modes use the same root namespace, declarations and behavior URN.
 
 Resolve the root namespace by removing the first dot-separated element of the project name. For example, `esa.dt.slovakia` uses `dt.slovakia`. Match the declared namespace URN within that project. A single-element project name or a project without the derived namespace has no root initialization definitions. Scan the root's parsed declarations once at prepare time. Other namespaces participate through normal imports, dependency and visibility rules.
 
@@ -89,14 +89,138 @@ The loopback verification deployed one grid-initialized twin by project URN and 
 
 ## Deploying a digital twin template
 
-Deploying a template reserves a stable URL such as `<runtime-base>/dt-templates/{templateId}` and registers the admitted project revision and its prepared initialization plan. Deployment creates no twin. The Runtime validates the source, dependencies, behavior and template policy once when it reserves the link. Retain the source revision while the template or any of its instances depends on it. An explicit template update can change the revision used by future launches at the same link. Each launch records the revision it used, and each instance retains its own source and state. Disabling the template stops new launches. Existing instances keep their links and follow their existing lifecycle.
+Deploying a template reserves a stable URL such as `<runtime-base>/dt-templates/{templateId}`. An independent template records the admitted project revision and initialization plan without creating a twin. A hierarchical template builds a working parent under the publisher’s account before the URL is ready. Both retain the source revision while any instance depends on it. An explicit template update changes the version used by future launches at the same link. Disabling the template stops new launches. Existing instances keep their links and follow their existing lifecycle.
+
+### Why keep the parent live
+
+The publisher pays the initial resolution cost once. Subsequent commits update the
+world shared by the sandboxes. A stable link pins the parent's identity, project
+revision and initial grid. Measurements and events continue to evolve. This lets a
+course follow today's river while each student keeps a private intervention history.
+The publisher must be willing to disclose every future update to every dependent
+sandbox. Legacy fixed bases retain their original publication terms.
+
+Two kinds of work cross the parent boundary. A compiled prerequisite on
+an inherited quality makes its local consumer eligible for recalculation
+when the parent publishes new values. The child can reconcile to the latest
+state after downtime. A semantic event subscription instead tracks distinct
+occurrences. A second storm should still reach the child if it happens during
+the same measurement interval. The event journal and the computation cursor
+therefore have different retention and retry rules.
+
+The parent retains its clock. A child executes its own saved calculation on
+the actual inherited bearer and commits its result in private storage. A
+parent's inferred causal relationships cannot install computations in a child.
+For independent providers and authorized delivery across nested views, see
+[How digital twins communicate](DIGITAL_TWIN_COMMUNICATION.md).
+
+The project boundary travels with a deployment. Resources applies project-private
+model visibility across all namespaces, and the resolver retains the defining project
+when traversing dependencies. A private declaration keeps namespace scope. Independent
+projects can share observations without publishing their model choices upstream.
+
+Each instance has a separate owner, session, graph root, activity history, writable storage and lifetime. It references the original observations, grid and value files on the same Runtime. A visitor can attach a result to an inherited subject through a child-owned graph anchor. The parent owns neither the new relationship nor its result. Initialization does not copy an actor, a scheduler, a credential or a write grant to the parent. See [the implementation contract](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md#hierarchical-templates).
+
+Children are writable leaves. Turning a user's sandbox into another public launch point would require explicit publication rights for both inherited and private inputs, plus an immutable cut of the child's work. The current contract grants neither automatically. For capacity across machines, publish the same revision and extent separately on each Runtime and route new visitors to a host's template URL. Each host initializes its own baseline. Keep retries and instance traffic on the chosen host. Independent initialization can produce different values if inputs change between deployments.
+
+### Concurrent launch verification
+
+Run the optional workload from the repository root with the bundled Neo4j Spatial plugin installed.
+
+```powershell
+.\mvnw.cmd -pl klab.services.runtime -am test "-Dtest=ProjectTwinDeploymentTest" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dklab.test.template.load=true" "-Dklab.test.template.revisionDelayMillis=40"
+```
+
+The test uses the Runtime deployment entry points, journals, transactions and an embedded Neo4j database in a separate JVM with four visible processors. Resources and the Reasoner use test doubles. The command above simulates a 40 ms wait for every Resources revision check. Omit the delay option for a local supplier. The submission fixture persists the declared observations without running a scientific model. Each mode gets two warm-up launches, followed by 32 simultaneous signed-in visitors with distinct accounts. Time runs from launch through the first ready response, polling every 25 ms. Registration, publication and later graph reads are outside that interval.
+
+The original fixed-parent measurements below provide a baseline for live updates.
+
+| After warm-up, 32 visitors | Independent | Hierarchical |
+| --- | ---: | ---: |
+| Initialization submissions during launch | 96 | 0 |
+| Revision-only checks | 32 | 32 |
+| Distinct initial observations visible across all instances | 96 | 3 |
+| Median visitor latency | 764 ms | 682 ms |
+| 95th percentile visitor latency | 1,019 ms | 693 ms |
+| Time until all visitors were ready | 1,060 ms | 694 ms |
+| Range for all 32 launches | 1,023–1,065 ms | 675–720 ms |
+
+Timing entries are medians of the corresponding metrics from three runs on the development host. Hierarchical publication ran one grid step and three submissions before the first launch. Each sandbox owns one context and one parent link. A separate `BulkShardStorageTest` verifies native and planned reads of 32,896 cells from three parent shards with no writable allocation or child data file.
+
+Waiting for Resources inside the deployment lock previously serialized all 32 revision checks. With the same simulated delay, the median time until all hierarchical visitors were ready was 1,560 ms (1,549–1,589 ms). Allowing the checks to overlap brought that down to 694 ms. Peak concurrent checks rose from one to 32. Both runs used bounded platform threads for template jobs. In an earlier JDK 21 run, waiting for synchronized Runtime methods pinned virtual thread carriers while the embedded test driver was waiting on a lock. Template initialization now has a dedicated platform thread per active job, capped at 32.
+
+The initial benchmark also measured 672 redundant schema statements per 32 launches in both modes. Index setup now runs once per driver owner after a successful check. Warm launches issued zero schema statements in either mode. The spatial lifecycle check looks up the requested WKB layer using `SpatialLayer.layer` in the bundled plugin. Enumerating all layers during concurrent initialization had intermittently opened another twin's busy index. Recheck layer creation, missing-layer rejection, reopen and deletion when upgrading Neo4j Spatial.
+
+The direct-twin control still submitted three observations and configured one grid. A revision response stayed at 109 bytes and the full source at 3,094 bytes. Across nine warm reads after reopening the database, the median time to retrieve the persisted configuration was 1.99 ms before the change and 2.09 ms in the final check.
+
+#### Live parent verification
+
+A second source of contention appeared during the live-parent checks. Even when
+the Runtime targets one layer, the bundled Spatial plugin may consult other indexes
+inside `spatial.addLayer`. An intermittent `Index is read only` stopped one group of
+launches. The Runtime now creates the layer before writing the context and retries
+that specific failure up to three times in fresh transactions. An injected failure
+verified one successful initialization and no repeated observations. A missing
+layer on reopen, a name collision or a commit error still fails the operation.
+
+The first three timed runs of the final code took 743–833 ms for 32 children
+(median 819 ms). To check the variation, we alternated four runs of the earlier
+live graph implementation with three runs of the final one on this host. Every run
+used 32 revision checks, zero repeated initialization steps, three distinct initial
+observation IDs and zero schema checks for the hierarchy. The earlier implementation
+looked up children at the start of every parent transaction. The final implementation
+defers that lookup until an update needs the audience.
+
+| Workload | Earlier live graph | Final live graph |
+| --- | ---: | ---: |
+| All 32 children ready, median (range) | 714 ms (701–736) | 679 ms (642–826) |
+| Local notices after 11 parent catalog reads | 352 | 0 |
+| Revision advances after those reads | 11 | 0 |
+| Warm median per catalog read | 2.54 ms | 1.91 ms |
+| Local notices after 11 parent metadata writes | 352 | 352 |
+| Warm median per write including local delivery | 2.35 ms | 3.64 ms |
+| Additional Resources revision checks during reads or writes | 0 | 0 |
+
+The fixed-parent reference was 694 ms for 32 launches. It supported no parent
+updates. The independent control took 1,036 ms (999–1,040 ms) and performed 96
+submissions in the final alternating trials. These results show variability in
+launch time. Use the work counts to check sharing.
+
+For reads and writes we discarded two warm-ups and took the median of nine
+operations in each trial, then the median across trials. A live write now makes
+one additional graph query for its audience, once per transaction. That cost keeps
+read-only resolution work from waking 32 clients or invalidating their caches.
+The three-subscriber control on an ordinary twin retained one journal row and
+three pending deliveries before and after the change, about 0.38 kB per row.
+The direct-twin configuration check took 2.28 ms over nine warm reads after a
+restart, following 2.09 ms with a fixed parent. Both used zero supplier requests.
+
+For a real AMQP check, start an isolated test broker on loopback with the bundled
+Qpid configuration and pass `"-Dklab.test.template.amqpPort=<port>"` to the same
+Maven command. The fixture uses the local test broker's guest account. It checks
+one committed submission, one rollback and an unrelated exchange. A single child
+received one notice and the unrelated receiver received none. A sibling with a
+durable context subscription and no connected client had one pending delivery on disk.
+A second JVM read it, checked the parent and observation IDs, acknowledged it and
+found no further delivery. The mocked transport measured a 526-byte example notice.
+The 32-listener workload measures in-process dispatch and excludes broker latency
+and scientific computation.
+
+The discovery control uses one namespace with a public, a project-private and a
+private model. Enabling the twin definition changes the external candidate count
+from one to zero. The defining project retains two candidates and the defining
+namespace retains three. Two concurrent requests for the same catalog in a
+resolution cycle still use one supplier call. The settings-only test checks that
+changing the policy requires no namespace reload or project permission write.
+
+Use these figures to verify sharing and detect regressions. Real launch time also depends on the supplier's revision check, network latency, installed applications, graph and storage services. Measure concurrent model runs and long-term resource use separately before sizing a production host.
 
 ### Opening the template link
 
 An authorized visit starts a new instance and redirects to its own `/dt/{id}` URL when initialization succeeds. For the first release, require Runtime sign-in before creating an instance so it has a durable owner. Return to the template link after sign-in. Anonymous read-only viewing of a published twin is a separate capability.
 
 1. The browser GET shows the template launch page. Once the authorized visitor opens it in an active tab, the page starts the launch with an authenticated, same-origin POST. Apply the Runtime's browser request protections to the POST. Link previews, crawlers, prefetch and prerender must leave the template untouched.
-2. The Runtime checks current launch permission, source and dependency admission, and available capacity before allocating a provisional instance. Resolve it in the requesting user's context and record that user as its owner. Apply that user's normal resource and behavior permissions. The template publisher's credentials never enter the instance. If initialization needs a spatial extent, collect it on the existing deployment map before confirming the launch.
+2. Runtime checks project access, the source revision and capacity before allocating a provisional instance for the visitor. An independent launch collects missing bounds and resolves under the visitor's account. A hierarchical launch rejects bounds and attaches the preselected generation. New work and application admission use the visitor's permissions. Publisher credentials never enter the sandbox.
 3. Use the existing deployment journal and status contract. Give each deliberate new visit a distinct launch identity. Retries, refreshes during initialization, and browser restoration of the same launch should rejoin that job. Simultaneous launches by different visitors create independent instances. Bound active instances and concurrent initialization so repeated visits cannot exhaust the Runtime.
 4. Redirect to the instance URL after the grid, observer, observations and required behavior initialization succeed. Failure stays on the launch page with diagnostics and releases provisional resources. The instance URL always addresses that instance, including after reload. An expired instance URL returns the usual unavailable response until the user deliberately opens the template link again.
 
@@ -110,7 +234,7 @@ Promote the existing instance in place to `EXPLICIT_ACTION`. Preserve its ID, UR
 
 ### Stage 8 launch and lease policy
 
-The CLI and Runtime deployment form reserve a template URL from the admitted project. The CLI opens management for a template reservation unless `--no-open` is set. Management can update or withdraw the same URL. Launches require a signed-in visitor with current access to the project. Each launch checks that the installed source still matches the pinned revision and uses the stored initialization plan. Opening the clean template URL starts a new visit. Refreshing an in-progress visit reuses its launch identifier and deployment journal.
+The CLI and Runtime deployment form reserve a template URL from the admitted project. The CLI opens management for a template reservation unless `--no-open` is set. Management can update or withdraw the same URL. Launches require a signed-in visitor with current access to the project. Each launch checks that the installed source still matches the pinned revision, then uses the stored plan or the live parent. Opening the clean template URL starts a new visit. Refreshing an in-progress visit reuses its launch identifier and deployment journal.
 
 When initialization commits, the Runtime stores the template ID, last activity, and idle deadline on that instance. Owner connections, visible browser presence, and foreground observation submissions renew the lease. Launch polling and background work leave it unchanged. Runtime startup recovers the earliest deadline from an index. The expiry task reads due IDs when that deadline arrives and uses the normal twin deletion path. Existing non-template twins keep their previous maintenance policy. A launch interrupted before publication is recovered as a failed job and can be attempted again from a fresh visit.
 

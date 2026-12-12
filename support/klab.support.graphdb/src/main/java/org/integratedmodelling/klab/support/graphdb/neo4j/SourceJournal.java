@@ -128,7 +128,7 @@ final class SourceJournal implements TransactionEventListener<Long> {
       for (String id : deletedContexts) leases(tx, id).forEach(l -> discard(tx, l));
       for (var entry : touched.entrySet()) {
         String id = entry.getKey();
-        var root = tx.findNode(SourceSelection.ROOT, "id", id);
+        var root = SourceSelection.root(tx,id);
         if (root != null) tx.acquireWriteLock(root);
         var touch = entry.getValue();
         for (var physical : touch.retiredEdges) {
@@ -174,7 +174,7 @@ final class SourceJournal implements TransactionEventListener<Long> {
     var n = p.entity();
     if (data.isDeleted(n)) return;
     String key = p.key();
-    if (!SourceSelection.NODE_FIELDS.contains(key) && !STRUCTURAL.contains(key) && !POLICY.contains(key)) return;
+    if (!SourceSelection.EVENT_FIELDS.contains(key) && !STRUCTURAL.contains(key) && !POLICY.contains(key)) return;
     if (Objects.deepEquals(p.previouslyCommittedValue(), n.getProperty(key, null))) return;
     if (POLICY.contains(key) && n.hasLabel(SourceSelection.ROOT)) {
       if (n.getProperty("id",null) instanceof String id && interested(id, now))
@@ -223,11 +223,14 @@ final class SourceJournal implements TransactionEventListener<Long> {
 
   private boolean refresh(Transaction tx, Node lease, Touch touch, long seq) {
     String id = (String) lease.getProperty("lease");
+    boolean events = Boolean.TRUE.equals(lease.getProperty("events",false));
+    boolean ports = Boolean.TRUE.equals(lease.getProperty("ports",false));
     var previous = new TreeMap<String, Node>();
     Map<String,String> next;
     if (touch.rescan) {
       next = SourceSelection.snapshot(tx, (String) lease.getProperty("source"),
-          (long[]) lease.getProperty("focus"), (long) lease.getProperty("observer"));
+          (long[]) lease.getProperty("focus"), (long) lease.getProperty("observer"), events, ports,
+          (long[])lease.getProperty("observations",null));
       if (next == null) { discard(tx, lease); return false; }
       try (var it = tx.findNodes(CURRENT, "lease", id)) {
         it.forEachRemaining(n -> previous.put((String) n.getProperty("key"), n));
@@ -238,7 +241,7 @@ final class SourceJournal implements TransactionEventListener<Long> {
         try (var it = tx.findNodes(CURRENT, "lease", id, "key", entry.getKey())) {
           if (!it.hasNext()) continue;
           previous.put(entry.getKey(), it.next());
-          next.put(entry.getKey(), SourceSelection.header(entry.getValue()));
+          next.put(entry.getKey(), SourceSelection.header(entry.getValue(), events, ports));
         }
       }
     }

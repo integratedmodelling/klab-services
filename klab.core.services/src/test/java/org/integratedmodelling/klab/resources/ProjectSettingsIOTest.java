@@ -60,6 +60,19 @@ class ProjectSettingsIOTest {
     assertFalse(Utils.Json.parseObject(Files.readString(manifest()), Map.class).containsKey("digitalTwin"));
   }
 
+  @Test void hierarchicalTemplatesAreOptInAndSurviveManifestRoundTrip() throws Exception {
+    seed();
+    var settings = Utils.Json.parseObject("""
+        {"digitalTwin":{"template":{"idleTimeoutMinutes":90}}}
+        """, ProjectSettings.class);
+    assertFalse(settings.getDigitalTwin().template().hierarchical());
+    settings = Utils.Json.parseObject("""
+        {"digitalTwin":{"template":{"idleTimeoutMinutes":90,"hierarchical":true}}}
+        """, ProjectSettings.class);
+    ProjectSettingsIO.write(storage(), settings);
+    assertTrue(ProjectSettingsIO.read(storage()).getDigitalTwin().template().hierarchical());
+  }
+
   @Test void malformedTwinSettingsAreRejectedInTransport() {
     for (String invalid : java.util.List.of(
         "{\"template\":{\"idleTimeoutMinutes\":0}}", "{\"persistence\":\"IDLE_TIMEOUT\"}",

@@ -11,6 +11,9 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
  */
 public interface Cohort extends RuntimeAsset {
 
+  /** Frozen template cohorts may be queried, but membership changes require a local cohort. */
+  default boolean isInherited() { return false; }
+
   Metadata getMetadata();
 
   String getUrn();

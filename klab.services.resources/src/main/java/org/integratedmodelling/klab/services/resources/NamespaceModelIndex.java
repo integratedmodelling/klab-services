@@ -18,6 +18,7 @@ final class NamespaceModelIndex {
   private record Configuration(
       String project,
       org.integratedmodelling.klab.api.lang.kim.KlabStatement.Scope scope,
+      boolean twinProject,
       boolean scenario,
       boolean worldviewBound,
       String coverage,
@@ -128,6 +129,8 @@ final class NamespaceModelIndex {
     return new Configuration(
         namespace.getProjectName(),
         namespace.getScope(),
+        namespace instanceof org.integratedmodelling.klab.api.lang.kim.impl.KimNamespaceImpl syntax
+            && syntax.twinProject(),
         namespace.isScenario(),
         namespace.isWorldviewBound(),
         namespace.getCoverage() == null
@@ -413,7 +416,8 @@ final class NamespaceModelIndex {
                     org.integratedmodelling.klab.api.services.ResourcesService
                         .VALIDATION_DEFERRED_METADATA))
         && attempt.fingerprint().timestamp() == copy.getLastUpdateTimestamp()
-        && Objects.equals(attempt.fingerprint().configuration(), configuration(copy))
+        // The manifest mode is workspace policy, absent from the detached syntax tree.
+        && Objects.equals(attempt.fingerprint().configuration(), configuration(namespace))
         && Objects.equals(
             attempt.fingerprint().sourceHash(),
             SemanticValidationRequest.sourceHash(copy.getSourceCode())))

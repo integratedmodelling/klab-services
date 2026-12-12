@@ -144,7 +144,7 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
   public Observation getObserver() {
     if (observer != null
         && digitalTwin != null
-        && digitalTwin.getTransitionHistory().modifies(observer.getId())) {
+        && (observer.isInherited() || digitalTwin.getTransitionHistory().modifies(observer.getId()))) {
       var refreshed =
           digitalTwin.getKnowledgeGraph().getAsset(observer.getId(), this, Observation.class);
       if (refreshed == null
@@ -164,10 +164,10 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
   private Observation currentSnapshot(Observation observation) {
     if (observation != null
         && digitalTwin != null
-        && digitalTwin.getTransitionHistory().modifies(observation.getId())) {
+        && (observation.isInherited() || digitalTwin.getTransitionHistory().modifies(observation.getId()))) {
       var refreshed =
           digitalTwin.getKnowledgeGraph().getAsset(observation.getId(), this, Observation.class);
-      if (refreshed != null) return refreshed;
+      if (refreshed != null || observation.isInherited()) return refreshed;
     }
     return observation;
   }
@@ -241,41 +241,53 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
 
   @Override
   public ContextScope connect(ContextScope remoteContext, UUID requestId) {
-    return attachComposition(prepareComposition(remoteContext, requestId));
+    return attachComposition(runtimeService, prepareComposition(remoteContext, requestId));
+  }
+
+  @Override
+  public ContextScope connectAll(java.util.List<? extends ContextScope> peers, UUID requestId) {
+    return connectOn(runtimeService, peers, TwinComposition.Mode.SCIENTIFIC, requestId);
   }
 
   @Override
   public ContextScope connectReadOnly(ContextScope remoteContext, UUID requestId) {
-    var request = prepareComposition(remoteContext, requestId);
-    return attachComposition(
-        new TwinComposition(
-            TwinComposition.READ_ONLY_VERSION, requestId, request.left(), request.right()));
+    return connectReadOnlyOn(runtimeService, remoteContext, requestId);
   }
 
-  private ContextScope attachComposition(TwinComposition request) {
-    var caller = getParentScope(Type.USER, UserScope.class);
-    var activation = runtimeService.composeContexts(request, caller);
-    var id = request.activatedContextId(activation);
-    var configuration =
-        DigitalTwin.Configuration.builder().serviceId(request.left().runtimeId()).id(id).build();
-    var connected = runtimeService.connectContext(configuration, caller);
-    if (connected == null
-        || connected.isEmpty()
-        || !id.equals(connected.getId())
-        || !request.left().runtimeId().equals(connected.getHostServiceId()))
-      throw new IllegalStateException(
-          "Could not attach to the activated twin for request " + request.requestId());
-    return connected;
+  @Override
+  public ContextScope connectOn(RuntimeService coordinator, List<? extends ContextScope> peers,
+                                TwinComposition.Mode mode, UUID requestId) {
+    if (coordinator == null || mode == null || peers == null || peers.isEmpty()
+        || peers.size() >= TwinComposition.MAX_SOURCES)
+      throw new IllegalArgumentException("Select a coordinator, mode and one to fifteen peers");
+    var left = compositionSource(this);
+    var right = compositionPeer(peers.getFirst());
+    List<TwinComposition.Source> others = peers.size() == 1 ? List.of()
+        : peers.stream().skip(1).map(this::compositionPeer).toList();
+    int version = switch (mode) {
+      case SCIENTIFIC -> others.isEmpty() ? TwinComposition.VERSION : TwinComposition.MULTI_SOURCE_VERSION;
+      case READ_ONLY -> others.isEmpty() ? TwinComposition.READ_ONLY_VERSION : TwinComposition.MULTI_READ_ONLY_VERSION;
+    };
+    String host = null;
+    if (coordinator != runtimeService) {
+      host = coordinator.serviceId();
+      if (host == null) throw new IllegalArgumentException("Missing coordinator Runtime ID");
+    }
+    return attachComposition(coordinator, new TwinComposition(version, requestId, left, right, others, host));
+  }
+
+  private ContextScope attachComposition(RuntimeService coordinator, TwinComposition request) {
+    return request.connect(coordinator,getParentScope(Type.USER,UserScope.class));
   }
 
   /** Capture the ordered selections for inspection or retry, using the connected handles only. */
   public TwinComposition prepareComposition(ContextScope remoteContext, UUID requestId) {
-    var request =
-        new TwinComposition(
-            TwinComposition.VERSION,
-            requestId,
-            compositionSource(this),
-            compositionSource(remoteContext));
+    return new TwinComposition(
+        TwinComposition.VERSION, requestId, compositionSource(this), compositionPeer(remoteContext));
+  }
+
+  private TwinComposition.Source compositionPeer(ContextScope remoteContext) {
+    var selection = compositionSource(remoteContext);
     var left = getConfiguration().getWorldviewCommitment();
     var right = remoteContext.getConfiguration().getWorldviewCommitment();
     // Independent Resources installations can assign different IDs to the same worldview content.
@@ -283,7 +295,7 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
     if (left != null && right != null && !left.ontologies().equals(right.ontologies()))
       throw new IllegalArgumentException(
           "The source twins have different committed ontology sources");
-    return request;
+    return selection;
   }
 
   private static TwinComposition.Source compositionSource(ContextScope scope) {

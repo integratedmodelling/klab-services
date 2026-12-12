@@ -7,7 +7,7 @@ import java.util.UUID;
 /** Hub grant reference and independent, source-owned export consent for one composed twin. */
 public interface TwinDelegation {
   String HUB_PATH = "/api/v2/twin-delegations";
-  enum Permission { HEADERS, VALUES, PROVENANCE, DERIVE, RETAIN, HISTORY }
+  enum Permission { HEADERS, VALUES, PROVENANCE, DERIVE, RETAIN, HISTORY, EVENTS }
   enum Kind { MODEL, AUTHORITY }
   enum Use { CHECK, READ, PREPARE }
   /** Exactly one asset at its provider's content revision. No wildcard or "latest" selectors. */
@@ -38,7 +38,7 @@ public interface TwinDelegation {
       dependencies = dependencies==null ? List.of() : List.copyOf(dependencies);
       if (version != (dependencies.isEmpty()?1:2) || dependencies.size()>32
           || requestId == null || host == null || host.isBlank() || context == null || context.isBlank()
-          || expires <= 0 || sources == null || sources.isEmpty() || sources.size()>2)
+          || expires <= 0 || sources == null || sources.isEmpty() || sources.size()>TwinComposition.MAX_SOURCES)
         throw new IllegalArgumentException("Invalid composition delegation");
       if (dependencies.stream().map(d -> List.of(d.kind().name(),d.provider(),d.name())).distinct().count()!=dependencies.size())
         throw new IllegalArgumentException("A dependency may name only one revision per grant");
@@ -121,6 +121,10 @@ public interface TwinDelegation {
   record Decision(UUID grant,String issuer,String subject,String host,String context,long expires,Selection selection,
                   Permission permission,List<String> groups) {
     public Decision { groups = List.copyOf(groups); }
+    public TwinLinkPolicy.Identity reader() {
+      return TwinLinkPolicy.Identity.verified(
+          org.integratedmodelling.klab.api.knowledge.DefaultObserver.accountIdentity(subject,issuer),issuer,groups);
+    }
   }
   /** A source owner identifies this native participant under one immutable authority dataset. */
   record BearerDeclaration(SourceValues.Participant participant,SourceValues.AuthorityIdentity identity) {
@@ -130,14 +134,38 @@ public interface TwinDelegation {
   }
   /** Source owner opts in to specific operations on exactly this selected source. */
   record Policy(UUID grant,String issuer,String subject,String host,String context,long expires,Selection selection,
-                List<BearerDeclaration> bearers) {
+                List<BearerDeclaration> bearers,List<TwinLinkPolicy.Account> publishTo,String group) {
+    public Policy(UUID grant,String issuer,String subject,String host,String context,long expires,Selection selection,
+                  List<BearerDeclaration> bearers,List<TwinLinkPolicy.Account> publishTo) {
+      this(grant,issuer,subject,host,context,expires,selection,bearers,publishTo,null);
+    }
+    /** The grant still belongs to one Hub subject. Check their current membership on every use. */
+    public Policy(UUID grant,TwinLinkPolicy.Account reader,String host,String context,long expires,Selection selection,
+                  List<BearerDeclaration> bearers,List<TwinLinkPolicy.Account> publishTo) {
+      this(grant,reader.issuer(),reader.subject(),host,context,expires,selection,bearers,publishTo,reader.group());
+    }
+    public TwinLinkPolicy.Account reader() { return new TwinLinkPolicy.Account(issuer,subject,group); }
+    public Policy(UUID grant,String issuer,String subject,String host,String context,long expires,Selection selection,
+                  List<BearerDeclaration> bearers) {
+      this(grant,issuer,subject,host,context,expires,selection,bearers,List.of());
+    }
     public Policy(UUID grant,String issuer,String subject,String host,String context,long expires,Selection selection) {
       this(grant,issuer,subject,host,context,expires,selection,List.of());
     }
+    /** Changing only downstream publication consent keeps the producer's input leases. */
+    public Policy withPublishTo(List<TwinLinkPolicy.Account> recipients) {
+      return new Policy(grant,issuer,subject,host,context,expires,selection,bearers,recipients,group);
+    }
+
     public Policy {
-      if (grant == null || issuer == null || issuer.isBlank() || subject == null || subject.isBlank()
-          || host == null || host.isBlank() || context == null || context.isBlank() || expires <= 0 || selection == null)
+      new TwinLinkPolicy.Account(issuer,subject,group);
+      if (grant == null || host == null || host.isBlank() || context == null || context.isBlank() || expires <= 0 || selection == null)
         throw new IllegalArgumentException("Incomplete source export policy");
+      publishTo = publishTo==null ? List.of() : publishTo.stream().distinct()
+          .sorted(java.util.Comparator.comparing(TwinLinkPolicy.Account::principal)).toList();
+      if (publishTo.size()>128 || !publishTo.isEmpty() && !selection.permissions().containsAll(
+          Set.of(Permission.DERIVE,Permission.RETAIN)))
+        throw new IllegalArgumentException("Only a retained derivation can have external readers");
       bearers = bearers==null ? List.of() : bearers.stream().sorted(java.util.Comparator.comparingLong(b -> b.participant().id())).toList();
       if (bearers.size()>32 || bearers.stream().map(b -> b.participant().id()).distinct().count()!=bearers.size()
           || !bearers.isEmpty() && !selection.permissions().contains(Permission.PROVENANCE))
@@ -157,5 +185,30 @@ public interface TwinDelegation {
       if (sequence!=null && sequence<0) throw new IllegalArgumentException("Invalid source journal sequence");
     }
   }
-  record Authorization(UUID grant,String context,String sourceContext,Permission permission) {}
+  /** Only authenticated hosts forward the final reader's keys on a producer grant. */
+  record Authorization(UUID grant,String context,String sourceContext,Permission permission,String resultReader,
+                       List<String> resultGroups) {
+    public Authorization(UUID grant,String context,String sourceContext,Permission permission) {
+      this(grant,context,sourceContext,permission,null,List.of());
+    }
+    public Authorization(UUID grant,String context,String sourceContext,Permission permission,String resultReader) {
+      this(grant,context,sourceContext,permission,resultReader,List.of());
+    }
+    public static Authorization release(UUID grant,String context,String sourceContext,Permission permission,
+                                        TwinLinkPolicy.Identity recipient) {
+      return recipient==null ? new Authorization(grant,context,sourceContext,permission)
+          : new Authorization(grant,context,sourceContext,permission,recipient.principal(),recipient.groups());
+    }
+    public Authorization {
+      resultGroups=resultGroups==null ? List.of() : List.copyOf(resultGroups);
+      if (resultReader==null ? !resultGroups.isEmpty()
+          : permission!=Permission.HEADERS && permission!=Permission.RETAIN
+              || !resultReader.matches("klab\\.user:[a-f0-9-]{36}")
+              || resultGroups.stream().anyMatch(key -> !key.matches("klab\\.group:[a-f0-9-]{36}")))
+        throw new IllegalArgumentException("Invalid downstream reader");
+    }
+    public TwinLinkPolicy.Identity recipient() {
+      return resultReader==null ? null : new TwinLinkPolicy.Identity(resultReader,resultGroups);
+    }
+  }
 }

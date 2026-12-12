@@ -65,6 +65,7 @@ public class CompiledDataflow {
   private final Map<Long, Observation> dependentObservations = new HashMap<>();
   private final Map<Actuator, Observation> actuatorObservations = new IdentityHashMap<>();
   private Graph<Actuator, DependencyEdge> dependencyGraph;
+  private boolean liveSandbox;
   private Observation rootObservation;
   private Actuator rootActuator;
   private Dataflow sourceDataflow;
@@ -919,6 +920,8 @@ public class CompiledDataflow {
     validateRootTarget(rootActuator);
     validateProducingModels(rootActuator, scope);
     this.rootActuator = rootActuator;
+    liveSandbox = digitalTwin instanceof DigitalTwinImpl && digitalTwin.getKnowledgeGraph() instanceof
+        org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j graph && graph.hasLiveParent();
     requireObservations(rootActuator);
 
     // harmonize the sharding strategies according to runtime configuration, native strategy and
@@ -1641,6 +1644,20 @@ public class CompiledDataflow {
     // References carry transport copies. Bind aliases to the actual producer object so
     // both ports see its assigned identity and completed contextualization state.
     bindLocalReferences(rootActuator, observationMap);
+    if (liveSandbox) {
+      // Transport references carry no trusted revision. Recover one native handle per distinct
+      // committed quality at plan binding, outside model discovery and candidate ranking.
+      var bound = new HashMap<Long,Observation>();
+      actuatorObservations.replaceAll((port, supplied) -> {
+        if (port.getActuatorType()!=Actuator.Type.REFERENCE || supplied==null || supplied.getId()<=0
+            || !supplied.getObservable().is(SemanticType.QUALITY)) return supplied;
+        var current = bound.computeIfAbsent(supplied.getId(),scope::getObservation);
+        if (current==null || !Objects.equals(supplied.getObservable().getUrn(),current.getObservable().getUrn()))
+          throw new IllegalStateException("The selected sandbox input is no longer available");
+        ((ActuatorImpl)port).setObservation(org.integratedmodelling.klab.runtime.storage.StorageReads.binding(current,supplied));
+        return current;
+      });
+    }
     var binding = org.integratedmodelling.klab.api.knowledge.ObservationBehavior.definition(rootObservation);
     if (binding != null && rootObservation.getObservable().getContextualization() == Contextualization.INSTANTIATION)
       for (var bound : actuatorObservations.values())
@@ -2342,7 +2359,8 @@ public class CompiledDataflow {
             org.integratedmodelling.klab.utilities.Utils.Json.asString(
                 storageBinding(aSource, source, edge.order)));
       }
-      transaction.link(aTarget, aSource, GraphModel.Relationship.HAS_CHILD);
+      if (aSource.getActuatorType()!=Actuator.Type.REFERENCE)
+        transaction.link(aTarget, aSource, GraphModel.Relationship.HAS_CHILD);
     }
 
     recordSelectionInputs(transaction);
@@ -3817,6 +3835,14 @@ public class CompiledDataflow {
         // may be satisfied by a previous resolution
         if (cache.containsKey(child.getId())) {
           dependencyGraph.addEdge(cache.get(child.getId()), rootActuator);
+        } else if (liveSandbox && child.getObservation()!=null && child.getObservation().getId()>0
+            && child.getObservation().getObservable().is(SemanticType.QUALITY)
+            && rootActuator.getExecutionRole()==Actuator.ExecutionRole.INITIALIZATION
+            && rootActuator.getObservation()!=null && rootActuator.getObservation().getObservable().is(SemanticType.QUALITY)) {
+          // A committed prerequisite has no executable producer in this resolution. Keep its
+          // AFFECTS edge and named port without registering the publisher's actuator here.
+          dependencyGraph.addVertex(child);
+          dependencyGraph.addEdge(child,rootActuator);
         }
       } else {
         loadGraph(child, dependencyGraph, cache /*, childContextualization*/);

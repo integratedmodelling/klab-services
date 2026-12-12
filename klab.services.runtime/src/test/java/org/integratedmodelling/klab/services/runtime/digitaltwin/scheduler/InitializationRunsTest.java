@@ -70,7 +70,8 @@ class InitializationRunsTest {
       ShardImpl shard,BufferArray buffer,com.dynatrace.dynahist.Histogram histogram) {
     try {
       var constructor=Class.forName(StorageImpl.class.getName()+"$LocalDoubleScanner")
-          .getDeclaredConstructor(StorageImpl.class,ShardImpl.class,BufferArray.class,com.dynatrace.dynahist.Histogram.class,boolean.class);
+          .getDeclaredConstructor(StorageImpl.class, ShardImpl.class, org.ojalgo.structure.Access1D.class,
+              com.dynatrace.dynahist.Histogram.class, boolean.class);
       constructor.setAccessible(true);
       var storageConstructor = StorageImpl.class.getDeclaredConstructor();
       storageConstructor.setAccessible(true);

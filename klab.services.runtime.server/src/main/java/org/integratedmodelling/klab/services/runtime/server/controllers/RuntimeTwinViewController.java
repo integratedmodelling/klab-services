@@ -56,7 +56,9 @@ public class RuntimeTwinViewController {
   public record ObservationLayer(String name, String geoJson, boolean quality, StoragePreview.Image image) {}
 
   public record ObservationDetails(String urn, String observable, String semanticType, boolean resolved,
-      boolean hasValues, List<String> dimensions, List<String> perceivedDimensions, Map<String, Object> metadata) {}
+      boolean hasValues, List<String> dimensions, List<String> perceivedDimensions, Map<String, Object> metadata,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+      boolean inherited) {}
 
   public record TwinInterface(String twinId, String urn,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
@@ -199,7 +201,7 @@ public class RuntimeTwinViewController {
     if (details == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Observation unavailable.");
     return new ObservationDetails(details.urn(), details.observable(), details.semanticType(), details.resolved(),
         details.hasValues(), dimensionNames(details.geometry()), dimensionNames(details.perceivedGeometry()),
-        details.metadata());
+        details.metadata(), details.inherited());
   }
 
   private static List<String> dimensionNames(String definition) {

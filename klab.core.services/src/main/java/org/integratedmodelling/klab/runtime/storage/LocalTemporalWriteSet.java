@@ -29,6 +29,12 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
     transaction.setTemporalWrites(this);
   }
 
+  /** Use this instance for the executor too, so persisted history and staged shards share an owner. */
+  public synchronized Observation outputOwner(Observation target) {
+    if (prepared || target.isInherited()) throw new IllegalArgumentException("Expected a writable local target");
+    return views.computeIfAbsent(target.getId(), ignored -> new View(target)).observation;
+  }
+
   public static Geometry localize(Geometry geometry, Scheduler.Event event) {
     if (!event.hasTime()) return geometry;
     var time = event.getTime();
@@ -63,6 +69,8 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
   @Override
   public synchronized <T extends Storage.Scanner> List<T> scan(
       Observation observation, Data.ShardingStrategy layout, Class<T> type, Access access) {
+    if (access == Access.WRITE && observation.isInherited())
+      throw new IllegalArgumentException("Inherited values cannot be written");
     if (prepared) throw new IllegalStateException("Temporal write set is sealed");
     var view = views.computeIfAbsent(observation.getId(), ignored -> new View(observation));
     view.storage.validateKeyWorldview();
@@ -76,6 +84,7 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
 
   @Override
   public synchronized List<StorageScan.Partition> writeLayout(Observation observation) {
+    if (observation.isInherited()) throw new IllegalArgumentException("Inherited values cannot be written");
     if (prepared) throw new IllegalStateException("Temporal write set is sealed");
     var view = views.computeIfAbsent(observation.getId(), ignored -> new View(observation));
     view.storage.validateKeyWorldview();
@@ -257,6 +266,7 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
   @Override
   public synchronized <T extends Storage.Scanner> StorageScan.Session<T> write(
       Observation observation, StorageScan.Request<T> request) {
+    if (observation.isInherited()) throw new IllegalArgumentException("Inherited values cannot be written");
     var baseline = read(observation, request, Access.PRIOR);
     var view = views.get(observation.getId());
     if (baseline.description().conversion() != null) {
@@ -351,7 +361,8 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
     }
 
     View(Observation observation, boolean previousIntegral) {
-      var candidate = scope.getDigitalTwin().getStorageManager().createStorage(observation);
+      var manager = scope.getDigitalTwin().getStorageManager();
+      var candidate = observation.isInherited() ? manager.getStorage(observation) : manager.createStorage(observation);
       if (!(candidate instanceof StorageImpl local))
         throw new UnsupportedOperationException(
             "Storage backend does not implement temporal writes");

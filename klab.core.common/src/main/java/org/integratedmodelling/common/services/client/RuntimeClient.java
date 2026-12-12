@@ -45,6 +45,7 @@ import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
 import org.integratedmodelling.klab.api.services.runtime.objects.ObservationExportRequest;
 import org.integratedmodelling.klab.api.services.runtime.objects.ScopeRequest;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.api.services.runtime.objects.Coordination;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceValues;
@@ -434,8 +435,8 @@ public class RuntimeClient extends BaseServiceClient
   @Override
   public TwinComposition.Activated composeContexts(TwinComposition request, UserScope caller) {
     if (request == null || caller == null || caller.getType() != Scope.Type.USER
-        || caller.getUser() == null || !request.left().runtimeId().equals(serviceId()))
-      throw new IllegalArgumentException("Submit composition to the left Runtime as the requesting user");
+        || caller.getUser() == null || !request.hostId().equals(serviceId()))
+      throw new IllegalArgumentException("Submit composition to the selected coordinator as the requesting user");
     try {
       return client.withScope(caller).postWithStatus(
           ServicesAPI.RUNTIME.COMPOSE_CONTEXTS, request, TwinComposition.Activated.class);
@@ -446,6 +447,21 @@ public class RuntimeClient extends BaseServiceClient
       throw new RequestFailure(failure.getStatus(),
           "Twin composition request " + request.requestId() + " failed" + detail, failure);
     }
+  }
+
+  @Override public TwinLinkPolicy twinLinks(String id, UserScope owner) {
+    var policy = client.withScope(owner).get(ServicesAPI.RUNTIME.TWIN_LINKS,TwinLinkPolicy.class,"id",id);
+    if (policy==null) throw new IllegalStateException("Cannot verify twin link policy");
+    return policy;
+  }
+
+  @Override public TwinLinkPolicy setTwinLinks(String id,TwinLinkPolicy policy,UserScope owner) {
+    var installed = client.withScope(owner).postWithStatus(
+        ServicesAPI.RUNTIME.TWIN_LINKS,policy,TwinLinkPolicy.class,"id",id);
+    if (installed==null || !installed.rules().equals(policy.rules()) || installed.revision()==0
+        || installed.revision()<policy.revision() || installed.revision()>policy.revision()+1)
+      throw new IllegalStateException("Cannot verify updated twin link policy");
+    return installed;
   }
 
   @Override public TwinComposition.Outcome compositionOutcome(java.util.UUID requestId, UserScope caller) {
@@ -560,6 +576,15 @@ public class RuntimeClient extends BaseServiceClient
     if (reply == null || reply.twin() == null || reply.generation() == null || reply.production() == null
         || !revision.revision().equals(reply.revision())) throw new IllegalStateException("Could not verify the source publication");
     return reply;
+  }
+
+  @Override
+  public void watchComposition(String destination, String source, boolean subscribe, UserScope caller) {
+    var request = client.withScope(caller);
+    Object[] path = {"id", destination, "composition", source};
+    boolean changed = subscribe ? request.put(TwinDeployment.FEDERATED_EVENTS, path)
+        : request.delete(TwinDeployment.FEDERATED_EVENTS, path);
+    if (!changed) throw new IllegalStateException("Could not confirm composition subscription change");
   }
 
   @Override public void deleteComposition(java.util.UUID requestId, UserScope caller) {

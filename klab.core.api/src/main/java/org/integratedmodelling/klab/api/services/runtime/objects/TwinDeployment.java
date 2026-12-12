@@ -11,6 +11,7 @@ public interface TwinDeployment {
   String PREPARE = "/api/v1/twin-deployments/prepare";
   String CONFIRM = "/api/v1/twin-deployments/confirm";
   String STATUS = "/api/v1/twin-deployments/{id}";
+  String FEDERATED_EVENTS = STATUS + "/federated-events/{composition}";
   String TEMPLATE = "/api/v1/twin-templates/{id}";
   String PROMOTION_POLICY = TEMPLATE + "/promotion-policy";
   String PROMOTION = "/runtime-twin/{id}/promotion";
@@ -49,7 +50,19 @@ public interface TwinDeployment {
       String id, String project, String revision, String name,
       String geometry, boolean needsExtent, DigitalTwinInitialization.Plan initialization,
       org.integratedmodelling.klab.api.scope.Persistence persistence,
-      Integer idleTimeoutMinutes, String behaviorUrn, boolean template) {
+      Integer idleTimeoutMinutes, String behaviorUrn, boolean template, boolean hierarchical) {
+    public Preview(String id, String project, String revision, String name, String geometry,
+        boolean needsExtent, DigitalTwinInitialization.Plan initialization,
+        org.integratedmodelling.klab.api.scope.Persistence persistence,
+        Integer idleTimeoutMinutes, String behaviorUrn, boolean template) {
+      this(id, project, revision, name, geometry, needsExtent, initialization, persistence,
+          idleTimeoutMinutes, behaviorUrn, template, false);
+    }
+
+    public boolean extentAtDeployment() {
+      return needsExtent && (!template || hierarchical);
+    }
+
     public Preview(String id, String project, String revision, String name, String geometry,
         boolean needsExtent, DigitalTwinInitialization.Plan initialization,
         org.integratedmodelling.klab.api.scope.Persistence persistence,
@@ -65,7 +78,17 @@ public interface TwinDeployment {
 
   record TemplateView(String name, String project, boolean needsExtent, int idleTimeoutMinutes,
                       boolean owner, boolean withdrawn,
-                      DigitalTwinDefinition.PromotionPolicy promotionPolicy) {}
+                      DigitalTwinDefinition.PromotionPolicy promotionPolicy, boolean hierarchical,
+                      boolean live, String parentId) {
+    public TemplateView(String name, String project, boolean needsExtent, int idleTimeoutMinutes,
+        boolean owner, boolean withdrawn, DigitalTwinDefinition.PromotionPolicy promotionPolicy, boolean hierarchical) {
+      this(name, project, needsExtent, idleTimeoutMinutes, owner, withdrawn, promotionPolicy, hierarchical, false, null);
+    }
+    public TemplateView(String name, String project, boolean needsExtent, int idleTimeoutMinutes,
+        boolean owner, boolean withdrawn, DigitalTwinDefinition.PromotionPolicy promotionPolicy) {
+      this(name, project, needsExtent, idleTimeoutMinutes, owner, withdrawn, promotionPolicy, false);
+    }
+  }
 
   record Promotion(boolean eligible, boolean permanent) {}
 
@@ -86,7 +109,13 @@ public interface TwinDeployment {
   /** Persisted on the context. Pending instances are inaccessible through ordinary reads. */
   record Source(String project, String revision, String supplier, String namespace,
                 String geometry, Long observer, boolean pending, Revision retained,
-                WebApplication webApplication, String templateId) {
+                WebApplication webApplication, String templateId, String parentId) {
+    public Source(String project, String revision, String supplier, String namespace,
+                  String geometry, Long observer, boolean pending, Revision retained,
+                  WebApplication webApplication, String templateId) {
+      this(project, revision, supplier, namespace, geometry, observer, pending, retained,
+          webApplication, templateId, null);
+    }
     public Source(String project, String revision, String supplier, String namespace,
                   String geometry, Long observer, boolean pending, Revision retained,
                   WebApplication webApplication) {
@@ -108,7 +137,7 @@ public interface TwinDeployment {
 
     public Source ready(Long observerId, WebApplication application) {
       return new Source(project, revision, supplier, namespace, geometry, observerId, false,
-          retained, application, templateId);
+          retained, application, templateId, parentId);
     }
 
     public static Geometry extent(double[] bounds) {

@@ -75,6 +75,8 @@ public interface ResolutionConstraint extends Serializable {
      */
     ResolutionNamespace(String.class, false),
     ResolutionProject(String.class, false),
+    /** Defining project retained across lexical switches while resolving a deployed twin. */
+    DeploymentProject(String.class, false),
     /**
      * this is used when communicating a scope whose context observation is not in the remote
      * knowledge graph yet

@@ -29,6 +29,24 @@ public class KimModelImpl extends KimStatementImpl implements KimModel {
     private String projectName;
     private boolean inactive;
     private Geometry coverage;
+    private transient Scope declaredScope;
+    private transient boolean twinProject;
+
+    // The catalog wire mapper serializes fields. Store the effective visibility in the
+    // inherited scope field and retain the author's declaration only in the workspace.
+    void twinProject(boolean enabled) {
+        if (enabled == twinProject) return;
+        if (enabled) declaredScope = getScope();
+        twinProject = enabled;
+        setScope(declaredScope);
+        if (!enabled) declaredScope = null;
+    }
+
+    @Override
+    public void setScope(Scope scope) {
+        if (twinProject) declaredScope = scope;
+        super.setScope(twinProject && scope != Scope.PRIVATE ? Scope.PROJECT_PRIVATE : scope);
+    }
 
     @Override
     public boolean isInactive() {

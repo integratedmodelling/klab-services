@@ -20,6 +20,7 @@ interface Details {
   observable: string | null;
   semanticType: string | null;
   resolved: boolean;
+  inherited?: boolean;
   hasValues: boolean;
   dimensions: string[];
   perceivedDimensions: string[];
@@ -62,6 +63,7 @@ watch([() => props.endpoint, attempt], async ([endpoint], _, cleanup) => {
           <dd>{{ id }}</dd>
           <template v-if="cohort"><dt>Cohort</dt><dd>{{ cohort }}</dd></template>
           <template v-if="details">
+            <template v-if="details.inherited"><dt>Source</dt><dd>Template · read-only</dd></template>
             <template v-if="details.observable"><dt>Observable</dt><dd>{{ details.observable }}</dd></template>
             <template v-if="details.semanticType"><dt>Semantic type</dt><dd>{{ details.semanticType.toLowerCase().replaceAll('_', ' ') }}</dd></template>
             <template v-if="details.urn"><dt>URN</dt><dd>{{ details.urn }}</dd></template>

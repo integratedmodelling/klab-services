@@ -5,8 +5,25 @@ committed scheduler registry, bounded executor restoration, and remaining restar
 
 This document describes the runtime graph and its observation lifecycle contract. It accompanies
 [DIGITALTWINS](DIGITALTWINS.md), [STORAGE](STORAGE.md), and [PROVENANCE](PROVENANCE.md).
-The [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) describes the
-client handshake, the managed Neo4j source export and the proposed composed graph.
+The [federated twins implementation contract](FEDERATED_TWINS_IMPLEMENTATION.md) describes the
+client handshake, managed Neo4j source export and composed graph. See
+[How digital twins communicate](DIGITAL_TWIN_COMMUNICATION.md) for what happens
+to downstream calculations and observed events after an update or restart.
+
+### Following an input from another twin
+
+A hierarchical child references a live parent's observation through a child-owned
+`SandboxFocus`. A compiled `AFFECTS` prerequisite on this anchor records the
+portable plan hash and last consumed version. The parent owns the input value.
+Only the child can traverse the private dependency to the local result.
+[Hierarchy transaction details](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md#executable-dependencies-on-inherited-values)
+
+A federated view maps a native twin UUID, generation and record key to one local
+ID. The retained definition's `FEDERATION_PORT` links pin the inputs to a
+specific result. A current, authorized link query exposes their computational
+direction from input to output as `AFFECTS`. Two equal names or numbers supply
+no evidence of a shared bearer or an executable dependency.
+[Result publication and replay](FEDERATED_TWINS_IMPLEMENTATION.md#execution-publication-and-recovery)
 
 ## What the graph represents
 

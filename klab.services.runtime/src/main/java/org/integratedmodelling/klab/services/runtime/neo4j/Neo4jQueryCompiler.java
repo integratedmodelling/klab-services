@@ -21,6 +21,7 @@ public final class Neo4jQueryCompiler {
   private int aliases;
   private int queryCount;
   private String contextParameter;
+  private String parentParameter;
   private boolean projection;
 
   private static final String OWNERSHIP =
@@ -51,10 +52,15 @@ public final class Neo4jQueryCompiler {
   }
 
   static Statement compile(KnowledgeGraphQuery<?> query, String contextId, boolean projection) {
+    return compile(query, contextId, projection, null);
+  }
+
+  static Statement compile(KnowledgeGraphQuery<?> query, String contextId, boolean projection, String parentId) {
     if (contextId == null || contextId.isBlank()) throw invalid("A context is required");
     var compiler = new Neo4jQueryCompiler();
     compiler.projection = projection;
     compiler.contextParameter = compiler.parameter(contextId);
+    if (parentId != null) compiler.parentParameter = compiler.parameter(parentId);
     compiler.validate(query, true);
     boolean links = query.getResultType() == KnowledgeGraphQuery.AssetType.LINK;
     String match =
@@ -65,6 +71,9 @@ public final class Neo4jQueryCompiler {
     if (query.getResultType() == KnowledgeGraphQuery.AssetType.ANY)
       visibility += " AND NOT n:" + Labels.GEOMETRY;
     if (links) visibility += " AND NOT s:" + Labels.GEOMETRY + " AND NOT t:" + Labels.GEOMETRY;
+    if (parentId != null)
+      visibility += links ? " AND NOT type(n) IN ['INHERITS','HAS_FOCUS']"
+          : " AND NOT (n:TemplateBase OR n:SandboxFocus)";
     String code =
         match
             + " WHERE "
@@ -89,8 +98,13 @@ public final class Neo4jQueryCompiler {
   }
 
   static Statement classificationActivities(Collection<Long> memberIds, String contextId) {
+    return classificationActivities(memberIds, contextId, null);
+  }
+
+  static Statement classificationActivities(Collection<Long> memberIds, String contextId, String parentId) {
     var compiler = new Neo4jQueryCompiler();
     compiler.contextParameter = compiler.parameter(contextId);
+    if (parentId != null) compiler.parentParameter = compiler.parameter(parentId);
     var ids = compiler.parameter(List.copyOf(memberIds));
     return new Statement(
         "MATCH (n:Activity)-[:CLASSIFIED|CHARACTERIZED]->(member:Observation)"
@@ -253,6 +267,8 @@ public final class Neo4jQueryCompiler {
                 : "(" + alias + ")-" + edge + "->(n)";
         var restrictions = new ArrayList<String>();
         restrictions.add(anchor(endpoint, alias));
+        if (parentParameter != null && query.getRelationship() == null)
+          restrictions.add("none(e IN relationships(" + path + ") WHERE type(e) IN ['INHERITS','HAS_FOCUS'])");
         restrictions.add("all(v IN nodes(" + path + ") WHERE " + visible("v") + ")");
         query
             .getRelationshipQueryCriteria()
@@ -287,6 +303,26 @@ public final class Neo4jQueryCompiler {
     String type = suffix.isEmpty() ? "true" : alias + suffix;
     Object value = asset.getId();
     String field = Fields.ID;
+    if (value != null && parentParameter != null && asset.getType() == KnowledgeGraphQuery.AssetType.OBSERVATION) {
+      var key = parameter(value);
+      return "((" + type + " AND " + alias + ".id=" + key + ") OR (" + alias + ":SandboxFocus AND "
+          + alias + ".focusId=" + key + " AND " + alias + ".ownerContextId=" + contextParameter + "))";
+    }
+    if (value == null && parentParameter != null) {
+      var id = property(alias, field);
+      switch (asset.getType()) {
+        case SCOPE -> {
+          return "((" + type + " AND " + id + "=" + contextParameter + ") OR ("
+              + alias + ":TemplateBase AND " + id + "=" + parentParameter + "))";
+        }
+        case PROVENANCE, DATAFLOW -> {
+          var suffixId = " + '." + asset.getType().name() + "'";
+          return type + " AND " + id + " IN [" + contextParameter + suffixId + ","
+              + parentParameter + suffixId + "]";
+        }
+        default -> { }
+      }
+    }
     if (value == null) {
       switch (asset.getType()) {
         case SCOPE -> {
@@ -386,8 +422,11 @@ public final class Neo4jQueryCompiler {
         + Fields.ID
         + ": "
         + contextParameter
-        + "})-[:"
+        + "})"
+        + (parentParameter == null ? "" : "-[:INHERITS*0..1]->()")
+        + "-[:"
         + OWNERSHIP
+        + (parentParameter == null ? "" : "|HAS_FOCUS")
         + "*0..64]->("
         + variable
         + ") }";

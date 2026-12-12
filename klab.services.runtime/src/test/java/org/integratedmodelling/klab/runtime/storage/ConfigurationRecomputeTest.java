@@ -154,7 +154,9 @@ class ConfigurationRecomputeTest {
     var scheduler=scheduler(f,config);var calls=new AtomicInteger();var initialTimestamps=List.copyOf(f.quality.getEventTimestamps());
     scheduler.registerExecutor(config,(geometry,event,execution)->{
       assertFalse(event.hasTime());assertThrows(IllegalStateException.class,event::getTime);assertThrows(IllegalStateException.class,event::getInstant);
-      assertThrows(IllegalStateException.class,()->StorageScan.Slice.of(event));
+      // Current-state scans have a revision key but no modeled interval.
+      assertEquals(new StorageScan.Slice(Scheduler.Event.Type.INPUT_CHANGE,event.toKey(),0,0,true),
+          StorageScan.Slice.of(event));
       var scanner=execution.getCurrentTransaction().getTemporalWrites().scan(f.quality,f.layout,Storage.DoubleScanner.class,TemporalWriteSet.Access.WRITE).getFirst();
       scanner.add(10*calls.incrementAndGet());return true;
     });

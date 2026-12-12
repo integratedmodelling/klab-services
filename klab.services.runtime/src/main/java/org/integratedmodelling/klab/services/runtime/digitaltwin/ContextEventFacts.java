@@ -4,8 +4,6 @@ import java.util.*;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.digitaltwin.*;
-import org.integratedmodelling.klab.api.knowledge.Contextualization;
-import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 
 /** Produce event envelopes only for types requested by the locked twin header. */
@@ -58,12 +56,7 @@ final class ContextEventFacts {
     for (var o : candidates.values()) {
       if (o.isEmpty() || o.getObservable() == null) continue;
       boolean born = created.contains(o.getId());
-      boolean event =
-          semantic
-              && born
-              && o.getObservable().is(SemanticType.EVENT)
-              && !o.getObservable().getSemantics().isCollective()
-              && o.getObservable().getContextualization() != Contextualization.INSTANTIATION;
+      boolean event = semantic && born && ObservedEvent.individual(o);
       if (!event && (!commits || ObservedEvent.pending(o))) continue;
       String observable = o.getObservable().getUrn();
       String geometry = o.getGeometry() == null ? null : o.getGeometry().encode();

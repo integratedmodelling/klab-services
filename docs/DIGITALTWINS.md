@@ -1,15 +1,120 @@
 # Digital twins in k.LAB
 
-The subsequent [persistent-twin restoration guide](PERSISTENT_TWINS.md) records the implemented
-lazy storage, actuator restoration, scheduler registry, and shutdown improvements. Its status
-supersedes the corresponding initial-review findings below.
+A digital twin keeps what k.LAB knows about a subject, where and when those observations
+apply, and how they were produced. The first design decision is **who should see the next
+change**. A field team may want one shared record of a river basin. Students studying that
+basin may each need a private experiment starting from the same measurements. Two agencies
+may need a joint view while retaining control of their own records. Each can
+[choose what a partner may link to](TWIN_LINK_PERMISSIONS.md) by account
+or Hub group. One might
+publish a flood forecast alone. Another might also offer the underlying
+weather feed, subject to the weather provider's independent approval.
 
-This is a concept and implementation guide based on the source reviewed on 2026-09-05.
-It distinguishes the public contract, current behavior, and work still required. See
-[KLAB](KLAB.md), [architecture](ARCHITECTURE.md), [scopes](SCOPES.md),
-[resolution](RESOLUTION.md), and [provenance](PROVENANCE.md) for the surrounding architecture.
-The [federated twins implementation plan](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) covers the
-client connection contract and the stages for composing two independent twins.
+See [How digital twins communicate](DIGITAL_TWIN_COMMUNICATION.md) for a comparison
+of value updates, observed events, authorization, delivery across hops and restart
+behavior. It follows an elevation calculation and a storm through the different
+deployments.
+
+## Choose a topology
+
+| What you want to do | What to open or deploy | What changes together |
+| --- | --- | --- |
+| Start work from scratch, or run one project as a continuing service | Create a context, or [deploy a direct twin](DIGITAL_TWIN_DEPLOYMENT.md#deploy-and-open) | One graph, one set of values and one lifetime. Reopen its twin URL to continue. |
+| Work on the same record as a team | Grant access to that twin and give colleagues its **twin URL** | Authorized changes go to the same twin. Each connection can have its own observer and focus. |
+| Let each user choose an area or recompute with their own data rights | [Independent template](DIGITAL_TWIN_DEPLOYMENT.md#offer-a-template) | Each deliberate visit runs the project for that user. Every result belongs to that instance. |
+| Give each user a private scenario that follows a changing world | [Hierarchical template](DIGITAL_TWIN_DEPLOYMENT.md#follow-a-live-parent) | One publisher maintains the parent. Every child reads its latest committed observations and events and adds its own results. |
+| Combine independently managed sources that can keep changing | [Federate twins](FEDERATED_TWINS.md) | One view follows authorized sources. A scientific composition can recompute its own results from up to 16 distinct source streams. |
+| Connect independently operated federations | [Use whole composed roots](FEDERATED_TWINS.md#nest-a-composition-or-move-its-host) | Each host follows original events once and can use another host's published result in a local model. Each provider controls access. |
+| React to occurrences reported by another provider | [Watch a composition](FEDERATED_TWINS.md#notify-a-deployed-twin) | A deployed twin can receive one registration per storm or earthquake. Its observations can react to modeled start and end inside the affected area. Make external actions idempotent on retry. |
+| Show selected content to guests | [Publish a read-only view](DIGITAL_TWIN_DEPLOYMENT.md#publish-a-read-only-guest-view) | Guests see the owner's publication. No new working twin is created. |
+
+A **twin URL** (`/dt/{id}`) reopens a particular instance. A **template URL**
+(`/dt-templates/{id}`) starts a new one. Save the first URL if you want to continue
+yesterday's experiment. Use the second to start over. Lifetime is a separate choice.
+A temporary sandbox can become permanent if its owner qualifies under the template policy.
+
+## How a hierarchy works
+
+A basin authority publishes a **hierarchical template**. The project establishes a grid,
+an observer and initial measurements once. The publisher keeps the parent twin open for
+updates. Each launch creates a private child on the same Runtime.
+
+```text
+              Publisher's basin twin
+        new rain reading, then a flood event
+                  /                  \
+           read-only                read-only
+               /                        \
+      Ana's sandbox                  Ben's sandbox
+      drought scenario               restoration scenario
+```
+
+When a gauge reports rain, both users can resolve against the new reading under the
+same observation ID. Ana can attach a result to the inherited basin without changing
+the parent. Ben sees the rain and his own work. Neither the authority nor Ben can see
+Ana's results through this link. Each child has its own behaviors, scheduler and
+storage. Only the publisher can change inherited data through the parent.
+
+An ordinary update to the parent is visible to existing children. **Publishing a new
+template version** creates a different parent for future launches. Ana and Ben keep
+following the original one, even across a restart, promotion or withdrawal of the
+launch URL. Only a published template spawns children. To [spread launches across
+hosts](DEPLOYMENT.md#runtime-hosting-private-sandboxes), publish on each host and
+route new visits to its template. Each host then has its own independently evolving parent.
+
+Choose this mode only when **every sandbox may read the entire parent, including
+future observations, values and events**. Keep restricted work in another twin.
+Choose independent templates for user-specific data rights, different extents or
+editable starting observations. A local hierarchy needs no CDS or ZooKeeper.
+
+## Reacting to change
+
+A child can use the same observation and event handlers as a standalone twin. A
+flood handler can recompute Ana's local risk map after the authority reports a flood.
+Parent events carry their origin and use the child's context for delivery. Connected
+clients receive an AMQP change notice on their own context exchange. The IDE
+refreshes its graph while keeping the user's focus. In the Runtime web explorer,
+reload the view to see new measurements. The client timeline includes parent and
+child transitions with their original IDs. An offline behavior resumes from its
+journal within the retention window.
+
+When a private calculation uses an inherited quality on the same bearer, the
+child records the executable dependency. A new elevation for that site can
+update depth and then risk in one private transaction. An offline child catches
+up to the latest state on owner reconnect. Merely declaring that one quality
+`affects` another supplies no executable model.
+
+A [federated view](FEDERATED_TWINS.md#notify-a-deployed-twin) can follow remote
+sources while the Engine is offline. Bind selected inputs to a retained result for
+automatic computation. Install a watch to receive new observed events or a notice
+when the combined revision is ready. A watch gives no access to the underlying
+values. Those reads require the receiver's own authority.
+
+## Which models resolve here
+
+A project with a `digitalTwin` definition specializes resolution in **every k.IM
+namespace**. The project's models default to `project private` even when declared
+`public`. Explicit `private` models remain local to their namespace. Within the twin,
+eligible project models take precedence over general network alternatives. A child
+retains that same project context. For example, a basin-specific runoff equation can
+win inside the basin project without becoming a default for other watersheds.
+
+Visibility follows the project that defines the deployment. A child cannot publish
+its models upstream by using a parent observation. Watching a composition or exposing
+a twin as a source grants no model visibility to a peer. Project access, data export
+and delegated use of a named model revision each have separate checks.
+
+See the [project setup and examples](DIGITAL_TWIN_DEPLOYMENT.md),
+[Runtime and API contract](DIGITAL_TWIN_DEPLOYMENT_IMPLEMENTATION.md),
+[federation design](FEDERATED_TWINS_IMPLEMENTATION_PLAN.md) and
+[service deployment guide](DEPLOYMENT.md).
+
+## Reading the implementation notes
+
+The original component review below dates from 2026-09-05. For current restoration,
+storage, scheduler and shutdown behavior, follow [persistent twins](PERSISTENT_TWINS.md).
+For the surrounding architecture see [k.LAB](KLAB.md), [scopes](SCOPES.md),
+[resolution](RESOLUTION.md) and [provenance](PROVENANCE.md).
 
 ## Concept and architectural position
 
@@ -27,8 +132,8 @@ describes what can be observed; an observation records a particular realization 
 A `ContextScope` is the authorized handle and current position in a twin. Its identity,
 observer, focus, service catalog, transaction, and messaging accompany operations. A focused
 scope produced by `within(...)` does not create an independent twin. Likewise, the peer scope
-reconstructed in another service points back to the owning runtime. Connecting two independent
-twins requires a new identity and composition semantics, beyond normal peer reconstruction.
+reconstructed in another service points back to the owning runtime. Connecting independent
+twins creates a separately authorized composition with its own ID and source cursors.
 
 ## Public API and object ownership
 
@@ -73,8 +178,10 @@ provenance and must remain distinct.
 
 The graph API supports direct lookup, link traversal, a query builder, and database transactions.
 The actual Neo4j query implementation supports only part of that contract. Asset numbers are
-allocated by the database implementation, not globally across runtimes. Graph identity and
-query isolation must be repaired before using independent graphs in a single view.
+local to a database. A composed view allocates a stable ID for each source twin,
+generation and record key. Use those IDs inside the view and keep origin
+information for provenance. A child instead shares the parent's database and
+uses the original observation IDs. Its private links start at child-owned anchors.
 
 [KNOWLEDGE_GRAPH](KNOWLEDGE_GRAPH.md) describes persistence, querying, transaction boundaries,
 the client projection, and the defects found in this review, with reproduction cases.
@@ -101,9 +208,11 @@ needs staging, orphan cleanup, and a rule for authoritative committed versions. 
 flush ordering protects against publishing a descriptor before its file is complete, but does
 not provide a general rollback of overwritten data. See [STORAGE](STORAGE.md) for details.
 
-For a composed twin, source data should remain owned by its source runtime. The new twin needs
-an origin-aware storage facade, read-only versioned imports, and local storage for newly
-computed qualities. This is proposed behavior, not current `StorageManagerImpl` functionality.
+A hierarchical child reads the parent’s committed shard descriptors through the
+local storage manager and writes its own files. [Federated value access](FEDERATED_TWINS.md#compute-and-retain-an-observation)
+instead uses a source-authorized revision and a bounded window. A retained result
+belongs to the composed twin. Neither path passes a writable source buffer to a
+consumer.
 
 ## Scheduler
 
@@ -359,9 +468,14 @@ Raw scheduler mutators require the scheduler's transaction and lifecycle precond
 k.Actors callers should use `submit`. For stored values, combine `storage` with Inspector's
 `hasdata`, `nodata`, `complete`, and `inrange` checks instead of allocating write scanners.
 
-A bound behavior can subscribe to observation and clock events, discover visible agents with
-`ctx.agents(...)`, and resolve a current message handle with `ctx.agent(ref)`. Membership events and
-cohort messaging are still proposed. [Agent communication contract](AGENT_COMMUNICATION.md)
+A bound behavior can subscribe to observation, membership, clock and individual
+occurrence events, including inherited events. It can discover visible agents with
+`ctx.agents(...)` and resolve a current message handle with `ctx.agent(ref)`. Use a
+[composition watch](FEDERATED_TWINS.md#notify-a-deployed-twin) for completed
+revisions, observed registrations and modeled start and end phases from remote
+sources. Choose an independent Runtime to host a regional view with `connectOn`.
+A watched template can deliver storm phases to same-owner sandboxes, with
+[spatial perception checked for each observation](DIGITAL_TWIN_COMMUNICATION.md#where-and-when-a-storm-is-visible). [Agent communication contract](AGENT_COMMUNICATION.md)
 
 ### Proposed additions requiring decisions
 
@@ -372,10 +486,10 @@ These are documented contract proposals, **not callable stubs that return placeh
 | Semantic relationship observations between endpoints | Define one canonical direction for `HAS_RELATIONSHIP_SOURCE` and `HAS_RELATIONSHIP_TARGET`, and align storage and scope relationship helpers. Current `ServiceContextScope` incoming/outgoing helpers do not provide a consistent source/target contract. Then select relationship observations by endpoints plus observable. Existing `query(... :source ... :target ...)` deliberately returns graph Links. |
 | Broader semantic query modes | Specify exact observable identity versus semantic subsumption, compatible units, collective/distributed forms, and coverage requirements. Add explicit modes rather than silently resolving or mediating data during a graph read. |
 | Messaging a cohort | Decide snapshot membership versus live membership, target behavior selection, delivery/acknowledgement guarantees, timeouts, partial failures, and aggregation of replies. Prefer explicit per-member agent lookup and messaging before introducing broadcast. Querying members must never send messages or start behaviors. |
-| Observe membership or commits | Define a supplier/emitter contract, replay point, cancellation, bounded buffering and subscription cleanup. Use event subscriptions rather than repeatedly fetching all members. |
+| Stream query results | A general query stream would need cancellation, bounded buffering and cleanup. For individual membership and commit changes use the existing journaled handlers. |
 | Stable cohort/query iteration | Define a cursor pinned to a commit or immutable capture, including expiration and authorization checks. Then expose bounded pages or a lazy iterable without pretending offset pagination is a snapshot. |
 | Scheduler step/run/pause | Define transaction ownership, simulated versus wall-clock time, cancellation, end conditions and idempotency. Do not expose a convenience step that bypasses provenance or runs a second scheduler. |
-| Context connection and composition | Define authorized lookup by ID/URN, ownership and lifetime of borrowed connections, and federation semantics. `wrap` accepts an already authorized scope; it does not connect or merge independent twins. |
+| Borrow another Context peer from a behavior | Define authorized lookup by ID or URN and lifetime of borrowed handles. `wrap` accepts an already authorized scope. Java clients can use [federation](FEDERATED_TWINS.md#connect-and-browse). |
 | Geometry/event-specific storage reads | Define read-only scanner lifetime, locator/event selection, native versus mediated units, limits and categorical missing values before exposing a values iterator. |
 
 The Context query regressions cover scope, selectors, links, membership, pagination, null results

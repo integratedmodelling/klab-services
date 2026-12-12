@@ -46,9 +46,9 @@ final class TerminalTwinDeployment {
           preview.initialization().diagnostics().stream()
               .map(issue -> issue.message() + " (source offset " + issue.offset() + ")")
               .collect(Collectors.joining("\n")));
-      if (preview.template() && extent != null)
+      if (preview.template() && !preview.hierarchical() && extent != null)
         throw new IllegalArgumentException("Choose the extent when launching the template.");
-      if (!preview.template() && preview.needsExtent() && extent == null) {
+      if (preview.extentAtDeployment() && extent == null) {
         var picker = URI.create(runtime.getUrl() + "/deployment-extent");
         if (!printOnly) open(browser, picker);
         if (prompt != null && !printOnly)

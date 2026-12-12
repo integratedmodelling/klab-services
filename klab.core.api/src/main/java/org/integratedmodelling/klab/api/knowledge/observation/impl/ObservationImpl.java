@@ -30,6 +30,20 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
  */
 public class ObservationImpl implements Observation, Cloneable {
 
+  private boolean inherited;
+
+  @Override
+  public boolean isInherited() { return inherited; }
+
+  public void setInherited(boolean inherited) { this.inherited = inherited; }
+
+  // Local read stamp. A transported observation cannot certify a parent read for publication.
+  private transient long inheritedInputRevision = -1;
+
+  public long inheritedInputRevision() { return inheritedInputRevision; }
+
+  public void inheritedInputRevision(long revision) { inheritedInputRevision = revision; }
+
   /** In-process read binding only; durable snapshots serialize the resolved identity, not this link. */
   private transient ObservationImpl storageSource;
 

@@ -35,6 +35,7 @@ public class ConfigurationBuilder {
   private boolean empty;
   private String behaviorUrn;
   private String gridUrn;
+  private String templateParentId;
   private java.util.Map<String, Object> gridDefinition;
 
   /** Supply one inline grid with the same fields as a k.IM define grid instruction. */
@@ -69,6 +70,7 @@ public class ConfigurationBuilder {
     this.gridUrn = configuration.getGridUrn();
     this.gridDefinition = configuration.getGridDefinition() == null ? null : org.integratedmodelling.klab.api.digitaltwin.GridSpecification.copyOf(configuration.getGridDefinition());
     this.gridAlignment = configuration.getGridAlignment();
+    this.templateParentId = configuration.getTemplateParentId();
     this.worldviewCommitment = configuration.getWorldviewCommitment();
     this.accessRights = configuration.getAccessRights();
     this.persistence = configuration.getPersistence();
@@ -242,6 +244,7 @@ public class ConfigurationBuilder {
     result.setGridUrn(gridUrn);
     result.setGridDefinition(gridDefinition);
     result.setGridAlignment(gridAlignment);
+    result.setTemplateParentId(templateParentId);
     return result;
   }
 }

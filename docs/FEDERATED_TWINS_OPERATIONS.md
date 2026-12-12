@@ -25,6 +25,53 @@ enforce access. The Hub issues delegated authority. C checkpoints imports in Neo
 reads data revisions from the authorized storage providers. Federation replay polls the
 source journals. It needs no additional message broker.
 
+### Choose the scale and failure boundary
+
+| Workload | Layout and limit | Where to add capacity | Coordination |
+| --- | --- | --- | --- |
+| Many private analyses of one data set | One live parent and its one-level sandboxes on a Runtime | Split independent user groups over template deployments. Each active child executes its own private calculations. | No CDS or source lease for the local parent link |
+| One joint analysis | One fixed C with up to 16 streams after expanding whole inputs. Up to 64 retained outputs per C, 32 named ports per output and 8,192 aligned cells per retained partition | Give C sufficient local CPU and access to storage. Separate independent compositions across several fixed hosts. | Known authenticated routes suffice, including for automatic replay |
+| Several interested consumers of a weather feed | Prefer one watched composition per authorized account and host with local recipients. Allow up to 32 local ancestor checks and 16 distinct streams after expansion. | Account for **each** independently enrolled leaf lease. A local watch adds none. Each source allows 16 live leases. | No CDS for watches or known routes. Use CDS if source hosts must be discovered dynamically. |
+| Two regional federations and a joint view | Use separate fixed hosts and databases for each. The joint host must reach both publishers and every included original provider. | Budget a stream for each remote federation, even if it has no results yet. Bind separate grants for each unattended view. | Stable authenticated routes suffice. CDS can supply routes. |
+| Coordinated replacement | One flat, on-demand read-only C on shared Neo4j and shared revision storage | Prepare a second eligible Runtime and rehearse a fenced transfer | Quorum-backed CDS required. Delegated, scientific and nested hosts are outside this transfer procedure. |
+
+A nested view opens its own leases directly on original providers and independent
+publishers. An intermediate view can publish its own results. Each provider
+remains responsible for its own data and access grants. Deduplication
+within a view saves a lease for an identical selection reached twice. Different
+views still cost separate leases. For example, twelve independent compositions
+following one source consume twelve of its sixteen slots, leaving four for all
+other readers and recovery work. Inspect actual lease use before rollout.
+Adding CDS changes route discovery and writer fencing. It leaves these data
+limits and the cost of each advancing source journal in place.
+
+For a new directory, size the **serialized domain** as well as the process.
+With 50 UUID-named services and 128 history entries, a local sizing sample used
+about 94 kB before placements. A native placement added about 282 bytes, a
+managed projection about 735 bytes, or about 1,659 bytes after a transfer.
+At the 768 KiB domain limit this example fits roughly 530 disjoint managed
+pairs with their two native placements, or 310 after transfer, before safety
+margin. This is a storage estimate. It says nothing about supported request
+rates. Repeat with your own identifier lengths, service roster and churn,
+and leave room for transfers. Monitor the domain limit separately from lag.
+
+For multi-hop events upgrade receiving Runtimes before publishing the new
+`individualEvent` field. Upgrade the source Runtime and its matching managed
+graph plugin together. An old consumer can reject an unknown header field.
+Older sources cannot certify individual occurrences or committed boundaries.
+For unattended spatial feeds upgrade the Hub issuer to accept `EVENTS`, then
+include it alongside `HEADERS` in the Hub and owner selections for each event
+provider. The permission discloses a footprint and phase times to the coordinator.
+Protect its graph, pending journals and backups accordingly. Granting `VALUES`
+alone does not enable this. The directory continues to advertise the base
+protocol. New leases negotiate `observation-events-v1` directly with the source.
+Existing header leases remain limited. Use a fresh view or re-enroll under a
+new grant, allowing for a quiet baseline. Reconcile any events during cutover.
+Confirm with one new
+storm in a staging environment using the [watch procedure](FEDERATED_TWINS.md#notify-a-deployed-twin).
+Source replay itself needs no extra broker. For interactive change hints
+and behavior wakeups keep the existing Runtime messaging setup.
+
 For directory operators, go to [ZooKeeper installation](#4-install-zookeeper-for-coordinated-deployments),
 [CDS installation](#5-install-cds-and-register-services), [monitoring](#7-monitor-the-running-system)
 or [maintenance and recovery](#9-maintain-recover-and-retire-the-installation).
@@ -185,6 +232,14 @@ or [maintenance and recovery](#9-maintain-recover-and-retire-the-installation).
    curl -fsS --config "$OWNER_CURL" -H 'Content-Type: application/json' \
      --data-binary @create.json "$A_URL/api/v1/twin-compositions"
    ```
+
+   To use a dedicated host H instead, set `coordinatorId` to H's advertised
+   Runtime ID in the JSON body and send it to H. In Java call
+   `a.connectReadOnlyOn(host, b, requestId)`. H needs authenticated routes
+   to A and B, durable storage for C and a session for the caller. Use H for
+   C's endpoints throughout the procedure. Keep A and B for provider operations.
+   An explicit coordinator changes where C is created. Moving an existing C
+   requires the [managed placement procedure](#8-transfer-an-enrolled-read-only-c-to-a-replacement-host).
 
    Save C's context ID and one C-local observation ID from each branch. The creator can
    inspect the committed cut and use a revision-pinned observation query to check the IDs.
@@ -535,18 +590,22 @@ routing authority. Plan for dependent lookups to become unavailable during quoru
 3. **Configure fixed routes if using them.** On A set both
    `-Dklab.federation.source.rt-a.url=https://a.example.org/runtime` and
    `-Dklab.federation.source.rt-b.url=https://b.example.org/runtime`, including A's
-   own source. For private assets add `-Dklab.federation.dependency.resources-1.url=<resources-base>`
+   own source. Add the same property for every other original source Runtime,
+   including upstream composition hosts and the native leaves of a nested view.
+   For private assets add `-Dklab.federation.dependency.resources-1.url=<resources-base>`
    and `-Dklab.federation.dependency.reasoner-1.url=<reasoner-base>`. In a coordinated
    deployment CDS supplies these routes from the peer roster and live lease.
+   When configured, CDS takes precedence. An unavailable or incompatible lease
+   blocks that operation, even if a fixed URL remains configured.
 4. **Grant and bind one C.** For following headers, start with the active step 3 C.
    Record its ordered `sources` from the outcome. The signed-in creator calls
    `HubDelegations.issue` or `POST <hub-base>/api/v2/twin-delegations` with version 1,
    a new grant-request UUID, A's service ID, C's exact context ID, a future expiry in
-   Unix milliseconds within 24 hours, and both original selections with their twin UUIDs,
+   Unix milliseconds within 24 hours, and all distinct streams with their twin UUIDs,
    generations and `HEADERS` permission. Save the returned `grant` and expiry. Each
    **source owner** calls `PUT <source-base>/api/v1/twin-compositions/sources/{sourceContextId}/policies/{grant}`
-   with that grant, issuer, grantee's username, host, C, expiry and the **one** corresponding
-   selection. The creator then posts `{"grant":"<grant-UUID>"}` to
+   with that grant, issuer, grantee's username or approved Hub group,
+   host, C, expiry and the **one** corresponding selection. The creator then posts `{"grant":"<grant-UUID>"}` to
    `<A-base>/api/v1/twin-compositions/requests/{requestId}/delegation`. After the
    Engine disconnects, change one selected source in staging. Reconnect as the creator
    and check that C advanced automatically with the original observation IDs.
@@ -559,10 +618,14 @@ routing authority. Plan for dependent lookups to become unavailable during quoru
    object namespace. Configure source delegation before producing the inputs so their
    native publications can record scientific provenance. Enable
    `-Dklab.federation.science.enabled=true` on C's host. Create the scientific C with
-   `a.connect(b, requestId)` on two whole native roots.
+   `a.connect(b, requestId)` on two whole native roots, or
+   `a.connectAll(List.of(b, d), requestId)` for three. Use a matching Hub build
+   that accepts 2–16 source selections for wider or nested grants. Include
+   every publisher and original selection from the final cut.
 6. Issue a version-2 grant naming the exact published model and authority revisions.
-   Both owners must allow `HEADERS`, `VALUES`, `PROVENANCE`, `DERIVE`, `RETAIN`
-   and `HISTORY` for this retained calculation. Have each provider set
+   Each contributing owner must allow `HEADERS`, `VALUES`, `PROVENANCE`, `DERIVE`, `RETAIN`
+   and `HISTORY` for this retained calculation. Other selections require `HEADERS`.
+   Have each provider set
    `-Dklab.federation.delegations.dependency-policy=<absolute-path-to-json>`. Install its
    provider-owned consent array atomically. Each entry identifies grant, issuer, subject,
    host, C, dependency and expiry. The model provider also approves the semantic
@@ -582,6 +645,75 @@ new baseline with the owner before rebinding. To revoke, the source owner delete
 the dependency provider atomically withdraws its file entry, or the creator deletes
 `<hub-base>/api/v2/twin-delegations/{grant}`. Verify refusal on an existing attachment
 as well as on a new one. [Binding implementation](../klab.services.runtime/src/main/java/org/integratedmodelling/klab/services/runtime/neo4j/FixedHostCompositions.java)
+
+### Operate group-based sharing
+
+Use [the Hub group procedure](TWIN_LINK_PERMISSIONS.md#manage-access-through-hub-groups)
+when each organization manages team membership centrally. The same Hub can
+serve several organizations. Each rule names the trusted issuer and exactly
+one group or subject. Keep separate accounts, per-twin grants and source
+policies. Group access never transfers ownership of a destination twin.
+
+- Upgrade each participating Runtime, including intermediate publishers,
+  before enabling group sharing. Check that the signed-in user and the Hub
+  delegation inspection report the intended active groups under the same
+  issuer. An older publisher may reject an unfamiliar release request.
+- In staging, try a member, a nonmember, a second issuer with the same group
+  name and a member with overlapping group rules. Check access again after
+  removing a membership and renewing the login. Test a retained result
+  through every contributing publisher.
+- During an incident, revoke the affected source permission or grant if
+  active credentials may still include the old group. A rule change affects
+  all readers using that rule. A Hub membership change leaves the policy
+  and other members' leases intact.
+
+### Connect two independently hosted federations
+
+1. Install matching Runtime and graph plugin builds on each publishing host
+   and the downstream host. Restart the graph services after upgrading the
+   plugin. Back up each host's database and its referenced revisions together.
+   A separate store per host is supported. Preserve service IDs across restart.
+2. Keep the three compositions on fixed hosts. Each may have a different
+   creator. Follow [the sharing guide](TWIN_LINK_PERMISSIONS.md) to record
+   the authenticated reader, permitted operations, observation IDs and
+   expiry at each publisher. Use `WITH_INPUTS` to follow original feeds.
+   With `PUBLISHED` the publisher checks its private inputs and the joint
+   host follows just that publisher's own output stream. Give the downstream
+   Runtime a route to both parents and every included original provider. With CDS, check
+   the live registrations of all these Runtimes. With fixed routes, configure
+   one source URL per service ID. A single Runtime can serve multiple contexts.
+3. Create and, if appropriate, delegate the parents first. Wait for active
+   cuts and finish publishing the results needed downstream. Connect their
+   **whole** roots using the [provider example](FEDERATED_TWINS.md#nest-a-composition-or-move-its-host).
+   Use [the lineage request](FEDERATED_TWINS_IMPLEMENTATION.md#discover-a-composed-input)
+   to match the expanded cut to its source IDs before issuing the downstream
+   grant. An identical weather feed used in both regions should have one entry
+   in that cut.
+4. For continuous following, repeat the grant and policy steps above for the
+   new host and context. Each parent owner installs a policy on the **parent
+   composition ID**. Include `HEADERS` even for an empty publication stream.
+   Grant `EVENTS` at each original storm provider. For a calculated input
+   include the scientific permissions in step 6 on its publishing composition
+   and declare the output's study area as a bearer. The downstream model and
+   authority revisions require their own provider approvals. For a different
+   reader, each contributor to the published calculation must approve that
+   account or one of its Hub groups in `publishTo` on the **producer's**
+   grant. Check the partner's access and verify denial for an unrelated
+   account before production.
+5. Exercise a feed change in staging. Record each host's revision, ordered
+   source positions, pending work and follow status. Expect distinct clocks
+   and a delay of one or more sweeps per computing host. Compare the upstream
+   output digest to the downstream model's input digest. Test revocation
+   before accepting the installation.
+6. If a parent becomes unavailable, restore its service route, database and
+   approvals before resuming the consumer. Restarting alone preserves its
+   pins. A replacement generation, lost journal history or different grant
+   can require a new downstream baseline. Record the last confirmed cut and
+   reconcile missed events at the source. Remove unused descendants before
+   their parents to release leases promptly. A flat, on-demand read-only
+   publisher must have no live downstream leases before it can enter the
+   coordinated handoff procedure. Inspecting its lineage alone creates no
+   such lease.
 
 ## 7. Monitor the running system
 
@@ -665,8 +797,8 @@ curl -fsS --config "$OWNER_CURL" "$A_URL/api/v1/twin-compositions/requests/$REQU
   `RESYNCING` and `DEGRADED` describe the delegated follower. Once a test change is
   committed on B, measure time until B's sequence and C's visible result advance.
   An idle source can legitimately keep the same sequence indefinitely.
-- **Backlog.** The delegated worker wakes every five seconds and inspects up to eight
-  subscriptions per sweep. Allow for the number of subscriptions and computation time when
+- **Backlog.** By default the delegated worker waits five seconds after each sweep
+  and inspects up to eight subscriptions on the next sweep. Allow for the number of subscriptions and computation time when
   setting a lag alert. Baseline a known change, record its old and new cuts, and alert on a
   sustained delay against that baseline. For a retained calculation also check its output
   revision and activity. A latest-result read can return 503 while work is pending.
@@ -674,8 +806,11 @@ curl -fsS --config "$OWNER_CURL" "$A_URL/api/v1/twin-compositions/requests/$REQU
   from enrollment. A delegated history lease can extend to the common Hub/source consent
   expiry, at most 24 hours. Each source admits 16 live leases and retains at most 65,536
   change records per lease. A burst can exhaust history before a time limit. Monitor
-  grant expiries, native graph disk usage and immutable storage capacity. A scientific
-  history gap after downtime needs an owner-approved new baseline.
+  grant expiries, native graph disk usage and immutable storage capacity. An expired history
+  with retained calculations or semantic event watchers stops replay. Record the
+  affected origin and last sequence. Reconcile missed effects with the source
+  owner before establishing a new baseline. A snapshot cannot recreate every
+  storm that came and went during the gap.
 - **Diagnostics.** Inspect the Runtime's `logs/runtime.log` under its configured service
   directory and the other services' corresponding logs. Search for
   `Could not renew this Runtime's CDS lease`, `Could not renew service discovery registration`
@@ -696,6 +831,85 @@ RETURN c.state AS state, c.followStatus AS followStatus, c.revision AS revision,
        coalesce(c.pendingCount, 0) AS pending, c.historyGap AS gapOrigin,
        c.gapSequence AS lastConsumedSequence
 ```
+
+### Check replay and event delivery
+
+The coordinator uses one serial replay worker per Runtime. To change the
+defaults, supply the following JVM properties on that Runtime and restart it.
+
+```text
+-Dklab.federation.replay.delaySeconds=5
+-Dklab.federation.replay.batch=8
+```
+
+The delay accepts 1–60 seconds. The batch accepts 1–64 subscriptions.
+A pass handles at most eight pending outputs per selected composition.
+For 24 subscriptions at the default batch, allow at least three sweeps for a
+rotation, plus network, provider and calculation time. Shorter delays increase
+idle source polls. A wider batch can delay the next rotation. Measure lag
+under load before changing either. For independent workloads place new
+compositions on different fixed hosts. Never start a second unfenced writer.
+
+Prefer the authorized outcome and output checks above. A database operator
+can also run these read-only diagnostics in the coordinator's Neo4j database.
+Set `$context` to the composition ID, not its request UUID.
+
+```cypher
+MATCH (c:KlabComposition {context:$context})
+OPTIONAL MATCH (c)-[q:QUEUED_REGISTRATION]->()
+RETURN c.state, c.revision, c.followStatus, coalesce(c.pendingCount,0) AS pendingOutputs,
+       count(q) AS stagedEvents, c.historyGap, c.gapSequence
+```
+
+Check which leaves negotiated event evidence without printing the lease
+tokens in their manifests. The branch number follows the flattened source
+order. A pending enrollment has no manifest yet.
+
+```cypher
+MATCH (b:KlabImport {context:$context})
+RETURN b.side, b.phase, b.manifest CONTAINS '"observation-events-v1"' AS eventEvidence
+ORDER BY b.side
+```
+
+A staged registration or phase can wait for a complete import or a calculation. Investigate
+a queue that fails to drain across healthy sweeps. Check the source route,
+grant expiry, provider consent and latest result before restarting the host.
+For a canary, register a new individual event after installing a semantic
+handler and watch. Verify one registration per intended destination even if
+two routes carry it. A same-account sandbox can inherit the registration
+from its watched parent. Other accounts need their own authorized route.
+For a spatial canary subscribe two observation behaviors to `phase = BOTH`.
+Place one inside the test storm and the other outside the path but inside its
+bounding rectangle. Advance the source through start. Stop the coordinator,
+advance the source through end, restart and refresh twice. Only the first
+behavior should have a start and end. Inspect `sourcePhaseId` and `modelTime`
+in the test handler. Check the source profile, grant, footprint, time window
+and the receiver's current perception before investigating broker delivery.
+An event header exceeding 8,192 characters cannot be replayed as a coarse
+shape. Split an overly detailed path into smaller modeled segments.
+
+Monitor receipt growth with
+`MATCH (r:KlabEventReceipt {ownerContextId:$recipient}) RETURN count(r)`.
+These are deduplication records. Acknowledging a delivery leaves its receipt
+in place. Never delete them to clear a backlog.
+
+For a live hierarchy, use the child database and set `$child` to its ID.
+
+```cypher
+MATCH (c:Context {id:$child})-[:INHERITS]->(p:TemplateBase),
+      (c)-[:HAS_FOCUS]->(f:SandboxFocus)-[r:AFFECTS]->(t:Observation),
+      (i:Observation {id:f.focusId,ownerContextId:p.id})
+WHERE i.inputRevision > r.inputSeen AND i.parentId=t.parentId
+  AND coalesce(i.klabCurrent,true) AND coalesce(t.klabCurrent,true)
+RETURN count(r) AS pendingPrerequisites
+```
+
+An offline child can have a backlog until its owner reconnects. If a connected
+child stays behind, check its lifetime, original project revision and provider
+availability. Look for `Child computation is still pending` in the Runtime log.
+A lost client hint can be repaired by reopening the view. A failed computation
+needs its cause fixed before retry. Test the result read as well as the graph
+counter. Storage activation finishes just after the durable commit.
 
 ## 8. Transfer an enrolled read-only C to a replacement host
 
@@ -799,7 +1013,7 @@ RETURN c.state AS state, c.followStatus AS followStatus, c.revision AS revision,
 | CDS 403 or an expected service returns 404 | For 403, match the verified leaf fingerprint to the caller's roster entry and operation. For a service lookup returning 404, check the exact ID, the caller's `readableServices` and the live lease. If the lookup succeeds but Runtime routing fails, check `ready` and the advertised protocol. Check each replica after roster changes. Bootstrap has its own Hub certificate list. |
 | CDS 409 / 410 | Restart a stale snapshot or compacted watch as in step 7. For registration, check for two running processes with the same service ID. For placement, compare the actual epoch and any pending transfer before retrying. An authorized lookup of a retired managed twin returns 410. |
 | CDS 503 or loss of two voters | Restore connectivity or restart the original voting members with intact state. The logical route and managed writer checks require majority. Keep the original transfer UUID and retry after quorum returns. If the majority lost its disks, follow the isolated restore procedure. |
-| Runtime 403 / 404 on an active C | Check the creator, session, both native source ACLs and selections, Hub identity and expiry, certificate roles, source policies and named provider consent. Renew consent through the owners. Recovery of a database or cached receipt does not grant access. |
+| Runtime 403 / 404 on an active C | Check the creator, session, source ACLs and selections, Hub identity and expiry, link revision, certificate roles, source policies, contributor `publishTo` lists and named provider consent. Renew consent through the owners. Recovery of a database or cached receipt does not grant access. |
 | Runtime 409 / 410 / 422 / 429 | Check the original request body, projection revision and source generation for 409. An expired source lease requires resynchronization. For 422 inspect selection, geometry or producing evidence. For 429 inspect source lease usage and retry with backoff after releasing completed work or expiry. |
 | Runtime 501 or sustained 503 | Verify the requested profile, graph journal, required JVM properties and shared store. For a pending import follow `Retry-After` with the original request. For `DEGRADED`, check source and Hub reachability, lease retention, private revisions and the approved local Reasoner. A scientific history gap needs a new baseline. |
 

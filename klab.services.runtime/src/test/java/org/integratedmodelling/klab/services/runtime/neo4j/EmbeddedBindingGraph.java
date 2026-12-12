@@ -20,8 +20,7 @@ public class EmbeddedBindingGraph extends KnowledgeGraphNeo4j {
       var session = mock(Session.class);
       when(session.beginTransaction(any(TransactionConfig.class))).thenAnswer(open ->
           ClassificationPersistenceTest.embeddedTransaction(database.beginTx()));
-      when(session.beginTransaction()).thenAnswer(open ->
-          ClassificationPersistenceTest.embeddedTransaction(database.beginTx()));
+      when(session.beginTransaction()).thenAnswer(open -> beginTransaction(database));
       org.mockito.stubbing.Answer<Object> managed = operation -> {
         try (var tx = ClassificationPersistenceTest.embeddedTransaction(database.beginTx())) {
           var result = operation.<TransactionCallback<?>>getArgument(0).execute((TransactionContext) tx);
@@ -56,10 +55,18 @@ public class EmbeddedBindingGraph extends KnowledgeGraphNeo4j {
     });
   }
 
+  protected org.neo4j.driver.Transaction beginTransaction(GraphDatabaseService database) {
+    return ClassificationPersistenceTest.embeddedTransaction(database.beginTx());
+  }
+
   public KnowledgeGraph contextualize(DigitalTwin.Configuration configuration, UserScope user) {
     if (!rootContextId.equals(configuration.getId())) throw new IllegalArgumentException();
     userScope = user;
     return this;
+  }
+  /** Match the database-wide allocation bootstrap performed by the Bolt client. */
+  public void initializeAssetSequence() {
+    RuntimeAssetSequence.initialize(driver);
   }
   public KnowledgeGraph merge(java.net.URL url) { throw new UnsupportedOperationException(); }
   public boolean isOnline() { return true; }

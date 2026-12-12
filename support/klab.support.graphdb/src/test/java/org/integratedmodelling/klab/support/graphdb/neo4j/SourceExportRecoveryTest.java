@@ -97,6 +97,55 @@ class SourceExportRecoveryTest {
     db.executeTransactionally("CALL db.awaitIndexes(30)");
   }
 
+  @Test void onlyAnAuthorizedEventLeaseReplaysTheStormFootprintAndPhases() throws Exception {
+    Map<String,Object> headers,events;
+    String shape="S2(1,1){proj=EPSG:4326,shape=EPSG:4326 POLYGON ((0 0&comma;0 4&comma;4 0&comma;0 0))}";
+    try (var neo=start()) {
+      var db=neo.defaultDatabaseService();
+      seed(db);
+      headers=open(db,List.of(),0);
+      var request=new HashMap<String,Object>(Map.of("focus",List.of(),"observer",0L,"profile","observation-events-v1"));
+      assertEquals("FORBIDDEN",exchange(db,"open",request).get("error"));
+      request.put("allowEvents",true);
+      events=exchange(db,"open",request);
+      assertEquals("observation-events-v1",events.get("name"));
+      db.executeTransactionally("""
+          CREATE (:Observation {ownerContextId:'a',id:10,type:'EVENT',semantictype:'EVENT',
+            individualEvent:true,observable:'weather:Storm',privateValue:'secret'})-[:HAS_GEOMETRY]->
+            (:Geometry {definition:$path})
+          """,Map.of("path",shape));
+      db.executeTransactionally("MATCH (o:Observation {id:10}) SET o.eventStartedAt=1000");
+    }
+    try (var neo=start()) {
+      var db=neo.defaultDatabaseService();
+      db.executeTransactionally("MATCH (o:Observation {id:10}) SET o.eventEndedAt=2000");
+      var plain=page(db,headers,"changes",headers.get("changesStart"));
+      assertEquals(1,apply(new HashMap<>(),plain).size());
+      assertFalse(plain.toString().contains("eventGeometry"));
+      assertFalse(plain.toString().contains("eventStartedAt"));
+      assertFalse(plain.toString().contains("eventEndedAt"));
+      assertEquals("FORBIDDEN",page(db,events,"changes",events.get("changesStart")).get("error"));
+      var opts=new HashMap<String,Object>(Map.of("allowEvents",true,"lease",events.get("lease"),
+          "generation",events.get("generation"),"cursor",events.get("changesStart"),"limit",16L));
+      var replay=exchange(db,"changes",opts);
+      var facts=apply(new HashMap<>(),replay);
+      assertEquals(3,facts.size());
+      var evidence=facts.stream().map(row -> (Map<?,?>)((Map<?,?>)row.get("record")).get("properties")).toList();
+      assertNull(evidence.getFirst().get("eventStartedAt"));
+      assertEquals(1000L,((Number)evidence.get(1).get("eventStartedAt")).longValue());
+      assertNull(evidence.get(1).get("eventEndedAt"));
+      assertEquals(2000L,((Number)evidence.getLast().get("eventEndedAt")).longValue());
+      for (var fields:evidence) {
+        assertEquals(shape,fields.get("eventGeometry"));
+        assertFalse(fields.containsKey("privateValue"));
+      }
+      opts.put("cursor",replay.get("next"));
+      assertEquals(List.of(),exchange(db,"changes",opts).get("records"));
+      System.out.printf("Storm lease comparison: headers %d B, authorized events %d B, one page each%n",
+          SourceSelection.JSON.writeValueAsBytes(plain).length,SourceSelection.JSON.writeValueAsBytes(replay).length);
+    }
+  }
+
   @Test void resumesPinnedSnapshotAndPartialCommitAfterRestart() throws Exception {
     Map<String,Object> grant;
     var view = new HashMap<String,Object>();

@@ -9,13 +9,13 @@ final class ProjectionRecords {
   static final Set<String> EDGES = Set.of("HAS_CHILD","HAS_MEMBER","AFFECTS","HAS_OBSERVER",
       "HAS_RELATIONSHIP_SOURCE","HAS_RELATIONSHIP_TARGET","HAS_RELATIONSHIP_PARTICIPANT");
   static final Set<String> NODE_FIELDS = Set.of("name","urn","observable","semantictype",
-      "type","resolved","resolvedCoverage","storageRevision","semanticRevision","perceptionRevision");
+      "type","resolved","resolvedCoverage","storageRevision","semanticRevision","perceptionRevision","individualEvent");
   static final Set<String> EDGE_FIELDS = Set.of("role","rank","sequence","weight","type");
   private static final String RECORD = "(r:KlabProjectionRecord {context:$context,origin:$origin,key:row.key}) ";
   private ProjectionRecords() {}
 
   /** Return whether publication must rebuild membership, participant or synthetic links. */
-  static boolean apply(TransactionContext tx,String context,String origin,List<SourceExport.Entry> entries) {
+  static boolean apply(TransactionContext tx,String context,String origin,List<SourceExport.Entry> entries,boolean ports) {
     var changed = new LinkedHashMap<String,SourceExport.Header>();
     for (var entry : entries) {
       if (entry.key() == null) throw new IllegalStateException("Missing source asset key");
@@ -30,7 +30,14 @@ final class ProjectionRecords {
       boolean node = "Observation".equals(header.type());
       var fields = new HashMap<String,Object>();
       var allowed = node ? NODE_FIELDS : EDGE_FIELDS;
-      if (!allowed.containsAll(header.properties().keySet())) throw invalid();
+      // Event evidence is staged in the recipient journal. Keep it out of the public graph header.
+      for (String property : header.properties().keySet())
+        if (!allowed.contains(property) && !(node && (FederatedEvents.EVIDENCE.contains(property)
+            || ports && "inputPorts".equals(property)))) throw invalid();
+      if (ports && node) {
+        var encoded=header.properties().get("inputPorts");
+        fields.put("inputPorts",encoded==null ? null : inputPorts(origin,encoded));
+      }
       for (String field : allowed) {
         Object value = header.properties().get(field);
         if (value != null && !(value instanceof String || value instanceof Boolean || value instanceof Number)) throw invalid();
@@ -65,7 +72,7 @@ final class ProjectionRecords {
       tx.run("UNWIND $rows AS row MATCH " + RECORD + """
           SET r:KlabProjectedObservation,r += row.fields,r.ownerContextId=$context,r.id=r.localId,
               r.urn=$context+'.'+toString(r.localId),r.originId=row.sourceId
-          """,args).consume();
+          """+(ports ? "FOREACH (_ IN CASE WHEN row.fields.inputPorts IS NULL THEN [] ELSE [1] END | SET r:KlabPublishedResult)" : ""),args).consume();
     }
     if (!edges.isEmpty()) {
       args.put("rows",edges);
@@ -76,16 +83,33 @@ final class ProjectionRecords {
     if (!removed.isEmpty()) {
       args.put("rows",removed);
       tx.run("UNWIND $rows AS row MATCH " + RECORD
-          + "REMOVE r:KlabProjectedObservation:KlabProjectedEdge",args).consume();
+          + "REMOVE r:KlabProjectedObservation:KlabProjectedEdge:KlabPublishedResult,r.inputPorts",args).consume();
     }
     return topologyChanged;
+  }
+
+  /** Normalize each authorized port to a four-string tuple for indexed endpoint lookup. */
+  private static List<String> inputPorts(String owner,Object encoded) {
+    if (!(encoded instanceof List<?> inputs) || inputs.isEmpty() || inputs.size()>32) throw invalid();
+    var fields=new ArrayList<String>(inputs.size()*4);
+    var names=new HashSet<String>();
+    for (Object value : inputs) {
+      if (!(value instanceof String link)) throw invalid();
+      var ref=link.split("/",5);
+      if (ref.length!=5 || !ref[2].matches("o:[1-9][0-9]{0,18}") || !ref[3].matches("[0-9a-f]{64}")
+          || ref[4].isBlank() || ref[4].length()>128 || !names.add(ref[4])) throw invalid();
+      String origin=UUID.fromString(ref[0])+"/"+UUID.fromString(ref[1]);
+      if (origin.equals(owner)) throw invalid();
+      Collections.addAll(fields,origin,ref[2],ref[3],ref[4]);
+    }
+    return fields;
   }
 
   private static IllegalStateException invalid() { return new IllegalStateException("Invalid observation-headers-v1 record"); }
 
   static void publish(TransactionContext tx,String context) {
     var args = Map.<String,Object>of("context",context);
-    // Rebuild private topology from the two complete cuts, including edges received before endpoints.
+    // Rebuild private topology from complete cuts, including edges received before endpoints.
     tx.run("""
         MATCH (n:KlabProjectionRecord|KlabProjectionRoot {context:$context})-[r]->() DELETE r
         """,args).consume();
@@ -127,7 +151,7 @@ final class ProjectionRecords {
     // Keep mappings so the same logical generation and origin key retain their local ID.
     tx.run("""
         MATCH (r:KlabProjectionRecord {context:$context,origin:$origin})
-        REMOVE r:KlabProjectedObservation:KlabProjectedEdge
+        REMOVE r:KlabProjectedObservation:KlabProjectedEdge:KlabPublishedResult,r.inputPorts
         """,args).consume();
   }
 
