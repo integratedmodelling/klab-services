@@ -5234,12 +5234,11 @@ public class RuntimeService extends BaseService
     List<CompletableFuture<Observation>> tasks = new ArrayList<>();
 
     if (outcome == Activity.Outcome.SUCCESS) {
-      if (scope.getTarget().getObservable().getContextualization()
-          == Contextualization.CLASSIFICATION) {
+      var activity = scope.getTarget().getObservable().getContextualization();
+      if (activity == Contextualization.CLASSIFICATION) {
         // the execution scope must contain all attributions
         throw new KlabUnimplementedException("Contextualization not implemented");
-      } else if (scope.getTarget().getObservable().getContextualization()
-          == Contextualization.INSTANTIATION) {
+      } else if (activity == Contextualization.INSTANTIATION || activity == Contextualization.CONNECTION) {
 
         /*
          * Outcomes of an instantiator are independent observations, but they are children of the
@@ -5248,8 +5247,14 @@ public class RuntimeService extends BaseService
          * child scope on the collective for registration; contextualizeFor() will subsequently
          * remove that focus while resolving each countable child.
          */
+        // Check every pair before opening any member submissions.
+        var children = scope.getOutcomes();
+        var participants = activity == Contextualization.CONNECTION
+            ? children.stream().map(child -> ConnectionSupport.participants(child, contextScope)).toList()
+            : List.<List<Observation>>of();
         var instantiationScope = contextScope.within(scope.getTarget());
-        if (scope.getTarget().getObservable().is(SemanticType.EVENT)) {
+        boolean eventBatch = scope.getTarget().getObservable().is(SemanticType.EVENT);
+        if (eventBatch) {
           // Validate the complete batch before opening any child resolutions.
           for (var child : scope.getOutcomes()) EventSupport.validate(child, scope.getEvent());
           if (contextScope.getCurrentTransaction() != null
@@ -5262,19 +5267,19 @@ public class RuntimeService extends BaseService
                 .getCurrentTransaction()
                 .afterRollback(() -> collective.setChildrenCount(previousCount));
           }
-          for (var child : scope.getOutcomes()) {
-            child
-                .getMetadata()
-                .put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.PENDING, true);
-          }
         }
         var planners = InstantiationPlanning.prepare(scope, contextScope);
+        if (eventBatch)
+          EventSupport.markPending(children, contextScope.getCurrentTransaction());
         Map<String, CompletableFuture<Observation>> pendingIdentities =
             scope instanceof ContextualizationScopeImpl invocation && invocation.hasObjectPredicates()
                 ? new HashMap<>() : null;
-        for (var child : scope.getOutcomes()) {
+        for (int i = 0; i < children.size(); i++) {
+          var child = children.get(i);
+          var parentScope = participants.isEmpty() ? instantiationScope
+              : instantiationScope.between(participants.get(i).get(0), participants.get(i).get(1));
           var memberScope =
-              instantiationScope.withResolutionConstraints(
+              parentScope.withResolutionConstraints(
                   scope.getResolutionConstraints(child).toArray(ResolutionConstraint[]::new));
           // Retain collective registration and all unrelated constraints, replacing lexical scope
           // with the producing instantiation model's namespace/project for this member only.
@@ -5298,28 +5303,6 @@ public class RuntimeService extends BaseService
           }
         }
 
-      } else if (scope.getTarget().getObservable().getContextualization()
-          == Contextualization.CONNECTION) {
-        // Validate the entire result before starting any acknowledgements. Each result is an
-        // observation in a cohort, never a graph edge directly connecting the two participants.
-        var participants =
-            scope.getOutcomes().stream()
-                .map(child -> ConnectionSupport.participants(child, contextScope))
-                .toList();
-        var collectiveScope = contextScope.within(scope.getTarget());
-        for (int i = 0; i < scope.getOutcomes().size(); i++) {
-          var child = scope.getOutcomes().get(i);
-          var endpoints = participants.get(i);
-          var memberScope =
-              collectiveScope
-                  .between(endpoints.get(0), endpoints.get(1))
-                  .withResolutionConstraints(
-                      scope.getResolutionConstraints(child).toArray(ResolutionConstraint[]::new));
-          tasks.add(
-              memberScope
-                  .getService(org.integratedmodelling.klab.api.services.RuntimeService.class)
-                  .submit(child, memberScope));
-        }
       } else if (scope.getTarget().getObservable().is(SemanticType.QUALITY)
           && scope.getEvent().getType() == Scheduler.Event.Type.INITIALIZATION) {
         // TODO the finalizeStorage() could be done here as a sub-task instead of coming with the

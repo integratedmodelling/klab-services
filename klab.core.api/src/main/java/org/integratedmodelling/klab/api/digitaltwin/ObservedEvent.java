@@ -11,6 +11,8 @@ public record ObservedEvent(long observationId, String type, String name, long s
   public static final String PENDING = "klab.event.pending";
   public static final String STARTED = "klab.event.started";
   public static final String ENDED = "klab.event.ended";
+  /** Source-reported occurrences can first become known after their start or end. */
+  public static final String SOURCE_REPORTED = "klab.event.sourceReported";
   public ObservedEvent {
     if (observationId <= 0 || type == null || start >= end || geometry == null
         || boundary == null || boundary == Scheduler.Event.Boundary.NONE)

@@ -575,16 +575,7 @@ public class Utils {
     }
 
     public static Map<String, String> parseParameters(String uu) {
-      Map<String, String> ret = new HashMap<>();
-      for (String s : uu.split("&")) {
-        if (s.contains("=")) {
-          String[] kv = s.split("=");
-          ret.put(kv[0], kv[1]);
-        } else {
-          ret.put(Urn.SINGLE_PARAMETER_KEY, s);
-        }
-      }
-      return ret;
+      return Urn.parseParameters(uu);
     }
 
     /**
@@ -594,21 +585,7 @@ public class Utils {
      * @return
      */
     public static Pair<String, Map<String, String>> resolveParameters(String urn) {
-      Map<String, String> parameters = new HashMap<>();
-      String clean = urn;
-      if (urn.contains("#")) {
-        String[] uu = urn.split("#");
-        clean = uu[0];
-        for (String s : uu[1].split("&")) {
-          if (s.contains("=")) {
-            String[] kv = s.split("=");
-            parameters.put(kv[0], kv[1]);
-          } else {
-            parameters.put(Urn.SINGLE_PARAMETER_KEY, s);
-          }
-        }
-      }
-      return Pair.of(clean, parameters);
+      return Urn.resolveParameters(urn);
     }
 
     public static boolean isUrn(String urn) {
@@ -616,14 +593,8 @@ public class Utils {
     }
 
     public static String applyParameters(String urn, Map<String, String> urnParameters) {
-      String ret = urn;
-      if (urnParameters != null && !urnParameters.isEmpty()) {
-        boolean first = true;
-        for (Entry<String, String> entry : urnParameters.entrySet()) {
-          ret += (first ? "#" : "&") + entry.getKey() + "=" + entry.getValue();
-        }
-      }
-      return ret;
+      return urnParameters == null || urnParameters.isEmpty()
+          ? urn : Urn.applyParameters(urn, urnParameters);
     }
   }
 

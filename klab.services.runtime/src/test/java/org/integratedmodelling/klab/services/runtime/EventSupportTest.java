@@ -12,6 +12,28 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class EventSupportTest {
+  @Test void retriedReportsLeaveStartedEventsVisibleAndRollbackRestoresPendingState() {
+    var fresh = event(100, 200);
+    var started = event(100, 200);
+    var transaction = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction.class);
+    started.getMetadata().put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.STARTED, true);
+    EventSupport.markPending(java.util.List.of(fresh, started, fresh), transaction);
+    assertTrue(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.pending(fresh));
+    assertFalse(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.pending(started));
+    var rollback = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+    org.mockito.Mockito.verify(transaction).afterRollback(rollback.capture());
+    rollback.getValue().run();
+    assertFalse(fresh.getMetadata().containsKey(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.PENDING));
+  }
+  @Test void reportedOccurrenceRetainsItsEarlierBoundariesAtIngestion() {
+    var past = event(100, 200);
+    past.getMetadata().put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.SOURCE_REPORTED, true);
+    assertEquals(100L, EventSupport.validate(past, Scheduler.Event.initialization()).getStart().getMilliseconds());
+    assertEquals(200L, EventSupport.validate(past, Scheduler.event(300, 400)).getEnd().getMilliseconds());
+    var invalid = event(100, 100);
+    invalid.getMetadata().put(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.SOURCE_REPORTED, true);
+    assertThrows(IllegalArgumentException.class, () -> EventSupport.validate(invalid, Scheduler.Event.initialization()));
+  }
   @BeforeAll static void initialize() { ServiceConfiguration.injectInstantiators(); }
   static ObservationImpl event(long start, long end) {
     var concept = new ConceptImpl(); concept.getType().add(SemanticType.EVENT);

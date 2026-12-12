@@ -59,6 +59,20 @@ class ObservableValidatorTest {
         org.integratedmodelling.klab.api.knowledge.Contextualization.forSemantics(predicate));
   }
 
+  @Test void predicatesOnEventsAndRelationshipsCanCharacterizeOrClassify() {
+    for (var kind : java.util.List.of(SemanticType.EVENT, SemanticType.RELATIONSHIP)) {
+      var bearer = concept(kind, SemanticType.COUNTABLE);
+      var predicate = concept(SemanticType.PREDICATE, SemanticType.ROLE);
+      predicate.setInherent(bearer);
+      assertTrue(validator.validateConcept(predicate).isEmpty());
+      assertEquals(org.integratedmodelling.klab.api.knowledge.Contextualization.CHARACTERIZATION,
+          org.integratedmodelling.klab.api.knowledge.Contextualization.forSemantics(predicate));
+      bearer.setCollective(true);
+      assertEquals(org.integratedmodelling.klab.api.knowledge.Contextualization.CLASSIFICATION,
+          org.integratedmodelling.klab.api.knowledge.Contextualization.forSemantics(predicate));
+    }
+  }
+
   @Test void booleanSubjectHeadsCannotHideAnInherencyClause() {
     var head=concept(SemanticType.UNION);
     head.setExpressionType(KimConcept.Expression.UNION);

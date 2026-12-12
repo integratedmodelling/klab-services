@@ -98,6 +98,7 @@ final class InstantiatedPredicates implements InstantiationPlanning.Planner {
         throw new IllegalStateException("Existing member " + result.getUrn()
             + " conflicts with the emitted meaning " + qualified.getUrn());
       InstantiationPlanning.requireCoverage(result.getGeometry(), requested.getGeometry());
+      ConnectionSupport.checkIdentity(result, requested, scope);
     }
     return result;
   }

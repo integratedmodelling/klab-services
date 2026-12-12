@@ -870,6 +870,33 @@ class TemporalProcessIntegrationTest {
     verifyObservedBoundaries(false);
   }
 
+  @Test void lateSourceReportDispatchesItsOriginalBoundariesOnceAcrossRestart() throws Exception {
+    try (var f = new Fixture("elevation - 10")) {
+      when(f.graph.getScheduledObservations(f.root)).thenReturn(List.of());
+      f.restart();
+      long start = date("2014-02-01"), end = date("2014-02-08"), received = date("2014-02-10");
+      assertTrue(f.scheduler.advanceTo(received));
+      var event = observation("reported-event", SemanticType.EVENT, 102);
+      event.setGeometry(Geometry.create("T0(1){ttype=PHYSICAL,tstart=" + start + ",tend=" + end + "}"));
+      event.getMetadata().put(ObservedEvent.SOURCE_REPORTED, true);
+      event.getMetadata().put(ObservedEvent.PENDING, true);
+      org.integratedmodelling.klab.services.runtime.EventSupport.validate(event, Scheduler.event(received, received + 1));
+      var plan = InstantiationPolicyTestSupport.acknowledgment(event);
+      event.getMetadata().put(Scheduler.PLAN_METADATA_KEY, Utils.Json.asString(plan));
+      f.observations.put(event.getId(), event);
+      f.recordInitialSelection(event);
+      assertTrue(f.scheduler.dispatchObserved(event), f::failureDescription);
+      var reports = f.journals.stream().map(entry -> entry.observedEvent()).toList();
+      assertEquals(List.of(Scheduler.Event.Boundary.START, Scheduler.Event.Boundary.END),
+          reports.stream().map(ObservedEvent::boundary).toList());
+      assertTrue(reports.stream().allMatch(report -> report.start() == start && report.end() == end));
+      when(f.graph.getScheduledObservations(f.root)).thenReturn(List.of(event));
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(received));
+      assertEquals(2, f.journals.size());
+    }
+  }
+
   @Test void boundaryRecorderRunsWithoutATestcaseAndRetriesAfterRollback() throws Exception {
     verifyObservedBoundaries(true);
   }

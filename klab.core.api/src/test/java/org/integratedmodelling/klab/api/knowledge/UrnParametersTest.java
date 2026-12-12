@@ -3,9 +3,27 @@ package org.integratedmodelling.klab.api.knowledge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.LinkedHashMap;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class UrnParametersTest {
+  @Test void retainedExplicitParametersRoundTripWithoutChangingTheCatalogKey() {
+    String key = "klab:opendata:osm:points";
+    var urn = Urn.of(key + "#name=A+B&empty=");
+    String query = "n[name=\"Café #1 & 50% + tax\"]";
+    urn.getParameters().put("query", query);
+    var wired = urn.toInvocationString();
+    var expected = Map.of("name", "A+B", "empty", "", "query", query);
+    assertEquals(key, Urn.removeParameters(wired));
+    assertEquals(expected, Urn.resolveParameters(wired).getSecond());
+    assertEquals(expected, Urn.of(wired).getParameters());
+    assertEquals(expected, Urn.of(urn.toString(), Map.of("query", query)).getParameters());
+    urn.getParameters().put("query", "\"" + query + "\"");
+    assertEquals(expected, Urn.of(urn.toInvocationString()).getParameters());
+    assertEquals("a,b", Urn.of(key + "#a&b").getParameters().get(Urn.SINGLE_PARAMETER_KEY));
+    assertEquals("A%2FB+C", Urn.of(key + "#name=A%2FB+C").getParameters().get("name"));
+  }
+
   @Test void catalogKeyRetainsNamespaceAndVersionAcrossInvocations() {
     String key = "resources.local:staging:pythonparity:control:1.0.0";
     assertEquals(key, Urn.removeParameters(key));

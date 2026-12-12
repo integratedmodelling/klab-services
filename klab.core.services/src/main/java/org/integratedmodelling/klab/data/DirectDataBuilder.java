@@ -166,12 +166,18 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
   @Override
   public Data.Builder object(String name, Observable observable, Geometry geometry, Urn identity,
       Collection<String> predicateUrns) {
+    return individual(name, observable, geometry, identity, predicateUrns, null, null);
+  }
+
+  private Data.Builder individual(String name, Observable observable, Geometry geometry, Urn identity,
+      Collection<String> predicateUrns, Observation source, Observation target) {
     var predicates = Data.canonicalObjectPredicates(predicateUrns);
     // Registration can return an existing cohort member. Keep a source-qualified emission
     // private until Runtime has checked its declaration and can register its actual meaning.
     var observationBuilder = predicates.isEmpty() ? scope.observation(observable)
         : new Observation.NaiveBuilder(observable, scope);
     observationBuilder.geometry(geometry).identity(identity);
+    if (source != null) observationBuilder.between(source, target);
     var observation = predicates.isEmpty() ? observationBuilder.register()
         : ((Observation.NaiveBuilder) observationBuilder).make();
     var builder =
@@ -210,18 +216,15 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
       Urn identity,
       Observation source,
       Observation target) {
-    var relationship =
-        scope
-            .observation(observable)
-            .geometry(geometry)
-            .identity(identity)
-            .between(source, target)
-            .register();
-    var builder =
-        new DirectDataBuilder(
-            name, null, relationship, scope, identity, cessations, notifications, activityMetadata);
-    objects.add(builder);
-    return builder;
+    return relationship(name, observable, geometry, identity, source, target, List.of());
+  }
+
+  @Override
+  public Data.Builder relationship(String name, Observable observable, Geometry geometry, Urn identity,
+      Observation source, Observation target, Collection<String> predicateUrns) {
+    return individual(name, observable, geometry, identity, predicateUrns,
+        java.util.Objects.requireNonNull(source, "Missing relationship source"),
+        java.util.Objects.requireNonNull(target, "Missing relationship target"));
   }
 
   @Override

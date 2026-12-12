@@ -10,6 +10,7 @@ import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.InstantiationResolution;
 import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
+import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.knowledge.InstantiationResolution.Mode;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -30,7 +31,7 @@ final class InstantiationPlanning {
     Mode mode();
     CompletableFuture<Dataflow> plan(Observation child, ServiceContextScope scope);
   }
-  private record Group(Object contribution, String constraints) {}
+  private record Group(Object contribution, String constraints, List<Long> participants) {}
   private record Prepared(Observation child, ObservationImpl effective, Planner planner) {}
 
   static Map<Observation, Planner> prepare(ContextualizationScope outcomes, ContextScope scope) {
@@ -83,8 +84,13 @@ final class InstantiationPlanning {
             : Geometry.create(contribution.support());
         if (support == null || support.isEmpty())
           throw new IllegalArgumentException("Collective resolution requires contextualized instantiator support");
+        List<Long> endpoints = List.of();
+        if (effective.getObservable().is(SemanticType.RELATIONSHIP)) {
+          var ids = child.getParticipants().stream().map(Observation::getId);
+          endpoints = (effective.getObservable().is(SemanticType.BIDIRECTIONAL) ? ids.sorted() : ids).toList();
+        }
         var key = new Group(contribution == null ? outcomes.getTarget() : contribution,
-            Utils.Json.asString(outcomes.getResolutionConstraints(child)));
+            Utils.Json.asString(outcomes.getResolutionConstraints(child)), endpoints);
         var shared = groups.computeIfAbsent(key, ignored -> new Shared(support, effective.getObservable().getUrn()));
         if (!shared.meaning.equals(effective.getObservable().getUrn()))
           throw new IllegalArgumentException("One collective instantiator contribution must have one member meaning");
@@ -96,6 +102,10 @@ final class InstantiationPlanning {
         var memberScope = scope.withResolutionConstraints(
             outcomes.getResolutionConstraints(child).toArray(
                 org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[]::new));
+        if (effective.getObservable().is(SemanticType.RELATIONSHIP)) {
+          var endpoints = child.getParticipants();
+          memberScope = memberScope.between(endpoints.getFirst(), endpoints.getLast());
+        }
         var source = InstantiatedPredicates.prepare(effective.getObservable(), predicates,
             outcomes.getEvent(), memberScope, planner);
         effective.setObservable(source.qualified());

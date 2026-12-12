@@ -1487,7 +1487,7 @@ public class ResolutionCompiler {
           ResourcesService resources,
           Reasoner reasoner,
           ContextScope scope) {
-    var source = resources.declareObservable(dependency.getUrn());
+    org.integratedmodelling.klab.api.lang.kim.KimObservable source;
     boolean savedSource = model.getNamespace() != null && !model.getNamespace().isBlank();
     if (savedSource) {
       var saved =
@@ -1510,7 +1510,7 @@ public class ResolutionCompiler {
         throw new org.integratedmodelling.klab.api.exceptions.KlabValidationException(
             "Missing selected collective dependency source");
       source = authored.getDependencies().get(index);
-    }
+    } else source = resources.declareObservable(dependency.getUrn());
     var prepared =
         org.integratedmodelling.klab.api.lang.kim.CollectiveClassification.prepare(
             source, resources::declareConcept);
@@ -1530,17 +1530,23 @@ public class ResolutionCompiler {
   }
 
   /** Qualified collective inputs classify the same native cohort, without quality expansion. */
-  private boolean planCollectiveClassification(
+  boolean planCollectiveClassification(
       Model model,
       Observable dependency,
       int index,
       Scale scale,
       ResolutionGraph graph,
       ContextScope scope) {
-    if (!(dependency.is(SemanticType.PREDICATE)
-        || dependency.getSemantics().isCollective()
-            && (dependency.is(SemanticType.SUBJECT) || dependency.is(SemanticType.AGENT))))
-      return false;
+    boolean qualifiedMembers = !dependency.is(SemanticType.PREDICATE);
+    if (qualifiedMembers) {
+      var meaning = dependency.getSemantics();
+      if (!meaning.isCollective() || !SemanticType.isEnumerableSubstantial(meaning.getType())) return false;
+      // A single atomic name after "each" has no authored classifier. Avoid a Resources
+      // namespace lookup for plain collective dependencies in the model-port loop.
+      String urn = meaning.getUrn();
+      if (urn != null && urn.indexOf(':') >= 0 && urn.indexOf(' ', urn.startsWith("each ") ? 5 : 0) < 0)
+        return false;
+    }
     var resources = scope.getService(ResourcesService.class);
     if (resources == null) return false;
     var reasoner = scope.getService(Reasoner.class);
@@ -1560,7 +1566,7 @@ public class ResolutionCompiler {
       if (plan.isEmpty() || !plan.getCoverage().isComplete())
         throw new org.integratedmodelling.klab.api.exceptions.KlabValidationException(
             "Collective classification has no complete plan");
-      if (dependency.is(SemanticType.SUBJECT) || dependency.is(SemanticType.AGENT)) {
+      if (qualifiedMembers) {
         // The qualified form is also an observation input. Bind the exact producer already
         // owned by the classification plan; resolving it again would duplicate instantiation.
         var producers = new java.util.LinkedHashMap<Long, Observation>();
@@ -1795,7 +1801,7 @@ public class ResolutionCompiler {
     Observation context = scope.getContextObservation();
     if (context == null
         && observable.getContextualization() != Contextualization.CLASSIFICATION
-        && !SemanticType.isSubstantial(observable.getSemantics().getType())) {
+        && !SemanticType.isEnumerableSubstantial(observable.getSemantics().getType())) {
       scope.error(
           "Cannot resolve a dependent without a context substantial observation: "
               + observable.getUrn());

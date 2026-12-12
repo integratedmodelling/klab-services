@@ -1,6 +1,7 @@
 package org.integratedmodelling.klab.services.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -13,6 +14,8 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Optional;
+import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
+import org.integratedmodelling.common.lang.ServiceCallImpl;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.configuration.Settings;
@@ -235,24 +238,33 @@ class ContextualizerComponentResolutionTest {
   }
 
   @Test
-  void compiledDataflowSynthesizesUniversalResourceFromInstalledAdapter() {
+  void compiledDataflowSynthesizesUniversalResourceFromInstalledAdapter() throws Exception {
     var runtime = mock(RuntimeService.class);
     var registry = mock(ComponentRegistry.class);
     var scope = mock(ServiceContextScope.class);
     var adapter = mock(Adapter.class);
-    var urn = Urn.of("klab:random:test:value");
+    var urn = Urn.of("klab:random:test:value#seed=41");
+    urn.getParameters().put("query", "n[name=\"A&B\"]");
 
     when(runtime.serviceId()).thenReturn("runtime");
     when(scope.getData()).thenReturn(Parameters.create());
     when(registry.getAdapter("random", Version.ANY_VERSION, scope)).thenReturn(adapter);
+    when(adapter.getAdapterInfo()).thenReturn(mock(AdapterDescriptor.class));
     when(adapter.getVersion()).thenReturn(Version.create("1.0.0"));
     when(adapter.resourceType(any(Urn.class))).thenReturn(Artifact.Type.NUMBER);
     var compiled =
         new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
 
-    var resource = compiled.resolveResource(List.of(urn.getUrn()), null, scope);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var call = new ServiceCallImpl("klab.core.urn.resolver", "urns", List.of(urn));
+    var transported = mapper.readValue(mapper.writeValueAsBytes(call), ServiceCall.class);
+    var descriptors = compiled.getCallInfo(transported, null);
+    var resource = descriptors.resource();
+    assertSame(descriptors, compiled.getCallInfo(transported, null));
+    verify(adapter).resourceType(any(Urn.class));
 
-    assertEquals(urn.getUrn(), resource.getUrn());
+    assertEquals(urn.getParameters(), resource.getParameters());
+    assertEquals(urn.getParameters(), Urn.of(resource.getUrn()).getParameters());
     assertEquals("random", resource.getAdapterType());
     assertEquals(Artifact.Type.NUMBER, resource.getType());
     assertEquals("runtime", resource.getServiceId());

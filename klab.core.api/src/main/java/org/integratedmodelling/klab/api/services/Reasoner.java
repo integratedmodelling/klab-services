@@ -205,9 +205,8 @@ public interface Reasoner extends KlabService {
   /** Resolve and check one object's source declarations together in its semantic cycle. */
   default QualifiedObject qualifyObject(Observable base, List<String> declarations, ContextScope scope) {
     if (base == null || base.getSemantics() == null || base.getSemantics().isCollective()
-        || base.is(SemanticType.CONFIGURATION)
-        || !(base.is(SemanticType.SUBJECT) || base.is(SemanticType.AGENT)))
-      throw new IllegalArgumentException("Object predicates require a singular Subject or Agent");
+        || !SemanticType.isEnumerableSubstantial(base.getSemantics().getType()))
+      throw new IllegalArgumentException("Source predicates require a singular substantial");
     var additions = new java.util.TreeMap<String, Concept>();
     for (var declaration : declarations) {
       var predicate = resolveConcept(declaration);

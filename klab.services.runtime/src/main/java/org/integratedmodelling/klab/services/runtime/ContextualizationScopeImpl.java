@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
+import org.integratedmodelling.klab.api.knowledge.Contextualization;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 
 /**
@@ -33,8 +34,8 @@ public class ContextualizationScopeImpl
     var observation = child.getObservation();
     var predicates = child.getObjectPredicates();
     if (!predicates.isEmpty()) {
-      if (target.getObservable().getContextualization()
-              != org.integratedmodelling.klab.api.knowledge.Contextualization.INSTANTIATION
+      var activity = target.getObservable().getContextualization();
+      if ((activity != Contextualization.INSTANTIATION && activity != Contextualization.CONNECTION)
           || observation == null || observation.isEmpty()
           || observation.getId() != Observation.UNASSIGNED_ID)
         throw new IllegalArgumentException("Object predicates require a new instantiation output");

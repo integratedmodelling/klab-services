@@ -309,7 +309,7 @@ stages or shards report the same key, their values must agree.
 Runtime collects the outputs, resolves each individual's acknowledgement, and owns completion
 and commit. Returning successfully without emitting a child is valid empty discovery.
 
-For a Subject or Agent whose predicates come from source fields, pass the matching predicate
+For a substantial whose predicates come from source fields, pass the matching predicate
 URNs as the fifth argument to `object`. A resource adapter can read the URNs from its request
 parameters. A contextualizer can read them from its declared `ServiceCall` arguments.
 For example, an adapter invoked with `#land=earth:Terrestrial&patient=agency:Patient`
@@ -329,7 +329,12 @@ the four-argument overload. Use ordinary child metadata for the fields you also 
 retain on the observation. The Runtime validates and applies the predicates from local
 builders and remote resource responses. The worked example configures both URNs in k.IM.
 [Fixture declaration](../tools/validation/instantiated-predicates/source_objects.kim) ·
-[Resolution of source-qualified individuals](INSTANTIATION_RESOLUTION.md#source-qualified-subjects-and-agents)
+[Resolution of source-qualified individuals](INSTANTIATION_RESOLUTION.md#source-qualified-substantials)
+
+For source-reported Events, `builder.reportedEvent(name, observable, geometry, identity, predicates)`
+accepts the time interval supplied by the source, including historical occurrences.
+For relationships, use `builder.relationship(name, observable, geometry, identity, source, target, predicates)`
+to retain the participants and attach traits or roles to the relationship itself.
 
 For a connector, declare `source` and `target` as named `Observation` inputs. The standard
 relationship strategy supplies resolved endpoint collections. Enumerate their eligible members

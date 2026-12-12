@@ -57,6 +57,28 @@ class InstantiationPolicyTest {
     return Geometry.create("T0(1){ttype=PHYSICAL,tstart=" + start + ",tend=" + end + "}");
   }
   @BeforeAll static void configure() { ServiceConfiguration.injectInstantiators(); }
+
+  @Test void collectiveConnectorsShareBaseSelectionOnlyForTheSameParticipants() {
+    var a = observation(-21, "a", false, FULL);
+    var b = observation(-22, "b", false, FULL);
+    var c = observation(-23, "c", false, FULL);
+    for (boolean bond : List.of(false, true)) {
+      var connector = ConnectionExecutionTest.observation(-10, SemanticType.RELATIONSHIP, true, bond);
+      connector.setGeometry(FULL);
+      var endpoints = List.of(List.of(a, b), List.of(b, a), List.of(a, c), List.of(a, b));
+      var children = new ArrayList<ObservationImpl>();
+      for (var pair : endpoints) {
+        var link = ConnectionExecutionTest.observation(-30 - children.size(), SemanticType.RELATIONSHIP, false, bond);
+        link.setGeometry(FULL);
+        link.setParticipants(List.of(pair.getFirst(), pair.getLast()));
+        children.add(link);
+      }
+      var selection = InstantiationPlanning.prepare(batch(connector, children, "collective"), scope(mock(Resolver.class)));
+      assertSame(selection.get(children.get(0)), selection.get(children.get(3)));
+      assertNotSame(selection.get(children.get(0)), selection.get(children.get(2)));
+      assertEquals(bond, selection.get(children.get(0)) == selection.get(children.get(1)));
+    }
+  }
   static Annotation annotation(Object value) {
     var annotation = Annotation.of("resolution"); annotation.putUnnamed(value); return annotation;
   }

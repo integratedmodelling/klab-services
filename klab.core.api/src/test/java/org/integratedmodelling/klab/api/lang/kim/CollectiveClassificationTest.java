@@ -46,6 +46,23 @@ class CollectiveClassificationTest {
     source=new KimObservableImpl();source.setSemantics(qualified);
     assertNull(CollectiveClassification.prepare(source,name->name.equals("earth:Protected")?concept(name,SemanticType.PREDICATE,SemanticType.REALM):declarations.apply(name)));
   }
+  @Test void eventAndRelationshipCohortsKeepOneNativeDomainForBothClassifierForms() {
+    for (var kind : List.of(SemanticType.EVENT, SemanticType.RELATIONSHIP)) {
+      var base = concept("test:Member", kind, SemanticType.COUNTABLE);
+      var trait = concept("test:Hazard", SemanticType.PREDICATE, SemanticType.REALM, SemanticType.ABSTRACT);
+      var members = base.mapSyntax(n -> {}); members.setCollective(true);
+      var direct = trait.mapSyntax(n -> {}); direct.setInherent(members);
+      var qualified = members.mapSyntax(n -> {}); qualified.getTraits().add(trait);
+      for (var expression : List.of(direct, qualified)) {
+        var source = new KimObservableImpl(); source.setSemantics(expression);
+        var plan = CollectiveClassification.prepare(source, name -> name.equals(base.getName()) ? base : trait);
+        assertNotNull(plan);
+        assertEquals("each test:Member", plan.members().getUrn());
+        assertEquals(1, plan.directives().size());
+      }
+    }
+  }
+
   @Test void ordinaryConcreteQualificationDoesNotRequestClassification() {
     var region=concept("earth:Region",SemanticType.SUBJECT); region.setCollective(true);
     var trait=concept("earth:Terrestrial",SemanticType.PREDICATE,SemanticType.REALM);region.getTraits().add(trait);

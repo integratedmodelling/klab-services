@@ -37,10 +37,13 @@ public final class InstantiationResolution {
         org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl.MODEL_ANNOTATIONS);
     var annotation = annotation(effective.getAnnotations());
     if (primary == null || !primary.getSemantics().isCollective()
-        || primary.getContextualization() != Contextualization.INSTANTIATION) {
-      if (annotation != null) throw new IllegalArgumentException("@resolution requires an each instantiator model");
+        || (primary.getContextualization() != Contextualization.INSTANTIATION
+            && primary.getContextualization() != Contextualization.CONNECTION)) {
+      if (annotation != null) throw new IllegalArgumentException("@resolution requires an each instantiator or connector model");
       return null;
     }
+    // Default connector submission needs no per-computation policy on the wire.
+    if (primary.getContextualization() == Contextualization.CONNECTION && annotation == null) return null;
     return new Declaration(model.getUrn(), mode(annotation), annotation,
         model.getCoverage() == null || model.getCoverage().isUniversal() ? null
             : org.integratedmodelling.klab.api.geometry.Geometry.forTransport(model.getCoverage()).encode());

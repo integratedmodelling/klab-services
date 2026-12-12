@@ -33,6 +33,34 @@ import org.junit.jupiter.api.Test;
 class LookupTableLanguageAdapterTest {
 
   @Test
+  void savedResourceInvocationRetainsInlineAndExplicitSelectors() throws Exception {
+    var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
+        private namespace test.opendata version 1.0;
+        model klab:opendata:osm:points#amenity=cafe { query: 'n[name="A&B"]' } as each test:Place;
+        model klab:opendata:eonet:severeStorms as each test:Storm;
+        model klab:opendata:gdacs:EQ as each test:Earthquake;
+        model klab:opendata:gdacs:all {
+          start: '2024-01-01', end: '2024-01-31', alertlevel: 'Orange;Red', predicate.eq: 'hazard:Seismic'
+        } as each test:Disaster;
+        model klab:opendata:eonet:wildfires { source: 'InciWeb' } as each test:Wildfire;
+        """), "test-project", List.of(), 1L);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var restored = mapper.readValue(mapper.writeValueAsBytes(namespace), KimNamespace.class);
+    var model = assertInstanceOf(KimModel.class, restored.getStatements().getFirst());
+    var urn = model.getResourceUrns().getFirst();
+    var invocation = org.integratedmodelling.klab.api.knowledge.Urn.of(urn.toInvocationString());
+    assertEquals(java.util.Map.of("amenity", "cafe", "query", "n[name=\"A&B\"]"), invocation.getParameters());
+    assertEquals("severeStorms", ((KimModel) restored.getStatements().get(1)).getResourceUrns().getFirst().getResourceId());
+    assertEquals("EQ", ((KimModel) restored.getStatements().get(2)).getResourceUrns().getFirst().getResourceId());
+    var all = ((KimModel) restored.getStatements().get(3)).getResourceUrns().getFirst();
+    assertEquals("all", all.getResourceId());
+    assertEquals("Orange;Red", all.getParameters().get("alertlevel"));
+    assertEquals("hazard:Seismic", all.getParameters().get("predicate.eq"));
+    var wildfire = ((KimModel) restored.getStatements().get(4)).getResourceUrns().getFirst();
+    assertEquals("InciWeb", wildfire.getParameters().get("source"));
+  }
+
+  @Test
   void savedMultiOutputModelRestoresNamedPortsAndSettings(
       @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
     var file = directory.resolve("atomic.kim");

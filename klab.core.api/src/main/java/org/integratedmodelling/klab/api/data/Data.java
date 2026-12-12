@@ -778,7 +778,7 @@ public interface Data {
     Builder object(String name, Observable observable, Geometry geometry, Urn identity);
 
     /**
-     * Emit one singular Subject or Agent with the concrete predicate declarations selected for
+     * Emit one singular substantial with the concrete predicate declarations selected for
      * this source object. Pass the original observable and zero or more trait or role URNs.
      * Runtime resolves the declarations in the member's context. Order and duplicates have no
      * significance. The four-argument overload emits an object without additional predicates.
@@ -794,6 +794,13 @@ public interface Data {
       return List.of();
     }
 
+    /** Ingest a source-reported Event using its original bounded occurrence time. */
+    default Builder reportedEvent(String name, Observable observable, Geometry geometry, Urn identity,
+        Collection<String> predicateUrns) {
+      return object(name, observable, geometry, identity, predicateUrns)
+          .metadata(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.SOURCE_REPORTED, true);
+    }
+
     /**
      * Emit an individual relationship. The connector chooses the pairs; Runtime acknowledges each
      * emitted observation. For bonds the two arguments are interchangeable.
@@ -806,6 +813,15 @@ public interface Data {
         Observation source,
         Observation target) {
       return object(name, observable, geometry, identity)
+          .metadata("im:relationship-source-id", source.getId())
+          .metadata("im:relationship-target-id", target.getId());
+    }
+
+    /** Emit a relationship with its participants and source-declared concrete traits or roles. */
+    default Builder relationship(String name, Observable observable, Geometry geometry, Urn identity,
+        Observation source, Observation target, Collection<String> predicateUrns) {
+      if (predicateUrns.isEmpty()) return relationship(name, observable, geometry, identity, source, target);
+      return object(name, observable, geometry, identity, predicateUrns)
           .metadata("im:relationship-source-id", source.getId())
           .metadata("im:relationship-target-id", target.getId());
     }

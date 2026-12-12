@@ -14,7 +14,7 @@ public final class CollectiveClassification {
     public Plan { directives = List.copyOf(directives); }
   }
 
-  /** Bounded native subject/agent form. Unsupported compound/occurrence forms remain strict. */
+  /** Prepare a classifier for members of one named substantial domain. */
   public static Plan prepare(KimObservable source, Function<String, KimConcept> declarations) {
     if (source == null || source.isGeneric() || source.getPattern() != null || source.getObserverSemantics() != null
         || source.getUnit() != null || source.getCurrency() != null || source.getRange() != null
@@ -25,7 +25,7 @@ public final class CollectiveClassification {
       var declaration = declarations.apply(predicate.getName());
       var memberDeclaration = declarations.apply(nativeMembers.getName());
       if (memberDeclaration == null || memberDeclaration.is(SemanticType.ABSTRACT)
-          || !(memberDeclaration.is(SemanticType.SUBJECT) || memberDeclaration.is(SemanticType.AGENT))) return null;
+          || !SemanticType.isEnumerableSubstantial(memberDeclaration.getType())) return null;
       var bare = predicate.mapSyntax(n -> {}); bare.setInherent(null);
       if (declaration != null && declaration.is(SemanticType.PREDICATE)
           && (declaration.is(SemanticType.ABSTRACT) || predicate.is(SemanticType.ANY)) && plain(bare)) {
@@ -52,8 +52,9 @@ public final class CollectiveClassification {
         || !head.getOperands().isEmpty() || !head.getModifiers().isEmpty()
         || !head.getValueOperators().isEmpty() || head.getRelationshipSource() != null
         || head.getRelationshipTarget() != null) return null;
+    if (head.getTraits().isEmpty() && head.getRoles().isEmpty()) return null;
     var nativeHead = declarations.apply(head.getName());
-    if (nativeHead == null || !(nativeHead.is(SemanticType.SUBJECT) || nativeHead.is(SemanticType.AGENT))
+    if (nativeHead == null || !SemanticType.isEnumerableSubstantial(nativeHead.getType())
         || nativeHead.is(SemanticType.ABSTRACT)) return null;
     var selected = new ArrayList<KimConcept>();
     var traits = new HashSet<Integer>(); var roles = new HashSet<Integer>();

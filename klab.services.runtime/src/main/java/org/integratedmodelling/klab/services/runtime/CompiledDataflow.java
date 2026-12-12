@@ -531,12 +531,18 @@ public class CompiledDataflow {
 
   private final Map<Object, CallDescriptors> callInfo = new HashMap<>();
 
+  private record ResourceCall(List<String> urns) {}
+
   // Different registered resources share the same core functor, but have independent adapters
   // and temporal supports. Preserve the existing functor-level cache for non-resource calls.
   private Object descriptorKey(ServiceCall call) {
-    return RuntimeService.CoreFunctor.URN_RESOLVER.getServiceCallName().equals(call.getUrn())
-        ? List.copyOf(call.getParameters().getList("urns", String.class))
-        : call.getUrn();
+    if (!RuntimeService.CoreFunctor.URN_RESOLVER.getServiceCallName().equals(call.getUrn()))
+      return call.getUrn();
+    var arguments = call.getParameters();
+    var values = arguments.get("urns") instanceof Collection<?> collection
+        ? collection : arguments.getList("urns", Object.class);
+    return new ResourceCall(values.stream().map(
+        value -> value instanceof Urn urn ? urn.toInvocationString() : value.toString()).toList());
   }
 
   public void createStorage() {
@@ -705,7 +711,7 @@ public class CompiledDataflow {
   }
 
   // use the cache to return the call info
-  private CallDescriptors getCallInfo(ServiceCall call, Observation observation) {
+  CallDescriptors getCallInfo(ServiceCall call, Observation observation) {
     var key = descriptorKey(call);
     var ret = callInfo.get(key);
     if (ret == null) {
@@ -746,9 +752,7 @@ public class CompiledDataflow {
             }
           }
           case URN_RESOLVER -> {
-            resource =
-                resolveResource(
-                    call.getParameters().getList("urns", String.class), observation, scope);
+            resource = resolveResource(((ResourceCall) key).urns(), observation, scope);
             if (resource != null) {
 
               embeddedAdapter =
@@ -803,7 +807,7 @@ public class CompiledDataflow {
     if (urn.isUniversal()) {
       var adapter = componentRegistry.getAdapter(urn.getCatalog(), urn.getVersion(), scope);
       if (adapter != null) {
-        return Resource.builder(urn.getUrn())
+        return Resource.builder(urn.toString())
             .withAdapterType(urn.getCatalog())
             .withResourceVersion(adapter.getVersion())
             .withType(adapter.resourceType(urn))

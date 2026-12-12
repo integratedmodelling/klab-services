@@ -29,6 +29,10 @@ class CollectiveClassificationAcceptanceTest {
     realm Leaf is imod:Realm;
     thing Region;
     thing Container;
+    abstract event Event is core odo:Event;
+    event Disaster;
+    abstract relationship Relationship is core odo:Relationship;
+    structural directed relationship Route links imod:Region to imod:Container;
     abstract length Length is core odo:Length;
     length Elevation is imod:Length;
     """));
@@ -43,6 +47,29 @@ class CollectiveClassificationAcceptanceTest {
   var compiled=factory.build(captured,()->false);assertEquals(CandidatePublicationCoordinator.LogicalStatus.VALID,compiled.logicalStatus(),compiled.diagnostics().toString());
   try(var state=compiled.state()) {
    var actor=state.actor();var resources=actor.serviceScope().getService(ResourcesService.class);
+   var classifierCompiler = new ResolutionCompiler(mock(ResolverService.class));
+   for (String domain : List.of("imod:Disaster", "imod:Route")) {
+     var base = actor.resolveObservable(domain);
+     var unusedScope = mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+     assertFalse(classifierCompiler.planCollectiveClassification(null, actor.resolveObservable("each " + domain),
+         0, null, null, unusedScope));
+     verifyNoInteractions(unusedScope);
+     var qualified = actor.qualifyObject(base, List.of("imod:Terrestrial"), null);
+     assertEquals(List.of("imod:Terrestrial"), qualified.added().stream().map(Concept::getUrn).toList());
+     assertTrue(actor.is(qualified.observable(), base));
+     assertEquals(Contextualization.CHARACTERIZATION, actor.resolveObservable("imod:Terrestrial of " + domain).getContextualization());
+     for (String expression : List.of("imod:PhysicalEnvironment of each " + domain,
+                                       "each imod:PhysicalEnvironment " + domain)) {
+       var authored = resources.declareObservable(expression);
+       var lookup = mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+       assertFalse(classifierCompiler.planCollectiveClassification(null, actor.declareObservable(authored),
+           0, null, null, lookup));
+       verify(lookup).getService(ResourcesService.class);
+       var plan = CollectiveClassification.prepare(authored, resources::declareConcept);
+       assertNotNull(plan, expression);
+       assertEquals(Contextualization.CLASSIFICATION, actor.declareObservable(plan.directives().getFirst()).getContextualization());
+     }
+   }
    assertNull(CollectiveClassification.prepare(resources.declareObservable("each imod:Terrestrial imod:Region"),resources::declareConcept));   // Ordinary named quality must reach normal resolution despite its lexical alias.
    var ordinarySource=resources.declareObservable("imod:Elevation in m named elevation");
    var ordinarySyntax=new KimModelImpl();ordinarySyntax.setUrn("fixture.erosion");ordinarySyntax.getDependencies().add(ordinarySource);

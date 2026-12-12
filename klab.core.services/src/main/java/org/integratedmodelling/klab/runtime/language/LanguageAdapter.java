@@ -1007,11 +1007,16 @@ public class LanguageAdapter {
   }
 
   private Urn adaptUrn(org.eclipse.xtext.util.Pair<String, Map<Object, Object>> u) {
-    var ret = Urn.of(u.getFirst());
+    if (u.getSecond().isEmpty()) return Urn.of(u.getFirst());
+    Map<String, String> parameters = new HashMap<>();
     for (var entry : u.getSecond().entrySet()) {
-      ret.getParameters().put(entry.getKey().toString(), entry.getValue().toString());
+      var value = entry.getValue();
+      // ParsedLiteral.encode() adds source-language quotes to text.
+      parameters.put(entry.getKey().toString(),
+          value instanceof ParsedLiteral literal && literal.getPod() instanceof String text
+              ? text : value.toString());
     }
-    return ret;
+    return Urn.of(u.getFirst(), parameters);
   }
 
   private Contextualizable adaptContextualizable(

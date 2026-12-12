@@ -1035,7 +1035,7 @@ public class KimConceptImpl extends KimStatementImpl implements KimConcept {
   }
 
   private boolean hasGroupedPredicate() {
-    if (!SemanticType.isSubstantial(type)) return false;
+    if (!SemanticType.isEnumerableSubstantial(type)) return false;
     for (KimConceptImpl current = this; current != null;
         current = current.observable instanceof KimConceptImpl child ? child : null) {
       for (var predicate : Utils.Collections.join(current.traits, current.roles)) {

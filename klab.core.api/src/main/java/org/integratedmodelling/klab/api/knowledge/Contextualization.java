@@ -183,7 +183,7 @@ public enum Contextualization {
         return TRANSFORMATION;
       }
 
-      if (!SemanticType.isSubstantial(inherent.getType())) return VOID;
+      if (!SemanticType.isEnumerableSubstantial(inherent.getType())) return VOID;
       // Distributed inherence selects classification, independently of predicate abstraction.
       return inherent.isCollective() ? CLASSIFICATION : CHARACTERIZATION;
     }

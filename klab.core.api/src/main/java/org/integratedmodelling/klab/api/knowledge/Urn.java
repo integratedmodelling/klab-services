@@ -1,8 +1,11 @@
 package org.integratedmodelling.klab.api.knowledge;
 
+import java.io.Serial;
 import java.io.Serializable;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.Map.Entry;
 import java.util.regex.Pattern;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.data.Version;
@@ -17,6 +20,8 @@ import org.integratedmodelling.klab.api.utils.Utils;
  * @author Ferd
  */
 public class Urn implements Serializable {
+
+  @Serial private static final long serialVersionUID = 4878712419393326978L;
 
   /**
    * A URN to pass to a service when submitting a resource, to indicate that the service is expected
@@ -64,21 +69,10 @@ public class Urn implements Serializable {
     if (urn.startsWith(KLAB_URN_PREFIX)) {
       urn = urn.substring(KLAB_URN_PREFIX.length());
     }
-    if (urn.contains("#")) {
-      String[] uu = urn.split("#");
-      urn = uu[0];
-      for (String s : uu[1].split("&")) {
-        if (s.contains("=")) {
-          String[] kv = s.split("=");
-          parameters.put(kv[0], kv[1]);
-        } else {
-          if (parameters.containsKey(SINGLE_PARAMETER_KEY)) {
-            parameters.put(SINGLE_PARAMETER_KEY, parameters.get(SINGLE_PARAMETER_KEY) + "," + s);
-          } else {
-            parameters.put(SINGLE_PARAMETER_KEY, s);
-          }
-        }
-      }
+    int fragment = urn.indexOf('#');
+    if (fragment >= 0) {
+      readParameters(urn.substring(fragment + 1), parameters, true);
+      urn = urn.substring(0, fragment);
     }
     this.urn = urn;
     this.tokens = Arrays.asList(urn.split(":"));
@@ -88,13 +82,7 @@ public class Urn implements Serializable {
     this(urn);
     if (urnParameters != null && !urnParameters.isEmpty()) {
       this.parameters.putAll(urnParameters);
-      String s = "";
-      for (String key : urnParameters.keySet()) {
-        s += (s.isEmpty() ? "" : "&") + ("value".equals(key) ? "" : (key + "="));
-        String val = urnParameters.get(key);
-        s += val.replace(",", "&");
-      }
-      this.fullUrn += "#" + s;
+      this.fullUrn = applyParameters(urn, new TreeMap<>(parameters));
     }
   }
 
@@ -203,6 +191,24 @@ public class Urn implements Serializable {
     return fullUrn;
   }
 
+  /** Text passed to an adapter, including explicit k.IM map entries on retained models. */
+  public String toInvocationString() {
+    if (parameters.isEmpty()) return fullUrn;
+    int fragment = fullUrn.indexOf('#');
+    Map<String, String> original = new HashMap<>();
+    if (fragment >= 0) {
+      readParameters(fullUrn.substring(fragment + 1), original, true);
+      if (original.equals(parameters)) return fullUrn;
+    }
+    // Older saved k.IM models stored explicit literals only in the map, including the
+    // pair of display quotes added by ParsedLiteral.encode().
+    var effective = new TreeMap<>(parameters);
+    effective.replaceAll((key, value) -> !Objects.equals(original.get(key), value)
+        && value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")
+            ? value.substring(1, value.length() - 1) : value);
+    return applyParameters(fullUrn, effective);
+  }
+
   public Map<String, String> getParameters() {
     return parameters;
   }
@@ -290,15 +296,29 @@ public class Urn implements Serializable {
 
   public static Map<String, String> parseParameters(String uu) {
     Map<String, String> ret = new HashMap<>();
-    for (String s : uu.split("&")) {
-      if (s.contains("=")) {
-        String[] kv = s.split("=");
-        ret.put(kv[0], kv[1]);
+    readParameters(uu, ret, false);
+    return ret;
+  }
+
+  private static void readParameters(String fragment, Map<String, String> result, boolean joinFlags) {
+    if (fragment.isEmpty()) return;
+    // A '?' cannot begin a k.IM tag name. Mark form-encoded invocation maps so literal
+    // percent escapes and plus signs in existing catalog fragments retain their meaning.
+    boolean encoded = fragment.startsWith("?");
+    if (encoded) fragment = fragment.substring(1);
+    for (String part : fragment.split("&")) {
+      int equals = part.indexOf('=');
+      if (equals >= 0) {
+        String key = part.substring(0, equals);
+        String value = part.substring(equals + 1);
+        result.put(encoded ? URLDecoder.decode(key, StandardCharsets.UTF_8) : key,
+            encoded ? URLDecoder.decode(value, StandardCharsets.UTF_8) : value);
+      } else if (joinFlags) {
+        result.merge(SINGLE_PARAMETER_KEY, part, (left, right) -> left + "," + right);
       } else {
-        ret.put(Urn.SINGLE_PARAMETER_KEY, s);
+        result.put(SINGLE_PARAMETER_KEY, part);
       }
     }
-    return ret;
   }
 
   /**
@@ -311,16 +331,9 @@ public class Urn implements Serializable {
     Map<String, String> parameters = new HashMap<>();
     String clean = urn;
     if (urn.contains("#")) {
-      String[] uu = urn.split("#");
-      clean = uu[0];
-      for (String s : uu[1].split("&")) {
-        if (s.contains("=")) {
-          String[] kv = s.split("=");
-          parameters.put(kv[0], kv[1]);
-        } else {
-          parameters.put(Urn.SINGLE_PARAMETER_KEY, s);
-        }
-      }
+      int fragment = urn.indexOf('#');
+      clean = urn.substring(0, fragment);
+      readParameters(urn.substring(fragment + 1), parameters, false);
     }
     return Pair.of(clean, parameters);
   }
@@ -340,15 +353,17 @@ public class Urn implements Serializable {
   }
 
   public static String applyParameters(String urn, Map<String, String> urnParameters) {
-    String ret = removeParameters(urn);
-    if (urnParameters != null && !urnParameters.isEmpty()) {
-      boolean first = true;
-      for (Entry<String, String> entry : urnParameters.entrySet()) {
-        ret += (first ? "#" : "&") + entry.getKey() + "=" + entry.getValue();
-        first = false;
-      }
+    String base = removeParameters(urn);
+    if (urnParameters == null || urnParameters.isEmpty()) return base;
+    var parts = new StringJoiner("&");
+    boolean encoded = false;
+    for (var entry : urnParameters.entrySet()) {
+      String key = URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8);
+      String value = URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8);
+      encoded |= !key.equals(entry.getKey()) || !value.equals(entry.getValue());
+      parts.add(key + "=" + value);
     }
-    return ret;
+    return base + (encoded ? "#?" : "#") + parts;
   }
 
   public static String removeParameters(String urn) {

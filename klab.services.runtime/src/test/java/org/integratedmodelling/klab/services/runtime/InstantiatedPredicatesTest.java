@@ -31,6 +31,8 @@ import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.data.*;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class InstantiatedPredicatesTest {
   @BeforeAll static void configure() { ServiceConfiguration.injectInstantiators(); }
@@ -40,12 +42,29 @@ class InstantiatedPredicatesTest {
 
   record Request(String observable, String focus, boolean direct) {}
 
-  @Test void localSubjectsAndTransportedAgentsFollowTheSameMemberLifecycle() throws Exception {
-    for (boolean remote : List.of(false, true)) {
+  @ParameterizedTest
+  @CsvSource({"SUBJECT,false", "AGENT,true", "EVENT,false", "EVENT,true", "RELATIONSHIP,false", "RELATIONSHIP,true"})
+  void qualifiedIndividualsFollowTheirMemberLifecycle(SemanticType kind, boolean remote) throws Exception {
       var f = new InstantiationSubmissionPolicyTest().fixture();
-      var base = observable(remote ? "test:Agent" : "test:Subject",
-          remote ? SemanticType.AGENT : SemanticType.SUBJECT, Contextualization.ACKNOWLEDGEMENT);
+      var base = observable("test:" + kind.name(), kind, Contextualization.ACKNOWLEDGEMENT);
       var target = InstantiationPolicyTest.observation(-20, "collection", true, InstantiationPolicyTest.FULL);
+      var producer = observable("each " + base.getUrn(), kind, kind == SemanticType.RELATIONSHIP
+          ? Contextualization.CONNECTION : Contextualization.INSTANTIATION);
+      if (kind == SemanticType.RELATIONSHIP && remote) {
+        for (var meaning : List.of(base, producer)) {
+          meaning.getSemantics().getType().removeAll(Set.of(SemanticType.STRUCTURAL, SemanticType.UNIDIRECTIONAL));
+          meaning.getSemantics().getType().addAll(Set.of(SemanticType.FUNCTIONAL, SemanticType.BIDIRECTIONAL));
+        }
+      }
+      ((ConceptImpl) producer.getSemantics()).setCollective(true);
+      target.setObservable(producer);
+      var participants = kind == SemanticType.RELATIONSHIP ? List.<Observation>of(
+          InstantiationPolicyTest.observation(-201, "rows:source", false, target.getGeometry()),
+          InstantiationPolicyTest.observation(-202, "rows:target", false, target.getGeometry())) : List.<Observation>of();
+      for (var participant : participants) {
+        f.scope.registerProvisionalObservation(participant);
+        when(f.twin.getKnowledgeGraph().isObservationCurrent(same(participant), any())).thenReturn(true);
+      }
       var event = Scheduler.Event.initialization();
       var outputs = new ContextualizationScopeImpl(target, event);
       semanticFixture(f, base);
@@ -54,7 +73,7 @@ class InstantiatedPredicatesTest {
       AbstractResourceContextualizer adapter;
       if (remote) {
         var wire = new SerializingDataBuilder("objects", target.getObservable(), null, target.getGeometry(), null);
-        emitRows(wire, base, target.getGeometry());
+        emitRows(wire, base, target.getGeometry(), participants);
         var buffer = new ByteArrayOutputStream();
         ((BaseDataImpl) wire.build()).copyTo(buffer);
         var instance = new SpecificDatumReader<>(Instance.class)
@@ -71,7 +90,7 @@ class InstantiatedPredicatesTest {
         var encoder = mock(Adapter.class);
         when(encoder.encode(same(resource), any(), same(event), any(), isNull(), same(target),
             same(target.getObservable()), any(), any(), same(f.scope))).thenAnswer(call -> {
-          emitRows(call.getArgument(3), base, call.getArgument(1));
+          emitRows(call.getArgument(3), base, call.getArgument(1), participants);
           return true;
         });
         adapter = new LocalResourceContextualizer(encoder, resource, target, Map.of());
@@ -109,16 +128,36 @@ class InstantiatedPredicatesTest {
       verify(f.runtime).executeCharacterization(any(), same(outputs.getOutcomes().getLast()), same(event), any());
       verify(f.scheduler, times(3)).submit(any(), any());
       verify(f.reasoner, times(2)).qualifyObject(eq(base), anyList(), any());
-    }
+      for (var member : outputs.getOutcomes()) {
+        assertTrue(member.getObservable().is(kind));
+        if (kind == SemanticType.RELATIONSHIP) {
+          assertEquals(participants, member.getParticipants());
+          assertEquals(RelationshipAxes.of(base.getSemantics().getType()),
+              RelationshipAxes.of(member.getObservable().getSemantics().getType()));
+        }
+        if (kind == SemanticType.EVENT) {
+          var period = EventSupport.validate(member, event);
+          assertEquals(0, period.getStart().getMilliseconds());
+          assertEquals(10000, period.getEnd().getMilliseconds());
+          assertTrue(org.integratedmodelling.klab.api.digitaltwin.ObservedEvent.pending(member));
+        }
+      }
   }
 
-  private static void emitRows(Data.Builder builder, Observable base, Geometry shape) {
-    var declarations = new ArrayList<>(List.of(TRAIT, ROLE, TRAIT));
-    builder.object("plain", base, shape, Urn.of("rows:plain"));
-    builder.object("one", base, shape, Urn.of("rows:one"), List.of(TRAIT));
-    builder.object("two", base, shape, Urn.of("rows:two"), declarations)
-        .metadata("im:avro-metadata-types-v1", "source metadata").metadata("row", 2);
-    declarations.clear();
+  private static void emitRows(Data.Builder builder, Observable base, Geometry shape, List<Observation> endpoints) {
+    var labels = List.of("plain", "one", "two");
+    var predicates = List.of(List.<String>of(), List.of(TRAIT), List.of(TRAIT, ROLE, TRAIT));
+    for (int i = 0; i < labels.size(); i++) {
+      String name = labels.get(i);
+      var id = Urn.of("rows:" + name);
+      var declarations = new ArrayList<>(predicates.get(i));
+      var child = !endpoints.isEmpty()
+          ? builder.relationship(name, base, shape, id, endpoints.getFirst(), endpoints.getLast(), declarations)
+          : base.is(SemanticType.EVENT) ? builder.reportedEvent(name, base, shape, id, declarations)
+          : builder.object(name, base, shape, id, declarations);
+      child.metadata("im:avro-metadata-types-v1", "source metadata").metadata("row", i);
+      declarations.clear();
+    }
   }
 
   @Test void invalidLastDeclarationStopsTheWholeBatchBeforeSubmission() throws Exception {
@@ -260,8 +299,11 @@ class InstantiatedPredicatesTest {
         terms.add(predicate.getUrn());
       }
       terms.add(base.getUrn());
-      return observable(String.join(" ", terms), base.is(SemanticType.AGENT) ? SemanticType.AGENT
-          : SemanticType.SUBJECT, Contextualization.ACKNOWLEDGEMENT);
+      var qualified = observable(String.join(" ", terms), SemanticType.fundamentalType(base.getSemantics().getType()),
+          Contextualization.ACKNOWLEDGEMENT);
+      qualified.getSemantics().getType().clear();
+      qualified.getSemantics().getType().addAll(base.getSemantics().getType());
+      return qualified;
     });
   }
 
@@ -276,7 +318,8 @@ class InstantiatedPredicatesTest {
 
   private static Observable observable(String urn, SemanticType type, Contextualization activity) {
     var semantics = concept(urn, type);
-    if (type == SemanticType.SUBJECT || type == SemanticType.AGENT) semantics.getType().add(SemanticType.COUNTABLE);
+    if (SemanticType.isEnumerableSubstantial(semantics.getType())) semantics.getType().add(SemanticType.COUNTABLE);
+    if (type == SemanticType.RELATIONSHIP) semantics.getType().addAll(Set.of(SemanticType.STRUCTURAL, SemanticType.UNIDIRECTIONAL));
     var value = ObservableImpl.promote(semantics, null);
     value.setDescriptionType(activity);
     return value;

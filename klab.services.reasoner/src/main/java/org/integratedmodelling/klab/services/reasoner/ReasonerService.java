@@ -6819,6 +6819,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   private Observable.Builder createSemanticBuilder(ObservableBuildStrategy builder, Scope scope) {
+    // Retained semantic cycles carry transport identity separately from the actor's scope.
+    if (scope == null) scope = serviceScope();
     if (builder.getBaseObservable() != null)
       return SemanticsBuilder.create(builder.getBaseObservable(), this, scope);
     if (builder.getBaseConcept() != null)
