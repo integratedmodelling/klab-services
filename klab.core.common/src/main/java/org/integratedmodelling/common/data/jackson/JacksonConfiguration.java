@@ -252,6 +252,10 @@ public class JacksonConfiguration {
     public T deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
       JsonNode node = p.getCodec().readTree(p);
       try {
+        // Property imports send a plain JSON object from the dashboard and tagged Parameters from Java.
+        if (interfaceClass == Parameters.class && node.isObject() && !node.has(CLASS_FIELD)) {
+          return (T) Parameters.wrap(p.getCodec().treeToValue(node, LinkedHashMap.class));
+        }
         // Browser workflow requests are ordinary JSON. They need the declared DTO implementation,
         // not a LinkedHashMap or a caller-selected JVM class. Tagged Java clients remain supported.
         var workflowType = workflowImplementation(interfaceClass);
