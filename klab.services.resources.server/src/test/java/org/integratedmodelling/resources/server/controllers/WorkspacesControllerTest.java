@@ -62,6 +62,54 @@ class WorkspacesControllerTest {
   }
 
   @Test
+  void publishDistinguishesGitDenialFromMissingLock(@org.junit.jupiter.api.io.TempDir java.io.File root) throws Exception {
+    String origin = "https://example.org/team/project.git";
+    try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root).call()) {
+      var config = git.getRepository().getConfig();
+      config.setString("remote", "origin", "url", origin);
+      config.save();
+    }
+    var workspace = workspace();
+    var repository = new RepositoryState();
+    repository.setCurrentBranch("main");
+    ((ProjectImpl) workspace.getProjects().iterator().next()).setRepositoryState(repository);
+    when(service.retrieveWorkspace("work", scope)).thenReturn(workspace);
+    when(service.canAdministerProjectSettings(scope)).thenReturn(true);
+    doReturn(List.of(org.integratedmodelling.klab.services.application.security.Role.ROLE_ADMINISTRATOR))
+        .when(principal).getAuthorities();
+    var manager = mock(WorkspaceManager.class);
+    when(service.getWorkspaceManager()).thenReturn(manager);
+    when(manager.withOwnedProjectLock(eq("project"), same(scope), any()))
+        .thenThrow(new KlabResourceAccessException("Lock required"))
+        .thenAnswer(call -> call.getArgument(2, Supplier.class).get());
+    var storage = mock(org.integratedmodelling.klab.resources.FileProjectStorage.class);
+    when(manager.repositoryStorage("project")).thenReturn(storage);
+    when(storage.getRootFolder()).thenReturn(root);
+    var vault = mock(org.integratedmodelling.common.authentication.CredentialVault.class);
+    when(service.credentialVault()).thenReturn(vault);
+    var choice = new org.integratedmodelling.common.authentication.CredentialVault.GitChoice("chosen", "Team");
+    var other = new org.integratedmodelling.common.authentication.CredentialVault.GitChoice("other", "Other");
+    when(vault.gitChoices(origin, scope)).thenReturn(List.of()).thenReturn(List.of(choice, other))
+        .thenReturn(List.of(choice)).thenReturn(List.of(choice, other));
+    when(service.manageRepository("project", RepositoryState.Operation.PUBLISH_CHANGES, scope, "chosen"))
+        .thenThrow(new SecurityException("private"));
+    var request = post("/api/v1/workspaces/repository").principal(principal)
+        .param("workspace", "work").param("project", "project").contentType(MediaType.APPLICATION_JSON)
+        .content("{\"operation\":\"PUBLISH_CHANGES\"}");
+    mvc.perform(request).andExpect(status().isForbidden());
+    verifyNoInteractions(vault);
+    mvc.perform(request).andExpect(jsonPath("$.credentialChoices").isEmpty())
+        .andExpect(jsonPath("$.credentialEndpoint").value(origin));
+    mvc.perform(request).andExpect(jsonPath("$.credentialChoices[1].id").value("other"));
+    mvc.perform(request).andExpect(status().isOk()).andExpect(jsonPath("$[0].level").value("Error"))
+        .andExpect(jsonPath("$[0].message").value(org.hamcrest.Matchers.startsWith("Git access denied")));
+    verify(service).manageRepository("project", RepositoryState.Operation.PUBLISH_CHANGES, scope, "chosen");
+    mvc.perform(request.content("{\"operation\":\"PUBLISH_CHANGES\",\"credentialId\":\"other\"}"))
+        .andExpect(status().isOk());
+    verify(service).manageRepository("project", RepositoryState.Operation.PUBLISH_CHANGES, scope, "other");
+  }
+
+  @Test
   void catalogAndProjectExposeGitStateForTreeDecoration() throws Exception {
     var workspace = workspace();
     var repository = new RepositoryState();

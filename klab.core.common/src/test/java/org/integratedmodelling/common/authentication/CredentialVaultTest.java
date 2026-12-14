@@ -33,6 +33,26 @@ class CredentialVaultTest {
     return c;
   }
 
+  @Test void workspaceCredentialPromptRequiresASafeRepositoryEndpoint() {
+    assertEquals("https://example.org/org/repo.git",
+        CredentialVault.gitCredentialEndpoint("https://EXAMPLE.org:443/org/repo.git/"));
+    for (String invalid : List.of("https://user:secret@example.org/repo", "https://example.org/repo?token=x",
+        "http://example.org/repo", "https://example.org/", "ssh://example.org/repo"))
+      assertThrows(IllegalArgumentException.class, () -> CredentialVault.gitCredentialEndpoint(invalid));
+  }
+
+  @Test void gitChoicesAreScopedToTheRepositoryAndContainOnlyLabelsAndIds() {
+    var vault = vault();
+    String origin = "https://github.com/org/repo.git";
+    vault.save("https://github.com/organization", credential("Unrelated"), admin);
+    assertTrue(vault.gitChoices(origin, admin).isEmpty());
+    var info = vault.save("https://github.com/org", credential("Team"), admin);
+    assertEquals(List.of(new CredentialVault.GitChoice(info.key(), "Team")), vault.gitChoices(origin, admin));
+    vault.save(origin, credential("Project"), admin);
+    assertEquals(2, vault.gitChoices(origin, admin).size());
+    assertThrows(SecurityException.class, () -> vault.gitChoices(origin, bob));
+  }
+
   @Test void encryptsPersistsRedactsAndPreservesSecretsOnEdit() throws Exception {
     var vault = vault();
     var info = vault.save("https://github.com/org", credential("Repository access"), admin);

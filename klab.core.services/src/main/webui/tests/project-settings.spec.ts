@@ -9,7 +9,7 @@ const metadata = {
   "authors": [{ name: "A. Author" }],
 };
 
-async function openProject(page: Page, editable = true, theme = "light") {
+async function openProject(page: Page, editable = true, theme = "light", git = false) {
   let savedMetadata = metadata;
   let savedTwin: unknown = null;
   const updateRequests: { body: string; path: string }[] = [];
@@ -39,7 +39,8 @@ async function openProject(page: Page, editable = true, theme = "light") {
         }
         return route.fulfill({ json: { urn: "sample.project", description: "Example project", version: "1.0",
           metadata: savedMetadata, digitalTwin: savedTwin, documents: [], lock, administrator: false, snapshot: false,
-          canManageRepository: false, settingsRevision: "revision-1" } });
+          canManageRepository: git, settingsRevision: "revision-1",
+          repository: git ? { branch: "main", branches: ["main"], remote: true, status: "CLEAN", files: {} } : undefined } });
       default: return route.fulfill({ json: [{ urn: "sample", projects: ["sample.project"] }] });
     }
   });
@@ -48,6 +49,43 @@ async function openProject(page: Page, editable = true, theme = "light") {
   await expect(page.getByRole("heading", { name: "Project settings" })).toBeVisible();
   return { requests, updateRequests };
 }
+
+test("saves a missing Git credential in Workspace and retries with only its ID", async ({ page }) => {
+  await openProject(page, true, "light", true);
+  const endpoint = "https://example.org/team/project.git";
+  const operations: unknown[] = [];
+  const saves: unknown[] = [];
+  await page.route("**/workspaces/repository?*", route => {
+    operations.push(route.request().postDataJSON());
+    return route.fulfill({ json: operations.length === 1 ? { credentialChoices: [], credentialEndpoint: endpoint } : [] });
+  });
+  await page.route("**/credentials", route => {
+    saves.push(route.request().postDataJSON());
+    return saves.length === 1 ? route.fulfill({ status: 400 }) : route.fulfill({ json: { key: "stored" } });
+  });
+  await page.getByRole("button", { name: "Revision control" }).click();
+  await page.getByLabel("Repository operation").selectOption("SYNC_AND_PUBLISH");
+  await page.getByLabel("Commit message").fill("Update");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const form = page.getByRole("form", { name: "Add Git credential" });
+  await expect(form).toContainText(endpoint);
+  await form.getByLabel("Git username").fill("editor");
+  const token = form.getByLabel("Personal access token");
+  await token.fill("test-secret");
+  await form.getByText("Save and run").click();
+  await expect(page.getByText(/Could not save the Git credential/)).toBeVisible();
+  await expect(token).toHaveValue("");
+  expect(operations).toHaveLength(1);
+  await form.getByLabel("Credential name").fill("Team");
+  await token.fill("test-secret");
+  await form.getByText("Save and run").click();
+  await expect(form).toHaveCount(0);
+  await expect.poll(() => operations.length).toBe(2);
+  expect(saves[1]).toEqual({ host: endpoint, credentials: { name: "Team", scheme: "token",
+    parameters: { username: "editor", token: "test-secret" } } });
+  const edit = { operation: "SYNC_AND_PUBLISH", parameter: "Update" };
+  expect(operations).toEqual([edit, { ...edit, credentialId: "stored" }]);
+});
 
 test("edits both deployment modes, checks initialization on demand, and explicitly removes the definition", async ({ page }, info) => {
   const { requests, updateRequests } = await openProject(page);

@@ -136,7 +136,7 @@ public class WorkspacesController {
   public record SaveResult(Source source, List<Diagnostic> notifications,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String reviewWarning) {}
   public record SemanticResult(String status, String reason, List<Diagnostic> diagnostics) {}
-  public record RepositoryEdit(RepositoryState.Operation operation, String parameter) {}
+  public record RepositoryEdit(RepositoryState.Operation operation, String parameter, String credentialId) {}
 
   @GetMapping
   public List<WorkspaceItem> workspaces(Principal principal) {
@@ -476,7 +476,7 @@ public class WorkspacesController {
 
   @PostMapping("/repository")
   @Secured(Role.ADMINISTRATOR)
-  public List<Diagnostic> repository(@RequestParam String workspace, @RequestParam String project,
+  public Object repository(@RequestParam String workspace, @RequestParam String project,
                                     @RequestBody RepositoryEdit edit, Principal principal) {
     var scope = user(principal);
     var current = project(workspace, project, scope);
@@ -487,10 +487,41 @@ public class WorkspacesController {
         || current.getRepositoryState().getCurrentBranch() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Repository operation unavailable");
     }
-    return service().getWorkspaceManager().withOwnedProjectLock(project, scope, () ->
-        notifications(service().manageRepository(project, edit.operation(), scope, null,
+    return service().getWorkspaceManager().withOwnedProjectLock(project, scope, () -> {
+      try {
+        String id = edit.credentialId() == null ? null : edit.credentialId().strip();
+        if (!service().isLocal() && switch (edit.operation()) {
+          case SAVE_CHANGES, PUBLISH_CHANGES, SYNC_AND_PUBLISH, COMMIT_AND_SWITCH -> true;
+          default -> false;
+        }) {
+          var root = service().getWorkspaceManager().repositoryStorage(project).getRootFolder();
+          try (var git = org.eclipse.jgit.api.Git.open(root)) {
+            var origin = git.getRepository().getConfig().getString("remote", "origin", "url");
+            if (origin == null || origin.isBlank())
+              return List.of(new Diagnostic("Error", "This repository has no Git origin.", null, null));
+            var choices = service().credentialVault().gitChoices(origin, scope);
+            String requested = id;
+            if (choices.isEmpty())
+              return Map.of("credentialChoices", choices, "credentialEndpoint",
+                  org.integratedmodelling.common.authentication.CredentialVault.gitCredentialEndpoint(origin));
+            if (choices.size() == 1 && (id == null || id.isBlank())) id = choices.getFirst().id();
+            else if (choices.stream().noneMatch(choice -> choice.id().equals(requested)))
+              return Map.of("credentialChoices", choices);
+          } catch (java.io.IOException | IllegalArgumentException invalid) {
+            return List.of(new Diagnostic("Error", "Check the Git repository and its HTTPS origin.", null, null));
+          }
+        }
+        return notifications(service().manageRepository(project, edit.operation(), scope, id,
             edit.parameter() == null || edit.parameter().isBlank()
-                ? new String[0] : new String[] {edit.parameter()})));
+                ? new String[0] : new String[] {edit.parameter()}));
+      } catch (SecurityException denied) {
+        // The lock was verified before entering this callback. Never echo vault details.
+        return List.of(new Diagnostic("Error",
+            "Git access denied. Check repository administration rights and the Git credential "
+                + "on this Resources service.",
+            null, null));
+      }
+    });
   }
 
   @ExceptionHandler({KlabResourceAccessException.class, SecurityException.class})

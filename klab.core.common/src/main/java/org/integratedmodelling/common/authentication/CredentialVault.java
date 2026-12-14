@@ -90,6 +90,29 @@ public final class CredentialVault {
     return List.copyOf(schemas.values());
   }
 
+  public record GitChoice(String id, String name) {}
+
+  /** Never send a raw Git URL (which can include authentication data) to an editor. */
+  public static String gitCredentialEndpoint(String origin) {
+    String endpoint = normalize(origin);
+    if (!endpoint.startsWith("https://") || URI.create(endpoint).getPath().isBlank())
+      throw new IllegalArgumentException("Expected an HTTPS repository URL");
+    return endpoint;
+  }
+
+  /** Only disclose labels for credentials usable by this caller at this Git origin. */
+  public synchronized List<GitChoice> gitChoices(String endpoint, Scope scope) {
+    requireAdmin(scope);
+    String destination = normalize(endpoint);
+    return read().values().stream()
+        .filter(e -> matches(e.endpoint(), destination) && authorized(e, scope))
+        .filter(e -> {
+          var schema = schemas.get(e.credentials().getScheme());
+          return schema != null && ExternalAuthenticationCredentials.BASIC.equals(schema.mechanism());
+        })
+        .map(e -> new GitChoice(e.credentials().getId(), e.credentials().getName())).toList();
+  }
+
   public synchronized List<ExternalAuthenticationCredentials.CredentialInfo> list(Scope scope) {
     requireAdmin(scope);
     return read().values().stream().map(this::info).toList();

@@ -350,8 +350,19 @@ const metadataChanged = computed(() => {
 });
 const operation = ref("");
 const parameter = ref("");
+const credentialId = ref("");
+type GitChoice = { id: string; name?: string };
+const credentialChoices = ref<GitChoice[]>([]);
+const credentialPrompt = ref<{ endpoint: string; name: string }>();
+function clearGitChoices() {
+  credentialPrompt.value = undefined;
+  credentialId.value = "";
+  credentialChoices.value = [];
+}
+watch(operation, clearGitChoices);
 const confirmDiscard = ref(false);
 const repositoryOpen = ref(false);
+watch(repositoryOpen, open => { if (!open) clearGitChoices(); });
 const changingLock = ref(false);
 const lockEndpoint = computed(() => project.value ? url("/project/lock") : "");
 let lockReadings = 0;
@@ -418,7 +429,7 @@ function json(method: string, body: unknown): RequestInit {
 function message(reason: unknown) {
   const description = reason instanceof Error ? reason.message : String(reason);
   if (description.startsWith("409")) return "This item changed on the service. Copy your edits before reloading.";
-  if (description.startsWith("403")) return "The service denied this operation. Check your project permissions or whether another user is editing.";
+  if (description.startsWith("403")) return "The service denied this operation. Check your project permissions and current lock status.";
   return description;
 }
 function installLock(target: string, lock: ProjectLock) {
@@ -426,6 +437,7 @@ function installLock(target: string, lock: ProjectLock) {
   projects.value = { ...projects.value, [projectName.value]: { ...project.value, lock } };
 }
 watch([lockEndpoint, () => project.value?.lock, visible], ([target, lock, shown], [previous]) => {
+  if (target !== previous || !lock?.owned) clearGitChoices();
   window.clearTimeout(expiryTimer);
   window.clearTimeout(activityTimer);
   activityTimer = undefined;
@@ -880,6 +892,36 @@ function reload() {
 function revisionStatus(project: Project | undefined, document: DocumentItem) {
   return gitDecoration(documentGitStatus(project?.repository, document.path));
 }
+async function saveGitCredential(event: SubmitEvent) {
+  const prompt = credentialPrompt.value;
+  if (!prompt || loading.value || saving.value || !project.value?.lock.editable) return;
+  const form = event.currentTarget as HTMLFormElement;
+  const fields = new FormData(form);
+  const secret = form.elements.namedItem("token") as HTMLInputElement;
+  secret.value = "";
+  saving.value = true;
+  error.value = "";
+  try {
+    const saved = await props.context.api.request<{ key: string }>("credentials", {
+      ...json("POST", { host: prompt.endpoint, credentials: {
+        name: prompt.name.trim(), scheme: "token",
+        parameters: { username: String(fields.get("username")).trim(), token: fields.get("token") },
+      } }),
+      redirect: "error",
+    });
+    if (!active || prompt !== credentialPrompt.value) return;
+    if (!saved?.key) throw new Error();
+    credentialId.value = saved.key;
+    credentialPrompt.value = undefined;
+  } catch {
+    if (prompt === credentialPrompt.value)
+      error.value = "Could not save the Git credential. Check the name is unique and enter the token again.";
+    return;
+  } finally {
+    saving.value = false;
+  }
+  await runRepository();
+}
 async function runRepository() {
   if (saving.value || dirty.value || !project.value?.canManageRepository || !project.value.lock.editable || !operation.value) return;
   if (operation.value === "DISCARD_LOCAL_CHANGES" && !confirmDiscard.value) {
@@ -890,15 +932,27 @@ async function runRepository() {
   confirmDiscard.value = false;
   await load(async () => {
     try {
-      const result = await props.context.api.request<Diagnostic[]>(url("/repository"), json("POST", {
-        operation: operation.value, parameter: parameter.value.trim(),
+      const target = lockEndpoint.value;
+      const result = await props.context.api.request<Diagnostic[] | { credentialChoices: GitChoice[]; credentialEndpoint?: string }>(url("/repository"), json("POST", {
+        operation: operation.value, parameter: parameter.value.trim(), credentialId: credentialId.value.trim() || undefined,
       }));
+      if (!Array.isArray(result)) {
+        if (!active || !visible.value || !repositoryOpen.value || target !== lockEndpoint.value || !project.value?.lock.editable) return;
+        credentialChoices.value = result.credentialChoices;
+        credentialId.value = "";
+        if (result.credentialEndpoint) {
+          credentialPrompt.value = { endpoint: result.credentialEndpoint, name: ("Git · " + projectName.value).slice(0, 200) };
+        } else error.value = "Choose a Git credential for this repository and run the operation again.";
+        return;
+      }
+      operation.value = parameter.value = "";
       if (report(result)) feedback.value = result.find(item => item.level === "Warning")?.message ?? "Repository updated.";
       await fetchProject(true);
       if (document && project.value?.documents.some(item => item.id === document.id)) await fetchSource(document);
       else if (document) clearSource();
-    } finally {
-      operation.value = parameter.value = "";
+    } catch (reason) {
+      if (reason instanceof Error && reason.message.startsWith("403")) refreshLock();
+      throw reason;
     }
   });
 }
@@ -1026,6 +1080,7 @@ onActivated(() => {
   void refreshSplitAccess();
 });
 onDeactivated(() => {
+  clearGitChoices();
   visible.value = false;
   window.clearTimeout(expiryTimer);
   window.clearTimeout(activityTimer);
@@ -1213,13 +1268,31 @@ onBeforeUnmount(() => {
             <input v-if="needsBranch || acceptsMessage" v-model="parameter" :list="needsBranch ? 'workspace-branches' : undefined"
                    :aria-label="needsBranch ? 'Branch name' : 'Commit message'"
                    :placeholder="needsBranch ? 'Branch name' : 'Commit message (optional)'"/>
+            <select v-if="credentialChoices.length" v-model="credentialId" aria-label="Git credential" :disabled="loading">
+              <option value="">Choose Git credential</option>
+              <option v-for="choice in credentialChoices" :key="choice.id" :value="choice.id">
+                {{ choice.name ? choice.name + " · " + choice.id : choice.id }}
+              </option>
+            </select>
             <datalist id="workspace-branches">
               <option v-for="branch in project.repository.branches" :key="branch" :value="branch"/>
             </datalist>
-            <button type="button" :disabled="!operation || loading || saving || dirty || (needsBranch && !parameter.trim())"
+            <button v-if="!credentialPrompt" type="button" :disabled="!operation || loading || saving || dirty || (needsBranch && !parameter.trim()) || (credentialChoices.length > 0 && !credentialId)"
                     @click="runRepository">{{ confirmDiscard ? "Confirm discard changes" : "Run" }}</button>
             <span v-if="dirty">Save your edits first.</span>
           </div>
+          <form v-if="credentialPrompt && project.canManageRepository && project.lock.editable"
+                aria-label="Add Git credential" autocomplete="off" @submit.prevent="saveGitCredential">
+            <p class="workspace-note">No matching credential. Save a Git credential in this service’s vault for
+              <strong>{{ credentialPrompt.endpoint }}</strong>. Service administrators can use it.</p>
+            <div class="workspace-revision-actions">
+              <label>Credential name <input v-model="credentialPrompt.name" maxlength="200" required :disabled="saving"/></label>
+              <label>Git username <input name="username" autocomplete="off" required :disabled="saving"/></label>
+              <label>Personal access token <input name="token" type="password" autocomplete="new-password" required :disabled="saving"/></label>
+              <button type="submit" :disabled="loading || saving || dirty || (needsBranch && !parameter.trim())">Save and run</button>
+              <button type="button" :disabled="saving" @click="clearGitChoices">Cancel</button>
+            </div>
+          </form>
         </section>
 
         <Suspense v-if="shownComparison">
