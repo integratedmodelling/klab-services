@@ -10,7 +10,7 @@ import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication
 public record DigitalTwinDefinition(
     String name, String description, String behaviorUrn, Persistence persistence,
     Integer idleTimeoutMinutes, Template template,
-    TwinPublication.Content publicationDraft)
+    TwinPublication.Content publicationDraft, List<String> dependencies)
     implements Serializable {
 
   public DigitalTwinDefinition(String name, String description, String behaviorUrn,
@@ -18,11 +18,19 @@ public record DigitalTwinDefinition(
     this(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template, null);
   }
 
+  public DigitalTwinDefinition(String name, String description, String behaviorUrn,
+      Persistence persistence, Integer idleTimeoutMinutes, Template template,
+      TwinPublication.Content publicationDraft) {
+    this(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template, publicationDraft, List.of());
+  }
+
   public DigitalTwinDefinition withPublicationDraft(TwinPublication.Content draft) {
-    return new DigitalTwinDefinition(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template, draft);
+    return new DigitalTwinDefinition(name, description, behaviorUrn, persistence, idleTimeoutMinutes, template,
+        draft, dependencies);
   }
 
   public DigitalTwinDefinition {
+    dependencies = normalizeDependencies(dependencies);
     name = optionalText(name);
     description = optionalText(description);
     behaviorUrn = optionalText(behaviorUrn);
@@ -41,6 +49,20 @@ public record DigitalTwinDefinition(
         throw new IllegalArgumentException("An idle timeout requires a timeout persistence policy.");
       }
     }
+  }
+
+  /** Normalize project URNs while preserving their declared precedence. */
+  public static List<String> normalizeDependencies(List<String> values) {
+    if (values == null || values.isEmpty()) return List.of();
+    var projects = new java.util.LinkedHashSet<String>();
+    for (var value : values) {
+      var project = value == null ? "" : value.strip().replaceFirst("^project:", "");
+      if (!project.matches("[A-Za-z0-9][A-Za-z0-9_.-]*")) {
+        throw new IllegalArgumentException("Invalid dependency project URN: " + value);
+      }
+      projects.add(project);
+    }
+    return List.copyOf(projects);
   }
 
   public record Template(

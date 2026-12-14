@@ -87,14 +87,19 @@ class PrioritizerContractTest {
   @Test void deploymentProjectTakesPrecedenceEvenInsideAnotherLexicalNamespace() {
     when(scope.getResolutionConstraints()).thenReturn(List.of(
         ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "dependency"),
-        ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, "home")));
+        ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, "home", "dependency", "fallback")));
     var rank = rank(Map.of());
     var local = model("z", Map.of());
     var external = model("a", Map.of());
     when(local.getProjectName()).thenReturn("home");
     when(external.getProjectName()).thenReturn("dependency");
+    var fallback = model("0", Map.of());
+    when(fallback.getProjectName()).thenReturn("fallback");
+    var catalog = model("00", Map.of());
     assertTrue(rank.compare(local, external) < 0);
     assertTrue(rank.compare(external, local) > 0);
+    assertTrue(rank.compare(external, fallback) < 0);
+    assertTrue(rank.compare(fallback, catalog) < 0);
   }
 
   @Test void sharedOverrideAndUnsupportedCriteriaAreVisible() {

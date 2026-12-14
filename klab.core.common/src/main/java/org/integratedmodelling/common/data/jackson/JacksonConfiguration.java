@@ -66,6 +66,7 @@ import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Message;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinPublication;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.settings.DigitalTwinDefinition;
 import org.integratedmodelling.klab.api.view.modeler.navigation.NavigableAsset;
 
@@ -566,6 +567,32 @@ public class JacksonConfiguration {
   private interface DigitalTwinDefinitionMixin {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     TwinPublication.Content publicationDraft();
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    java.util.List<String> dependencies();
+  }
+
+  private interface TwinPrepareMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    java.util.List<String> dependencies();
+  }
+
+  private interface TwinSourceRequestMixin {
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    boolean dependency();
+  }
+
+  private interface TwinDependenciesMixin {
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    java.util.List<TwinDeployment.Dependency> dependencies();
+  }
+
+  private static void addTwinDeploymentMixins(SimpleModule module) {
+    module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
+    module.setMixInAnnotation(TwinDeployment.Prepare.class, TwinPrepareMixin.class);
+    module.setMixInAnnotation(TwinDeployment.SourceRequest.class, TwinSourceRequestMixin.class);
+    module.setMixInAnnotation(TwinDeployment.Preview.class, TwinDependenciesMixin.class);
+    module.setMixInAnnotation(TwinDeployment.Source.class, TwinDependenciesMixin.class);
   }
 
   @SuppressWarnings({"unchecked"})
@@ -585,7 +612,7 @@ public class JacksonConfiguration {
         TwinReaderMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
         TwinReaderMixin.class);
-    module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
+    addTwinDeploymentMixins(module);
     module.setSerializerModifier(new com.fasterxml.jackson.databind.ser.BeanSerializerModifier() {
       @Override public JsonSerializer<?> modifySerializer(SerializationConfig config,
           BeanDescription bean, JsonSerializer<?> serializer) {
@@ -851,7 +878,7 @@ public class JacksonConfiguration {
         TwinReaderMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
         TwinReaderMixin.class);
-    module.setMixInAnnotation(DigitalTwinDefinition.class, DigitalTwinDefinitionMixin.class);
+    addTwinDeploymentMixins(module);
     mapper.registerModule(module);
     mapper.registerModule(new JavaTimeModule());
   }

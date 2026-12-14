@@ -99,6 +99,7 @@ class TerminalTwinDeploymentTest {
       try (exchange) {
         var source = mapper.readValue(exchange.getRequestBody(), TwinDeployment.Prepare.class);
         requests.add(source.folder());
+        requests.add(source.dependencies().toString());
         var response = mapper.writeValueAsBytes(new TwinDeployment.Preview("plan", "example.water.basin",
             "revision", "Basin", null, true, new DigitalTwinInitialization.Plan("water.basin", true,
                 List.of(), List.of()), org.integratedmodelling.klab.api.scope.Persistence.EXPLICIT_ACTION, null, null));
@@ -129,8 +130,9 @@ class TerminalTwinDeploymentTest {
       var runtime = ServiceClientCatalog.INSTANCE.getService(URI.create(base).toURL(), null, user, RuntimeClient.class);
       try {
         assertEquals(base + "/dt/alice.basin", TerminalTwinDeployment.deploy(
-            runtime, user, root, null, false, browser::add, prompt -> "1,2,3,4"));
-        assertEquals(List.of(root, "plan", "[1.0, 2.0, 3.0, 4.0]"), requests);
+            runtime, user, root, null, false, browser::add, prompt -> "1,2,3,4", null,
+            List.of("project:example.shared")));
+        assertEquals(List.of(root, "[example.shared]", "plan", "[1.0, 2.0, 3.0, 4.0]"), requests);
         assertEquals(List.of(URI.create(base + "/deployment-extent"), URI.create(base + "/dt/alice.basin")), browser);
       } finally {
         runtime.disconnect();

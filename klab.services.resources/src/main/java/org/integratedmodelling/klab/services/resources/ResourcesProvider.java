@@ -1292,6 +1292,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
       admittedTwinSource(String name, boolean revisionOnly, UserScope scope, boolean retainLocalArchive) {
+    return admittedTwinSource(name, revisionOnly, scope, retainLocalArchive, true);
+  }
+
+  private org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource
+      admittedTwinSource(String name, boolean revisionOnly, UserScope scope, boolean retainLocalArchive,
+                         boolean includeRoot) {
     try {
       var project = retrieve(name, Project.class, scope);
       if (project == null) throw new IllegalArgumentException("Resources could not admit the project.");
@@ -1318,7 +1324,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       revision.update(mapper.writeValueAsBytes(project.getResourceUrns().stream().sorted().toList()));
       var fingerprint = java.util.HexFormat.of().formatHex(revision.digest());
       int separator = name.indexOf('.');
-      var root = revisionOnly || separator < 0 ? null : project.getNamespaces().stream()
+      var root = revisionOnly || !includeRoot || separator < 0 ? null : project.getNamespaces().stream()
           .filter(namespace -> name.substring(separator + 1).equals(namespace.getUrn())
               && name.equals(namespace.getProjectName())).findFirst().orElse(null);
       var source = new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.LocalSource(
@@ -1343,7 +1349,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       case PROJECT -> {
         var name = request.folder();
         if (name.startsWith("project:")) name = name.substring("project:".length());
-        var source = admittedTwinSource(name, request.revisionOnly(), scope);
+        var source = admittedTwinSource(name, request.revisionOnly(), scope, false, !request.dependency());
         yield withRetainedSource(source, retainInstalledTwinProject(name, !request.revisionOnly()), null);
       }
       case GIT -> gitTwinSource(request, scope);

@@ -682,7 +682,13 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
       return clean;
     }
     var source = implementation.deploymentSource();
-    boolean needsDeployment = !List.of(source.project()).equals(
+    List<String> projects = List.of(source.project());
+    if (!source.dependencies().isEmpty()) {
+      projects = new ArrayList<>(source.dependencies().size() + 1);
+      projects.add(source.project());
+      for (var dependency : source.dependencies()) projects.add(dependency.project());
+    }
+    boolean needsDeployment = !projects.equals(
         getConstraints(ResolutionConstraint.Type.DeploymentProject, String.class));
     boolean root = currentTransaction == null && getResolutionCycle() == null;
     boolean needsProject = !resolutionConstraints.containsKey(ResolutionConstraint.Type.ResolutionProject)
@@ -693,7 +699,7 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     if (!needsProject && !needsNamespace && !needsDeployment) return this;
     var constraints = new ArrayList<ResolutionConstraint>(3);
     if (needsDeployment)
-      constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, source.project()));
+      constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, projects.toArray()));
     if (needsProject)
       constraints.add(ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, source.project()));
     if (needsNamespace)

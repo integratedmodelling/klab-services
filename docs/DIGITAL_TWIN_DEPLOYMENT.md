@@ -1,6 +1,40 @@
 # Deploying digital twins from k.LAB projects
 
-A k.IM project can supply a running twin or a starting point for many twins. Decide who should own the initial results and whether each visitor needs a different area.
+Deploy a k.IM project directly when you need one working digital twin for a
+specific decision. The project gives the study its scientific setup and
+resolution scope. The Runtime runs the saved initialization and gives the
+resulting twin a URL. Open that URL to add observations, inspect the evidence
+behind a result, and continue the same study with authorized colleagues.
+
+## Deploy one twin for a decision
+
+For example, a watershed team deciding which sub-basins to survey before the
+next wet season can deploy one basin twin. The project identifies the basin,
+the relevant period, the observer and any grid alignment. It supplies the models
+and data references that the team uses to estimate runoff. A map and a table by
+sub-basin can organize the evidence for the field plan. The decision still
+depends on the coverage, methods and inputs behind those results.
+
+1. **Define the case.** Save the relevant k.IM project and choose **Digital twin** in its deployment settings. Choose **Until explicitly deleted** for a study that should survive a Runtime restart. Use the root namespace to initialize the observer and any observations needed at opening.
+2. **Review and deploy.** Run **Check saved initialization** to review the saved project. Open **Deploy project** on the Runtime dashboard, or drag the project to the twin panel in the IDE with a local Runtime selected. Preview the source, dependencies and initialization. Supply a spatial extent if the observer leaves it open, then confirm. The [command-line route](#deploy-and-open) uses the same deployment.
+3. **Check the resulting study.** Open the twin and confirm its subject, observer, extent and initial results. For a decision-driving observation, inspect the supplying activity, source, coverage and method. [Observation provenance](PROVENANCE.md) and [observation tables](TABLES.md) describe the checks and summaries available.
+4. **Return to the study.** Save the twin URL. Give collaborators access to the working twin under the appropriate permissions. For a guest audience, use a [read-only publication](#publish-a-read-only-guest-view) and select the facts that can be shared.
+
+[Project dependencies](#compose-a-twin-from-project-dependencies) let you use
+shared domain projects in this same twin. The main project controls
+initialization and its eligible models take precedence. Deploy the project again
+with a different dependency list or extent to create a separate working record
+for another case.
+
+The standard explorer lets the team inspect the twin at its URL. If the project
+needs a dedicated decision interface, set `behaviorUrn` to an admitted web app
+behavior. Authorized users then open the application at the same twin URL and
+can switch to the explorer to inspect the underlying observations.
+
+## Other launch and sharing patterns
+
+Choose a template when the study calls for a new instance per visitor. Choose a
+federation when the inputs are independently maintained running twins. [Choose a topology](DIGITALTWINS.md#choose-a-topology)
 
 | Deployment mode | When initialization runs | Who chooses missing bounds | Typical use |
 | --- | --- | --- | --- |
@@ -12,7 +46,7 @@ Keep the **twin URL** to revisit an instance, the **template URL** to create ano
 
 ## Set up the project
 
-Open project settings in the **klab-ide** workspace editor or in Resources **Workspaces**. Under **Digital twin deployment**, choose one of the three modes above. Save the settings and source edits. Use **Check saved initialization** to review the root namespace, step order and diagnostics. Changing or removing the project's deployment settings leaves existing instances on their deployed revision.
+Open project settings in the **klab-ide** workspace editor or in Resources **Workspaces**. Under **Digital twin deployment**, choose **Digital twin** for one continuing study, or choose the template mode suited to your visitors. Save the settings and source edits. Use **Check saved initialization** to review the root namespace, step order and diagnostics. Changing or removing the project's deployment settings leaves existing instances on their deployed revision.
 
 The settings live in the `digitalTwin` section of `META-INF/manifest.json`. Its presence makes a project deployable.
 
@@ -21,6 +55,7 @@ The settings live in the `digitalTwin` section of `META-INF/manifest.json`. Its 
 | `name` | Optional display name. The Runtime uses the project name when omitted. |
 | `description` | Optional description. |
 | `behaviorUrn` | Optional URN of a behavior in this project or another project visible to the caller. Use a URN without spaces. A web app behavior opens at the twin URL. A context behavior runs in the twin while the standard explorer provides the interface. |
+| `dependencies` | Optional ordered list of project URNs to include in the twin's resolution scope. [Project dependencies](#compose-a-twin-from-project-dependencies) |
 | `persistence` | Direct-twin lifetime. The default is `EXPLICIT_ACTION`. See the table below. |
 | `idleTimeoutMinutes` | Positive whole minutes for a direct twin using `IDLE_TIMEOUT` or `REINITIALIZED_ON_TIMEOUT`. Required for those two policies. |
 | `template` | Selects template mode. It requires its own `idleTimeoutMinutes` and accepts the optional `persistentUsers` and `persistentGroups` lists. Omit the direct-twin persistence and timeout fields in this mode. |
@@ -106,6 +141,33 @@ klab scope deploy --service MY_RUNTIME --credential MY_GIT_CREDENTIAL https://gi
 ```
 
 Omit `--service` when exactly one eligible Runtime is available. If a direct twin or hierarchical template requires space, the interactive CLI opens the Runtime extent picker and asks you to paste the selected coordinates. Use `--extent=west,south,east,north` for unattended deployment. Use WGS84 degrees with increasing west/east and south/north values within longitude and latitude limits. The CLI prints the resulting URL and opens it unless you use `--no-open`. For a template it opens the management page and prints the separate launch URL. Only independent templates collect missing bounds from each visitor.
+
+### Compose a twin from project dependencies
+
+Set **Dependency project URNs** in the project's digital twin settings. The saved
+`digitalTwin` configuration takes a `dependencies` array, for example
+`"dependencies": ["project:example.water.shared", "project:example.terrain"]`.
+Each entry must identify an admitted project with digital twin settings on a Resources
+service available to the deployer. Dependencies can declare their own dependencies.
+The deployment preview lists the resolved projects in precedence order.
+
+For a one-off deployment, select **Override project dependencies** in the Runtime
+form, including when you open it from the IDE. Enter the replacement list or
+leave the field blank to deploy with no dependencies. The CLI accepts the same
+replacement through `--dependencies` and an empty replacement through `--no-dependencies`.
+
+```text
+klab scope deploy --dependencies project:example.water.shared,project:example.terrain project:example.water.basin
+```
+
+The master project supplies initialization, observer and grid settings, behavior,
+persistence, and publication. Dependency content is available through the normal
+Resources routes, including project-private models in the inherited namespaces.
+Namespace-private models still require their lexical namespace. Among eligible models,
+the master project takes precedence, followed by dependencies in declaration order
+with each project's ancestors visited before the next sibling. Composition deploys
+one twin. A template launch or hierarchical child uses the dependency revisions
+stored when its template was published.
 
 The Runtime URL is `<runtime-base>/dt/<twin-id>`. It opens directly and also works for existing twins created without a project. Copy it from the dashboard or browser. A private twin requires an account with access. If the behavior URN resolves to an admitted web app, the Runtime opens it for the authorized viewer. Use **Open standard explorer** to switch, or **Open application** to return. The explorer also opens when the configured app is unavailable.
 

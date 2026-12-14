@@ -266,6 +266,11 @@ class DocumentModelKboxTest {
     model.setInScenario(true);
     assertFalse(ModelVisibility.accepts(model, observable, List.of(project)));
     assertTrue(ModelVisibility.accepts(model, observable, List.of(project, scenario)));
+    model.setInScenario(false);
+    var composition = ResolutionConstraint.of(ResolutionConstraint.Type.DeploymentProject, "master", "project");
+    assertTrue(ModelVisibility.accepts(model, observable, List.of(composition)));
+    model.setScope(KlabStatement.Scope.PRIVATE);
+    assertFalse(ModelVisibility.accepts(model, observable, List.of(composition)));
   }
   @Test void failedNamespaceReplacementDoesNotUnpublishPreviousGeneration() {
     try (var box = spy(new DocumentModelKbox(service, new NitriteKboxStore(null)))) {

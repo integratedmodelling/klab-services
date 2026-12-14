@@ -928,9 +928,12 @@ test("the project deployment form previews and opens a twin on the Runtime", asy
   await context.route("**/runtime-dashboard", route => route.fulfill({ json: { canCreateSession: true, sessions: [] } }));
   await context.route("**/api/v1/twin-deployments/prepare", route => {
     expect(route.request().headers()["content-type"]).toBe("application/json");
-    expect(route.request().postDataJSON()).toMatchObject({ folder: "stage4.basin", kind: "PROJECT" });
+    expect(route.request().postDataJSON()).toMatchObject({
+      folder: "stage4.basin", kind: "PROJECT", dependencies: ["project:stage4.shared", "stage4.terrain"],
+    });
     return route.fulfill({ json: {
       id: "plan", project: "stage4.basin", revision: "0123456789abcdef", name: "Basin",
+      dependencies: [{ project: "stage4.shared", revision: "one" }, { project: "stage4.terrain", revision: "two" }],
       needsExtent: true, initialization: { steps: [{ urn: "basin:grid", kind: "GRID" }], diagnostics: [] },
     } });
   });
@@ -944,7 +947,10 @@ test("the project deployment form previews and opens a twin on the Runtime", asy
   } }));
   await page.goto("/tests/theme.html?deployProject=stage4.basin");
   await expect(page.getByRole("textbox", { name: "Project URN" })).toHaveValue("stage4.basin");
+  await page.getByRole("checkbox", { name: "Override project dependencies" }).click();
+  await page.getByRole("textbox", { name: "Dependency project URNs" }).fill("project:stage4.shared, stage4.terrain");
   await page.getByRole("button", { name: "Preview deployment" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "stage4.shared" })).toBeVisible();
   await expect(page.getByText("basin:grid", { exact: true })).toBeVisible();
   await page.getByRole("textbox", { name: "West, south, east, north (WGS84)" }).fill("-3,43,-2,44");
   await page.getByRole("button", { name: "Deploy twin" }).click();

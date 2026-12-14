@@ -1,8 +1,13 @@
 # Digital twins in k.LAB
 
 A digital twin keeps what k.LAB knows about a subject, where and when those observations
-apply, and how they were produced. The first design decision is **who should see the next
-change**. A field team may want one shared record of a river basin. Students studying that
+apply, and how they were produced. To prepare a twin for a specific scientific
+or operational decision, [deploy a k.IM project directly](DIGITAL_TWIN_DEPLOYMENT.md#deploy-one-twin-for-a-decision).
+The project establishes the study's model scope and initial observations. The
+deployed twin gives the team one place to inspect results and return to the same evidence.
+
+Choose a topology when deciding **who should see the next change**. A field
+team may want one shared record of a river basin. Students studying that
 basin may each need a private experiment starting from the same measurements. Two agencies
 may need a joint view while retaining control of their own records. Each can
 [choose what a partner may link to](TWIN_LINK_PERMISSIONS.md) by account
@@ -19,7 +24,8 @@ deployments.
 
 | What you want to do | What to open or deploy | What changes together |
 | --- | --- | --- |
-| Start work from scratch, or run one project as a continuing service | Create a context, or [deploy a direct twin](DIGITAL_TWIN_DEPLOYMENT.md#deploy-and-open) | One graph, one set of values and one lifetime. Reopen its twin URL to continue. |
+| Prepare a working twin for a specific case | [Deploy a project directly](DIGITAL_TWIN_DEPLOYMENT.md#deploy-one-twin-for-a-decision) | The project initializes one working record. Reopen its twin URL to continue. |
+| Explore a question from scratch | Create a context in Modeler | Add the subject and initial observations interactively. |
 | Work on the same record as a team | Grant access to that twin and give colleagues its **twin URL** | Authorized changes go to the same twin. Each connection can have its own observer and focus. |
 | Let each user choose an area or recompute with their own data rights | [Independent template](DIGITAL_TWIN_DEPLOYMENT.md#offer-a-template) | Each deliberate visit runs the project for that user. Every result belongs to that instance. |
 | Give each user a private scenario that follows a changing world | [Hierarchical template](DIGITAL_TWIN_DEPLOYMENT.md#follow-a-live-parent) | One publisher maintains the parent. Every child reads its latest committed observations and events and adds its own results. |

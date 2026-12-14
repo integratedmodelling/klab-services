@@ -37,6 +37,7 @@ public class PrioritizerImpl implements Prioritizer<Model> {
   private final Set<String> scenarios = new HashSet<>();
   private final String namespace, project;
   private String deploymentProject;
+  private Map<String, Integer> dependencyPrecedence = Map.of();
 
   public PrioritizerImpl(ContextScope scope, Scale scale, Map<String, Integer> criteria,
       Observable observable, Concept contextObservable) {
@@ -52,7 +53,14 @@ public class PrioritizerImpl implements Prioritizer<Model> {
     for (var constraint : scope.getResolutionConstraints()) {
       switch (constraint.getType()) {
         case Scenarios -> scenarios.addAll(constraint.payload(String.class));
-        case DeploymentProject -> deploymentProject = constraint.payload(String.class).getFirst();
+        case DeploymentProject -> {
+          var projects = constraint.payload(String.class);
+          if (!projects.isEmpty()) deploymentProject = projects.getFirst();
+          if (projects.size() > 1) {
+            dependencyPrecedence = new HashMap<>();
+            for (int i = 1; i < projects.size(); i++) dependencyPrecedence.putIfAbsent(projects.get(i), i);
+          }
+        }
         case ResolutionNamespace -> { var values = constraint.payload(String.class); if (namespace == null && !values.isEmpty()) namespace = values.getFirst(); }
         case ResolutionProject -> { var values = constraint.payload(String.class); if (project == null && !values.isEmpty()) project = values.getFirst(); }
         default -> {}
@@ -152,6 +160,12 @@ public class PrioritizerImpl implements Prioritizer<Model> {
       int home = Boolean.compare(deploymentProject.equals(second.getProjectName()),
           deploymentProject.equals(first.getProjectName()));
       if (home != 0) return home;
+    }
+    if (!dependencyPrecedence.isEmpty()) {
+      int inherited = Integer.compare(
+          dependencyPrecedence.getOrDefault(first.getProjectName(), Integer.MAX_VALUE),
+          dependencyPrecedence.getOrDefault(second.getProjectName(), Integer.MAX_VALUE));
+      if (inherited != 0) return inherited;
     }
     var left = computeCriteria(first); var right = computeCriteria(second);
     for (var criterion : order) {

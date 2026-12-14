@@ -194,10 +194,30 @@ An unchanged save leaves publication eligible for reuse.
 `ServiceContextScope.withDeploymentResolutionScope` obtains `DeploymentProject` from
 the server's deployment record. The root namespace and project set initial lexical
 scope. Nested models may change `ResolutionNamespace` and `ResolutionProject` while
-retaining the deployment project. `ModelCandidateRequest`, the document catalog and
-the SQL catalog include that project. `PrioritizerImpl` gives it priority within the
-eligible observer and semantic partitions. A private model needs the matching lexical
-namespace. Neither a parent edge nor a federation watch imports any additional project.
+retaining the ordered deployment projects. `ModelCandidateRequest`, the document
+catalog and the SQL catalog include those projects. `PrioritizerImpl` applies their
+precedence within the eligible observer and semantic partitions. A private model
+needs the matching lexical namespace.
+
+Prepare admits each distinct dependency project, records its supplier and retained
+revision, and resolves its dependency declarations without transferring its root
+syntax tree. A missing request list uses the saved declaration. An explicit list
+replaces it. A cycle rejects the preview. Runtime stores the resolved closure in
+the template registration and the published twin's deployment source. Confirmation,
+template launch, and the existing root semantic revision gate recheck each recorded
+dependency once per operation. This keeps recursive declarations and archive
+validation out of catalog and model-port loops. Project dependencies add content
+to the existing resolution scope. Template parent edges and federation watches
+continue to govern access to observations and events across twins.
+
+The deployment fixture measures zero dependency source requests when preparing
+without dependencies, as before. A three-project closure with a shared ancestor
+on one supplier uses three source requests in prepare. Each successful revision gate adds one
+request per distinct dependency. In the single-namespace Resources fixture, the
+full project reply was 946 bytes, the dependency prepare reply was 369 bytes, and
+the revision-only reply was 245 bytes. The local revision check had a 17.82 ms
+warm median over nine reads of that fixture. Archive size and supplier latency
+affect the cost of checking deployed projects.
 
 This governs model discovery and ranking. Protect raw project source and shared data
 with their own access rules. Supplying an authorized namespace can include its entire

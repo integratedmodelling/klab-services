@@ -759,7 +759,8 @@ public class RuntimeService extends BaseService
         && context.getConfiguration() instanceof ConfigurationImpl implementation
         && implementation.deploymentSource() != null
         && !implementation.deploymentSource().pending()
-        && implementation.deploymentSource().retained() != null) {
+        && (implementation.deploymentSource().retained() != null
+            || !implementation.deploymentSource().dependencies().isEmpty())) {
       try {
         ProjectTwinDeployments.requireRetainedRevision(implementation.deploymentSource(), context);
       } catch (RuntimeException unavailable) {

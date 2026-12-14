@@ -10,6 +10,7 @@ type Preview = {
   needsExtent: boolean;
   template: boolean;
   hierarchical?: boolean;
+  dependencies?: { project: string; revision: string }[];
   initialization: { steps: { urn: string; kind: string }[]; diagnostics: { message: string; offset: number }[] };
 };
 type Status = { id: string; state: "INITIALIZING" | "READY" | "FAILED"; url: string | null; error: string | null };
@@ -20,6 +21,8 @@ const endpoint = "api/v1/twin-deployments";
 const kind = ref<"PROJECT" | "GIT">("PROJECT");
 const source = ref(props.project ?? "");
 const credential = ref("");
+const overrideDependencies = ref(false);
+const dependencies = ref("");
 const extent = ref("");
 const preview = ref<Preview>();
 const job = ref<Status>();
@@ -43,7 +46,11 @@ async function prepare() {
     preview.value = await props.api.request<Preview>(endpoint + "/prepare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder: source.value.trim(), kind: kind.value, credentialId: credential.value.trim() || null }),
+      body: JSON.stringify({
+        folder: source.value.trim(), kind: kind.value, credentialId: credential.value.trim() || null,
+        dependencies: overrideDependencies.value
+          ? dependencies.value.split(/[\s,]+/).filter(Boolean) : undefined,
+      }),
       signal: controller.signal,
     });
   } catch (failure) {
@@ -95,10 +102,21 @@ onBeforeUnmount(() => controller.abort());
       <q-input v-if="kind === 'GIT'" v-model="credential" dense outlined label="Saved credential ID (optional)"
         :disable="busy" @update:model-value="reset" />
     </div>
+    <q-checkbox v-model="overrideDependencies" label="Override project dependencies"
+      :disable="busy" @update:model-value="reset" />
+    <q-input v-if="overrideDependencies" v-model="dependencies" dense outlined
+      label="Dependency project URNs" hint="Use spaces or commas. Leave blank for no dependencies."
+      :disable="busy" @update:model-value="reset" />
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="preview" class="deployment-review">
       <strong>{{ preview.name }}</strong>
       <small>Admitted revision {{ preview.revision.slice(0, 12) }}</small>
+      <template v-if="preview.dependencies?.length">
+        <strong>Dependency projects</strong>
+        <ol>
+          <li v-for="dependency in preview.dependencies" :key="dependency.project">{{ dependency.project }}</li>
+        </ol>
+      </template>
       <ul v-if="preview.initialization.diagnostics.length">
         <li v-for="issue in preview.initialization.diagnostics" :key="issue.offset">{{ issue.message }}</li>
       </ul>

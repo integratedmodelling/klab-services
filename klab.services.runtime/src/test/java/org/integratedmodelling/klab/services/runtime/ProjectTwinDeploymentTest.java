@@ -56,6 +56,53 @@ class ProjectTwinDeploymentTest {
   @TempDir Path temp;
 
   @Test
+  void dependencyPreviewResolvesTheOrderedClosureAndRejectsChangedRevisionsAndCycles() {
+    var definition = new DigitalTwinDefinition("Master", null, null, null, null, null, null,
+        List.of("project:example.left", "example.right"));
+    var master = new TwinDeployment.LocalSource("example.master", "master-revision", definition, null);
+    var supplier = supplier(master);
+    var left = dependency("example.left", List.of("example.common"));
+    var right = dependency("example.right", List.of("example.common"));
+    var common = dependency("example.common", List.of());
+    when(supplier.twinSource(any(), any())).thenAnswer(call -> {
+      TwinDeployment.SourceRequest request = call.getArgument(0);
+      assertTrue(request.dependency());
+      var source = Map.of(left.project(), left, right.project(), right, common.project(), common).get(request.folder());
+      return source == null || !request.revisionOnly() ? source
+          : new TwinDeployment.LocalSource(source.project(), "changed", null, null, source.retained());
+    });
+    var user = mock(org.integratedmodelling.klab.services.scopes.ServiceUserScope.class);
+    when(user.getServices(ResourcesService.class)).thenReturn(List.of(supplier));
+    var identity = new org.integratedmodelling.common.authentication.UserIdentityImpl();
+    identity.setUsername("alice");
+    when(user.getUser()).thenReturn(identity);
+    var deployments = new ProjectTwinDeployments(mock(RuntimeService.class), temp);
+
+    var preview = deployments.prepare(new TwinDeployment.Prepare("folder"), user);
+    assertEquals(List.of(left.project(), common.project(), right.project()),
+        preview.dependencies().stream().map(TwinDeployment.Dependency::project).toList());
+    verify(supplier, times(3)).twinSource(any(), any());
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> deployments.confirm(
+        new TwinDeployment.Confirm(preview.id(), "changed", new double[] {1, 2, 3, 4}), user))
+        .getMessage().contains(left.project()));
+    verify(supplier, times(1)).twinSource(argThat(request -> request.revisionOnly()), any());
+
+    clearInvocations(supplier);
+    var skipped = deployments.prepare(new TwinDeployment.Prepare("folder", null, null, List.of()), user);
+    assertTrue(skipped.dependencies().isEmpty());
+    verify(supplier, never()).twinSource(any(), any());
+    assertThrows(IllegalArgumentException.class, () -> deployments.prepare(
+        new TwinDeployment.Prepare("folder", null, null, List.of(master.project())), user));
+    verify(supplier, never()).twinSource(any(), any());
+  }
+
+  private static TwinDeployment.LocalSource dependency(String project, List<String> parents) {
+    var definition = new DigitalTwinDefinition(project, null, null, null, null, null, null, parents);
+    return new TwinDeployment.LocalSource(project, "revision", definition, null,
+        new TwinDeployment.Revision("archive", null));
+  }
+
+  @Test
   void inheritedElevationDrivesPrivateCalculationsAcrossRestart() throws Exception {
     var plugin = Path.of(System.getProperty("klab.test.spatial.plugins",
         "../support/klab.support.graphdb/plugins")).toAbsolutePath().normalize();
@@ -147,6 +194,9 @@ class ProjectTwinDeploymentTest {
       var user = ObservationBindingRestartIT.user("local", "alice", runtime, supplier,
           phase.startsWith("elevation") ? ElevationPropagation.configure(reasoner()) : reasoner());
       var deployments = runtime.projectTwinDeployments();
+      var dependency = dependency("example.shared", List.of());
+      when(supplier.twinSource(argThat(request -> request != null && request.dependency()), any()))
+          .thenReturn(dependency);
       if (phase.startsWith("elevation")) {
         var visitor = ObservationBindingRestartIT.user("local","bob",runtime,supplier,ElevationPropagation.configure(reasoner()));
         var receipt = temp.resolve("elevation.json").toFile();
@@ -192,7 +242,8 @@ class ProjectTwinDeploymentTest {
         reopenSandbox(runtime, supplier, sandbox);
         return;
       }
-      var preview = deployments.prepare(new TwinDeployment.Prepare(folder), user);
+      var preview = deployments.prepare(new TwinDeployment.Prepare(folder, null, null,
+          List.of(dependency.project())), user);
       assertTrue(preview.needsExtent());
       var confirmation = new TwinDeployment.Confirm(preview.id(), "retry-key", new double[] {1, 2, 3, 4});
       FixtureGraph.failNextLayer = true;
@@ -206,9 +257,12 @@ class ProjectTwinDeploymentTest {
       assertEquals(List.of("water.basin:observer", "water.basin:earlier", "water.basin:later"), runtime.submitted);
       verify(supplier).localTwinSource(eq(folder), eq(false), any());
       verify(supplier).localTwinSource(eq(folder), eq(true), any());
+      verify(supplier, times(2)).twinSource(argThat(request -> request.dependency()), any());
       var id = ready.url().substring(ready.url().lastIndexOf('/') + 1);
       var twin = runtime.getScopeManager().getScope(id, ServiceContextScope.class);
       assertEquals("water.basin:grid", twin.getConfiguration().getGridAlignment().definitionUrn());
+      assertEquals(List.of(source.project(), dependency.project()), twin.forRequest(user).getConstraints(
+          ResolutionConstraint.Type.DeploymentProject, String.class));
       ((DigitalTwinImpl) twin.getDigitalTwin()).shutdown();
       mapper.writeValue(receiptFile, new Receipt(ready, confirmation));
       var journal = org.integratedmodelling.klab.services.base.BaseService
@@ -389,8 +443,10 @@ class ProjectTwinDeploymentTest {
       TwinDeployment.LocalSource original) throws Exception {
     var deployments = runtime.projectTwinDeployments();
     var graph = runtime.getMainKnowledgeGraph();
+    var dependency = dependency("example.shared", List.of());
     var definition = new DigitalTwinDefinition("Shared basin", null, null, null, null,
-        new DigitalTwinDefinition.Template(60, List.of("bob"), List.of(), true));
+        new DigitalTwinDefinition.Template(60, List.of("bob"), List.of(), true), null,
+        List.of(dependency.project()));
     var source = new TwinDeployment.LocalSource(original.project(), original.revision(), definition, original.root());
     when(supplier.localTwinSource(any(), eq(false), any())).thenReturn(source);
     var preview = deployments.prepare(new TwinDeployment.Prepare(folder), publisher);
@@ -415,13 +471,15 @@ class ProjectTwinDeploymentTest {
     var launch = new TwinDeployment.Launch(java.util.UUID.randomUUID().toString(), null);
     assertThrows(IllegalArgumentException.class, () -> deployments.launch(template, launch, visitor));
     var revision = new TwinDeployment.LocalSource(source.project(), source.revision(), null, null);
-    when(supplier.twinSource(any(), any())).thenReturn(revision);
+    doAnswer(call -> ((TwinDeployment.SourceRequest) call.getArgument(0)).dependency() ? dependency : revision)
+        .when(supplier).twinSource(any(), any());
     assertThrows(IllegalArgumentException.class, () -> deployments.launch(template,
         new TwinDeployment.Launch(launch.key(), bounds), visitor));
     clearInvocations(supplier);
     // The two authorized users must reach Resources concurrently. A retry joins its owner's job.
     var overlap = new CyclicBarrier(2);
     doAnswer(call -> {
+      if (((TwinDeployment.SourceRequest) call.getArgument(0)).dependency()) return dependency;
       overlap.await(10, TimeUnit.SECONDS);
       return revision;
     }).when(supplier).twinSource(any(), any());
@@ -436,14 +494,16 @@ class ProjectTwinDeploymentTest {
       first = await(deployments, job.id(), visitor);
       second = await(deployments, other.get(15, TimeUnit.SECONDS).id(), publisher);
     }
-    doReturn(revision).when(supplier).twinSource(any(), any());
+    doAnswer(call -> ((TwinDeployment.SourceRequest) call.getArgument(0)).dependency() ? dependency : revision)
+        .when(supplier).twinSource(any(), any());
     assertEquals(TwinDeployment.State.READY, first.state(), first.error());
     assertEquals(first, deployments.launch(template, launch, visitor));
     assertEquals(TwinDeployment.State.READY, second.state(), second.error());
     assertNotEquals(first.url(), second.url());
     assertTrue(first.completed().isEmpty() && second.completed().isEmpty());
     assertEquals(3, runtime.submitted.size());
-    verify(supplier, times(2)).twinSource(argThat(request -> request.revisionOnly()), any());
+    verify(supplier, times(2)).twinSource(argThat(request -> request.revisionOnly() && !request.dependency()), any());
+    verify(supplier, times(2)).twinSource(argThat(request -> request.revisionOnly() && request.dependency()), any());
     var id = first.url().substring(first.url().lastIndexOf('/') + 1);
     var otherId = second.url().substring(second.url().lastIndexOf('/') + 1);
     assertThrows(IllegalArgumentException.class, () -> deployments.launch(id, launch, visitor));
@@ -452,6 +512,7 @@ class ProjectTwinDeploymentTest {
     var deployment = ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
         child.getConfiguration()).deploymentSource();
     assertNotNull(deployment.parentId());
+    assertEquals(preview.dependencies(), deployment.dependencies());
     assertEquals(deployment.parentId(), deployments.template(template, true, publisher).parentId());
     assertNotNull(runtime.getConfiguration(deployment.parentId(), publisher));
     assertFalse(graph.releaseTemplateParent(deployment.parentId()));
@@ -513,11 +574,11 @@ class ProjectTwinDeploymentTest {
     assertNotNull(parent);
     var projectScope = child.forRequest(visitor);
     assertEquals(source.project(), projectScope.getConstraint(ResolutionConstraint.Type.DeploymentProject, String.class));
-    var dependency = projectScope.withResolutionConstraints(
-        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "dependency"));
+    var nested = projectScope.withResolutionConstraints(
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "lexical.project"));
     var query = org.integratedmodelling.klab.api.collections.Parameters.<String>create(
-        "resolutionConstraints", dependency.getResolutionConstraints());
-    assertEquals(List.of("dependency", source.project()),
+        "resolutionConstraints", nested.getResolutionConstraints());
+    assertEquals(List.of(dependency.project(), source.project(), "lexical.project"),
         org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest.from(query).projects());
     assertThrows(org.integratedmodelling.klab.api.exceptions.KlabStorageException.class,
         () -> parent.getDigitalTwin().getKnowledgeGraph().deleteContext());
@@ -593,7 +654,8 @@ class ProjectTwinDeploymentTest {
     assertNull(parent.getDigitalTwin().getKnowledgeGraph().getAsset(own.getId(), parent, Observation.class));
     assertEquals(5, graph.getTwinTree(id, null, visitor).size());
     assertTrue(deployments.promotion(id, visitor, List.of(), true).permanent());
-    System.out.println("Hierarchy: 3 initialization submissions, 2 launches, 2 revision reads, 0 repeated steps");
+    System.out.println("Hierarchy: 3 initialization submissions, 2 launches, "
+        + "2 master and 2 dependency revision reads, 0 repeated steps");
     var replacement = new TwinDeployment.Confirm(preview.id(), "new-version", bounds, template);
     var updated = await(deployments, deployments.confirm(replacement, publisher).id(), publisher);
     assertEquals(TwinDeployment.State.READY, updated.state(), updated.error());
@@ -648,6 +710,8 @@ class ProjectTwinDeploymentTest {
     assertNotNull(config);
     var child = (ServiceContextScope) runtime.connectContext(config, visitor);
     assertEquals(sandbox.parent(), child.getConfiguration().getTemplateParentId());
+    assertEquals(List.of("example.water.basin", "example.shared"),
+        child.getConstraints(ResolutionConstraint.Type.DeploymentProject, String.class));
     assertEquals(sandbox.observer(), child.getObserver().getId());
     assertTrue(child.getObserver().isInherited());
     assertFalse(child.getObservation(sandbox.privateId()).isInherited());
@@ -699,6 +763,8 @@ class ProjectTwinDeploymentTest {
       assertNotNull(connected);
       assertEquals(ready.url(), connected.getConfiguration().getUrl().toString());
       assertEquals("water.basin", connected.getConstraint(ResolutionConstraint.Type.ResolutionNamespace, String.class));
+      assertEquals(List.of("example.water.basin", "example.shared"),
+          connected.getConstraints(ResolutionConstraint.Type.DeploymentProject, String.class));
       assertTrue(runtime.submitted.isEmpty());
       verify(supplier, never()).localTwinSource(any(), anyBoolean(), any());
       ((DigitalTwinImpl) connected.getDigitalTwin()).shutdown();

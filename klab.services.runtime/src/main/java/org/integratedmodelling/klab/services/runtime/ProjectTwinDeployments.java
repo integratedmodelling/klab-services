@@ -13,6 +13,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -91,14 +93,66 @@ public final class ProjectTwinDeployments {
   }
 
   static void requireRetainedRevision(TwinDeployment.Source source, UserScope user) {
-    var supplier = user.getServices(ResourcesService.class).stream()
-        .filter(service -> service.serviceId().equals(source.supplier())).findFirst()
-        .orElseThrow(() -> new IllegalStateException("The deployment's original Resources supplier is unavailable."));
-    var current = supplier.twinSource(new TwinDeployment.SourceRequest(source.project(), true,
-        TwinDeployment.SourceKind.PROJECT, null), user);
-    if (current == null || !source.revision().equals(current.revision()) || current.retained() == null
-        || !source.retained().archive().equals(current.retained().archive())) {
-      throw new IllegalStateException("The installed project differs from the twin's retained revision.");
+    if (source.retained() != null) {
+      var current = supplier(source.supplier(), user).twinSource(new TwinDeployment.SourceRequest(source.project(),
+          true, TwinDeployment.SourceKind.PROJECT, null), user);
+      if (current == null || !source.revision().equals(current.revision()) || current.retained() == null
+          || !source.retained().archive().equals(current.retained().archive())) {
+        throw new IllegalStateException("The installed project differs from the twin's retained revision.");
+      }
+    }
+    requireDependencies(source.dependencies(), user);
+  }
+
+  private static List<TwinDeployment.Dependency> dependencies(
+      TwinDeployment.LocalSource source, List<String> override, UserScope user) {
+    var projects = override == null ? source.definition().dependencies() : override;
+    if (projects.isEmpty()) return List.of();
+    var admitted = new LinkedHashMap<String, TwinDeployment.Dependency>();
+    var path = new LinkedHashSet<String>();
+    path.add(source.project());
+    var suppliers = List.copyOf(user.getServices(ResourcesService.class));
+    for (var project : projects) admitDependency(project, suppliers, user, path, admitted);
+    return List.copyOf(admitted.values());
+  }
+
+  private static void admitDependency(String project, List<ResourcesService> suppliers, UserScope user,
+      LinkedHashSet<String> path, Map<String, TwinDeployment.Dependency> admitted) {
+    if (path.contains(project))
+      throw new IllegalArgumentException("Cyclic twin dependencies: " + String.join(" -> ", path) + " -> " + project);
+    if (admitted.containsKey(project)) return;
+    var candidates = suppliers.size() <= 1 ? suppliers : suppliers.stream()
+        .filter(service -> service.retrieveProjectManifest(project, user) != null).toList();
+    if (candidates.size() != 1)
+      throw new IllegalArgumentException("Dependency " + project + " needs one accessible Resources supplier.");
+    var supplier = candidates.getFirst();
+    var current = supplier.twinSource(dependencyRequest(project, false), user);
+    if (current == null || !project.equals(current.project()) || current.definition() == null
+        || current.retained() == null) {
+      throw new IllegalArgumentException("Resources could not admit and retain twin dependency " + project + ".");
+    }
+    admitted.put(project, new TwinDeployment.Dependency(project, supplier.serviceId(), current.revision(),
+        current.retained()));
+    path.add(project);
+    for (var dependency : current.definition().dependencies())
+      admitDependency(dependency, suppliers, user, path, admitted);
+    path.remove(project);
+  }
+
+  private static TwinDeployment.SourceRequest dependencyRequest(String project, boolean revisionOnly) {
+    return new TwinDeployment.SourceRequest(project, revisionOnly, TwinDeployment.SourceKind.PROJECT, null, true);
+  }
+
+  private static void requireDependencies(List<TwinDeployment.Dependency> dependencies, UserScope user) {
+    for (var dependency : dependencies) {
+      var current = supplier(dependency.supplier(), user)
+          .twinSource(dependencyRequest(dependency.project(), true), user);
+      if (current == null || !dependency.project().equals(current.project())
+          || !dependency.revision().equals(current.revision()) || current.retained() == null
+          || !dependency.retained().archive().equals(current.retained().archive())) {
+        throw new IllegalArgumentException(
+            "Twin dependency " + dependency.project() + " differs from the admitted revision.");
+      }
     }
   }
 
@@ -122,6 +176,7 @@ public final class ProjectTwinDeployments {
         : supplier.twinSource(new TwinDeployment.SourceRequest(request.folder(), false, request.kind(),
             request.credentialId()), user);
     if (source == null) throw new IllegalArgumentException("Resources could not acquire the project.");
+    var dependencies = dependencies(source, request.dependencies(), user);
     var template = source.definition().template();
     var project = new ProjectImpl();
     project.setUrn(source.project());
@@ -160,7 +215,8 @@ public final class ProjectTwinDeployments {
         geometry.isEmpty() ? null : geometry.encode(), !hasExtent(geometry), plan,
         template == null ? source.definition().persistence() : Persistence.IDLE_TIMEOUT,
         template == null ? source.definition().idleTimeoutMinutes() : template.idleTimeoutMinutes(),
-        source.definition().behaviorUrn(), template != null, template != null && template.hierarchical());
+        source.definition().behaviorUrn(), template != null, template != null && template.hierarchical(),
+        dependencies);
     var now = Instant.now();
     plans.values().removeIf(candidate -> now.isAfter(candidate.expires()));
     plans.put(id, new Prepared(owner(user), request, supplier.serviceId(),
@@ -194,6 +250,7 @@ public final class ProjectTwinDeployments {
         : supplier.twinSource(new TwinDeployment.SourceRequest(prepared.source().project(), true,
             TwinDeployment.SourceKind.PROJECT, null), user);
     requireRevision(prepared.source(), current);
+    requireDependencies(prepared.preview().dependencies(), user);
     if (prepared.preview().template()) {
       return reserveTemplate(id, planIdentity, request.templateId(), prepared, request.bounds(), user);
     }
@@ -210,7 +267,7 @@ public final class ProjectTwinDeployments {
     }
   }
 
-  private static ResourcesService supplier(String id, ServiceUserScope user) {
+  private static ResourcesService supplier(String id, UserScope user) {
     return user.getServices(ResourcesService.class).stream().filter(service -> service.serviceId().equals(id))
         .findFirst().orElseThrow(() -> new IllegalArgumentException("The Resources supplier is unavailable."));
   }
@@ -361,6 +418,7 @@ public final class ProjectTwinDeployments {
       var supplier = supplier(template.supplier(), user);
       requireRevision(source, supplier.twinSource(new TwinDeployment.SourceRequest(
           source.project(), true, TwinDeployment.SourceKind.PROJECT, null), user));
+      requireDependencies(template.preview().dependencies(), user);
       synchronized (this) {
         if (version != registryRevision
             && !template.confirmation().equals(availableTemplate(templateId).confirmation()))
@@ -476,7 +534,8 @@ public final class ProjectTwinDeployments {
     var plan = prepared.preview().initialization();
     var source = new TwinDeployment.Source(prepared.source().project(), prepared.source().revision(),
         prepared.supplier(), plan.rootPresent() ? plan.rootNamespace() : null, geometry.encode(), null, true,
-        prepared.source().retained(), null, journal.templateId(), parent == null ? null : parent.id());
+        prepared.source().retained(), null, journal.templateId(), parent == null ? null : parent.id(),
+        prepared.preview().dependencies());
     boolean buildingParent = journal.registrationId() != null;
     var builder = DigitalTwin.Configuration.builder().id(journal.twin()).name(prepared.preview().name())
         .owner(user.getUser().getUsername()).description(definition.description())

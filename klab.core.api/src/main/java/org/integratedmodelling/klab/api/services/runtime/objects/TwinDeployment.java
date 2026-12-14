@@ -20,16 +20,25 @@ public interface TwinDeployment {
 
   enum SourceKind { FOLDER, PROJECT, GIT }
 
-  record Prepare(String folder, SourceKind kind, String credentialId) {
+  /** A null dependency list uses the project settings. An explicit list replaces them. */
+  record Prepare(String folder, SourceKind kind, String credentialId, List<String> dependencies) {
     public Prepare(String folder) { this(folder, SourceKind.FOLDER, null); }
+    public Prepare(String folder, SourceKind kind, String credentialId) {
+      this(folder, kind, credentialId, null);
+    }
     public Prepare {
       if (kind == null) kind = SourceKind.FOLDER;
+      if (dependencies != null) dependencies = DigitalTwinDefinition.normalizeDependencies(dependencies);
     }
   }
 
-  record SourceRequest(String folder, boolean revisionOnly, SourceKind kind, String credentialId) {
+  record SourceRequest(String folder, boolean revisionOnly, SourceKind kind, String credentialId,
+                       boolean dependency) {
     public SourceRequest(String folder, boolean revisionOnly) {
       this(folder, revisionOnly, SourceKind.FOLDER, null);
+    }
+    public SourceRequest(String folder, boolean revisionOnly, SourceKind kind, String credentialId) {
+      this(folder, revisionOnly, kind, credentialId, false);
     }
     public SourceRequest {
       if (kind == null) kind = SourceKind.FOLDER;
@@ -38,6 +47,8 @@ public interface TwinDeployment {
 
   /** Immutable source identity. The archive is addressed by its SHA-256 on the supplier. */
   record Revision(String archive, String commit) {}
+
+  record Dependency(String project, String supplier, String revision, Revision retained) {}
 
   record LocalSource(String project, String revision, DigitalTwinDefinition definition,
                      KimNamespace root, Revision retained) {
@@ -50,7 +61,20 @@ public interface TwinDeployment {
       String id, String project, String revision, String name,
       String geometry, boolean needsExtent, DigitalTwinInitialization.Plan initialization,
       org.integratedmodelling.klab.api.scope.Persistence persistence,
-      Integer idleTimeoutMinutes, String behaviorUrn, boolean template, boolean hierarchical) {
+      Integer idleTimeoutMinutes, String behaviorUrn, boolean template, boolean hierarchical,
+      List<Dependency> dependencies) {
+    public Preview {
+      dependencies = dependencies == null ? List.of() : List.copyOf(dependencies);
+    }
+
+    public Preview(String id, String project, String revision, String name, String geometry,
+        boolean needsExtent, DigitalTwinInitialization.Plan initialization,
+        org.integratedmodelling.klab.api.scope.Persistence persistence,
+        Integer idleTimeoutMinutes, String behaviorUrn, boolean template, boolean hierarchical) {
+      this(id, project, revision, name, geometry, needsExtent, initialization, persistence,
+          idleTimeoutMinutes, behaviorUrn, template, hierarchical, List.of());
+    }
+
     public Preview(String id, String project, String revision, String name, String geometry,
         boolean needsExtent, DigitalTwinInitialization.Plan initialization,
         org.integratedmodelling.klab.api.scope.Persistence persistence,
@@ -109,7 +133,19 @@ public interface TwinDeployment {
   /** Persisted on the context. Pending instances are inaccessible through ordinary reads. */
   record Source(String project, String revision, String supplier, String namespace,
                 String geometry, Long observer, boolean pending, Revision retained,
-                WebApplication webApplication, String templateId, String parentId) {
+                WebApplication webApplication, String templateId, String parentId,
+                List<Dependency> dependencies) {
+    public Source {
+      dependencies = dependencies == null ? List.of() : List.copyOf(dependencies);
+    }
+
+    public Source(String project, String revision, String supplier, String namespace,
+                  String geometry, Long observer, boolean pending, Revision retained,
+                  WebApplication webApplication, String templateId, String parentId) {
+      this(project, revision, supplier, namespace, geometry, observer, pending, retained,
+          webApplication, templateId, parentId, List.of());
+    }
+
     public Source(String project, String revision, String supplier, String namespace,
                   String geometry, Long observer, boolean pending, Revision retained,
                   WebApplication webApplication, String templateId) {
@@ -137,7 +173,7 @@ public interface TwinDeployment {
 
     public Source ready(Long observerId, WebApplication application) {
       return new Source(project, revision, supplier, namespace, geometry, observerId, false,
-          retained, application, templateId, parentId);
+          retained, application, templateId, parentId, dependencies);
     }
 
     public static Geometry extent(double[] bounds) {

@@ -434,11 +434,19 @@ final class TerminalSession implements AutoCloseable {
         .option("service", null, "Select a Runtime by its advertised name", "Runtime name", String.class, null)
         .option("credential", null, "Use a credential saved by the Resources supplier for Git", "Credential ID",
             String.class, null)
+        .option("dependencies", null, "Replace configured dependencies with comma-separated project URNs",
+            "Project URNs", String.class, null)
+        .option("no-dependencies", null, "Deploy without the project's configured dependencies", "No dependencies")
         .option("extent", null, "Select west,south,east,north in WGS84 when the observer has no extent",
             "Spatial extent", String.class, null)
         .option("no-open", null, "Print the twin URL without opening the browser", "Print only")
         .handler(line -> {
-          arguments(line, 1, "scope deploy [--service NAME] [--extent W,S,E,N] [--no-open] SOURCE");
+          arguments(line, 1,
+              "scope deploy [--service NAME] [--dependencies URN,... | --no-dependencies] [--extent W,S,E,N] [--no-open] SOURCE");
+          var dependencies = line.getOptions().get("dependencies", String.class);
+          boolean noDependencies = line.getOptions().containsKey("no-dependencies");
+          if (dependencies != null && noDependencies)
+            throw usage(line, "Choose either --dependencies or --no-dependencies.");
           var engine = engine();
           var user = engine.getUser();
           var clients = serviceClients();
@@ -460,7 +468,8 @@ final class TerminalSession implements AutoCloseable {
           return TerminalTwinDeployment.deploy(runtime, user, source,
               line.getOptions().get("extent", String.class), line.getOptions().containsKey("no-open"),
               TerminalServiceCommands::openBrowser, terminal == null ? null : line::ask,
-              line.getOptions().get("credential", String.class));
+              line.getOptions().get("credential", String.class),
+              noDependencies ? List.of() : dependencies == null ? null : List.of(dependencies.split(",", -1)));
         }).parent()
         .subCommand("focus", "Focus an observation", "Select an observation by ID within the current twin")
         .handler(line -> {

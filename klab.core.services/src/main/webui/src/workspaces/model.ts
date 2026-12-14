@@ -67,6 +67,7 @@ export interface TwinPublicationContent {
 }
 
 export interface DigitalTwinDefinition {
+  dependencies?: string[];
   name?: string | null;
   description?: string | null;
   behaviorUrn?: string | null;

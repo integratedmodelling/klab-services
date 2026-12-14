@@ -97,6 +97,7 @@ test("edits both deployment modes, checks initialization on demand, and explicit
   await mode.selectOption("direct");
   await settings.getByLabel("Display name").fill("Basin twin");
   await settings.getByLabel("Behavior URN").fill("water.basin.explorer");
+  await settings.getByLabel("Dependency project URNs").fill("project:example.water.shared\nexample.terrain");
   await settings.getByLabel("Persistence", { exact: true }).selectOption("IDLE_TIMEOUT");
   await timeout.fill("0");
   await save.click();
@@ -106,7 +107,8 @@ test("edits both deployment modes, checks initialization on demand, and explicit
   await save.click();
   await expect.poll(() => updateRequests.length).toBe(1);
   expect(JSON.parse(updateRequests[0].body).settings.digitalTwin).toEqual({ name: "Basin twin",
-    behaviorUrn: "water.basin.explorer", persistence: "IDLE_TIMEOUT", idleTimeoutMinutes: 45 });
+    behaviorUrn: "water.basin.explorer", dependencies: ["project:example.water.shared", "example.terrain"],
+    persistence: "IDLE_TIMEOUT", idleTimeoutMinutes: 45 });
   await expect(save).toBeDisabled();
 
   await mode.selectOption("template");
@@ -116,7 +118,8 @@ test("edits both deployment modes, checks initialization on demand, and explicit
   await save.click();
   await expect.poll(() => updateRequests.length).toBe(2);
   expect(JSON.parse(updateRequests[1].body).settings.digitalTwin).toEqual({ name: "Basin twin",
-    behaviorUrn: "water.basin.explorer", template: { idleTimeoutMinutes: 120,
+    behaviorUrn: "water.basin.explorer", dependencies: ["project:example.water.shared", "example.terrain"],
+    template: { hierarchical: false, idleTimeoutMinutes: 120,
       persistentUsers: ["alice", "bob"], persistentGroups: ["Researchers", "Reviewers"] } });
   await expect(save).toBeDisabled();
   await expect(mode).toHaveValue("template");

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, useId } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import type { DigitalTwinDefinition, TwinInitializationPlan } from "@klab-dashboard/workspaces/model";
 
 defineProps<{ editable: boolean; behaviors: string[]; plan?: TwinInitializationPlan; checking: boolean; previewError: string; authoring?: boolean }>();
 defineEmits<{ preview: [] }>();
 const definition = defineModel<DigitalTwinDefinition | null>({ required: true });
+const dependencyText = ref("");
 const id = useId();
 const mode = computed(() => definition.value?.template?.hierarchical ? "hierarchical"
   : definition.value?.template ? "template" : definition.value ? "direct" : "none");
@@ -16,16 +17,27 @@ const policies = [
 ];
 
 function field(event: Event) { return (event.target as HTMLInputElement).value; }
+function parseDependencies(value: string) { return value.split(/[\s,]+/).filter(Boolean); }
 function patch(change: Partial<DigitalTwinDefinition>) {
   if (definition.value) definition.value = { ...definition.value, ...change };
 }
+function changeDependencies(event: Event) {
+  dependencyText.value = field(event);
+  patch({ dependencies: parseDependencies(dependencyText.value) });
+}
+watch(() => definition.value?.dependencies, projects => {
+  const typed = parseDependencies(dependencyText.value);
+  if (!projects || typed.length !== projects.length || typed.some((project, index) => project !== projects[index])) {
+    dependencyText.value = projects?.join("\n") ?? "";
+  }
+}, { immediate: true });
 function changeMode(event: Event) {
   const choice = field(event);
-  const { name, description, behaviorUrn, publicationDraft } = definition.value ?? {};
+  const { name, description, behaviorUrn, publicationDraft, dependencies } = definition.value ?? {};
   const template = definition.value?.template ?? { idleTimeoutMinutes: 60, persistentUsers: [], persistentGroups: [] };
   definition.value = choice === "none" ? null : choice === "template" || choice === "hierarchical"
-    ? { name, description, behaviorUrn, publicationDraft, template: { ...template, hierarchical: choice === "hierarchical" } }
-    : { name, description, behaviorUrn, publicationDraft, persistence: "EXPLICIT_ACTION" };
+    ? { name, description, behaviorUrn, publicationDraft, dependencies, template: { ...template, hierarchical: choice === "hierarchical" } }
+    : { name, description, behaviorUrn, publicationDraft, dependencies, persistence: "EXPLICIT_ACTION" };
 }
 function patchPublication(change: { title?: string; summary?: string }) {
   patch({ publicationDraft: { title: "", ...definition.value?.publicationDraft, ...change } });
@@ -70,6 +82,9 @@ function changePrincipals(key: "persistentUsers" | "persistentGroups", event: Ev
         <input :value="definition.behaviorUrn ?? ''" :list="`${id}-behaviors`" :disabled="!editable"
                @input="patch({ behaviorUrn: field($event) })"/>
         <datalist :id="`${id}-behaviors`"><option v-for="urn in behaviors" :key="urn" :value="urn"/></datalist>
+      </label>
+      <label>Dependency project URNs
+        <textarea :value="dependencyText" :disabled="!editable" rows="2" @input="changeDependencies" />
       </label>
       <label v-if="!definition.publicationDraft">
         <button type="button" class="twin-preview" :disabled="!editable" @click="patchPublication({ title: '' })">

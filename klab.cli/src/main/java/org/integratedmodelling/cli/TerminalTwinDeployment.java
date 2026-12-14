@@ -5,6 +5,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -31,15 +32,22 @@ final class TerminalTwinDeployment {
   static String deploy(RuntimeClient runtime, UserScope user, String source, String extent, boolean printOnly,
                        TerminalServiceCommands.Browser browser, Function<String, String> prompt,
                        String credential) {
+    return deploy(runtime, user, source, extent, printOnly, browser, prompt, credential, null);
+  }
+
+  static String deploy(RuntimeClient runtime, UserScope user, String source, String extent, boolean printOnly,
+                       TerminalServiceCommands.Browser browser, Function<String, String> prompt,
+                       String credential, List<String> dependencies) {
     try {
       var kind = sourceKind(source);
       TwinDeployment.Preview preview;
       if (kind == TwinDeployment.SourceKind.FOLDER) {
         var folder = Path.of(source).toRealPath();
         if (!Files.isDirectory(folder)) throw new IllegalArgumentException("Select a local project folder.");
-        preview = runtime.prepareDeployment(folder.toString(), user);
+        preview = dependencies == null ? runtime.prepareDeployment(folder.toString(), user)
+            : runtime.prepareDeployment(new TwinDeployment.Prepare(folder.toString(), kind, null, dependencies), user);
       } else {
-        preview = runtime.prepareDeployment(new TwinDeployment.Prepare(source, kind, credential), user);
+        preview = runtime.prepareDeployment(new TwinDeployment.Prepare(source, kind, credential, dependencies), user);
       }
       if (preview == null) throw new IllegalStateException("The Runtime could not prepare deployment.");
       if (!preview.initialization().diagnostics().isEmpty()) throw new IllegalArgumentException(
