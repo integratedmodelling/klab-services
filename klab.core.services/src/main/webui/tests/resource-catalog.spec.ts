@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
 
-async function dashboard(page: Page, permissions: string[]) {
+async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false) {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
@@ -39,7 +39,7 @@ async function dashboard(page: Page, permissions: string[]) {
     { name: "workspaces", title: "Workspaces", component: "resources-workspaces", requiresAuthentication: true }],
   } }));
   await page.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
-  await page.route("**/public/capabilities", route => route.fulfill({ json: { permissions } }));
+  await page.route("**/public/capabilities", route => route.fulfill({ json: { permissions, resourceReviewEnabled } }));
   await page.route("**/ui/resource-catalog", route => route.fulfill({
     path: "tests/theme.html", contentType: "text/html",
   }));
@@ -92,7 +92,7 @@ async function dashboard(page: Page, permissions: string[]) {
     }
     return route.fulfill({ json: { ...resource, urn: url.searchParams.get("urn") } });
   });
-  await page.goto("/ui/resource-catalog");
+  await page.goto("/ui/resource-catalog", { waitUntil: "domcontentloaded" });
   return { requests, writes };
 }
 
@@ -102,6 +102,56 @@ async function findRiver(page: Page) {
   await expect(page.getByRole("option", { name: /River flow/ })).toBeVisible();
   return search;
 }
+
+test("preselects resource review, previews only the selected definition and handles concurrent activation", async ({ page }, info) => {
+  const workflow = "urn:klab:workflow:resource-review@1.0";
+  const alternate = "urn:klab:workflow:asset-review@1.1";
+  const diagramRequests: string[] = [];
+  await dashboard(page, ["READ", "UPDATE"], true);
+  await page.route("**/api/v1/resource-catalog/resource/workflows?*", route => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: [
+        { urn: alternate, name: "Asset review", stages: [{ id: "editing" }] },
+        { urn: workflow, name: "Resource review", recommended: true, stages: [{ id: "editing" }] },
+      ] });
+    }
+    expect(route.request().postDataJSON()).toMatchObject({ workflow, stage: "editing", title: "Review River flow" });
+    return route.fulfill({ status: 409, json: { detail: "This asset already has an active workflow." } });
+  });
+  await page.route("**/api/v1/workflows/*/flowchart", route => {
+    expect(route.request().headers().authorization).toBe("Bearer resource_catalog_fixture");
+    const definition = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    diagramRequests.push(definition);
+    return route.fulfill({ path: "tests/workflow.json", contentType: "application/json" });
+  });
+  const search = await findRiver(page);
+  await search.press("Enter");
+  await page.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Start workflow" });
+  const choice = dialog.getByRole("combobox", { name: "Workflow", exact: true });
+  await expect(choice).toHaveValue(workflow);
+  await expect(dialog.locator(".flowchart-canvas .sprotty-edge")).toHaveCount(6);
+  expect(diagramRequests).toEqual([workflow]);
+  const graphWidth = () => dialog.locator(".flowchart-canvas .sprotty-node").first()
+    .evaluate(node => node.getBoundingClientRect().width);
+  await expect.poll(graphWidth).toBeGreaterThan(280);
+  await dialog.screenshot({ path: info.outputPath("resource-workflow-chooser.png") });
+  await choice.selectOption(alternate);
+  await expect.poll(() => diagramRequests).toEqual([workflow, alternate]);
+  await choice.selectOption(workflow);
+  await expect(dialog.locator(".flowchart-canvas .sprotty-edge")).toHaveCount(6);
+  await dialog.getByRole("textbox", { name: "Stage title" }).fill("Review River flow");
+  await dialog.getByRole("button", { name: "Start workflow" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("This asset already has an active workflow.");
+  await expect(dialog.getByRole("link", { name: "Open Workflows" })).toHaveAttribute("href", /asset=/);
+  await expect(dialog.getByRole("button", { name: "Start workflow" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Start workflow", exact: true }).click();
+  await expect.poll(graphWidth).toBeGreaterThan(180);
+  await expect.poll(graphWidth).toBeLessThan(305);
+  await dialog.screenshot({ path: info.outputPath("resource-workflow-chooser-mobile.png") });
+});
 
 test("keyboard search fetches one descriptor, saves its changed fields and confirms removal", async ({ page }, info) => {
   const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER", "DELETE"]);

@@ -554,7 +554,12 @@ public class WorkspacesController {
     var scope = user(principal);
     var asset = workflowAsset(workspace, project, document, scope);
     return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
-        .body(service().workflowStartOptions(KlabAsset.classify(asset), scope));
+        .body(service().workflowStartOptions(asset.getUrn(), KlabAsset.classify(asset), scope));
+  }
+
+  @ExceptionHandler(WorkflowManager.ActiveWorkflowException.class)
+  public org.springframework.http.ProblemDetail activeWorkflow(WorkflowManager.ActiveWorkflowException failure) {
+    return org.springframework.http.ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, failure.getMessage());
   }
 
   public record StartWorkflow(String workflow, String stage, String title, String description) {

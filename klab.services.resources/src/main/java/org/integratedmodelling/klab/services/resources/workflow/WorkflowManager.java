@@ -39,6 +39,13 @@ import org.integratedmodelling.klab.resources.WorkflowStore;
  * across clients. Nitrite persists each resulting aggregate in one repository operation.
  */
 public class WorkflowManager {
+  private static final String RESOURCE_REVIEW = "resource-review";
+
+  public static class ActiveWorkflowException extends KlabIllegalStateException {
+    public ActiveWorkflowException() {
+      super("This asset already has an active workflow.");
+    }
+  }
 
   private static final String WORKFLOW_INDEX = "workflows/index.txt";
   private final WorkflowStore kbox;
@@ -458,6 +465,7 @@ public class WorkflowManager {
         && !schema.getAssetTypes().contains(initial.getAssetType()))
       throw new KlabIllegalArgumentException(
           "State " + schema.getId() + " does not admit " + initial.getAssetType() + " assets");
+    requireNoActiveWorkflow(initial.getAssetUrn(), initial.getAssetType());
     var now = Instant.now();
     var flow = new FlowImpl();
     flow.setId(UUID.randomUUID().toString());
@@ -510,6 +518,7 @@ public class WorkflowManager {
     var workflow = requiredWorkflowVersion(flow);
     if (ProposalReviewProtocol.enabled(workflow) || ReviewStageProtocol.enabled(workflow))
       throw new KlabIllegalStateException("Proposal review stages and evidence use the transition lifecycle; direct create/delete/reopen is blocked");
+    requireNoActiveWorkflow(flow.getAssetUrn(), flow.getAssetType());
     var latest =
         flow.getHistory().stream()
             .max(
@@ -701,12 +710,14 @@ public class WorkflowManager {
   }
 
   public record StartStage(String id, String description) {}
-  public record StartOption(String urn, String name, String description, List<StartStage> stages) {}
+  public record StartOption(String urn, String name, String description, List<StartStage> stages,
+                            boolean recommended) {}
 
-  public List<StartOption> startOptions(KlabAsset.KnowledgeClass type, UserScope scope) {
+  public List<StartOption> startOptions(String assetUrn, KlabAsset.KnowledgeClass type, UserScope scope) {
     var actor = WorkflowParticipant.from(scope);
     if (!actor.isAuthenticated() || type == KlabAsset.KnowledgeClass.RESOURCE && !resourceReviewEnabled)
       return List.of();
+    requireNoActiveWorkflow(assetUrn, type);
     return latestWorkflows().stream().filter(workflow -> workflow.admitsAsset(type))
         .filter(actor::isWorkflowPermitted).map(workflow -> {
           var stages = workflow.getTransitions().values().stream()
@@ -716,11 +727,19 @@ public class WorkflowManager {
               .filter(stage -> workflow.canAccess(stage, actor))
               .filter(stage -> stage.getAssetTypes().isEmpty() || stage.getAssetTypes().contains(type))
               .map(stage -> new StartStage(stage.getId(), stage.getDescription())).toList();
-          return new StartOption(workflow.getUrn(), workflow.getName(), workflow.getDescription(), stages);
+          return new StartOption(workflow.getUrn(), workflow.getName(), workflow.getDescription(), stages,
+              RESOURCE_REVIEW.equals(workflow.getId()));
         }).filter(option -> !option.stages().isEmpty()).toList();
   }
 
-  public record TransitionOption(String id, String target, String label, String blocked, String proposalOperation) {}
+  private void requireNoActiveWorkflow(String assetUrn, KlabAsset.KnowledgeClass type) {
+    if (kbox.listFlowsForAssets(java.util.Set.of(assetUrn)).stream()
+        .anyMatch(flow -> flow.getAssetType() == type && flow.getStatus() == Flow.Status.ACTIVE))
+      throw new ActiveWorkflowException();
+  }
+
+  public record TransitionOption(String id, String target, String label, String blocked,
+                                 String proposalOperation, boolean commentRequired) {}
   public record StageControls(boolean canEdit, boolean canDelete, List<TransitionOption> transitions) {}
   public record Workbench(Flow flow, Workflow workflow, boolean reviewCycles, boolean canDelete, String preferredStageId,
                           java.util.Map<String, StageControls> controls) {}
@@ -760,7 +779,8 @@ public class WorkflowManager {
             }
             options.add(new TransitionOption(transition.getId(), transition.getTargetState(),
                 transition.getDescription(), blocked,
-                Objects.toString(transition.getMetadata().get(ProposalReviewProtocol.OPERATION), null)));
+                Objects.toString(transition.getMetadata().get(ProposalReviewProtocol.OPERATION), null),
+                commentRequired(transition)));
           }
         }
         controls.put(stage.getId(), new StageControls(editable, deletable, options));
@@ -984,6 +1004,7 @@ public class WorkflowManager {
         throw new KlabResourceAccessException("The group response deadline has elapsed");
       requireContributor(workflow, requiredStateSchema(workflow, source.getSchemaId()), participant);
       requireTransitionActor(flow, workflow, transition, source, participant);
+      requireTransitionComment(transition, request);
       if (workflow.getBehavior() == null) validateTransitionInputs(workflow, transition, source);
       var now = Instant.now();
       var transactionId =
@@ -1014,6 +1035,7 @@ public class WorkflowManager {
         flow.getCurrentStateIds().remove(source.getId());
         flow.getStates().put(target.getId(), target);
         if (targetSchema.isOpen()) flow.getCurrentStateIds().add(target.getId());
+        else target.setStatus(Flow.StateStatus.CLOSED);
         flow.getHistory()
             .add(
                 transaction(
@@ -1212,6 +1234,7 @@ public class WorkflowManager {
       throw new KlabResourceAccessException("The group response deadline has elapsed");
     requireContributor(workflow, requiredStateSchema(workflow, source.getSchemaId()), participant);
     requireTransitionActor(flow, workflow, transition, source, participant);
+    requireTransitionComment(transition, request);
     if (workflow.getBehavior() == null) validateTransitionInputs(workflow, transition, source);
     var now = Instant.now();
     var target = request.getTargetState() == null ? new FlowImpl.StateImpl() : request.getTargetState();
@@ -1232,6 +1255,7 @@ public class WorkflowManager {
       flow.getStates().put(target.getId(), target);
       if (requiredStateSchema(workflow, target.getSchemaId()).isOpen())
         flow.getCurrentStateIds().add(target.getId());
+      else target.setStatus(Flow.StateStatus.CLOSED);
       var transactionId =
           request.getTransactionId() == null || request.getTransactionId().isBlank()
               ? UUID.randomUUID().toString()
@@ -1371,6 +1395,17 @@ public class WorkflowManager {
   private void requireTransitionActor(Flow flow, Workflow workflow, Workflow.TransitionSchema transition,
       Flow.State state, WorkflowParticipant participant) {
     if (!canTransitionAs(flow, workflow, transition, state, participant)) throw access(state.getId());
+  }
+
+  private static boolean commentRequired(Workflow.TransitionSchema transition) {
+    return Boolean.TRUE.equals(transition.getMetadata().get("commentRequired"));
+  }
+
+  private static void requireTransitionComment(Workflow.TransitionSchema transition, Flow.TransitionRequest request) {
+    if (!commentRequired(transition)) return;
+    var comment = request.getMetadata() == null ? null : request.getMetadata().get("comment");
+    if (!(comment instanceof String text) || text.isBlank() || text.length() > 16000)
+      throw new KlabIllegalStateException("A decision comment of up to 16000 characters is required.");
   }
 
   private boolean canTransitionAs(Flow flow, Workflow workflow, Workflow.TransitionSchema transition,

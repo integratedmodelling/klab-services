@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import { QBtn, QCard, QCardActions, QCardSection, QDialog, QInput } from "quasar";
 import type { DashboardContext } from "@klab-dashboard/types";
 import { reviewError } from "@klab-dashboard/services/review-errors";
+import FlowChartViewer from "@klab-dashboard/components/FlowChartViewer.vue";
+import type { FlowChart } from "@klab-dashboard/flowchart/model";
 import { label, type Flow, type StartOption } from "./workflow-model";
 
 const props = defineProps<{ context: DashboardContext; endpoint: string; asset: string }>();
@@ -10,7 +12,20 @@ const emit = defineEmits<{ close: []; created: [Flow] }>();
 const options = ref<StartOption[]>([]);
 const workflow = ref(""), stage = ref(""), title = ref(""), description = ref("");
 const loading = ref(false), writing = ref(false), uncertain = ref(false), error = ref("");
+const active = ref(false);
 const selected = computed(() => options.value.find(item => item.urn === workflow.value));
+const diagram = computed(() => selected.value
+  ? `api/v1/workflows/${encodeURIComponent(selected.value.urn)}/flowchart` : "");
+const workbenchUrl = computed(() => "ui/workflows?" + new URLSearchParams({ asset: props.asset }));
+
+function loadDiagram(url: string, signal: AbortSignal) {
+  return props.context.api.get<FlowChart>(url, true, { signal });
+}
+
+function handleError(cause: unknown) {
+  active.value = cause instanceof Error && /^409\b/.test(cause.message);
+  error.value = active.value ? "This asset already has an active workflow." : reviewError(cause);
+}
 
 function choose() {
   stage.value = selected.value?.stages[0]?.id ?? "";
@@ -20,13 +35,14 @@ async function load() {
   error.value = "";
   try {
     options.value = await props.context.api.get<StartOption[]>(props.endpoint);
-    if (options.value.length === 1) workflow.value = options.value[0]!.urn;
+    workflow.value = (options.value.find(option => option.recommended)
+      ?? (options.value.length === 1 ? options.value[0] : undefined))?.urn ?? "";
     choose();
-  } catch (cause) { error.value = reviewError(cause); }
+  } catch (cause) { handleError(cause); }
   finally { loading.value = false; }
 }
 async function start() {
-  if (!workflow.value || !stage.value || !title.value.trim() || writing.value || uncertain.value) return;
+  if (!workflow.value || !stage.value || !title.value.trim() || writing.value || uncertain.value || active.value) return;
   writing.value = true;
   error.value = "";
   try {
@@ -39,7 +55,7 @@ async function start() {
   } catch (cause) {
     const status = cause instanceof Error ? cause.message : "";
     uncertain.value = !/^4\d\d\b/.test(status) || status.startsWith("408");
-    error.value = reviewError(cause);
+    handleError(cause);
   } finally { writing.value = false; }
 }
 onMounted(load);
@@ -59,14 +75,15 @@ onMounted(load);
           <p v-if="uncertain" role="status">Creation could not be confirmed. Check Workflows for the saved stage before starting another.</p>
           <p v-if="loading" role="status">Checking workflow availability…</p>
           <p v-else-if="!options.length && !error">No workflows are available for this asset.</p>
-          <label v-if="options.length">Workflow
+          <label v-if="options.length && !active">Workflow
             <select v-model="workflow" :disabled="writing || uncertain" @change="choose">
               <option value="" disabled>Choose a workflow</option>
               <option v-for="option in options" :key="option.urn" :value="option.urn">{{ option.name || option.urn }}</option>
             </select>
           </label>
-          <p v-if="selected?.description">{{ selected.description }}</p>
-          <template v-if="selected">
+          <template v-if="selected && !active">
+            <p v-if="selected.description">{{ selected.description }}</p>
+            <FlowChartViewer :url="diagram" :load="loadDiagram" :layout="false" class="workflow-preview" />
             <label v-if="selected.stages.length > 1">Initial stage
               <select v-model="stage" :disabled="writing || uncertain">
                 <option v-for="item in selected.stages" :key="item.id" :value="item.id">{{ item.description || label(item.id) }}</option>
@@ -76,10 +93,10 @@ onMounted(load);
             <q-input v-model="description" outlined type="textarea" label="Stage description" maxlength="65536" :disable="writing || uncertain" />
           </template>
         </q-card-section>
-        <q-card-actions align="right">
+        <q-card-actions align="right" class="workflow-dialog-actions">
           <q-btn flat no-caps label="Cancel" :disable="writing" @click="emit('close')" />
-          <q-btn v-if="error && !options.length" flat no-caps label="Refresh workflows" :loading="loading" @click="load" />
-          <q-btn v-if="uncertain" flat no-caps label="Open Workflows" href="ui/workflows" />
+          <q-btn v-if="error && !options.length && !active" flat no-caps label="Refresh workflows" :loading="loading" @click="load" />
+          <q-btn v-if="uncertain || active" flat no-caps label="Open Workflows" :href="workbenchUrl" />
           <q-btn v-else-if="options.length" unelevated no-caps color="primary" label="Start workflow" type="submit"
             :disable="!selected || !stage || !title.trim()" :loading="writing" />
         </q-card-actions>
@@ -89,7 +106,15 @@ onMounted(load);
 </template>
 
 <style scoped>
-.start-workflow-dialog { width: min(100%, 34rem); }
+.start-workflow-dialog { width: min(100%, 42rem); max-width: 100%; }
+.workflow-preview { min-width: 0; --klab-flowchart-height: clamp(14rem, 32vh, 19rem); }
+.workflow-dialog-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--klab-surface);
+  border-top: 1px solid var(--klab-border);
+}
 .workflow-fields { display: grid; gap: 12px; }
 .workflow-fields h2 { margin: 0 0 5px; font-size: 1.3rem; line-height: 1.35; font-weight: 650; }
 .workflow-fields p { margin: 0; overflow-wrap: anywhere; }

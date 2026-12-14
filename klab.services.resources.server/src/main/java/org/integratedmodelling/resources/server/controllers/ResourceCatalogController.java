@@ -19,6 +19,7 @@ import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -71,7 +72,12 @@ public class ResourceCatalogController {
     var service = server.klabService();
     if (!service.canStartResourceWorkflow(urn, scope)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
-        .body(service.workflowStartOptions(org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE, scope));
+        .body(service.workflowStartOptions(urn, org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE, scope));
+  }
+
+  @ExceptionHandler(WorkflowManager.ActiveWorkflowException.class)
+  public ProblemDetail activeWorkflow(WorkflowManager.ActiveWorkflowException failure) {
+    return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, failure.getMessage());
   }
 
   @PostMapping("/resource/workflows")

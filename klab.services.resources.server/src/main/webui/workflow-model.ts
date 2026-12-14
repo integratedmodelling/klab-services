@@ -33,7 +33,13 @@ export interface Flow {
   status: string;
   states: Record<string, Stage>;
   currentStateIds: string[];
-  history: { sourceStateId?: string; targetStateId: string }[];
+  history: {
+    sourceStateId?: string;
+    targetStateId: string;
+    transitionId?: string;
+    actor?: string;
+    metadata?: Record<string, unknown>;
+  }[];
 }
 
 export interface AttachmentRule {
@@ -68,6 +74,7 @@ export interface StartOption {
   name?: string;
   description?: string;
   stages: { id: string; description?: string }[];
+  recommended?: boolean;
 }
 
 export interface Transition {
@@ -76,6 +83,7 @@ export interface Transition {
   label?: string;
   blocked?: string;
   proposalOperation?: string;
+  commentRequired?: boolean;
 }
 
 export interface Workbench {
@@ -86,7 +94,7 @@ export interface Workbench {
     name?: string;
     description?: string;
     states: Record<string, StageSchema>;
-    transitions: Record<string, { sourceStates: string[]; targetState: string }>;
+    transitions: Record<string, { sourceStates: string[]; targetState: string; description?: string }>;
   };
   reviewCycles: boolean;
   canDelete: boolean;

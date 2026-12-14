@@ -485,8 +485,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     return workflowManager.submissionCandidate(flow, stage, proposal, ontology, revision, scope);
   }
 
-  public List<WorkflowManager.StartOption> workflowStartOptions(KlabAsset.KnowledgeClass type, UserScope scope) {
-    return workflowManager.startOptions(type, scope);
+  public List<WorkflowManager.StartOption> workflowStartOptions(
+      String assetUrn, KlabAsset.KnowledgeClass type, UserScope scope) {
+    return workflowManager.startOptions(assetUrn, type, scope);
   }
 
   public boolean canStartResourceWorkflow(String urn, UserScope scope) {

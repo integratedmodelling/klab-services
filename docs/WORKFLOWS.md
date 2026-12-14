@@ -13,6 +13,25 @@ public community review, acceptance, rejection, and requests for changes. Defini
 `klab.services.resources/src/main/resources/workflows`; `index.txt` lists definitions imported at
 service startup.
 
+For Resource assets, the dashboard preselects `resource-review` on a certified remote Resources
+service. After import or publication, open the asset in Resource Catalog and select **Start workflow**.
+The chooser previews the selected workflow with its versioned diagram. Editors need permission to
+update the resource and an `EDITOR` workflow role with `workflow.permitted` granting
+`resource-review` or `*`. Workflow administrators can also act within their asset permissions.
+
+The flow starts in **Editing**, where the editor can set the stage title and description and attach
+supporting material. The editor can move to **Decision** or fast-track directly to **Accepted**
+or **Rejected**. Each final decision requires a comment and records it with the transition, actor,
+and timestamp. The catalog records accepted resources as `REVIEWED` and rejected resources as
+`REJECTED`. Editing and Decision have placeholders for reviewer invitations and reconciliation.
+The default Resource workflow has no community review phase.
+
+Only one flow can be active for an asset. Starting or reopening a flow checks the persisted flows
+for its asset URN and knowledge class, including flows the caller cannot see. Closed flows remain
+available in history. The guard changes the number of asset-flow lookups from zero to one per
+chooser request, activation, or reopen attempt. Production uses the asset URN index for this
+lookup. Stage edits and transitions still make zero asset-flow lookups.
+
 ## Domain model
 
 ### Workflow

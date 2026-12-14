@@ -86,8 +86,9 @@ export function createViewer(baseDiv: string, inspect: (id: string) => void,
     const canvas = document.getElementById(baseDiv);
     if (canvas) {
       const bounds = canvas.getBoundingClientRect();
+      // Dialog entrance transforms change the visual rectangle without resizing the canvas.
       await dispatcher.dispatch(InitializeCanvasBoundsAction.create({ x: bounds.left + window.scrollX,
-        y: bounds.top + window.scrollY, width: bounds.width, height: bounds.height }));
+        y: bounds.top + window.scrollY, width: canvas.clientWidth, height: canvas.clientHeight }));
     }
     await dispatcher.dispatch(FitToScreenAction.create(elementIds, { padding: 24, maxZoom: 1 }));
   };

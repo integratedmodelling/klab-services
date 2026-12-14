@@ -82,7 +82,7 @@ defineExpose({ refresh, fit: () => viewer?.fit() });
       <span>Scroll to zoom · Drag the canvas to pan · Select an element to inspect</span>
       <button type="button" :disabled="loading || !url" @click="viewer?.fit()">Fit diagram</button>
     </div>
-    <div v-if="error" class="flowchart-error" role="alert">{{ error }} <button @click="refresh">Retry</button></div>
+    <div v-if="error" class="flowchart-error" role="alert">{{ error }} <button type="button" @click="refresh">Retry</button></div>
     <div v-if="loading" class="flowchart-message" role="status">Loading and arranging diagram…</div>
     <div v-if="!url" class="flowchart-message">Select a process to view its diagram.</div>
     <div :id="id" ref="host" class="flowchart-canvas" tabindex="0" aria-label="Interactive process diagram" />
@@ -104,7 +104,7 @@ defineExpose({ refresh, fit: () => viewer?.fit() });
 .flowchart-component { color: var(--klab-ink); background: var(--klab-surface); border: 1px solid var(--klab-border); border-radius: var(--klab-radius); overflow: hidden; }
 .flowchart-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; font-size: 13px; background: var(--klab-surface-alt); }
 .flowchart-component button, .flowchart-component select { color: var(--klab-ink); background: var(--klab-surface); border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); padding: 6px 10px; }
-.flowchart-canvas { height: 560px; min-height: 280px; position: relative; }
+.flowchart-canvas { height: var(--klab-flowchart-height, 560px); position: relative; }
 .flowchart-canvas > svg { width: 100%; height: 100%; display: block; }
 .flowchart-hidden { position: absolute; visibility: hidden; width: 0; height: 0; overflow: hidden; }
 .flowchart-canvas .sprotty-node { fill: var(--klab-surface-alt); stroke: var(--klab-field-border); stroke-width: 1.4; rx: 6; }
@@ -121,5 +121,5 @@ defineExpose({ refresh, fit: () => viewer?.fit() });
 .flowchart-inspector pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; font-size: 13px; }
 .flowchart-message, .flowchart-error { padding: 12px 16px; }
 .flowchart-error { color: var(--klab-danger); background: var(--klab-danger-bg); }
-@media (max-width: 700px) { .flowchart-toolbar { flex-wrap: wrap; } .flowchart-canvas { height: 400px; } }
+@media (max-width: 700px) { .flowchart-toolbar { flex-wrap: wrap; } .flowchart-canvas { height: var(--klab-flowchart-height, 400px); } }
 </style>

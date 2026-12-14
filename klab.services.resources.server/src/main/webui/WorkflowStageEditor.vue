@@ -9,6 +9,11 @@ const props = defineProps<{ context: DashboardContext; view: Workbench; stageId:
 const emit = defineEmits<{ refresh: [advance?: boolean] }>();
 const stage = computed(() => props.view.flow.states[props.stageId]!);
 const schema = computed(() => props.view.workflow.states[stage.value.schemaId]);
+const resourceReview = computed(() => props.view.workflow.id === "resource-review");
+const decision = computed(() => props.view.flow.history.find(entry =>
+  entry.targetStateId === props.stageId && typeof entry.metadata?.comment === "string"));
+const decisionAction = computed(() => decision.value?.transitionId
+  ? props.view.workflow.transitions[decision.value.transitionId]?.description : undefined);
 const controls = computed(() => props.view.controls[props.stageId]);
 const flowPath = computed(() => `api/v1/flows/${encodeURIComponent(props.view.flow.id)}`);
 const stagePath = computed(() => `${flowPath.value}/states/${encodeURIComponent(props.stageId)}`);
@@ -179,6 +184,7 @@ async function confirm() {
   }
   const transition = choice.value;
   if (!transition || transitionBlocked.value || dirtyDetails.value || files.value.length
+      || (transition.commentRequired && !rationale.value.trim())
       || (transition.proposalOperation && (!candidate.value || !submission.value && !rationale.value.trim()))) return;
   await operation(async () => {
     let evidence: unknown;
@@ -188,7 +194,9 @@ async function confirm() {
     }
     await request(`${flowPath.value}/transitions`, "POST", {
       transitionId: transition.id, sourceStateId: props.stageId, expectedRevision: props.view.flow.revision,
-      targetState: { assignees: [...new Set(assignees.value.split(/[\s,]+/).filter(Boolean))] },
+      targetState: resourceReview.value ? undefined
+        : { assignees: [...new Set(assignees.value.split(/[\s,]+/).filter(Boolean))] },
+      metadata: transition.commentRequired ? { comment: rationale.value.trim() } : undefined,
       proposalReview: transition.proposalOperation
         ? { version: 1, candidate: candidate.value, rationale: rationale.value.trim(), dossier: evidence } : undefined,
     });
@@ -219,6 +227,11 @@ onUnmounted(() => unregister?.());
       <p v-if="schema?.instructions">{{ schema.instructions }}</p>
       <p v-if="schema?.completionCriteria"><strong>Completion criteria</strong> {{ schema.completionCriteria }}</p>
     </header>
+    <section v-if="resourceReview && decision" aria-label="Decision comment">
+      <h4>Decision comment</h4>
+      <p>{{ decision.metadata?.comment }}</p>
+      <p v-if="decisionAction || decision.actor">{{ [decisionAction, decision.actor].filter(Boolean).join(" · ") }}</p>
+    </section>
     <p v-if="error" class="stage-error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="reconcile" role="status">The write could not be confirmed. Refresh the saved workflow before retrying.</p>
@@ -328,9 +341,10 @@ onUnmounted(() => unregister?.());
               <input type="file" accept=".json,application/json" :disabled="busy || reconcile"
                 @change="dossier = ($event.target as HTMLInputElement).files?.[0]" />
             </label>
-            <q-input v-if="choice?.proposalOperation" v-model="rationale" outlined type="textarea" maxlength="16000"
-              :label="submission ? 'Submission notes' : 'Decision rationale'" :disable="busy || reconcile" />
-            <q-input v-model="assignees" outlined label="Next-stage assignees"
+            <q-input v-if="choice?.proposalOperation || choice?.commentRequired" v-model="rationale" outlined type="textarea" maxlength="16000"
+              :label="choice?.commentRequired ? 'Decision comment (required)' : submission ? 'Submission notes' : 'Decision rationale'"
+              :disable="busy || reconcile" />
+            <q-input v-if="!resourceReview" v-model="assignees" outlined label="Next-stage assignees"
               hint="Enter usernames separated by commas." :disable="busy || reconcile" />
           </div>
           <p v-if="error" class="stage-error" role="alert">{{ error }}</p>
@@ -339,8 +353,9 @@ onUnmounted(() => unregister?.());
           <q-btn flat no-caps label="Cancel" :disable="busy" @click="closeConfirmation" />
           <q-btn unelevated no-caps :color="confirmation === 'delete' ? 'negative' : 'primary'"
             :label="confirmation === 'delete' ? 'Delete stage' : 'Confirm transition'"
-            :loading="busy" :disable="reconcile || (confirmation === 'transition' && !!choice?.proposalOperation
-              && (!candidate || !submission && !rationale.trim()))"
+            :loading="busy" :disable="reconcile || (confirmation === 'transition'
+              && ((!!choice?.commentRequired && !rationale.trim())
+                || (!!choice?.proposalOperation && (!candidate || !submission && !rationale.trim()))))"
             @click="confirm" />
         </q-card-actions>
       </q-card>

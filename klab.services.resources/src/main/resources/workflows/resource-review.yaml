@@ -1,0 +1,77 @@
+id: resource-review
+version: "1.0"
+name: Resource review
+description: Editorial review of an imported resource, with fast-track acceptance or rejection.
+assetTypes: [RESOURCE]
+states:
+  editing:
+    description: Prepare the resource for an editorial decision.
+    instructions: Record the resource's purpose and any editorial notes. Reviewer invitations will be available here.
+    managerRoles: [ADMIN, EDITOR]
+    contributorRoles: [ADMIN, EDITOR]
+    open: true
+    attachments:
+      - type: supporting-material
+        mediaType: "*/*"
+        arity: -1
+  decision:
+    description: Decide whether to accept or reject the resource.
+    instructions: Reviewer opinions will be reconciled here. During alpha, the editor records the decision and its rationale.
+    managerRoles: [ADMIN, EDITOR]
+    contributorRoles: [ADMIN, EDITOR]
+    open: true
+  accepted:
+    description: The editor accepted the resource.
+    managerRoles: [ADMIN, EDITOR]
+    contributorRoles: [ADMIN, EDITOR]
+    open: false
+    metadata:
+      resourceStage: REVIEWED
+      reviewStatus: 2
+  rejected:
+    description: The editor rejected the resource.
+    managerRoles: [ADMIN, EDITOR]
+    contributorRoles: [ADMIN, EDITOR]
+    open: false
+    metadata:
+      resourceStage: REJECTED
+      reviewStatus: -1
+transitions:
+  initialize:
+    description: Start editing
+    sourceStates: [INIT]
+    targetState: editing
+    roles: [ADMIN, EDITOR]
+  submit-for-decision:
+    description: Move to Decision
+    sourceStates: [editing]
+    targetState: decision
+    roles: [ADMIN, EDITOR]
+  fast-track-accept:
+    description: Fast-track acceptance
+    sourceStates: [editing]
+    targetState: accepted
+    roles: [ADMIN, EDITOR]
+    metadata:
+      commentRequired: true
+  fast-track-reject:
+    description: Fast-track rejection
+    sourceStates: [editing]
+    targetState: rejected
+    roles: [ADMIN, EDITOR]
+    metadata:
+      commentRequired: true
+  accept:
+    description: Accept resource
+    sourceStates: [decision]
+    targetState: accepted
+    roles: [ADMIN, EDITOR]
+    metadata:
+      commentRequired: true
+  reject:
+    description: Reject resource
+    sourceStates: [decision]
+    targetState: rejected
+    roles: [ADMIN, EDITOR]
+    metadata:
+      commentRequired: true

@@ -413,7 +413,10 @@ class WorkflowManagerAuthorizationTest {
 
     // A live stage reference is rejected at the checkpoint boundary without replacing stored state.
     sourceSchema.setActions(List.of(new org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBehavior.Action("capture", "Capture", "capture", Map.of())));
-    var another = manager.createFlow("asset-review", initial(), owner);
+    var unrelatedAsset = initial();
+    unrelatedAsset.setAssetUrn("urn:test:other-resource");
+    unrelatedAsset.setPermissionsOwnerUrn(unrelatedAsset.getAssetUrn());
+    var another = manager.createFlow("asset-review", unrelatedAsset, owner);
     var stageId = another.getCurrentStateIds().iterator().next();
     assertThrows(IllegalArgumentException.class, () -> manager.executeAction(another.getId(), stageId, "capture",
         new org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBehavior.ActionRequest(another.getRevision(), Map.of()), owner));
@@ -474,6 +477,66 @@ class WorkflowManagerAuthorizationTest {
     state.setAssetType(KlabAsset.KnowledgeClass.RESOURCE);
     state.setPermissionsOwnerUrn("urn:test:resource");
     return state;
+  }
+
+  @Test
+  void resourceReviewRecordsEditorialDecisionsAndExcludesOtherActiveWorkflows() {
+    var store = new MemoryStore();
+    var manager = new WorkflowManager(store);
+    var editor = scope("editor", "EDITOR", "*");
+    var otherEditor = scope("other", "EDITOR", "*");
+    var asset = initial();
+    var options = manager.startOptions(asset.getAssetUrn(), asset.getAssetType(), editor);
+    var recommended = options.stream().filter(WorkflowManager.StartOption::recommended)
+        .findFirst().orElseThrow();
+    assertEquals("urn:klab:workflow:resource-review@1.0", recommended.urn());
+    assertEquals(List.of("editing"), recommended.stages().stream().map(WorkflowManager.StartStage::id).toList());
+    assertEquals(1, store.assetFlowLookups);
+
+    var flow = manager.createFlow(recommended.urn(), asset, editor);
+    assertEquals(2, store.assetFlowLookups);
+    var restarted = new WorkflowManager(store);
+    assertThrows(WorkflowManager.ActiveWorkflowException.class,
+        () -> restarted.startOptions(asset.getAssetUrn(), asset.getAssetType(), otherEditor));
+    assertThrows(WorkflowManager.ActiveWorkflowException.class,
+        () -> restarted.createFlow("asset-review", initial(), otherEditor));
+    assertEquals(4, store.assetFlowLookups);
+    assertEquals(1, store.catalogWrites);
+
+    var request = new FlowImpl.TransitionRequestImpl();
+    request.setSourceStateId(flow.getCurrentStateIds().iterator().next());
+    request.setExpectedRevision(flow.getRevision());
+    request.setTransitionId("fast-track-accept");
+    assertTrue(restarted.workbench(flow.getId(), editor).controls().get(request.getSourceStateId())
+        .transitions().stream().anyMatch(option -> option.id().equals("fast-track-accept") && option.commentRequired()));
+    assertThrows(KlabIllegalStateException.class, () -> restarted.transition(flow.getId(), request, editor));
+    request.setMetadata(Map.of("comment", "Confirmed against the published source."));
+    assertThrows(KlabResourceAccessException.class, () -> restarted.transition(flow.getId(), request, otherEditor));
+    var accepted = restarted.transition(flow.getId(), request, editor);
+    assertEquals(Flow.Status.CLOSED, accepted.getStatus());
+    assertEquals(ResourceInfo.Stage.REVIEWED, store.lastStage);
+    assertEquals(2, store.lastTier);
+    var decision = restarted.getFlow(flow.getId(), editor).getHistory().getLast();
+    assertEquals("fast-track-accept", decision.getTransitionId());
+    assertEquals("editor", decision.getActor());
+    assertEquals("Confirmed against the published source.", decision.getMetadata().get("comment"));
+    assertEquals(4, store.assetFlowLookups);
+
+    var next = restarted.createFlow(recommended.urn(), initial(), editor);
+    assertThrows(WorkflowManager.ActiveWorkflowException.class,
+        () -> restarted.reopenFlow(flow.getId(), scope("admin", "ADMIN")));
+    request.setSourceStateId(next.getCurrentStateIds().iterator().next());
+    request.setExpectedRevision(next.getRevision());
+    request.setTransitionId("submit-for-decision");
+    request.setMetadata(Metadata.create());
+    var deciding = restarted.transition(next.getId(), request, editor);
+    request.setSourceStateId(deciding.getCurrentStateIds().iterator().next());
+    request.setExpectedRevision(deciding.getRevision());
+    request.setTransitionId("reject");
+    request.setMetadata(Map.of("comment", "Incomplete source documentation."));
+    assertEquals(Flow.Status.CLOSED, restarted.transition(next.getId(), request, editor).getStatus());
+    assertEquals(ResourceInfo.Stage.REJECTED, store.lastStage);
+    assertEquals(-1, store.lastTier);
   }
 
   @Test
@@ -647,6 +710,7 @@ class WorkflowManagerAuthorizationTest {
     int failAttachmentWriteAt = -1;
     int attachmentWrites;
     int catalogWrites;
+    int assetFlowLookups;
     private final Map<String, Workflow> workflows = new LinkedHashMap<>();
     private final Map<String, Flow> flows = new LinkedHashMap<>();
     final Map<String, byte[]> attachments = new LinkedHashMap<>();
@@ -702,6 +766,12 @@ class WorkflowManagerAuthorizationTest {
     @Override
     public List<Flow> listFlows() {
       return new ArrayList<>(flows.values());
+    }
+
+    @Override
+    public List<Flow> listFlowsForAssets(java.util.Set<String> urns) {
+      assetFlowLookups++;
+      return WorkflowStore.super.listFlowsForAssets(urns);
     }
 
     @Override
