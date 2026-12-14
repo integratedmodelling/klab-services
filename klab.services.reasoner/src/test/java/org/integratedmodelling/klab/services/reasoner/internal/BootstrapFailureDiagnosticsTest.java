@@ -12,10 +12,35 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
+import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.AuthorityConfigurationException;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.junit.jupiter.api.Test;
 
 class BootstrapFailureDiagnosticsTest {
+  @Test void logsExplicitConfigurationReasonAndRemedyThroughTheBindingFailure() {
+    var request = new Authority.ConfigurationRequest("worldview", "TAXA", "life:Taxon",
+        java.util.Map.of("urn", "fixture.component"));
+    var provider = mock(Authority.class);
+    when(provider.getUrn()).thenReturn("fixture.component");
+    var rejection = new AuthorityConfigurationException("Dataset 123 was deleted",
+        "Set datasetKey to an available release\nand validate the worldview");
+    rejection.initCause(new IOException("SECRET upstream response"));
+    when(provider.configure(request)).thenThrow(rejection);
+
+    var failure = assertThrows(AuthorityBindings.Rejected.class,
+        () -> new AuthorityBindings().configure(request, provider));
+    assertEquals("AUTHORITY_BINDING_REJECTED: TAXA (fixture.component) during configuration. "
+            + "Dataset 123 was deleted. Fix: Set datasetKey to an available release and validate the worldview",
+        failure.getMessage());
+
+    var text = new StringWriter();
+    BootstrapFailureDiagnostics.snapshot(failure).printStackTrace(new PrintWriter(text));
+    assertTrue(text.toString().contains("Dataset 123 was deleted. Fix: Set datasetKey to an available release and validate the worldview"));
+    assertFalse(text.toString().contains("SECRET"));
+    verify(provider, times(1)).configure(request);
+  }
+
   @Test void providerSummaryKeepsStatusButRemovesCredentialsConfigurationAndBodies() {
     var summary = AuthorityIdentityResolver.providerMessage(
         "HTTP 429 at https://example.org/path?token=hidden Bearer access-token password=hidden private-value body={secret}",

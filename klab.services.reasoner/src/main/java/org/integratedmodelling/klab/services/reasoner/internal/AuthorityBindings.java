@@ -12,6 +12,7 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.AuthorityConfigurationException;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.WorldviewBoundAuthority;
 import org.integratedmodelling.klab.api.knowledge.Worldview;
@@ -27,8 +28,11 @@ public final class AuthorityBindings {
 
   /** The selected provider explicitly rejected the binding during configuration or validation. */
   static final class Rejected extends IllegalArgumentException {
-    Rejected(String diagnostic, RuntimeException cause) {
+    final String binding;
+
+    Rejected(String binding, String diagnostic, RuntimeException cause) {
       super(diagnostic, cause);
+      this.binding = binding;
     }
 
     static RuntimeException classify(Authority.ConfigurationRequest request, Authority provider,
@@ -37,8 +41,12 @@ public final class AuthorityBindings {
         return failure;
       var name = org.integratedmodelling.klab.components.OwnedBootstrapDiagnostics.identifier(request.name());
       var urn = org.integratedmodelling.klab.components.OwnedBootstrapDiagnostics.identifier(provider.getUrn());
-      var rejected = new Rejected("AUTHORITY_BINDING_REJECTED: " + name + " (" + urn + ") during " + phase,
-          failure);
+      var diagnostic = "AUTHORITY_BINDING_REJECTED: " + name + " (" + urn + ") during " + phase;
+      if (failure instanceof AuthorityConfigurationException configuration) {
+        diagnostic += ". " + configuration.getMessage();
+        if (configuration.remedy() != null) diagnostic += ". Fix: " + configuration.remedy();
+      }
+      var rejected = new Rejected(request.name(), diagnostic, failure);
       for (var suppressed : failure.getSuppressed()) rejected.addSuppressed(suppressed);
       return rejected;
     }

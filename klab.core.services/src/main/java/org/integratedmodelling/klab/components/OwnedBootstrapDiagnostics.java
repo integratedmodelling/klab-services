@@ -1,6 +1,7 @@
 package org.integratedmodelling.klab.components;
 
 import java.util.IdentityHashMap;
+import org.integratedmodelling.klab.api.services.AuthorityConfigurationException;
 import org.slf4j.LoggerFactory;
 
 /** Server-only evidence for independently owned public-provider bootstrap. */
@@ -36,7 +37,7 @@ public final class OwnedBootstrapDiagnostics {
     return null;
   }
 
-  /** Preserve original types, locations, causes and suppressed cleanup, without retaining secrets. */
+  /** Preserve original types, locations, causes, cleanup, and explicit operator diagnostics. */
   public static Throwable snapshot(Throwable original) {
     return snapshot(original, new IdentityHashMap<>(), 0);
   }
@@ -46,7 +47,12 @@ public final class OwnedBootstrapDiagnostics {
     if (original == null) return null;
     if (seen.containsKey(original)) return seen.get(original);
     if (depth >= 16 || seen.size() >= 128) return new Redacted("truncated");
-    var result = new Redacted(original.getClass().getName());
+    String detail = "message redacted";
+    if (original instanceof AuthorityConfigurationException rejection) {
+      detail = rejection.getMessage();
+      if (rejection.remedy() != null) detail += ". Fix: " + rejection.remedy();
+    }
+    var result = new Redacted(original.getClass().getName(), detail);
     seen.put(original, result);
     var frames = original.getStackTrace();
     result.setStackTrace(java.util.Arrays.copyOf(frames, Math.min(128, frames.length)));
@@ -61,12 +67,13 @@ public final class OwnedBootstrapDiagnostics {
   }
 
   private static final class Redacted extends Exception {
-    private final String originalType;
     Redacted(String originalType) {
-      super(originalType + ": message redacted");
-      this.originalType = originalType;
+      this(originalType, "message redacted");
+    }
+    Redacted(String originalType, String detail) {
+      super(originalType + ": " + detail);
       setStackTrace(new StackTraceElement[0]);
     }
-    @Override public String toString() { return originalType + ": message redacted"; }
+    @Override public String toString() { return getMessage(); }
   }
 }

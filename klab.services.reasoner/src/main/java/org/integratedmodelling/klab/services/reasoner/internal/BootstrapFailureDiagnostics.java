@@ -2,7 +2,7 @@ package org.integratedmodelling.klab.services.reasoner.internal;
 
 import org.slf4j.LoggerFactory;
 
-/** Server-only failure evidence. Never logs provider messages, parameters, or response bodies. */
+/** Server-only failure evidence with explicitly log-safe configuration diagnostics. */
 final class BootstrapFailureDiagnostics {
   enum Phase { RESOLVE_PLAN, PROVIDER_INPUT, PRODUCE, VERIFY_PROOF }
   record Context(Phase phase, String inputHash, String planHash, String bindingsHash, java.util.List<String> components, int bindingCount) {}

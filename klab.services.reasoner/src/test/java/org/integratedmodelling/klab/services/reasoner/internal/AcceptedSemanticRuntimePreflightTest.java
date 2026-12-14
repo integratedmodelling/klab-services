@@ -211,7 +211,7 @@ class AcceptedSemanticRuntimePreflightTest {
     bootstrapEnabled();
     var source = world("rejected binding");
     String diagnostic = "AUTHORITY_BINDING_REJECTED: LAND (test.provider) during configuration";
-    when(factory.build(any(), any())).thenThrow(new AuthorityBindings.Rejected(diagnostic,
+    when(factory.build(any(), any())).thenThrow(new AuthorityBindings.Rejected("LAND", diagnostic,
         new IllegalArgumentException("private configuration")));
     try (var runtime = runtime()) {
       runtime.submit(source, scope);

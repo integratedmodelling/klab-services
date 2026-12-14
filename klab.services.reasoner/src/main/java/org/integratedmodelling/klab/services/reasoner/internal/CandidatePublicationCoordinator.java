@@ -304,6 +304,9 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
             if (failure instanceof AuthorityBindings.Rejected rejected) {
               logicalStatus = LogicalStatus.INVALID;
               diagnostics = List.of(rejected.getMessage());
+              if (job.input().payload() instanceof org.integratedmodelling.klab.api.knowledge.Worldview worldview) {
+                sourceDiagnostics = CandidateDiagnostic.authorityBinding(worldview, rejected.binding, rejected.getMessage());
+              }
             } else {
               logicalStatus = failure instanceof CancellationException
                   ? LogicalStatus.CANCELLED : LogicalStatus.FAILED;

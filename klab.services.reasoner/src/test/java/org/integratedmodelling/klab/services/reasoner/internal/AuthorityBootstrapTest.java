@@ -54,6 +54,109 @@ class AuthorityBootstrapTest {
   private AuthorityBootstrap bootstrap(AuthorityBootstrap.Producer producer) {
     return new AuthorityBootstrap((w,s)->new AuthorityBootstrap.Plan(List.of(),new ResourceSet(),revision.get()),producer);
   }
+
+  @Test void latestReleaseRequiresPublicExtendedReleaseMetadata() throws Exception {
+    var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    var release = """
+        {"key":317037,"sourceKey":3,"origin":"xrelease","deleted":false,"private":false}
+        """;
+    assertEquals(317037, LatestTaxaRelease.datasetKey(mapper.readTree(release)));
+    for (var invalid : List.of(release.replace("xrelease", "release"), release.replace("317037", "0"),
+        release.replace("\"deleted\":false", "\"deleted\":true"),
+        release.replace("\"private\":false", "\"private\":true"))) {
+      assertThrows(IllegalStateException.class, () -> LatestTaxaRelease.datasetKey(mapper.readTree(invalid)));
+    }
+  }
+
+  @Test void latestReleaseUsesOneLookupPerReloadAndSeparatesProviderProofs() throws Exception {
+    var upstream = new AtomicInteger(317037);
+    var lookups = new AtomicInteger();
+    var releases = new LatestTaxaRelease(() -> { lookups.incrementAndGet(); return upstream.get(); });
+    var source = source("saved TAXA declaration");
+    var declaration = new org.integratedmodelling.klab.api.lang.kim.impl.KimConceptStatementImpl();
+    declaration.setUrn("Identity");
+    declaration.setNamespace("w");
+    declaration.setAuthorityRequired("TAXA");
+    declaration.setAuthorityParameters(Map.of("urn", "klab.authority.taxa", "datasetKey", 312578));
+    source.getOntologies().getFirst().getStatements().add(declaration);
+
+    var pinned = BeanIngestionPreflight.snapshot(source);
+    String pinnedKey = AuthorityBootstrap.key(pinned, scope);
+    releases.pin(pinned, true, true);
+    assertEquals(0, lookups.get());
+    assertEquals(pinnedKey, AuthorityBootstrap.key(pinned, scope));
+
+    declaration.setAuthorityParameters(Map.of("urn", "klab.authority.taxa", "datasetKey", "latest"));
+    var bootstrap = bootstrap((w,s,p,c) -> { calls.incrementAndGet(); return catalog; });
+    var startup = BeanIngestionPreflight.snapshot(source);
+    releases.pin(startup, false, true);
+    assertEquals(317037, startup.allConceptStatements().getFirst().getAuthorityParameters().get("datasetKey"));
+    String startupKey = AuthorityBootstrap.key(startup, scope);
+    bootstrap.prepare(startup, scope, startupKey, () -> false);
+
+    upstream.set(317777);
+    var ordinaryRefresh = BeanIngestionPreflight.snapshot(source);
+    releases.pin(ordinaryRefresh, false, false);
+    assertEquals(startupKey, AuthorityBootstrap.key(ordinaryRefresh, scope));
+    bootstrap.prepare(ordinaryRefresh, scope, startupKey, () -> false);
+    assertEquals(1, lookups.get());
+    assertEquals(1, calls.get());
+
+    var explicitReload = BeanIngestionPreflight.snapshot(source);
+    releases.pin(explicitReload, true, false);
+    assertEquals(317777, explicitReload.allConceptStatements().getFirst().getAuthorityParameters().get("datasetKey"));
+    assertEquals("latest", declaration.getAuthorityParameters().get("datasetKey"));
+    String reloadKey = AuthorityBootstrap.key(explicitReload, scope);
+    assertNotEquals(startupKey, reloadKey);
+    assertNotEquals(AuthorityBootstrap.providerInput(startup, scope), AuthorityBootstrap.providerInput(explicitReload, scope));
+    bootstrap.prepare(explicitReload, scope, reloadKey, () -> false);
+    assertEquals(2, lookups.get());
+    assertEquals(2, calls.get());
+  }
+
+  @Test void cachedBindingRejectionReachesCandidateDiagnosticsAtItsDeclaration() throws Exception {
+    String clause = "requires authority TAXA";
+    String text = "ontology w\n\nabstract identity Identity /* requires authority TAXA */\n  " + clause + ";";
+    var source = source(text);
+    ((KimOntologyImpl) source.getOntologies().getFirst()).setProjectName("imod");
+    var binding = source.getAuthorityBindings().getFirst();
+    source.getAuthorityBindings().set(0, new org.integratedmodelling.klab.api.knowledge.Worldview.AuthorityBinding(
+        binding.localId(), binding.rootIdentity(), binding.sourceOntology(), 12, text.length() - 12,
+        org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest.sourceHash(text),
+        binding.provider(), binding.componentUrn(), binding.componentVersion(), binding.reasonerUrl()));
+    var bootstrap = bootstrap((w,s,p,c) -> {
+      calls.incrementAndGet();
+      throw new AuthorityBindings.Rejected("TAXA", "Dataset was deleted. Fix: Set datasetKey", null);
+    });
+    try (var coordinator = new CandidatePublicationCoordinator<org.integratedmodelling.klab.api.knowledge.Worldview,
+        SemanticEnvironment>((input, cancellation) -> {
+          var candidate = input.payload();
+          bootstrap.prepare(candidate, scope, AuthorityBootstrap.key(candidate, scope), cancellation);
+          throw new AssertionError("Rejected configuration was accepted");
+        }, input -> true)) {
+      var input = new CandidatePublicationCoordinator.Input<org.integratedmodelling.klab.api.knowledge.Worldview>(
+          SemanticEnvironmentFactory.sources(source), SemanticEnvironmentFactory.sourceOrder(source), "deps", "config",
+          source, CandidatePublicationCoordinator.BeanStatus.VALID, List.of());
+      for (int attempt = 0; attempt < 2; attempt++) {
+        coordinator.submit(input);
+        assertTrue(coordinator.awaitIdle(java.time.Duration.ofSeconds(5)));
+        var status = coordinator.status();
+        assertEquals(CandidatePublicationCoordinator.LogicalStatus.INVALID, status.logicalStatus());
+        var diagnostic = status.sourceDiagnostics().getFirst();
+        assertTrue(diagnostic.belongsTo(source.getOntologies().getFirst()));
+        assertEquals(text.lastIndexOf(clause), diagnostic.offset());
+        assertEquals(clause.length(), diagnostic.length());
+        assertEquals("Dataset was deleted. Fix: Set datasetKey", diagnostic.message());
+        var request = org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest
+            .of(source.getOntologies().getFirst(), "initial-load");
+        var response = AcceptedSemanticRuntime.unavailableValidation(request,
+            org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.forRequest(request), status);
+        assertEquals(text.lastIndexOf(clause),
+            response.getNotifications().getFirst().getLexicalContext().getOffsetInDocument());
+      }
+    }
+    assertEquals(1, calls.get());
+  }
   @Test void unchangedSuccessfulInputDoesNotRepeatProducerOperations() throws Exception {
     var bootstrap=bootstrap((w,s,p,c)->{calls.incrementAndGet();return catalog;});var source=source("first");var key=AuthorityBootstrap.key(source,scope);
     for(int i=0;i<5;i++) assertSame(catalog,bootstrap.prepare(source,scope,key,()->false));

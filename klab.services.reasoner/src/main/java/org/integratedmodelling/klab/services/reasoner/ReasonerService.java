@@ -2013,9 +2013,17 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
             }
           }
           java.util.function.LongConsumer receipt = value -> submittedGeneration[0] = value;
-          var loaded = update == null
-              ? loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION, true, receipt)
-              : loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION, true, receipt, update);
+          ResourceSet loaded;
+          if (authorityReload != null) {
+            loaded = loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION,
+                true, receipt, null, true);
+          } else if (update != null) {
+            loaded = loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION,
+                true, receipt, update);
+          } else {
+            loaded = loadKnowledgeEntry(discovered, serviceScope(), NO_COMPILATION_CANCELLATION,
+                true, receipt);
+          }
           notifications.addAll(loaded.getNotifications());
           for (var resource : Utils.Collections.join(
               loaded.getNamespaces(), loaded.getBehaviors(), loaded.getResources(),
@@ -3894,6 +3902,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   ResourceSet loadKnowledgeEntry(
       Worldview worldview, Scope scope, CandidatePublicationCoordinator.Cancellation cancellation,
       boolean force, java.util.function.LongConsumer submittedGeneration, ComponentUpdate update) {
+    return loadKnowledgeEntry(worldview, scope, cancellation, force, submittedGeneration, update, false);
+  }
+
+  private ResourceSet loadKnowledgeEntry(
+      Worldview worldview, Scope scope, CandidatePublicationCoordinator.Cancellation cancellation,
+      boolean force, java.util.function.LongConsumer submittedGeneration, ComponentUpdate update,
+      boolean repositoryReload) {
     if (org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.enabled())
       org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.emit(
           org.integratedmodelling.klab.services.reasoner.internal.CandidateTrace.Event.LOAD_REQUEST,
@@ -3935,16 +3950,23 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         && worldview != null
         && !worldview.getOntologies().isEmpty()) {
       try {
-        attempt = update != null
-            ? candidateRuntime.beginComponentUpdate(worldview, scope, update)
-            : force ? candidateRuntime.beginPreflight(worldview, scope, true)
-                : candidateRuntime.beginPreflight(worldview, scope);
+        if (update != null) {
+          attempt = candidateRuntime.beginComponentUpdate(worldview, scope, update);
+        } else if (repositoryReload) {
+          attempt = candidateRuntime.beginAuthorityRepositoryReload(worldview, scope);
+        } else {
+          attempt = candidateRuntime.beginPreflight(worldview, scope, force);
+        }
       } catch (RuntimeException failure) {
         if (update == null) {
           candidateRuntime.invalidate(CandidateTrace.Reason.PREFLIGHT_EXCEPTION);
         }
-        return ResourceSet.empty(Notification.error(
-            "Authoritative bean preflight unavailable: " + failure.getMessage()));
+        String message = failure.getMessage();
+        if (failure instanceof org.integratedmodelling.klab.api.services.AuthorityConfigurationException rejection
+            && rejection.remedy() != null) {
+          message += ". Fix: " + rejection.remedy();
+        }
+        return ResourceSet.empty(Notification.error("Authoritative bean preflight unavailable: " + message));
       }
       if (!attempt.retry()) return ResourceSet.empty();
       worldview = attempt.snapshot();

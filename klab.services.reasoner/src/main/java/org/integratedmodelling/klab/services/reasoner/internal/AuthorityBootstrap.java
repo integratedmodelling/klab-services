@@ -39,10 +39,10 @@ public final class AuthorityBootstrap {
   }
   static final String CLEANUP_FAILURE_CODE = "AUTHORITY_BOOTSTRAP_OWNED_CLEANUP_FAILED";
   /** Only sanitized value data crosses the provider failure boundary or enters memoization. */
-  private record Failure(String message, boolean cleanupFailed, boolean bindingRejected) {
+  private record Failure(String message, boolean cleanupFailed, String rejectedBinding) {
     RuntimeException exception() {
-      RuntimeException result = bindingRejected
-          ? new AuthorityBindings.Rejected(message, null) : new IllegalStateException(message);
+      RuntimeException result = rejectedBinding == null ? new IllegalStateException(message)
+          : new AuthorityBindings.Rejected(rejectedBinding, message, null);
       if (cleanupFailed) result.addSuppressed(new IllegalStateException(CLEANUP_FAILURE_CODE));
       return result;
     }
@@ -103,6 +103,8 @@ public final class AuthorityBootstrap {
           AuthorityComponentResolver.bootstrapOwnerRevision(owner)));
       if (source.getMetadata().containsKey(AuthorityRepositories.REVISION))
         value.add(source.getMetadata().get(AuthorityRepositories.REVISION));
+      if (source.getMetadata().containsKey(LatestTaxaRelease.PIN_METADATA))
+        value.add(List.of(LatestTaxaRelease.PIN_METADATA, source.getMetadata().get(LatestTaxaRelease.PIN_METADATA)));
       return digest(JSON.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(value));
     } catch (Exception failure) { throw new IllegalArgumentException("Cannot fingerprint authority bootstrap input"); }
   }
@@ -232,11 +234,12 @@ public final class AuthorityBootstrap {
             source.getAuthorityBindings().size()),failure);
       } catch (Throwable loggingUnavailable) { /* Logging must never replace the bootstrap failure. */ }
       // Provider exceptions can contain private parameters, URLs, or headers.
-      boolean bindingRejected = failure instanceof AuthorityBindings.Rejected;
+      var rejection = failure instanceof AuthorityBindings.Rejected rejected ? rejected : null;
       var sanitized = new Failure(failure instanceof AuthorityIdentityResolver.LookupFailure lookup
-          ? lookup.diagnostic() : bindingRejected ? failure.getMessage()
+          ? lookup.diagnostic() : rejection != null ? rejection.getMessage()
           : "AUTHORITY_BOOTSTRAP_FAILED: "+failure.getClass().getSimpleName(),
-          failure instanceof OwnedCleanupFailure || failure.getSuppressed().length > 0, bindingRejected);
+          failure instanceof OwnedCleanupFailure || failure.getSuppressed().length > 0,
+          rejection == null ? null : rejection.binding);
       remember(expectedKey,new Outcome(startedEpoch,null,sanitized,null,null));
       throw sanitized.exception();
     }
@@ -273,7 +276,7 @@ public final class AuthorityBootstrap {
     if (previous == null || previous.failure() != null) return;
     outcomes.entrySet().removeIf(entry -> Objects.equals(previous.providerInput(), entry.getValue().providerInput()));
     remember(key, new Outcome(epoch.get(), null,
-        new Failure("AUTHORITY_IDENTITY_CACHE_MISS: retry live capture", false, false), null, null));
+        new Failure("AUTHORITY_IDENTITY_CACHE_MISS: retry live capture", false, null), null, null));
   }
 
   static Plan resolve(Worldview source, Scope owner) { return resolve(source,owner,null); }

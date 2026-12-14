@@ -37,6 +37,22 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### TAXA release selection and rejection diagnostics
+
+The December 14 authority fixture exercised a numeric pin, a startup with `datasetKey: "latest"`,
+an unchanged refresh, and an explicit reload after the alias advanced. Numeric pins made zero
+release-discovery requests before and after the change. The latest selector made one discovery
+request on startup and one on explicit reload, with zero on the unchanged refresh. The unchanged
+refresh reused its provider capture, and the changed release triggered one new provider bootstrap.
+Two attempts with the same rejected binding ran the provider once and returned the same source span
+both times. The IDE startup diagnostic test made zero document-validation requests and zero extra
+status polls.
+
+The public ChecklistBank `3LXR/simple` endpoint returned release `317037` in 283 bytes. The median of
+three warm metadata requests was 198.7 ms, with a range of 197.4–202.2 ms after one warm-up. This is
+the additional network cost of resolving `latest` before candidate validation. Numeric pins have
+no alias request. These are endpoint timings, independent of full-worldview compilation.
+
 ### Per-object predicates on instantiation
 
 The December 12 check compared local distribution `202612121355` at `19617421c` with

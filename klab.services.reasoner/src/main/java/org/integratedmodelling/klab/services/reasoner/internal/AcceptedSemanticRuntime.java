@@ -344,6 +344,8 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
 
   public record PreflightAttempt(Worldview snapshot, String key, long generation, boolean retry) {}
 
+  private final LatestTaxaRelease latestTaxaRelease = new LatestTaxaRelease();
+
   private volatile Map<String, String> submittedSources = Map.of();
 
   private record SearchLease(
@@ -443,16 +445,21 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
 
   /** Explicit administrator reloads bypass unchanged-input suppression and failure backoff. */
   public PreflightAttempt beginPreflight(Worldview snapshot, Scope scope, boolean force) {
-    return beginPreflight(snapshot, scope, force, null);
+    return beginPreflight(snapshot, scope, force, force, null);
+  }
+
+  public PreflightAttempt beginAuthorityRepositoryReload(Worldview snapshot, Scope scope) {
+    return beginPreflight(snapshot, scope, true, false, null);
   }
 
   public PreflightAttempt beginComponentUpdate(
       Worldview snapshot, Scope scope, AuthorityBootstrap.ComponentUpdate update) {
-    return beginPreflight(snapshot, scope, true, update);
+    return beginPreflight(snapshot, scope, true, false, update);
   }
 
   private PreflightAttempt beginPreflight(
-      Worldview snapshot, Scope scope, boolean force, AuthorityBootstrap.ComponentUpdate update) {
+      Worldview snapshot, Scope scope, boolean force, boolean refreshLatest,
+      AuthorityBootstrap.ComponentUpdate update) {
     synchronized (lifecycle) {
       if (closed)
         return new PreflightAttempt(null, "", coordinator.status().inputGeneration(), false);
@@ -467,6 +474,9 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
         update == null
             ? refreshAuthoritySelection(snapshot, scope)
             : factory.refreshAuthoritySelection(snapshot, scope, update));
+    if (factory.authorityBootstrapEnabled()) {
+      latestTaxaRelease.pin(owned, refreshLatest, coordinator.status().acceptedGeneration() == 0);
+    }
     var key = preflightKey(owned, scope);
     synchronized (lifecycle) {
       if (closed
