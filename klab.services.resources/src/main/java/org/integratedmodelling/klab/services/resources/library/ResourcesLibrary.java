@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.resources.library;
 
 import java.io.File;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.data.Metadata;
@@ -109,12 +110,19 @@ public class ResourcesLibrary {
                 + " in resource " + definition.get("urn")));
       }
     }
+    String adapter = definition.get("adapterType").toString();
+    var parameters = new LinkedHashMap<String, Object>();
+    if (definition.get("parameters") instanceof Map<?, ?> legacyParameters) {
+      legacyParameters.forEach((key, value) -> parameters.put(key.toString(), value));
+    }
+    adapter = LegacyGeospatialParameters.adapt(adapter, parameters);
+
     var builder =
         Resource.builder(definition.get("urn").toString())
             .withServiceId(service.serviceId())
             // the URN will likely change upon storage
             .withMetadata(Metadata.IM_ORIGINAL_URN, definition.get("urn").toString())
-            .withAdapterType(definition.get("adapterType").toString())
+            .withAdapterType(adapter)
             .withType(Artifact.Type.valueOf(definition.get("type").toString()));
 
     if (definition.containsKey("localName")) {
@@ -144,11 +152,7 @@ public class ResourcesLibrary {
       }
     }
 
-    if (definition.get("parameters") instanceof Map parameters) {
-      for (var key : parameters.keySet()) {
-        builder.withParameter(key.toString(), parameters.get(key));
-      }
-    }
+    parameters.forEach(builder::withParameter);
     if (definition.get("resourceTimestamp") instanceof Number timestamp) {
       builder.withResourceTimestamp(timestamp.longValue());
     }
