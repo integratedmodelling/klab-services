@@ -66,6 +66,27 @@ class AuditedSemanticFootprintsTest {
     }
   }
 
+  @Test void settingsAdapterRequiresItsOwnSignatureForBothPackagers() {
+    var hashes = Map.of(ADAPTER, "b89388e6df304b2bfff7e072b4b22e5c38746a938749e47d883c837064ecb9b4",
+        "org.integratedmodelling.generators.utils.RandomShapes",
+        "ae6d9d6b1ce7bb226a679450666c166bab1b9f354efdffbd23c4f86cf3242f08");
+    var parameters = List.of(Urn.class, Storage.DoubleScanner.class, Data.Builder.class,
+        Geometry.class, Observable.class, Scope.class);
+    var prefix = ADAPTER + "#encode(" + String.join(",", parameters.stream().map(Class::getName).toList());
+    var kind = AuditedSemanticFootprints.Kind.DECLARED_OBSERVABLE;
+    for (var inventory : List.of(
+        "e6bc93d38a4c580d9dec7dcd80879adcae104bee79fffca857b1240002a1d299",
+        "51ddeaf4b6515e19e530a4001d7d822b90d4cf45ee4978512addcd9bf6e7863d")) {
+      var version = Version.create("1.0-SNAPSHOT");
+      var component = "klab.component.generators";
+      var current = prefix + ",org.integratedmodelling.klab.api.collections.Parameters):void:instance";
+      assertTrue(AuditedSemanticFootprints.attest(new AuditedSemanticFootprints.Evidence(
+          component, version, "a".repeat(64), inventory, current, hashes), kind).isPresent());
+      assertTrue(AuditedSemanticFootprints.attest(new AuditedSemanticFootprints.Evidence(
+          component, version, "a".repeat(64), inventory, prefix + "):void:instance", hashes), kind).isEmpty());
+    }
+  }
+
   @Test void realAdapterAndHelperAreBoundOnlyForAuditedObjectsBranch() throws Exception {
     var archive=fixture();
     try (var loader=loader(archive)) {

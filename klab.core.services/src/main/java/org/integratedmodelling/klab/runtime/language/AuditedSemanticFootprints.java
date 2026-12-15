@@ -22,7 +22,7 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
  *
  * <p>Complete content inventories cover generator revisions dc6b7e7, d782839, 3af2f65,
  * and the event geometry fallback based on 3af2f65, including its package check and the random URN
- * type lookup fix.
+ * type lookup fix and settings parameter (6b9b066).
  * ZIP packaging, manifest Built-Date/Built-By and POM CRLF/LF are not executable identity.
  * Every other entry and manifest attribute remains checked. Unknown content is not independence.
  */
@@ -57,13 +57,16 @@ public final class AuditedSemanticFootprints {
       + "org.integratedmodelling.klab.api.knowledge.Observable,"
       + "org.integratedmodelling.klab.api.lang.ServiceCall,"
       + "org.integratedmodelling.klab.api.scope.Scope):org.integratedmodelling.klab.api.knowledge.Concept:static";
-  private static final String ENCODER_SIGNATURE = ADAPTER + "#encode("
+  private static final String ENCODER_PREFIX = ADAPTER + "#encode("
       + "org.integratedmodelling.klab.api.knowledge.Urn,"
       + "org.integratedmodelling.klab.api.data.Storage$DoubleScanner,"
       + "org.integratedmodelling.klab.api.data.Data$Builder,"
       + "org.integratedmodelling.klab.api.geometry.Geometry,"
       + "org.integratedmodelling.klab.api.knowledge.Observable,"
-      + "org.integratedmodelling.klab.api.scope.Scope):void:instance";
+      + "org.integratedmodelling.klab.api.scope.Scope";
+  private static final String ENCODER_SIGNATURE = ENCODER_PREFIX + "):void:instance";
+  private static final String SETTINGS_ENCODER_SIGNATURE = ENCODER_PREFIX
+      + ",org.integratedmodelling.klab.api.collections.Parameters):void:instance";
   private static final Map<String, String> CATEGORY_HASHES = Map.of(CATEGORIES,
       "bcc317fab6a41ec38d9a309e8e99115abc0b2f3d2df64e78772ab010e77ba4fc");
   private static final Map<String, String> AUTHORED_CATEGORY_HASHES = Map.of(CATEGORIES,
@@ -118,7 +121,12 @@ public final class AuditedSemanticFootprints {
     return Map.copyOf(files);
   }
 
-  private record Reviewed(Kind categoryKind, Map<String, String> category, Map<String, String> adapter) {
+  private record Reviewed(Kind categoryKind, Map<String, String> category, Map<String, String> adapter,
+      String encoderSignature) {
+    Reviewed(Kind categoryKind, Map<String, String> category, Map<String, String> adapter) {
+      this(categoryKind, category, adapter, ENCODER_SIGNATURE);
+    }
+
     Map<String, String> classes(Kind kind) {
       return kind == Kind.DECLARED_OBSERVABLE ? adapter : category;
     }
@@ -146,6 +154,14 @@ public final class AuditedSemanticFootprints {
         ADAPTER, "75daf6ad6da6747567c06cbfcc2356c4b2a24f26060d8e6609fccaf47802a5cd",
         SHAPES, fallback.adapter().get(SHAPES)));
     results.put("2953193f5d5fdbbc70e30407d1f9a73763a3796c18476cee05e75b16bccb0a32", namespaceTypes);
+    // 6b9b066 adds a public name setting and an unused settings argument to encode.
+    // The object branch and RandomShapes are unchanged. Only Created-By differs between builds.
+    var settings = new Reviewed(namespaceTypes.categoryKind(), namespaceTypes.category(), Map.of(
+        ADAPTER, "b89388e6df304b2bfff7e072b4b22e5c38746a938749e47d883c837064ecb9b4",
+        SHAPES, namespaceTypes.adapter().get(SHAPES)), SETTINGS_ENCODER_SIGNATURE);
+    // Maven JAR Plugin 3.3.0 and 3.4.1, respectively.
+    results.put("e6bc93d38a4c580d9dec7dcd80879adcae104bee79fffca857b1240002a1d299", settings);
+    results.put("51ddeaf4b6515e19e530a4001d7d822b90d4cf45ee4978512addcd9bf6e7863d", settings);
     return Map.copyOf(results);
   }
 
@@ -209,7 +225,10 @@ public final class AuditedSemanticFootprints {
         || !COMPONENT.equals(component.id()) || !COMPONENT_VERSION.equals(component.version()))
       return Optional.empty();
     String expectedSignature = kind == Kind.DECLARED_OBSERVABLE ? ENCODER_SIGNATURE : CATEGORY_SIGNATURE;
-    if (!expectedSignature.equals(signature(method))) return Optional.empty();
+    String actualSignature = signature(method);
+    if (!expectedSignature.equals(actualSignature)
+        && !(kind == Kind.DECLARED_OBSERVABLE && SETTINGS_ENCODER_SIGNATURE.equals(actualSignature)))
+      return Optional.empty();
     try {
       Path archive = component.sourceArchive().toPath().toRealPath();
       if (!Files.isRegularFile(archive)) return Optional.empty();
@@ -238,7 +257,7 @@ public final class AuditedSemanticFootprints {
       // Never attest a mixture of class/helper bytes and an archive replaced during inspection.
       String after = archiveDigest(archive);
       if (!before.equals(after)) return Optional.empty();
-      return attest(new Evidence(component.id(), component.version(), before, inventory, signature(method), hashes), kind);
+      return attest(new Evidence(component.id(), component.version(), before, inventory, actualSignature, hashes), kind);
     } catch (Exception | LinkageError unavailable) {
       // Failure to inspect is unknown execution coverage, not absence of authority use.
       return Optional.empty();
@@ -257,7 +276,7 @@ public final class AuditedSemanticFootprints {
     var review = evidence.inventoryHash() == null ? null : REVIEWS.get(evidence.inventoryHash());
     if (review == null) return Optional.empty();
     var hashes = review.classes(kind);
-    var signature = kind == Kind.DECLARED_OBSERVABLE ? ENCODER_SIGNATURE : CATEGORY_SIGNATURE;
+    var signature = kind == Kind.DECLARED_OBSERVABLE ? review.encoderSignature() : CATEGORY_SIGNATURE;
     if (!signature.equals(evidence.methodSignature()) || !hashes.equals(evidence.classHashes()))
       return Optional.empty();
     var actualKind = kind == Kind.DECLARED_OBSERVABLE ? kind : review.categoryKind();
