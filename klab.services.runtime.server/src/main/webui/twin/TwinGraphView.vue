@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { diagramId, layoutChart, toSprotty, type FlowChart } from "@klab-dashboard/flowchart/model";
+import { FlowChartViewer } from "@klab-dashboard/plugin-api";
 import { createViewer } from "@klab-dashboard/flowchart/viewer";
 import type { DashboardContext } from "@klab-dashboard/types";
 
@@ -9,6 +10,7 @@ interface GraphNode {
   name: string;
   kind: string;
   detail: string;
+  openEO?: FlowChart | null;
 }
 
 interface TwinGraph {
@@ -25,6 +27,13 @@ const id = diagramId("twin-graph");
 const stage = ref<HTMLElement>();
 const graph = shallowRef<TwinGraph>();
 const selected = shallowRef<GraphNode>();
+const processOpen = ref(false);
+
+async function loadProcessChart(): Promise<FlowChart> {
+  const chart = selected.value?.openEO;
+  if (!chart) throw new Error("This actuator has no openEO graph");
+  return chart;
+}
 const loading = ref(true);
 const error = ref("");
 const listOpen = ref(window.matchMedia("(min-width: 660px)").matches);
@@ -48,6 +57,7 @@ function readLabel(kind: string) {
 }
 
 function select(id: string) {
+  if (selected.value?.id !== id) processOpen.value = false;
   selected.value = elements.get(id);
 }
 
@@ -65,6 +75,7 @@ async function reload() {
   const { signal } = request;
   loading.value = true;
   error.value = "";
+  processOpen.value = false;
   selected.value = undefined;
   graph.value = undefined;
   elements.clear();
@@ -163,6 +174,11 @@ onBeforeUnmount(() => {
         <div v-if="selected" class="graph-selection" aria-label="Selected graph element">
           <strong>{{ selected.name }}</strong><span>{{ selected.kind }}</span>
           <span v-if="selected.detail && selected.detail !== selected.name">{{ selected.detail }}</span>
+          <q-btn v-if="selected.openEO" flat dense no-caps label="openEO processes"
+            :aria-expanded="processOpen" @click="processOpen = !processOpen" />
+        </div>
+        <div v-if="processOpen && selected?.openEO" class="actuator-process-chart">
+          <FlowChartViewer :key="selected.id" :url="selected.id" :load="loadProcessChart" />
         </div>
       </div>
     </div>
@@ -190,6 +206,7 @@ onBeforeUnmount(() => {
 .graph-list-scroll button:is(:hover, [aria-pressed="true"]) { background: var(--klab-selection); }
 .graph-list-scroll small, .graph-list-scroll p { color: var(--klab-muted); }
 .graph-stage { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--klab-background); }
+.actuator-process-chart { flex: 0 1 auto; min-height: 0; max-height: 70%; overflow: auto; --klab-flowchart-height: 280px; }
 .graph-canvas, .graph-stage :deep(.graph-canvas) { flex: 1; min-height: 0; overflow: hidden; }
 .graph-stage :deep(.graph-canvas > svg) { display: block; width: 100%; height: 100%; }
 .graph-hidden { position: absolute; visibility: hidden; width: 0; height: 0; overflow: hidden; }

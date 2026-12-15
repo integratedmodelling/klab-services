@@ -229,6 +229,22 @@ class DashboardTwinCatalogTest {
             (resolve)-[:TRIGGERED]->(:Activity {name:'Foreign activity', ownerContextId:'alice.private'}),
             (ctx)-[:HAS_CHILD]->(:Actuator {name:'Outside dataflow'})
           """);
+      var actuator = new org.integratedmodelling.common.runtime.ActuatorImpl();
+      actuator.setName("Read elevation");
+      var observable = new org.integratedmodelling.common.knowledge.ObservableImpl();
+      observable.setUrn("test:Elevation");
+      actuator.setOperationObservable(observable);
+      org.integratedmodelling.klab.api.documentation.OpenEOProcessGraph.capture(
+          actuator, 0, "urn:klab:test:openEO:elevation", "a".repeat(64), Map.of("version", 1,
+              "graph", Map.of("nodes", List.of(Map.of("id", "load", "process", "load_collection",
+                  "result", true)), "edges", List.of())));
+      db.executeTransactionally("""
+          MATCH (:Context {id:'alice.open'})-[:HAS_DATAFLOW]->(:Dataflow)-[:HAS_CHILD]->(:Actuator)
+            -[:HAS_CHILD]->(reader:Actuator {name:'Read elevation'})
+          SET reader.dataJson = $data
+          """, Map.of("data", graph.actuatorData(actuator)));
+
+      before = calls.get();
       var dataflow = graph.getTwinGraph("alice.open", TwinGraphKind.DATAFLOW, null);
       assertEquals(List.of("Dataflow", "Elevation output", "Read elevation"),
           dataflow.nodes().stream().map(TwinGraphNode::name).toList());
@@ -236,6 +252,14 @@ class DashboardTwinCatalogTest {
       assertEquals(dataflow.nodes().get(1).id(), dataflow.links().stream()
           .filter(link -> link.source().equals(dataflow.root())).findFirst().orElseThrow().target());
       assertEquals(2, dataflow.links().size());
+      assertEquals(1, calls.get() - before, "The committed topology shares the bounded graph read");
+      assertNull(dataflow.nodes().get(1).openEO());
+      var openEO = dataflow.nodes().get(2).openEO();
+      assertNotNull(openEO);
+      assertEquals("load_collection (load) · result",
+          openEO.getRoot().getChildren().getFirst().getChildren().getFirst().getLabels().getFirst().getText());
+      var reloaded = graph.getTwinGraph("alice.open", TwinGraphKind.DATAFLOW, null).nodes().get(2);
+      assertEquals(Utils.Json.asString(openEO), Utils.Json.asString(reloaded.openEO()));
 
       var provenance = graph.getTwinGraph("alice.open", TwinGraphKind.PROVENANCE, null);
       assertEquals(10, provenance.nodes().size());
@@ -328,6 +352,9 @@ class DashboardTwinCatalogTest {
 
   private static final class Fixture extends KnowledgeGraphNeo4j {
     Fixture(Driver driver) { this.driver = driver; }
+    Object actuatorData(org.integratedmodelling.klab.api.services.runtime.Actuator actuator) {
+      return asParameters(actuator).get("dataJson");
+    }
     @Override public KnowledgeGraph contextualize(DigitalTwin.Configuration config, UserScope scope) {
       throw new UnsupportedOperationException();
     }

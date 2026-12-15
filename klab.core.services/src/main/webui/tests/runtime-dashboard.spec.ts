@@ -403,6 +403,7 @@ test("a twin-bound k.Actors app can compose independent explorer panels", async 
 });
 
 test("the twin map browses observations, switches observers and retains map controls", async ({ page, context }) => {
+  test.setTimeout(60_000);
   await dashboard(context, true);
   const twinPath = "/ui/session-monitor?twin=public.estuary";
   const observers = [{ id: "11", name: "Field observer", cohort: "Survey team" },
@@ -474,7 +475,18 @@ test("the twin map browses observations, switches observers and retains map cont
       root: "flow", truncated: false,
       nodes: [
         { id: "flow", name: "Dataflow", kind: "Dataflow", detail: "" },
-        { id: "actuator", name: "Read elevation", kind: "Actuator", detail: "geo:Elevation" },
+        { id: "actuator", name: "Read elevation", kind: "Actuator", detail: "geo:Elevation",
+          openEO: { root: { id: "processes", children: [{
+            id: "openeo-0", labels: [{ text: "openEO process graph" }], metadata: { expandable: true },
+            children: [
+              { id: "load", labels: [{ text: "load_collection (source)" }] },
+              { id: "reduce", labels: [{ text: "reduce_dimension (output)" }], children: [{
+                id: "callback", labels: [{ text: "Callback: reducer" }], metadata: { expandable: true },
+                children: [{ id: "mean", labels: [{ text: "mean (source) · result" }] }],
+              }] },
+            ],
+            edges: [{ id: "data", sources: ["load"], targets: ["reduce"], labels: [{ text: "data" }] }],
+          }] } } },
       ],
       links: [{ id: "output", source: "flow", target: "actuator", kind: "HAS_CHILD" }],
     } });
@@ -551,9 +563,29 @@ test("the twin map browses observations, switches observers and retains map cont
   await expect(flow.getByLabel("Selected graph element")).toContainText("geo:Elevation");
   await flow.getByRole("button", { name: "Fit graph" }).click();
   expect(graphRequests).toEqual(["dataflow"]);
+  const expandOpenEO = async () => {
+    await flow.getByRole("button", { name: "openEO processes" }).click();
+    const diagram = flow.getByRole("region", { name: "Process diagram" });
+    const process = diagram.getByRole("button", { name: /openEO process graph/ });
+    await expect(process).toHaveAttribute("aria-expanded", "false");
+    await expect(diagram.getByText("load_collection (source)", { exact: true })).toHaveCount(0);
+    await process.click();
+    await expect(diagram.getByText("load_collection (source)", { exact: true })).toBeVisible();
+    await expect(diagram.locator(".sprotty-edge .arrow")).toBeVisible();
+    const callback = diagram.getByRole("button", { name: /Callback: reducer/ });
+    await callback.click();
+    await expect(diagram.getByText("mean (source) · result", { exact: true })).toBeVisible();
+    await process.click();
+    await expect(diagram.getByText("mean (source) · result", { exact: true })).toHaveCount(0);
+  };
+  await expandOpenEO();
+  expect(graphRequests).toEqual(["dataflow"]);
   await flow.getByRole("button", { name: "Reload graph" }).click();
   await expect.poll(() => graphRequests).toEqual(["dataflow", "dataflow"]);
+  await expect(flow.getByRole("button", { name: "Reload graph" })).toBeEnabled();
   await expect(flow.locator(".sprotty-edge .arrow")).toBeVisible();
+  await actuator.click();
+  await expandOpenEO();
   await page.getByRole("button", { name: "Back to map" }).click();
   await expect(panel.getByRole("searchbox")).toHaveValue("meadow");
   expect(treeRequests).toEqual(["", "parent=21", "q=meadow"]);

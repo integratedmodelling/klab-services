@@ -75,6 +75,8 @@ import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
 import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.utilities.Utils;
+import org.integratedmodelling.klab.api.documentation.FlowChart;
+import org.integratedmodelling.klab.api.documentation.OpenEOProcessGraph;
 import org.locationtech.jts.io.ParseException;
 import org.locationtech.jts.io.WKBReader;
 import org.neo4j.cypherdsl.core.*;
@@ -5228,7 +5230,21 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
   }
 
-  public record TwinGraphNode(String id, String name, String kind, String detail) {}
+  public record TwinGraphNode(String id, String name, String kind, String detail,
+      FlowChart openEO) {
+    public TwinGraphNode(String id, String name, String kind, String detail) {
+      this(id, name, kind, detail, null);
+    }
+  }
+
+  static FlowChart openEOChart(String dataJson) {
+    if (dataJson == null) return null;
+    try {
+      return OpenEOProcessGraph.chart(Utils.Json.parseObject(dataJson, Parameters.class));
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
 
   public record TwinGraphLink(String id, String source, String target, String kind) {}
 
@@ -5277,19 +5293,22 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           [node IN nodes | {id:elementId(node),
             name:substring(coalesce(node.name,node.observable,node.type,toString(node.id)),0,100),
             kind:head([label IN labels(node) WHERE label IN ['Dataflow','Provenance','Actuator','Activity','Agent']]),
-            detail:substring(coalesce(node.type,node.observable,''),0,160)}] AS nodes,
+            detail:substring(coalesce(node.type,node.observable,''),0,160),
+            actuatorData: CASE WHEN $dataflow AND node:Actuator
+              AND node.dataJson CONTAINS $openEOKey THEN node.dataJson ELSE null END}] AS nodes,
           links[..$linkLimit] AS links, moreNodes OR size(links) > $linkLimit AS truncated
         """.formatted(kind.rootLink, kind.rootLabel, kind.rootLink, kind.rootLabel,
             kind.links, kind.step, kind.links, kind.step),
         Map.of("id", twinId, "nodeLimit", TWIN_GRAPH_NODES,
-            "linkLimit", TWIN_GRAPH_LINKS, "linkSample", TWIN_GRAPH_LINKS + 1), scope);
+            "linkLimit", TWIN_GRAPH_LINKS, "linkSample", TWIN_GRAPH_LINKS + 1,
+            "dataflow", kind == TwinGraphKind.DATAFLOW, "openEOKey", OpenEOProcessGraph.DATA_KEY), scope);
     if (result == null) throw new KlabStorageException("The twin graph is unavailable");
     if (result.records().isEmpty()) return new TwinGraph(null, List.of(), List.of(), false);
     var row = result.records().getFirst();
     return new TwinGraph(row.get("root").asString(),
         row.get("nodes").asList(node -> new TwinGraphNode(node.get("id").asString(),
             node.get("name").asString(node.get("kind").asString()), node.get("kind").asString(),
-            node.get("detail").asString())),
+            node.get("detail").asString(), openEOChart(node.get("actuatorData").asString(null)))),
         row.get("links").asList(link -> new TwinGraphLink(link.get("id").asString(),
             link.get("source").asString(), link.get("target").asString(), link.get("kind").asString())),
         row.get("truncated").asBoolean());

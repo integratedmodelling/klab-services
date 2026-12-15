@@ -52,9 +52,13 @@ public final class DataflowFlowChartAdapter implements FlowChart.Adapter<Dataflo
           int i = 0;
           for (var call : actuator.getComputation()) {
             String callId = id + "-call-" + i;
-            n.node(callId, c -> c.label(call.getUrn()).metadata("kind", "contextualizer")
-                .metadata("parameters", value(call.getParameters(), 0))
-                .metadata("requiredVersion", call.getRequiredVersion() == null ? null : call.getRequiredVersion().toString()));
+            int computationIndex = i;
+            n.node(callId, c -> {
+              c.label(call.getUrn()).metadata("kind", "contextualizer")
+                  .metadata("parameters", value(call.getParameters(), 0))
+                  .metadata("requiredVersion", call.getRequiredVersion() == null ? null : call.getRequiredVersion().toString());
+              OpenEOProcessGraph.addComputation(c, callId, actuator, computationIndex);
+            });
             if (i > 0) n.link(id + "-sequence-" + i, id + "-call-" + (i - 1), callId);
             i++;
           }

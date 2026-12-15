@@ -103,6 +103,65 @@ class ActuatorPersistenceTest {
     assertTrue(restored.getComputation().isEmpty());
   }
 
+  @Test
+  void openEOProcessesKeepTheirOwnTopologyAfterReload() {
+    var actuator = new ActuatorImpl();
+    actuator.setId(44);
+    actuator.setName("openEO calculation");
+    var observable = new org.integratedmodelling.common.knowledge.ObservableImpl();
+    observable.setUrn("test:Elevation");
+    actuator.setOperationObservable(observable);
+    actuator.setActuatorType(Actuator.Type.RESOLVE);
+    actuator.getComputation().add(new ServiceCallImpl("resource.first"));
+    actuator.getComputation().add(new ServiceCallImpl("resource.second"));
+
+    var resource = new org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl();
+    resource.setAdapterType("openeo");
+    resource.setUrn("urn:klab:test:openEO:first#runtime=private");
+    resource.getMetadata().put("openeo.definitionSha256", "a".repeat(64));
+    resource.getMetadata().put("openeo.processGraph", """
+        {"version":1,"graph":{"nodes":[
+          {"id":"source","process":"load_collection","result":false,"arguments":{"literal":"secret"}},
+          {"id":"output","process":"reduce_dimension","result":true,"callbacks":{"reducer":{
+            "nodes":[{"id":"source","process":"mean","result":true}],"edges":[]}}}
+        ],"edges":[{"source":"source","target":"output","argument":"data"}]}}
+        """);
+    org.integratedmodelling.klab.services.runtime.OpenEOActuatorGraph.capture(actuator, 0, resource);
+
+    resource.setUrn("urn:klab:test:openEO:second");
+    resource.getMetadata().put("openeo.definitionSha256", "b".repeat(64));
+    resource.getMetadata().put("openeo.processGraph", """
+        {"version":1,"graph":{"nodes":[{"id":"source","process":"max","result":true}],"edges":[]}}
+        """);
+    org.integratedmodelling.klab.services.runtime.OpenEOActuatorGraph.capture(actuator, 1, resource);
+    org.integratedmodelling.klab.services.runtime.OpenEOActuatorGraph.capture(actuator, 0, resource);
+
+    var graph = new GraphFixture();
+    var stored = graph.asParameters(actuator);
+    var restored = graph.decode(stored);
+    var key = org.integratedmodelling.klab.api.documentation.OpenEOProcessGraph.DATA_KEY;
+    org.junit.jupiter.api.Assertions.assertNotNull(actuator.getData().get(key));
+    assertEquals(actuator.getData().get(key), restored.getData().get(key));
+    String json = (String) stored.get("dataJson");
+    assertTrue(!json.contains("secret") && !json.contains("private"));
+
+    var dashboard = KnowledgeGraphNeo4j.openEOChart(json);
+    var groups = dashboard.getRoot().getChildren();
+    assertEquals(2, groups.size());
+    var first = groups.getFirst();
+    assertEquals("a".repeat(64), first.getMetadata().get("definitionSha256"));
+    assertEquals(List.of(first.getChildren().getFirst().getId()), first.getEdges().getFirst().getSources());
+    assertEquals(List.of(first.getChildren().get(1).getId()), first.getEdges().getFirst().getTargets());
+    assertEquals("mean (source) · result",
+        first.getChildren().get(1).getChildren().getFirst().getChildren().getFirst().getLabels().getFirst().getText());
+    assertEquals("max (source) · result",
+        groups.get(1).getChildren().getFirst().getLabels().getFirst().getText());
+    var calls = new org.integratedmodelling.klab.api.documentation.DataflowFlowChartAdapter()
+        .adapt(restored).getRoot().getChildren().getFirst().getChildren();
+    assertEquals(true, calls.getFirst().getChildren().getFirst().getMetadata().get("expandable"));
+    assertEquals("b".repeat(64), calls.get(1).getChildren().getFirst().getMetadata().get("definitionSha256"));
+  }
+
   private static class GraphFixture extends KnowledgeGraphNeo4j {
     Actuator decode(Map<String, Object> properties) {
       var record = (Record) Proxy.newProxyInstance(Record.class.getClassLoader(),

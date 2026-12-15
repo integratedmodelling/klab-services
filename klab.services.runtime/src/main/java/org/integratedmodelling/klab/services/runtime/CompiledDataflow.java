@@ -2599,7 +2599,7 @@ public class CompiledDataflow {
     private MemberClassifierExecutor classifier;
     private MemberCharacterizerExecutor characterizer;
     private final Map<String, Boolean> updateResults = new HashMap<>();
-    private final org.integratedmodelling.klab.api.documentation.FlowChart planChart;
+    private org.integratedmodelling.klab.api.documentation.FlowChart planChart;
     protected List<ContextualExecutor> executors = new ArrayList<>();
     private final Map<
             ContextualExecutor,
@@ -2622,15 +2622,20 @@ public class CompiledDataflow {
       var initialization = actuator.getData().get(InitializationOutputs.DATA_KEY);
       this.initializationOutputs = initialization == null ? null
           : Utils.Json.parseObject(initialization.toString(), InitializationOutputs.class);
-      var adapter =
-          new org.integratedmodelling.klab.api.documentation.DataflowFlowChartAdapter(actuator);
-      this.planChart =
-          sourceDataflow == null
-              ? adapter.adapt(rootActuator == null ? actuator : rootActuator)
-              : adapter.adapt(sourceDataflow);
       this.observation = actuator.getObservation();
       if (observation != null) defineLocalNames(actuator, this.localReferences);
       this.operational = compile(actuator);
+    }
+
+    private synchronized org.integratedmodelling.klab.api.documentation.FlowChart planChart() {
+      if (planChart == null) {
+        var adapter =
+            new org.integratedmodelling.klab.api.documentation.DataflowFlowChartAdapter(actuator);
+        planChart = sourceDataflow == null
+            ? adapter.adapt(rootActuator == null ? actuator : rootActuator)
+            : adapter.adapt(sourceDataflow);
+      }
+      return planChart;
     }
 
     private boolean compile(Actuator actuator) {
@@ -2794,6 +2799,7 @@ public class CompiledDataflow {
                 return false;
               }
               executors.add(executor);
+              OpenEOActuatorGraph.capture(actuator, computationIndex - 1, callInfo.resource());
             }
             case EXPRESSION_RESOLVER, LUT_RESOLVER, CONSTANT_RESOLVER -> {
               (scalarBuilder == null
@@ -3110,7 +3116,7 @@ public class CompiledDataflow {
 
       var contextualization =
           createContextualizationActivity(
-              planChart, observation, contextScope.getActivity(), geometry);
+              planChart(), observation, contextScope.getActivity(), geometry);
       org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(
           contextualization, contextScope.getObserver());
       if (observation.getObservable().getSemantics().isCollective())
@@ -3574,7 +3580,7 @@ public class CompiledDataflow {
               "Classification of " + actuator.getOperationObservable());
       activity
           .getMetadata()
-          .put(org.integratedmodelling.klab.api.data.Metadata.IM_DATAFLOW_GRAPH, planChart);
+          .put(org.integratedmodelling.klab.api.data.Metadata.IM_DATAFLOW_GRAPH, planChart());
       var executionScope = contextScope.executing(activity);
       try {
         var completed = new HashMap<String, List<Observation>>();
@@ -3688,7 +3694,7 @@ public class CompiledDataflow {
               "Characterization of " + actuator.getOperationObservable());
       activity
           .getMetadata()
-          .put(org.integratedmodelling.klab.api.data.Metadata.IM_DATAFLOW_GRAPH, planChart);
+          .put(org.integratedmodelling.klab.api.data.Metadata.IM_DATAFLOW_GRAPH, planChart());
       var executionScope = contextScope.within(member).executing(activity);
       try {
         for (var child : actuator.getChildren()) {
