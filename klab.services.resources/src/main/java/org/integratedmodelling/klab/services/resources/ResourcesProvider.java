@@ -3024,6 +3024,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         urn, ResourceCatalog.Revision.of(resource), ResourceCatalog.fields(resource),
         status.getOwner(), serviceId(), status.getType(), status.getStage(), status.getReviewStatus(), permissions,
         permissions.contains(CRUDOperation.UPDATE) && allowsTemporaryUpdate(isLocal(), status),
+        isUserCertificateAuthenticated() && scope.getUser().isAuthenticated()
+            && permissions.contains(CRUDOperation.ADMINISTER),
         status.isPublished(), status.getAuthoritativeResourceUrn(), status.getPermissionsOwnerUrn(),
         rights == null ? null : rights.toString(),
         resource.getLocalFiles().stream().map(File::getName).toList(),
@@ -3031,6 +3033,65 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
             Objects.toString(previous.getVersion(), null), previous.getTimestamp(),
             previous.getMetadata().get(Metadata.DC_LABEL, String.class))).toList(),
         adapter == null ? List.of() : adapter.getParameters(), resource.getNotifications());
+  }
+
+  public synchronized List<ResourceCatalogValidator.Issue> validateCatalogResource(
+      String urn, ResourceCatalog.ValidationEdit edit, UserScope scope) {
+    var permissions = catalogPermissions(resourcesKbox.getStatus(urn, null), scope);
+    if (!permissions.contains(CRUDOperation.UPDATE_METADATA))
+      throw new KlabResourceAccessException("You do not have permission to edit this resource");
+    var resource = requireCatalogRevision(urn, edit.revision());
+    if (edit.fields() != null) {
+      if (!permissions.contains(CRUDOperation.UPDATE)
+          && edit.fields().fieldNames().hasNext()
+          && (edit.fields().size() != 1 || !edit.fields().has("metadata")))
+        throw new KlabResourceAccessException("You do not have permission to validate these changes");
+      if (!edit.fields().isEmpty()) {
+        resource = Utils.Json.parseObject(Utils.Json.asString(resource), ResourceImpl.class);
+        ResourceCatalog.apply(resource, edit.fields());
+      }
+    }
+    var issues = catalogIssues(resource, edit.retainedFiles(), scope);
+    if (edit.version() != null && permissions.contains(CRUDOperation.UPDATE)) {
+      try {
+        var version = Version.create(edit.version().strip());
+        if (resource.getVersion() != null && !version.greater(resource.getVersion()))
+          throw new IllegalArgumentException();
+      } catch (RuntimeException invalid) {
+        issues.add(new ResourceCatalogValidator.Issue(ResourceCatalogValidator.Section.OVERVIEW,
+            "version", "Enter a version newer than " + resource.getVersion()));
+      }
+    }
+    return issues;
+  }
+
+  private List<ResourceCatalogValidator.Issue> catalogIssues(
+      Resource resource, List<Integer> retainedFiles, UserScope scope) {
+    var adapterType = resource.getAdapterType();
+    var coords = adapterType == null || adapterType.isBlank() ? null : Version.splitVersion(adapterType);
+    var adapter = coords == null ? null
+        : getComponentRegistry().getAdapter(coords.getFirst(), coords.getSecond(), scope);
+    var files = resource.getLocalFiles();
+    var issues = ResourceCatalogValidator.validate(resource, serviceName(),
+        adapter == null ? List.of() : adapter.getParameters(), file ->
+            retainedFiles == null || retainedFiles.contains(files.indexOf(file)));
+    if (coords != null && adapter == null)
+      issues.add(new ResourceCatalogValidator.Issue(ResourceCatalogValidator.Section.OVERVIEW,
+          "adapter", "The saved resource's adapter is unavailable"));
+    return issues;
+  }
+
+  public synchronized Resource prepareCatalogPublication(
+      String urn, ResourceCatalog.Revision revision, String targetServiceName, UserScope scope) {
+    var resource = requireCatalogRevision(urn, revision);
+    requireValidCatalogResource(catalogIssues(resource, null, scope));
+    return prepareResourcePublication(urn, targetServiceName, scope);
+  }
+
+  private static void requireValidCatalogResource(List<ResourceCatalogValidator.Issue> issues) {
+    if (!issues.isEmpty()) throw new KlabIllegalArgumentException(issues.stream()
+        .map(ResourceCatalogValidator.Issue::message).distinct()
+        .collect(java.util.stream.Collectors.joining(" · ")));
   }
 
   public synchronized ResourceSet saveCatalogResource(
@@ -3081,6 +3142,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
             : getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath();
         staged.apply(resource, edit.retainedFiles(), uploads, directory);
       }
+      if (!edit.temporary()) requireValidCatalogResource(catalogIssues(resource, null, scope));
       var result = ingestResource(resource, edit.temporary() ? SubmissionMode.REPLACE : SubmissionMode.UPDATE, scope);
       if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications())) staged.commit();
       return result;
@@ -3514,7 +3576,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       String authoritativeServiceId,
       String authoritativeResourceUrn,
       UserScope scope) {
-    if (!isLocal()
+    if (!(isLocal() || isUserCertificateAuthenticated())
         || resourceUrn == null
         || resourceUrn.isBlank()
         || authoritativeServiceId == null
@@ -3756,6 +3818,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     return CompletableFuture.supplyAsync(() -> ingestResource(resource, scope));
   }
 
+  public boolean isUserCertificateAuthenticated() {
+    return serviceScope() != null && serviceScope().getIdentity() instanceof UserIdentity user
+        && user.isAuthenticated() && !user.isAnonymous();
+  }
+
   public boolean resourceReviewEnabled() {
     return !isLocal() && serviceScope() != null
         && serviceScope().getIdentity() instanceof org.integratedmodelling.klab.api.identities.PartnerIdentity;
@@ -3771,7 +3838,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   @Override
   public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
-    if (!isLocal() || !catalogPermissions(resourcesKbox.getStatus(resourceUrn, null), scope)
+    if (!(isLocal() || isUserCertificateAuthenticated())
+        || !catalogPermissions(resourcesKbox.getStatus(resourceUrn, null), scope)
         .contains(CRUDOperation.ADMINISTER))
       throw new KlabResourceAccessException("Prepare publication on the local service as the resource owner or an administrator");
     var resource = (ResourceImpl) resourcesKbox.getResource(resourceUrn, Version.ANY_VERSION);

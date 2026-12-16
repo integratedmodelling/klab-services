@@ -49,6 +49,7 @@ class ResourceCatalogTest {
     when(configuration.getPermissions()).thenReturn(Map.of());
     doReturn(configuration).when(provider).getServiceConfiguration();
     doReturn("resources").when(provider).serviceId();
+    doReturn("service").when(provider).serviceName();
     status.setUrn(URN);
     status.setKnowledgeClass(KnowledgeClass.RESOURCE);
     status.setOwner("owner");
@@ -99,6 +100,38 @@ class ResourceCatalogTest {
     var remoteCreate = provider.submit(descriptor,
         org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode.CREATE_OR_UPDATE, owner);
     assertTrue(remoteCreate.getFirst().getNotifications().getFirst().getMessage().contains("local"));
+  }
+
+  @Test void catalogPublicationIsOfferedOnlyByUserAuthenticatedHostsToOwnersAndAdministrators() {
+    var owner = user("owner", CRUDOperation.READ);
+    var reader = user("reader", CRUDOperation.READ);
+    when(owner.getUser().isAuthenticated()).thenReturn(true);
+    when(reader.getUser().isAuthenticated()).thenReturn(true);
+    var hostingScope = mock(org.integratedmodelling.klab.api.scope.ServiceScope.class);
+    doReturn(hostingScope).when(provider).serviceScope();
+    var host = mock(UserIdentity.class);
+    when(hostingScope.getIdentity()).thenReturn(host);
+    assertFalse(provider.catalogResource(URN, owner).canPublish());
+    when(host.isAuthenticated()).thenReturn(true);
+    assertTrue(provider.catalogResource(URN, owner).canPublish());
+    assertFalse(provider.catalogResource(URN, reader).canPublish());
+    when(hostingScope.getIdentity()).thenReturn(mock(org.integratedmodelling.klab.api.identities.PartnerIdentity.class));
+    assertFalse(provider.catalogResource(URN, owner).canPublish());
+  }
+
+  @Test void validationChecksChangesWithoutPersistingThem() throws Exception {
+    var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    var draft = (ObjectNode) JSON.readTree("""
+        {"metadata":{"dc:label":"River flow","dc:originator":"Survey team",
+         "dc:license":"custom","im:usage":"open"}}
+        """);
+    var issues = provider.validateCatalogResource(URN,
+        new ResourceCatalog.ValidationEdit(ResourceCatalog.Revision.of(descriptor), null, draft, null), curator);
+    assertTrue(issues.stream().anyMatch(issue -> issue.field().equals("description")));
+    assertTrue(issues.stream().anyMatch(issue -> issue.field().equals("licenseText")));
+    assertFalse(issues.stream().anyMatch(issue -> issue.field().equals("label")));
+    assertTrue(descriptor.getMetadata().isEmpty());
+    verify(store, never()).storeResource(any(), any());
   }
 
   @Test void publishedVersionUsesTheRemoteUrnAndStartsUnderReviewWithAnIntendedEditor() throws Exception {
@@ -179,6 +212,10 @@ class ResourceCatalogTest {
       copy.setUrn(URN);
       copy.setVersion(descriptor.getVersion());
       copy.setAdapterType(descriptor.getAdapterType());
+      copy.setType(org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER);
+      copy.getMetadata().putAll(Map.of(
+          "dc:label", "Flow", "dc:description", "Observed river flow", "dc:originator", "Survey team",
+          "dc:contact", "survey@example.test", "dc:license", "CC-BY-4.0", "im:usage", "open"));
       copy.setTimestamp(descriptor.getTimestamp());
       return copy;
     });

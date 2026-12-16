@@ -26,6 +26,7 @@ export interface CatalogResource {
   reviewTier: number;
   permissions: Array<"READ" | "UPDATE" | "UPDATE_METADATA" | "DELETE" | "ADMINISTER">;
   temporaryUpdate: boolean;
+  canPublish?: boolean;
   published: boolean;
   authoritativeResourceUrn?: string;
   permissionsOwnerUrn?: string;
@@ -36,17 +37,22 @@ export interface CatalogResource {
   notifications: Array<{ level: string; message: string }>;
 }
 
+export interface ValidationIssue { section: string; field: string; message: string }
+export interface PublicationTarget { id: string; name: string; needsEditor: boolean }
+export interface PublicationAccepted { service: string; urn: string }
+
 export const metadataFields = [
-  { key: "dc:label", label: "Display label" },
-  { key: "dc:description", label: "Description", multiline: true },
-  { key: "dc:originator", label: "Originator" },
-  { key: "dc:contact", label: "Contact" },
+  { key: "dc:label", label: "Display label", required: true },
+  { key: "dc:description", label: "Description", required: true, multiline: true },
+  { key: "dc:originator", label: "Originator", required: true },
+  { key: "dc:contact", label: "Contact", required: true },
   { key: "dc:creator", label: "Creator" },
   { key: "dc:publisher", label: "Publisher" },
   { key: "dc:source", label: "Source" },
   { key: "im:keywords", label: "Keywords" },
   { key: "dc:rights", label: "Rights statement", multiline: true },
-  { key: "dc:license", label: "License" },
+  { key: "dc:license", label: "License", required: true },
+  { key: "im:usage", label: "Usage (open or restricted)", required: true },
   { key: "im:license-url", label: "License URL" },
   { key: "im:license-text", label: "License text", multiline: true },
 ];
@@ -78,6 +84,13 @@ export const catalogApi = (api: ServiceApi) => ({
     for (const file of files) body.append("files", file);
     return mutation(api, path, "POST", body);
   },
+  validate: (urn: string, revision: ResourceRevision, version: string | null,
+    fields: Record<string, unknown>, retainedFiles?: number[]) =>
+    post<ValidationIssue[]>(api, 'validation', urn, { revision, version, fields, retainedFiles }),
+  publicationTargets: (urn: string) =>
+    api.request<PublicationTarget[]>(publicationPath('publication', urn), { includeProblemDetail: [403, 409] }),
+  publish: (urn: string, revision: ResourceRevision, target: string, intendedEditor: string) =>
+    post<PublicationAccepted>(api, 'publication', urn, { revision, target, intendedEditor }),
   access: (urn: string, previous: string | null, rules: string) =>
     mutation(api, `${root}/access?${urnQuery(urn)}`, "PUT", { previous, rules }),
   delete: (urn: string, revision: ResourceRevision) => {
@@ -86,6 +99,19 @@ export const catalogApi = (api: ServiceApi) => ({
     return mutation(api, `${root}/resource?${query}`, "DELETE");
   },
 });
+
+function publicationPath(action: string, urn: string) {
+  return root + "/resource/" + action + "?" + urnQuery(urn);
+}
+
+function post<T>(api: ServiceApi, action: string, urn: string, body: unknown) {
+  return api.request<T>(publicationPath(action, urn), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    includeProblemDetail: [400, 403, 409],
+  });
+}
 
 async function mutation(api: ServiceApi, path: string, method: "PUT" | "POST" | "DELETE", body?: unknown) {
   const multipart = body instanceof FormData;

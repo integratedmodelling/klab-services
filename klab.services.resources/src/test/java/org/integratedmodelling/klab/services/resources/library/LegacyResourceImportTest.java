@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
@@ -42,16 +43,62 @@ class LegacyResourceImportTest {
     Files.writeString(file, """
         {"urn":"local:old:namespace:item","type":"NUMBER","geometry":"*",
          "version":"0.0.1","adapterType":"missing-adapter",
-         "metadata":{"im:original-urn":"local:unrelated:namespace:item"}}
+         "metadata":{"im:original-urn":"local:unrelated:namespace:item",
+           "dc:title":"Coastal habitats","dc:comment":"Survey of coastal habitats",
+           "dc:abstract":"Short abstract","dc:originator":"Survey agency","dc:creator":"Data curator",
+           "dc:publisher":"Open data portal","dc:subject":"coasts, habitats",
+           "dc:url":"https://example.test/landing","dc:rights":"Attribution required"}}
         """);
 
     assertSame(expected, ResourcesLibrary.importLegacyResource(file.toFile(), service, scope));
     var resource = org.mockito.ArgumentCaptor.forClass(
         org.integratedmodelling.klab.api.knowledge.Resource.class);
     verify(service).ingestLegacyResource(resource.capture(), eq(scope));
-    assertEquals("local:old:namespace:item", resource.getValue().getMetadata().get(
-        org.integratedmodelling.klab.api.data.Metadata.IM_ORIGINAL_URN));
+    var metadata = resource.getValue().getMetadata();
+    assertEquals("local:old:namespace:item", metadata.get(Metadata.IM_ORIGINAL_URN));
+    assertEquals("Coastal habitats", metadata.get(Metadata.DC_LABEL));
+    assertEquals("Survey of coastal habitats", metadata.get(Metadata.DC_DESCRIPTION));
+    assertEquals("Coastal habitats", metadata.get(Metadata.DC_TITLE));
+    assertEquals("Survey of coastal habitats", metadata.get(Metadata.DC_COMMENT));
+    assertEquals("Survey agency", metadata.get(Metadata.DC_ORIGINATOR));
+    assertEquals("Data curator", metadata.get(Metadata.DC_CREATOR));
+    assertEquals("Open data portal", metadata.get(Metadata.DC_PUBLISHER));
+    assertEquals("coasts, habitats", metadata.get(Metadata.IM_KEYWORDS));
+    assertEquals("https://example.test/landing", metadata.get(Metadata.DC_SOURCE));
+    assertEquals("Attribution required", metadata.get(Metadata.DC_RIGHTS));
     verify(service, never()).ingestResource(any(), any());
+  }
+
+  @Test
+  void preservesExplicitMetadataAndFillsBlankFieldsFromFallbacks() throws Exception {
+    var file = directory.resolve("resource.json");
+    Files.writeString(file, """
+        {"urn":"local:old:namespace:item","type":"NUMBER","geometry":"*",
+         "version":"0.0.1","adapterType":"missing-adapter",
+         "metadata":{"dc:label":"  ","dc:title":"","dc:name":"Legacy name",
+           "dc:comment":"Old description","dc:description":"Edited description",
+           "dc:url":"https://example.test/landing","dc:source":"Original citation",
+           "dc:subject":"legacy keyword","im:keywords":"Edited keyword",
+           "dc:creator":"Descriptor author"}}
+        """);
+    var service = mock(ResourcesProvider.class);
+    var scope = mock(UserScope.class);
+    when(service.serviceId()).thenReturn("resources-id");
+    when(service.ingestLegacyResource(any(), eq(scope)))
+        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+
+    ResourcesLibrary.importLegacyResource(file.toFile(), service, scope);
+
+    var resource = org.mockito.ArgumentCaptor.forClass(
+        org.integratedmodelling.klab.api.knowledge.Resource.class);
+    verify(service).ingestLegacyResource(resource.capture(), eq(scope));
+    var metadata = resource.getValue().getMetadata();
+    assertEquals("Legacy name", metadata.get(Metadata.DC_LABEL));
+    assertEquals("Edited description", metadata.get(Metadata.DC_DESCRIPTION));
+    assertEquals("Original citation", metadata.get(Metadata.DC_SOURCE));
+    assertEquals("Edited keyword", metadata.get(Metadata.IM_KEYWORDS));
+    assertEquals("Descriptor author", metadata.get(Metadata.DC_CREATOR));
+    assertNull(metadata.get(Metadata.DC_ORIGINATOR));
   }
 
   @Test

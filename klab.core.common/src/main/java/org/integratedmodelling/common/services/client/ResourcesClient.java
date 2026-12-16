@@ -375,6 +375,23 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
     super(monitor, userScope, settings, statusListeners);
   }
 
+  /** Use a verified destination for a single operation without registering a service or poller. */
+  public static <T> T withPublicationClient(
+      java.net.URL endpoint, UserScope caller, java.util.function.Function<ResourcesClient, T> operation) {
+    var monitor = ServiceClientCatalog.INSTANCE.new ClientMonitor(endpoint, null, null,
+        org.integratedmodelling.klab.api.services.KlabService.Type.RESOURCES,
+        new java.util.concurrent.atomic.AtomicReference<>(), false);
+    try {
+      return operation.apply(new ResourcesClient(monitor, caller, null));
+    } finally {
+      try {
+        monitor.getClient().close();
+      } catch (Exception failure) {
+        org.integratedmodelling.common.logging.Logging.INSTANCE.warn("Could not close the publication client");
+      }
+    }
+  }
+
   @Override
   public Capabilities capabilities(Scope scope) {
     return capabilities == null

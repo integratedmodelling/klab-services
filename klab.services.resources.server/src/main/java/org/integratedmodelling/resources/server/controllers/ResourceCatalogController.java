@@ -48,8 +48,11 @@ public class ResourceCatalogController {
 
   public record GeometryRequest(String encoding, ResourceGeometry.Timeline time) {}
 
+  private final CatalogPublication publication;
+
   public ResourceCatalogController(ResourcesServer server) {
     this.server = server;
+    this.publication = new CatalogPublication(server);
   }
 
   @GetMapping
@@ -63,6 +66,26 @@ public class ResourceCatalogController {
     var resource = server.klabService().catalogResource(urn, user(principal));
     if (resource == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource unavailable");
     return resource;
+  }
+
+  @PostMapping("/resource/validation")
+  public List<org.integratedmodelling.klab.services.resources.ResourceCatalogValidator.Issue> validate(
+      @RequestParam String urn, @RequestBody ResourceCatalog.ValidationEdit edit, Principal principal) {
+    if (edit.revision() == null) throw new KlabIllegalArgumentException("A resource revision is required");
+    return server.klabService().validateCatalogResource(urn, edit, user(principal));
+  }
+
+  @GetMapping("/resource/publication")
+  public org.springframework.http.ResponseEntity<List<CatalogPublication.Target>> publicationTargets(
+      @RequestParam String urn, Principal principal) {
+    return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(publication.targets(urn, user(principal)));
+  }
+
+  @PostMapping("/resource/publication")
+  public CatalogPublication.Accepted publish(
+      @RequestParam String urn, @RequestBody CatalogPublication.Request request, Principal principal) {
+    return publication.publish(urn, request, user(principal));
   }
 
   @GetMapping("/resource/workflows")

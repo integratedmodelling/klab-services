@@ -274,6 +274,11 @@ public abstract class ServiceInstance<T extends BaseService> {
         startupOptions);
   }
 
+  /** Service advertisements received during this instance's startup authentication. */
+  protected List<ServiceReference> authenticatedServiceReferences() {
+    return identity == null ? List.of() : List.copyOf(identity.getSecond());
+  }
+
   private String serviceDispatchId() {
     return service == null ? serviceType().name() : service.serviceId();
   }

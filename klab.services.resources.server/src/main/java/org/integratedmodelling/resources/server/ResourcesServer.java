@@ -27,6 +27,10 @@ import java.util.List;
     })
 public class ResourcesServer extends ServiceNetworkedInstance<ResourcesProvider> {
 
+  public List<org.integratedmodelling.klab.rest.ServiceReference> publicationServiceReferences() {
+    return authenticatedServiceReferences();
+  }
+
   @Override
   protected void configureWebUi(WebUiConfiguration.Builder dashboard) {
     dashboard

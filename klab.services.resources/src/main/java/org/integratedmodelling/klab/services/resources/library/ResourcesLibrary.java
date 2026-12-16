@@ -146,10 +146,14 @@ public class ResourcesLibrary {
           Notification.error("Could not load geometry for resource " + definition.get("urn")));
     }
 
-    if (definition.get("metadata") instanceof Map metadata) {
-      for (var key : metadata.keySet()) {
-        builder.withMetadata(key.toString(), metadata.get(key));
-      }
+    if (definition.get("metadata") instanceof Map<?, ?> legacy) {
+      var metadata = new LinkedHashMap<String, Object>();
+      legacy.forEach((key, value) -> metadata.put(key.toString(), value));
+      fillMetadata(metadata, Metadata.DC_LABEL, Metadata.DC_TITLE, Metadata.DC_NAME);
+      fillMetadata(metadata, Metadata.DC_DESCRIPTION, Metadata.DC_COMMENT, Metadata.DC_DESCRIPTION_ABSTRACT);
+      fillMetadata(metadata, Metadata.DC_SOURCE, Metadata.DC_URL);
+      fillMetadata(metadata, Metadata.IM_KEYWORDS, Metadata.DC_SUBJECT);
+      metadata.forEach(builder::withMetadata);
     }
 
     parameters.forEach(builder::withParameter);
@@ -178,5 +182,16 @@ public class ResourcesLibrary {
     // Preserve the actual source identity even if the manifest metadata contains an older origin.
     builder.withMetadata(Metadata.IM_ORIGINAL_URN, definition.get("urn").toString());
     return service.ingestLegacyResource(builder.build(), scope);
+  }
+
+  private static void fillMetadata(Map<String, Object> metadata, String target, String... sources) {
+    Object current = metadata.get(target);
+    if (current != null && !(current instanceof String text && text.isBlank())) return;
+    for (String source : sources) {
+      if (metadata.get(source) instanceof String text && !text.isBlank()) {
+        metadata.put(target, text);
+        return;
+      }
+    }
   }
 }

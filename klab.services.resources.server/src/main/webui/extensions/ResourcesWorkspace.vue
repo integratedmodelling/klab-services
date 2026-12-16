@@ -2,12 +2,12 @@
 import StartWorkflowDialog from "../StartWorkflowDialog.vue";
 import { defaultStage, openFlow, type Flow } from "../workflow-model";
 import "@klab-dashboard/styles/theme.css";
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId } from "vue";
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
 import ResourceGeometryFields from "../ResourceGeometryFields.vue";
 import { catalogApi, interfaceFields, label, message, metadataFields, nextVersion,
-  type AdapterParameter, type CatalogHit, type CatalogResource } from "../resource-catalog";
+  type AdapterParameter, type CatalogHit, type CatalogResource, type PublicationTarget, type ValidationIssue } from "../resource-catalog";
 
 const props = defineProps<{ context: DashboardContext }>();
 const api = catalogApi(props.context.api);
@@ -32,6 +32,16 @@ const pendingHit = shallowRef<CatalogHit>();
 const discardDialog = ref(false);
 const deleteDialog = ref(false);
 const saving = ref(false);
+const validating = ref(false);
+const validation = shallowRef<ValidationIssue[]>();
+const publicationDialog = ref(false);
+const loadingTargets = ref(false);
+const targets = shallowRef<PublicationTarget[]>([]);
+const targetId = ref<string | null>(null);
+const intendedEditor = ref("");
+const publicationConfirmed = ref(false);
+const publicationError = ref("");
+const selectedTarget = computed(() => targets.value.find(target => target.id === targetId.value));
 const stale = ref(false);
 const error = ref("");
 const feedback = ref("");
@@ -75,7 +85,13 @@ const descriptorDirty = computed(() => {
       ? extraMetadata(fields.metadata) : fields[key] ?? (key === "parameters" ? {} : []))));
 });
 const dirty = computed(() => accessDirty.value || descriptorDirty.value);
-const locked = computed(() => saving.value || !!loadingUrn.value || stale.value);
+const locked = computed(() => saving.value || validating.value || !!loadingUrn.value || stale.value);
+const validationSections: Record<string, string> = {
+  OVERVIEW: "overview", METADATA: "metadata", LICENSE: "metadata", GEOMETRY: "geometry",
+  PARAMETERS: "parameters", INTERFACE: "interface", FILES: "history",
+};
+
+watch([draft, jsonDraft, version, detachedFiles, newFiles], () => { validation.value = undefined; }, { deep: true });
 
 function text(value: unknown): string {
   return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -210,7 +226,7 @@ function keydown(event: KeyboardEvent) {
 }
 function choose(hit: CatalogHit) {
   searchOpen.value = false;
-  if (saving.value || hit.urn === resource.value?.urn && !stale.value) return;
+  if (saving.value || validating.value || hit.urn === resource.value?.urn && !stale.value) return;
   if (dirty.value) { pendingHit.value = hit; discardDialog.value = true; }
   else void load(hit.urn);
 }
@@ -238,6 +254,65 @@ function discardAndOpen() {
   if (resource.value) initialize(resource.value);
   if (pendingHit.value) void load(pendingHit.value.urn);
 }
+function retainedFileIndices(current: CatalogResource) {
+  return detachedFiles.value.length
+    ? current.files.map((_, index) => index).filter(index => !detachedFiles.value.includes(index))
+    : undefined;
+}
+
+async function validateDraft() {
+  const current = resource.value;
+  if (!current || locked.value || !canEditMetadata.value) return;
+  error.value = ""; feedback.value = ""; validation.value = undefined;
+  validating.value = true;
+  try {
+    const proposedVersion = descriptorDirty.value && canEdit.value ? version.value : null;
+    validation.value = await api.validate(
+      current.urn, current.revision, proposedVersion, changedFields(current), retainedFileIndices(current));
+  } catch (cause) {
+    error.value = message(cause);
+  } finally { validating.value = false; }
+}
+
+async function openPublication() {
+  const current = resource.value;
+  if (!current?.canPublish || !current.revision.version || descriptorDirty.value || locked.value) return;
+  error.value = ""; feedback.value = ""; publicationError.value = "";
+  targets.value = []; targetId.value = null; intendedEditor.value = ""; publicationConfirmed.value = false;
+  publicationDialog.value = true;
+  loadingTargets.value = true;
+  try {
+    targets.value = await api.publicationTargets(current.urn);
+    if (targets.value.length === 1) targetId.value = targets.value[0].id;
+  } catch (cause) {
+    publicationError.value = message(cause);
+  } finally { loadingTargets.value = false; }
+}
+
+async function publish() {
+  const current = resource.value;
+  const target = selectedTarget.value;
+  if (!current?.canPublish || descriptorDirty.value || locked.value || !publicationConfirmed.value
+      || !target || target.needsEditor && !intendedEditor.value.trim()) return;
+  publicationError.value = "";
+  saving.value = true;
+  try {
+    const receipt = await api.publish(current.urn, current.revision, target.id, intendedEditor.value.trim());
+    publicationDialog.value = false;
+    feedback.value = "Submitted to " + receipt.service + " for review. Resource URN " + receipt.urn + ".";
+    try {
+      const refreshed = await api.open(current.urn);
+      resource.value = refreshed;
+    } catch (cause) {
+      stale.value = true;
+      failedUrn.value = current.urn;
+      error.value = "The submission was accepted. Reload the resource to continue. " + message(cause);
+    }
+  } catch (cause) {
+    publicationError.value = message(cause);
+  } finally { saving.value = false; }
+}
+
 async function save(temporary = false) {
   const current = resource.value;
   if (!current || locked.value || !descriptorDirty.value || !canEditMetadata.value) return false;
@@ -252,9 +327,7 @@ async function save(temporary = false) {
   }
   saving.value = true;
   try {
-    const retainedFiles = detachedFiles.value.length
-      ? current.files.map((_, index) => index).filter(index => !detachedFiles.value.includes(index))
-      : undefined;
+    const retainedFiles = retainedFileIndices(current);
     await api.save(current.urn, current.revision, version.value, temporary, fields, retainedFiles, newFiles.value);
     stale.value = true;
     resultQuery.value = undefined;
@@ -318,6 +391,7 @@ const unregister = props.context.registerNavigationGuard?.({
 onDeactivated(() => {
   discardDialog.value = false;
   deleteDialog.value = false;
+  publicationDialog.value = false;
   pendingHit.value = undefined;
 });
 onBeforeUnmount(() => {
@@ -380,8 +454,21 @@ onBeforeUnmount(() => {
           <span class="state-tag">{{ canEdit ? 'Editor' : canEditMetadata ? 'Metadata editor' : 'Read only' }}</span>
           <q-btn v-if="canStartWorkflow" outline no-caps label="Start workflow" :disable="locked"
             @click="workflowAsset = resource.urn" />
+          <q-btn v-if="resource.canPublish" unelevated no-caps color="primary" label="Publish"
+            :disable="locked || descriptorDirty || !resource.revision.version || !!validation?.length"
+            @click="openPublication" />
         </div>
       </header>
+      <div v-if="validation" class="editor-body resource-notices" role="status">
+        <p v-if="!validation.length">Resource validation passed.</p>
+        <template v-else>
+          <h3>Validation issues ({{ validation.length }})</h3>
+          <ul><li v-for="(issue, index) in validation" :key="index">
+            <q-btn flat dense no-caps align="left" :label="issue.message"
+              @click="section = validationSections[issue.section] ?? 'overview'" />
+          </li></ul>
+        </template>
+      </div>
       <q-tabs v-model="section" no-caps align="left" outside-arrows mobile-arrows class="editor-tabs" aria-label="Resource sections">
         <q-tab v-for="tab in sections" :id="id + '-tab-' + tab.id" :key="tab.id" :name="tab.id"
           :label="tab.label" :aria-controls="section === tab.id ? id + '-panel' : undefined" />
@@ -409,7 +496,7 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section v-else-if="section === 'metadata'" class="editor-body field-grid" aria-label="Metadata and license">
-          <q-input v-for="field in metadataFields" :key="field.key" outlined :label="field.label"
+          <q-input v-for="field in metadataFields" :key="field.key" outlined :label="field.label" :hint="field.required ? 'Required' : undefined"
             :class="{ wide: field.multiline }" :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
             :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
           <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
@@ -490,6 +577,7 @@ onBeforeUnmount(() => {
         <div class="editor-actions">
           <q-input v-if="canEdit" v-model="version" outlined dense label="New version" :disable="locked" />
           <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
+          <q-btn outline no-caps label="Validate" :disable="locked" :loading="validating" @click="validateDraft" />
           <q-btn unelevated no-caps color="primary" :label="canEdit ? 'Save new version' : 'Save metadata'"
             :disable="!descriptorDirty || locked || (canEdit && !version.trim())" @click="save()" />
         </div>
@@ -513,6 +601,31 @@ onBeforeUnmount(() => {
         <p><code>{{ resource?.urn }}</code> and its version history will be removed from this service’s catalog.</p></q-card-section>
         <q-card-actions align="right"><q-btn flat no-caps label="Cancel" v-close-popup />
           <q-btn unelevated no-caps color="negative" label="Remove resource" @click="remove" /></q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog v-model="publicationDialog" :persistent="loadingTargets || saving" :aria-labelledby="id + '-publication-title'">
+      <q-card class="catalog-dialog">
+        <q-card-section class="publication-form">
+          <h2 :id="id + '-publication-title'">Publish resource</h2>
+          <p>Submit {{ title }} ({{ resource?.revision.version }}) to a shared Resources service for review.</p>
+          <p v-if="loadingTargets" role="status">Finding publication destinations…</p>
+          <p v-if="publicationError" role="alert">{{ publicationError }}</p>
+          <p v-else-if="!loadingTargets && !targets.length">No shared Resources service currently accepts submissions from your account.</p>
+          <template v-if="targets.length">
+            <q-select v-model="targetId" outlined label="Shared Resources service" :options="targets"
+              option-value="id" option-label="name" emit-value map-options :disable="saving"
+              @update:model-value="publicationConfirmed = false" />
+            <q-input v-if="selectedTarget?.needsEditor" v-model="intendedEditor" outlined label="Intended editor username"
+              :disable="saving" />
+            <q-checkbox v-model="publicationConfirmed" label="Submit this saved version for review" :disable="saving" />
+          </template>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
+          <q-btn unelevated no-caps color="primary" label="Submit for review" :loading="saving"
+            :disable="!selectedTarget || !publicationConfirmed || (selectedTarget.needsEditor && !intendedEditor.trim())"
+            @click="publish" />
+        </q-card-actions>
       </q-card>
     </q-dialog>
     <StartWorkflowDialog v-if="workflowAsset" :context="context" :asset="workflowAsset"
@@ -576,6 +689,7 @@ onBeforeUnmount(() => {
 .catalog-error { background: var(--klab-danger-bg); color: var(--klab-danger); }
 .catalog-feedback { background: var(--klab-success-bg); color: var(--klab-success); }
 .catalog-dialog { background: var(--klab-surface); color: var(--klab-ink); width: min(100%, 440px); overflow-wrap: anywhere; }
+.publication-form { display: grid; gap: 12px; }
 .catalog-dialog h2 { margin: 0 0 8px; }
 :deep(.q-field__native), :deep(.q-field__input) { color: var(--klab-ink); }
 :deep(.q-field__label), :deep(.q-field__bottom) { color: var(--klab-muted); }

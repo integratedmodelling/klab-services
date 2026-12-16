@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
 
-async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false) {
+async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false) {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
@@ -14,7 +14,8 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
       parameters: { interpolate: true }, attributes: [], inputs: [], outputs: [] },
     adapterParameters: [{ name: "interpolate", type: "BOOLEAN", optional: true }],
     dimensions: [{ type: "SPACE", dimensionality: 2, shape: [100, 100] }],
-    temporaryUpdate: permissions.includes("UPDATE"), permissions, published: false,
+    temporaryUpdate: permissions.includes("UPDATE"), permissions, canPublish, published: false,
+    authoritativeResourceUrn: "",
     rights: permissions.includes("ADMINISTER") ? "hydrology" : null, notifications: [],
   };
   let removed = false;
@@ -49,6 +50,21 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     const url = new URL(request.url());
     const operation = request.method();
     requests.push(operation + " " + url.pathname);
+    if (url.pathname.endsWith("/validation")) {
+      const validation = request.postDataJSON();
+      writes.push(validation);
+      const metadata = validation.fields.metadata ?? resource.fields.metadata;
+      return route.fulfill({ json: !metadata["dc:description"]
+        ? [{ section: "METADATA", field: "description", message: "Add a description" }] : [] });
+    }
+    if (url.pathname.endsWith("/publication")) {
+      expect(canPublish).toBe(true);
+      if (operation === "GET") return route.fulfill({ json: [{ id: "shared", name: "Shared Resources", needsEditor: true }] });
+      writes.push(request.postDataJSON());
+      resource.published = true;
+      resource.authoritativeResourceUrn = "shared:water:monitoring:river-flow";
+      return route.fulfill({ json: { service: "Shared Resources", urn: resource.authoritativeResourceUrn } });
+    }
     if (url.pathname.endsWith("/geometry")) {
       const { time } = request.postDataJSON();
       const start = Date.UTC(2026, 0, 1, 6);
@@ -95,6 +111,54 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
   await page.goto("/ui/resource-catalog", { waitUntil: "domcontentloaded" });
   return { requests, writes };
 }
+
+test("validates the draft and submits only the saved resource to a shared service", async ({ page }) => {
+  const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true);
+  await (await findRiver(page)).press("Enter");
+  const publish = page.getByRole("button", { name: "Publish", exact: true });
+  await expect(publish).toBeEnabled();
+  expect(requests.filter(request => request.includes("/publication"))).toHaveLength(0);
+
+  await page.getByRole("tab", { name: "Metadata & license" }).click();
+  await page.getByRole("textbox", { name: "Description", exact: true }).clear();
+  await page.getByRole("button", { name: "Validate", exact: true }).click();
+  await page.getByRole("button", { name: "Add a description" }).click();
+  await expect(page.getByRole("tabpanel")).toContainText("Description");
+  await expect(publish).toBeDisabled();
+  await page.getByRole("textbox", { name: "Description", exact: true }).fill("Revised discharge measurements");
+  await expect(publish).toBeDisabled();
+  await page.getByRole("button", { name: "Validate", exact: true }).click();
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({
+    revision: { version: "1.0.0", timestamp: 100 }, version: "1.0.1",
+    fields: { metadata: { "dc:description": "Revised discharge measurements" } },
+  });
+  await page.getByRole("button", { name: "Save new version", exact: true }).click();
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  const dialog = page.getByRole("dialog", { name: "Publish resource" });
+  const submit = dialog.getByRole("button", { name: "Submit for review" });
+  await dialog.getByRole("checkbox", { name: "Submit this saved version for review" }).click();
+  await expect(submit).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "Intended editor username" }).fill("reviewer");
+  await submit.click();
+  await expect(page.getByText(/Submitted to Shared Resources for review/)).toBeVisible();
+  expect(writes.at(-1)).toEqual({
+    revision: { version: "1.0.1", timestamp: 101 }, target: "shared", intendedEditor: "reviewer",
+  });
+  expect(requests.filter(request => request.includes("/publication"))).toEqual([
+    "GET /api/v1/resource-catalog/resource/publication",
+    "POST /api/v1/resource-catalog/resource/publication",
+  ]);
+});
+
+test("omits publication when the host authenticated as a shared service", async ({ page }) => {
+  const { requests } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], true);
+  await (await findRiver(page)).press("Enter");
+  await expect(page.getByRole("button", { name: "Validate", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
+  expect(requests.filter(request => request.includes("/publication"))).toHaveLength(0);
+});
 
 async function findRiver(page: Page) {
   const search = page.getByRole("combobox", { name: "Find a resource" });
