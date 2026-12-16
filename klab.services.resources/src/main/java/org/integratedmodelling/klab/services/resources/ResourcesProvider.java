@@ -3048,7 +3048,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         throw new KlabResourceAccessException("You do not have permission to validate these changes");
       if (!edit.fields().isEmpty()) {
         resource = Utils.Json.parseObject(Utils.Json.asString(resource), ResourceImpl.class);
-        ResourceCatalog.apply(resource, edit.fields());
+        var invalidFields = ResourceCatalog.applyForValidation(resource, edit.fields());
+        if (!invalidFields.isEmpty()) return invalidFields;
       }
     }
     var issues = catalogIssues(resource, edit.retainedFiles(), scope);

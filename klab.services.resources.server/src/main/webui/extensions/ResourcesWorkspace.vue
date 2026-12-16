@@ -34,6 +34,9 @@ const deleteDialog = ref(false);
 const saving = ref(false);
 const validating = ref(false);
 const validation = shallowRef<ValidationIssue[]>();
+const validatedRevision = ref("");
+let draftGeneration = 0;
+const issuesOutdated = ref(false);
 const publicationDialog = ref(false);
 const loadingTargets = ref(false);
 const targets = shallowRef<PublicationTarget[]>([]);
@@ -91,7 +94,52 @@ const validationSections: Record<string, string> = {
   PARAMETERS: "parameters", INTERFACE: "interface", FILES: "history",
 };
 
-watch([draft, jsonDraft, version, detachedFiles, newFiles], () => { validation.value = undefined; }, { deep: true });
+const metadataIssueFields: Record<string, string> = {
+  "dc:label": "label", "dc:description": "description", "dc:originator": "originator",
+  "dc:contact": "contact", "dc:license": "license", "im:usage": "usage", "im:license-text": "licenseText",
+};
+const issuesByField = computed(() => {
+  const fields = new Map<string, string[]>();
+  for (const issue of validation.value ?? []) {
+    const key = issueTarget(issue);
+    const messages = fields.get(key) ?? [];
+    if (!messages.includes(issue.message)) messages.push(issue.message);
+    fields.set(key, messages);
+  }
+  return fields;
+});
+const invalidSections = computed(() => new Set(validation.value?.map(issue => validationSections[issue.section])));
+const publicationReady = computed(() => !!resource.value?.canPublish && !!resource.value.revision.version
+  && !locked.value && !descriptorDirty.value && validatedRevision.value === revisionKey(resource.value));
+
+watch([draft, jsonDraft, version, detachedFiles, newFiles], () => {
+  draftGeneration++;
+  validatedRevision.value = "";
+  if (validation.value?.length) issuesOutdated.value = true;
+  else validation.value = undefined;
+}, { deep: true, flush: "sync" });
+
+function revisionKey(current: CatalogResource) {
+  return JSON.stringify([current.urn, current.revision.version, current.revision.timestamp]);
+}
+function issueTarget(issue: ValidationIssue) {
+  return (validationSections[issue.section] ?? "overview") + "." + issue.field;
+}
+function fieldError(target: string) {
+  return issuesByField.value.get(target)?.join(" · ");
+}
+function issueSectionLabel(issue: ValidationIssue) {
+  return sections.find(tab => tab.id === validationSections[issue.section])?.label ?? "Overview";
+}
+async function goToIssue(issue: ValidationIssue) {
+  const tab = validationSections[issue.section] ?? "overview";
+  section.value = tab;
+  await nextTick();
+  const field = document.getElementById(id + "-validation-" + issueTarget(issue));
+  const focus = field?.querySelector<HTMLElement>("input, textarea, [tabindex]:not([tabindex='-1'])")
+    ?? field ?? document.getElementById(id + "-tab-" + tab);
+  focus?.focus();
+}
 
 function text(value: unknown): string {
   return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -129,10 +177,22 @@ function changeParameter(parameter: AdapterParameter, value: string | null) {
   else values[parameter.name] = value;
   jsonDraft.value.parameters = json(values);
 }
+class DraftFieldError extends Error {
+  constructor(readonly issue: ValidationIssue) { super(issue.message); }
+}
+
+function parseDraftField(key: string, label: string, array: boolean, section: string) {
+  try {
+    return parseJson(jsonDraft.value[key], label, array);
+  } catch (cause) {
+    throw new DraftFieldError({ section, field: key, message: message(cause) });
+  }
+}
+
 function changedFields(current: CatalogResource) {
   const fields: Record<string, unknown> = {};
   const extra = jsonDraft.value.extraMetadata === json(extraMetadata(current.fields.metadata))
-    ? extraMetadata(current.fields.metadata) : parseJson(jsonDraft.value.extraMetadata, "Additional metadata", false);
+    ? extraMetadata(current.fields.metadata) : parseDraftField("extraMetadata", "Additional metadata", false, "METADATA");
   const common = Object.fromEntries(metadataFields.filter(field => Object.hasOwn(metadata(), field.key))
     .map(field => [field.key, metadata()[field.key]]));
   const updatedMetadata = { ...extra, ...common };
@@ -147,12 +207,15 @@ function changedFields(current: CatalogResource) {
     const array = field.key !== "parameters";
     const original = current.fields[field.key] ?? (array ? [] : {});
     if (jsonDraft.value[field.key] === json(original)) continue;
-    const value = parseJson(jsonDraft.value[field.key], field.label, array);
+    const value = parseDraftField(field.key, field.label, array, array ? "INTERFACE" : "PARAMETERS");
     if (!same(value, original)) fields[field.key] = value;
   }
   return fields;
 }
 function initialize(current: CatalogResource) {
+  validation.value = undefined;
+  validatedRevision.value = "";
+  issuesOutdated.value = false;
   resource.value = current;
   draft.value = {
     localName: current.fields.localName, type: current.fields.type,
@@ -264,19 +327,27 @@ async function validateDraft() {
   const current = resource.value;
   if (!current || locked.value || !canEditMetadata.value) return;
   error.value = ""; feedback.value = ""; validation.value = undefined;
+  validatedRevision.value = "";
+  issuesOutdated.value = false;
   validating.value = true;
   try {
-    const proposedVersion = descriptorDirty.value && canEdit.value ? version.value : null;
-    validation.value = await api.validate(
+    const generation = draftGeneration;
+    const saved = !descriptorDirty.value;
+    const proposedVersion = !saved && canEdit.value ? version.value : null;
+    const issues = await api.validate(
       current.urn, current.revision, proposedVersion, changedFields(current), retainedFileIndices(current));
+    if (generation !== draftGeneration) return;
+    validation.value = issues;
+    if (saved && !issues.length) validatedRevision.value = revisionKey(current);
   } catch (cause) {
-    error.value = message(cause);
+    if (cause instanceof DraftFieldError) validation.value = [cause.issue];
+    else error.value = message(cause);
   } finally { validating.value = false; }
 }
 
 async function openPublication() {
   const current = resource.value;
-  if (!current?.canPublish || !current.revision.version || descriptorDirty.value || locked.value) return;
+  if (!current || !publicationReady.value || loadingTargets.value) return;
   error.value = ""; feedback.value = ""; publicationError.value = "";
   targets.value = []; targetId.value = null; intendedEditor.value = ""; publicationConfirmed.value = false;
   publicationDialog.value = true;
@@ -292,13 +363,15 @@ async function openPublication() {
 async function publish() {
   const current = resource.value;
   const target = selectedTarget.value;
-  if (!current?.canPublish || descriptorDirty.value || locked.value || !publicationConfirmed.value
+  if (!current || !publicationReady.value || !publicationConfirmed.value
       || !target || target.needsEditor && !intendedEditor.value.trim()) return;
   publicationError.value = "";
   saving.value = true;
   try {
     const receipt = await api.publish(current.urn, current.revision, target.id, intendedEditor.value.trim());
     publicationDialog.value = false;
+    validatedRevision.value = "";
+    validation.value = undefined;
     feedback.value = "Submitted to " + receipt.service + " for review. Resource URN " + receipt.urn + ".";
     try {
       const refreshed = await api.open(current.urn);
@@ -447,7 +520,8 @@ onBeforeUnmount(() => {
       <header class="editor-header">
         <div class="identity">
           <h2 ref="editorHeading" tabindex="-1">{{ title }}</h2>
-          <p>{{ resource.urn }}</p>
+          <p :id="id + '-validation-overview.urn'" :class="{ 'text-negative': fieldError('overview.urn') }"
+            :tabindex="fieldError('overview.urn') ? -1 : undefined">{{ resource.urn }}</p>
         </div>
         <div class="editor-state">
           <span v-if="resource.stage" class="state-tag">{{ label(resource.stage) }}</span>
@@ -455,23 +529,19 @@ onBeforeUnmount(() => {
           <q-btn v-if="canStartWorkflow" outline no-caps label="Start workflow" :disable="locked"
             @click="workflowAsset = resource.urn" />
           <q-btn v-if="resource.canPublish" unelevated no-caps color="primary" label="Publish"
-            :disable="locked || descriptorDirty || !resource.revision.version || !!validation?.length"
+            :disable="!publicationReady"
             @click="openPublication" />
         </div>
       </header>
-      <div v-if="validation" class="editor-body resource-notices" role="status">
-        <p v-if="!validation.length">Resource validation passed.</p>
-        <template v-else>
-          <h3>Validation issues ({{ validation.length }})</h3>
-          <ul><li v-for="(issue, index) in validation" :key="index">
-            <q-btn flat dense no-caps align="left" :label="issue.message"
-              @click="section = validationSections[issue.section] ?? 'overview'" />
-          </li></ul>
-        </template>
-      </div>
       <q-tabs v-model="section" no-caps align="left" outside-arrows mobile-arrows class="editor-tabs" aria-label="Resource sections">
         <q-tab v-for="tab in sections" :id="id + '-tab-' + tab.id" :key="tab.id" :name="tab.id"
-          :label="tab.label" :aria-controls="section === tab.id ? id + '-panel' : undefined" />
+          :class="{ 'text-negative': invalidSections.has(tab.id) }"
+          :aria-label="tab.label + (invalidSections.has(tab.id) ? ', validation issues' : '')"
+          :aria-controls="section === tab.id ? id + '-panel' : undefined">
+          <span class="tab-label">{{ tab.label }}
+            <q-icon v-if="invalidSections.has(tab.id)" name="error_outline" aria-hidden="true" />
+          </span>
+        </q-tab>
       </q-tabs>
       <div :id="id + '-panel'" role="tabpanel" :aria-labelledby="id + '-tab-' + section">
         <section v-if="section === 'overview'" class="editor-body" aria-label="Overview">
@@ -486,8 +556,10 @@ onBeforeUnmount(() => {
           <div class="field-grid">
             <q-input outlined label="Local name" :model-value="text(draft.localName)" :readonly="!canEdit || locked"
               @update:model-value="draft.localName = $event || null" />
-            <q-input outlined label="Adapter" :model-value="text(resource.fields.adapterType)" readonly />
-            <q-input outlined label="Artifact type" :model-value="text(draft.type)" :readonly="!canEdit || locked"
+            <q-input outlined label="Adapter" :for="id + '-validation-overview.adapter'"
+              :error="!!fieldError('overview.adapter')" :error-message="fieldError('overview.adapter')" :model-value="text(resource.fields.adapterType)" readonly />
+            <q-input outlined label="Artifact type" :for="id + '-validation-overview.type'"
+              :error="!!fieldError('overview.type')" :error-message="fieldError('overview.type')" :model-value="text(draft.type)" :readonly="!canEdit || locked"
               @update:model-value="draft.type = text($event).trim().toUpperCase() || null" />
           </div>
           <div v-if="resource.notifications.length" class="resource-notices">
@@ -497,38 +569,50 @@ onBeforeUnmount(() => {
         </section>
         <section v-else-if="section === 'metadata'" class="editor-body field-grid" aria-label="Metadata and license">
           <q-input v-for="field in metadataFields" :key="field.key" outlined :label="field.label" :hint="field.required ? 'Required' : undefined"
+            :for="metadataIssueFields[field.key] ? id + '-validation-metadata.' + metadataIssueFields[field.key] : undefined"
+            :error="!!fieldError('metadata.' + metadataIssueFields[field.key])"
+            :error-message="fieldError('metadata.' + metadataIssueFields[field.key])"
             :class="{ wide: field.multiline }" :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
             :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
           <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
-            :readonly="!canEditMetadata || locked" class="wide source-field" />
+            :for="id + '-validation-metadata.extraMetadata'"
+            :error="!!fieldError('metadata.extraMetadata')" :error-message="fieldError('metadata.extraMetadata')" :readonly="!canEditMetadata || locked" class="wide source-field" />
         </section>
         <section v-else-if="section === 'geometry'" class="editor-body" aria-label="Geometry">
           <ResourceGeometryFields :key="resource.urn + resource.revision.timestamp" :api="context.api"
-            :model-value="text(draft.geometry)" :readonly="!canEdit || locked"
+            :model-value="text(draft.geometry)" :field-id="id + '-validation-geometry.geometry'"
+            :validation-error="fieldError('geometry.geometry')" :readonly="!canEdit || locked"
             @update:model-value="draft.geometry = $event || null" />
         </section>
         <section v-else-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
           <div v-if="resource.adapterParameters.length && adapterValues" class="field-grid parameter-fields">
             <template v-for="parameter in resource.adapterParameters" :key="parameter.name">
               <q-select v-if="parameter.enumValues?.length || parameter.type === 'BOOLEAN'" outlined
+                :for="id + '-validation-parameters.' + parameter.name"
+                :error="!!fieldError('parameters.' + parameter.name)" :error-message="fieldError('parameters.' + parameter.name)"
                 :label="parameter.name + (parameter.optional ? '' : ' (required)')" :hint="parameter.description"
                 :options="parameter.enumValues?.length ? parameter.enumValues : ['true', 'false']"
                 :model-value="text(adapterValues[parameter.name]) || null" :readonly="!canEdit || locked"
                 :clearable="parameter.optional && canEdit && !locked" @update:model-value="changeParameter(parameter, $event)" />
-              <q-input v-else outlined :label="parameter.name + (parameter.optional ? '' : ' (required)')"
+              <q-input v-else outlined :for="id + '-validation-parameters.' + parameter.name"
+                :error="!!fieldError('parameters.' + parameter.name)" :error-message="fieldError('parameters.' + parameter.name)"
+                :label="parameter.name + (parameter.optional ? '' : ' (required)')"
                 :hint="parameter.description" :model-value="text(adapterValues[parameter.name])" :readonly="!canEdit || locked"
                 @update:model-value="changeParameter(parameter, $event == null ? null : String($event))" />
             </template>
           </div>
           <q-input v-model="jsonDraft.parameters" outlined type="textarea" rows="7" label="Stored parameters (JSON object)"
-            :readonly="!canEdit || locked" class="source-field" />
+            :for="id + '-validation-parameters.parameters'"
+            :error="!!fieldError('parameters.parameters')" :error-message="fieldError('parameters.parameters')" :readonly="!canEdit || locked" class="source-field" />
         </section>
         <section v-else-if="section === 'interface'" class="editor-body field-grid" aria-label="Data interface">
           <ResourceAttributeList v-for="field in ports" :key="field.key" :label="field.label"
-            :attributes="JSON.parse(jsonDraft[field.key])" :readonly="!canEdit || locked" class="wide"
+            :attributes="JSON.parse(jsonDraft[field.key])" :field-id="id + '-validation-interface.' + field.key"
+            :error-for="key => fieldError('interface.' + field.key + key)" :readonly="!canEdit || locked" class="wide"
             @change="jsonDraft[field.key] = json($event)" />
           <q-input v-for="field in otherInterfaceFields" :key="field.key" v-model="jsonDraft[field.key]" outlined type="textarea" rows="4"
-            class="source-field" :label="field.label + ' (JSON array)'" :readonly="!canEdit || locked" />
+            class="source-field" :label="field.label + ' (JSON array)'" :for="id + '-validation-interface.' + field.key"
+            :error="!!fieldError('interface.' + field.key)" :error-message="fieldError('interface.' + field.key)" :readonly="!canEdit || locked" />
         </section>
         <section v-else-if="section === 'access'" class="editor-body access-pane" aria-label="Access">
           <p v-if="resource.permissionsOwnerUrn && resource.permissionsOwnerUrn !== resource.urn">
@@ -547,8 +631,12 @@ onBeforeUnmount(() => {
         </section>
         <section v-else class="editor-body field-grid" aria-label="Files and history">
           <div><h3>Associated files</h3><ul v-if="resource.files.length || newFiles.length" class="record-list">
-            <li v-for="(file, index) in resource.files" :key="'stored-' + index" class="file-row">
-              <span>{{ file }} <small v-if="detachedFiles.includes(index)"> · Pending removal</small></span>
+            <li v-for="(file, index) in resource.files" :key="'stored-' + index" class="file-row"
+              :id="id + '-validation-history.files.' + index" :tabindex="fieldError('history.files.' + index) ? -1 : undefined"
+              :class="{ 'text-negative': fieldError('history.files.' + index) }">
+              <span>{{ file }} <small v-if="detachedFiles.includes(index)"> · Pending removal</small>
+                <small v-else-if="fieldError('history.files.' + index)" class="file-validation-error">{{ fieldError('history.files.' + index) }}</small>
+              </span>
               <q-btn v-if="canEdit" flat no-caps :disable="locked"
                 :aria-label="(detachedFiles.includes(index) ? 'Keep ' : 'Detach ') + file"
                 :label="detachedFiles.includes(index) ? 'Keep' : 'Detach'"
@@ -573,9 +661,31 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <footer v-if="canEditMetadata" class="editor-footer">
-        <span role="status">{{ saving ? 'Saving resource…' : dirty ? 'Unsaved changes' : 'All changes saved' }}</span>
+        <div class="footer-status">
+          <span role="status">{{ saving ? 'Saving resource…' : dirty ? 'Unsaved changes' : 'All changes saved' }}</span>
+          <q-btn v-if="validation?.length" outline no-caps dense color="negative" icon="error_outline"
+            :label="validation.length + (validation.length === 1 ? ' validation issue' : ' validation issues')" aria-haspopup="menu">
+            <q-menu no-refocus anchor="top left" self="bottom left">
+              <q-list class="validation-menu" role="menu" aria-label="Validation issues">
+                <q-item v-for="(issue, index) in validation" :key="index" clickable v-close-popup role="menuitem"
+                  @click="goToIssue(issue)">
+                  <q-item-section>
+                    <q-item-label>{{ issue.message }}</q-item-label>
+                    <q-item-label caption>{{ issueSectionLabel(issue) }}</q-item-label>
+                  </q-item-section>
+                </q-item>
+              </q-list>
+            </q-menu>
+          </q-btn>
+          <span v-if="issuesOutdated" role="status">Validate again after editing.</span>
+          <span v-else-if="validation?.length === 0" role="status">Resource validation passed.</span>
+          <span v-else-if="resource.canPublish && !descriptorDirty && !validating && !saving" role="status">
+            Validate the saved version to enable Publish.
+          </span>
+        </div>
         <div class="editor-actions">
-          <q-input v-if="canEdit" v-model="version" outlined dense label="New version" :disable="locked" />
+          <q-input v-if="canEdit" v-model="version" outlined dense label="New version" :for="id + '-validation-overview.version'"
+            :error="!!fieldError('overview.version')" :error-message="fieldError('overview.version')" :disable="locked" />
           <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
           <q-btn outline no-caps label="Validate" :disable="locked" :loading="validating" @click="validateDraft" />
           <q-btn unelevated no-caps color="primary" :label="canEdit ? 'Save new version' : 'Save metadata'"
@@ -623,7 +733,7 @@ onBeforeUnmount(() => {
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
           <q-btn unelevated no-caps color="primary" label="Submit for review" :loading="saving"
-            :disable="!selectedTarget || !publicationConfirmed || (selectedTarget.needsEditor && !intendedEditor.trim())"
+            :disable="!publicationReady || !selectedTarget || !publicationConfirmed || (selectedTarget.needsEditor && !intendedEditor.trim())"
             @click="publish" />
         </q-card-actions>
       </q-card>
@@ -683,6 +793,10 @@ onBeforeUnmount(() => {
 .upload-field { display: grid; gap: 6px; margin-top: 14px; font-weight: 600; }
 .upload-field input { width: 100%; color: var(--klab-muted); font: inherit; font-weight: 400; }
 .upload-field input::file-selector-button { min-height: 36px; margin-right: 10px; padding: 3px 10px; border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); background: var(--klab-surface-alt); color: var(--klab-ink); cursor: pointer; }
+.tab-label, .footer-status { display: flex; align-items: center; gap: 8px; }
+.footer-status { flex-wrap: wrap; }
+.validation-menu { max-width: min(440px, 85vw); }
+.file-validation-error { display: block; }
 .editor-footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--klab-border); background: var(--klab-surface); color: var(--klab-muted); }
 .editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .editor-actions .q-field { width: 128px; }

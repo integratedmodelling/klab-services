@@ -61,9 +61,9 @@ public final class ResourceCatalogValidator {
       issues.add(new Issue(Section.GEOMETRY, "geometry", "Specify a usable geometry"));
     }
 
-    validateAttributes(resource.getAttributes(), "attribute", issues);
-    validateAttributes(resource.getInputs(), "input", issues);
-    validateAttributes(resource.getOutputs(), "output", issues);
+    validateAttributes(resource.getAttributes(), "attributes", "attribute", issues);
+    validateAttributes(resource.getInputs(), "inputs", "input", issues);
+    validateAttributes(resource.getOutputs(), "outputs", "output", issues);
     validateParameters(resource, adapterParameters, issues);
     validateMetadata(resource.getMetadata(), issues);
     validateFiles(resource.getLocalFiles(), retainedFile, issues);
@@ -104,12 +104,14 @@ public final class ResourceCatalogValidator {
   }
 
   private static void validateAttributes(
-      Collection<Resource.Attribute> attributes, String kind, List<Issue> issues) {
+      Collection<Resource.Attribute> attributes, String field, String kind, List<Issue> issues) {
     if (attributes == null) return;
     Set<String> names = new HashSet<>();
+    int row = 0;
     for (Resource.Attribute attribute : attributes) {
+      String target = field + "." + row++;
       if (attribute == null || attribute.getName() == null || attribute.getName().isBlank()) {
-        issues.add(new Issue(Section.INTERFACE, kind, "Every " + kind + " needs a name"));
+        issues.add(new Issue(Section.INTERFACE, target + ".name", "Every " + kind + " needs a name"));
         continue;
       }
       String normalized = attribute.getName().toLowerCase(Locale.ROOT);
@@ -117,24 +119,24 @@ public final class ResourceCatalogValidator {
         issues.add(
             new Issue(
                 Section.INTERFACE,
-                kind,
+                target + ".name",
                 "'" + attribute.getName() + "' is not a valid identifier"));
       }
       if (!names.add(normalized)) {
         issues.add(
             new Issue(
-                Section.INTERFACE, kind, "Duplicate " + kind + " name '" + attribute.getName() + "'"));
+                Section.INTERFACE, target + ".name", "Duplicate " + kind + " name '" + attribute.getName() + "'"));
       }
       if (attribute.getType() == null) {
         issues.add(
             new Issue(
-                Section.INTERFACE, kind, "Choose a data type for '" + attribute.getName() + "'"));
+                Section.INTERFACE, target + ".type", "Choose a data type for '" + attribute.getName() + "'"));
       }
       if (attribute.isKey() && attribute.isOptional()) {
         issues.add(
             new Issue(
                 Section.INTERFACE,
-                kind,
+                target + ".optional",
                 "Key '" + attribute.getName() + "' cannot be optional"));
       }
     }
@@ -158,7 +160,7 @@ public final class ResourceCatalogValidator {
 
   private static void validateMetadata(Metadata metadata, List<Issue> issues) {
     if (metadata == null) {
-      issues.add(new Issue(Section.METADATA, "metadata", "Metadata are missing"));
+      issues.add(new Issue(Section.METADATA, "extraMetadata", "Metadata are missing"));
       return;
     }
     required(metadata.get(Metadata.DC_LABEL), Section.METADATA, "label", "Add a label", issues);
@@ -204,12 +206,14 @@ public final class ResourceCatalogValidator {
 
   private static void validateFiles(Collection<File> files, Predicate<File> retainedFile, List<Issue> issues) {
     if (files == null) return;
+    int index = 0;
     for (File file : files) {
+      String target = "files." + index++;
       if (retainedFile.test(file) && (file == null || !file.isFile() || !file.canRead())) {
         issues.add(
             new Issue(
                 Section.FILES,
-                "file",
+                target,
                 "A local resource file is missing or unreadable: " + (file == null ? "unnamed file" : file.getName())));
       }
     }

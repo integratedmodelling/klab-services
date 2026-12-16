@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.resources;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -111,40 +112,66 @@ public final class ResourceCatalog {
   }
 
   static void apply(ResourceImpl resource, ObjectNode fields) {
-    try {
-      for (var field : fields.properties()) {
-        var value = field.getValue();
-        switch (field.getKey()) {
-          case "localName" -> resource.setLocalName(text(value));
-          case "type" -> resource.setType(value.isNull() ? null : Artifact.Type.valueOf(text(value)));
-          case "geometry" -> resource.setGeometry(value.isNull() ? null : Geometry.create(text(value)));
-          case "metadata" -> {
-            var metadata = object(value);
-            var originalUrn = resource.getMetadata().get(Metadata.IM_ORIGINAL_URN);
-            if (metadata.containsKey(Metadata.IM_ORIGINAL_URN)
-                && !Objects.equals(originalUrn, metadata.get(Metadata.IM_ORIGINAL_URN))) {
-              throw new IllegalArgumentException("The original resource URN is assigned by the service");
-            }
-            if (originalUrn != null) metadata.put(Metadata.IM_ORIGINAL_URN, originalUrn);
-            resource.setMetadata(Metadata.create(metadata));
-          }
-          case "parameters" -> resource.setParameters(Parameters.create(object(value)));
-          case "attributes" -> resource.setAttributes(attributes(value));
-          case "inputs" -> resource.setInputs(attributes(value));
-          case "outputs" -> resource.setOutputs(attributes(value));
-          case "categorizables" -> resource.setCategorizables(strings(value));
-          case "codelists" -> resource.setCodelists(strings(value));
-          case "annotations" -> {
-            plain(value);
-            List<Annotation> annotations = MAPPER.convertValue(value, ANNOTATIONS).stream()
-                .<Annotation>map(AnnotationImpl::new).toList();
-            resource.setAnnotations(new ArrayList<>(annotations));
-          }
-          default -> throw new IllegalArgumentException("Unknown field " + field.getKey());
-        }
+    for (var field : fields.properties()) {
+      try {
+        applyField(resource, field.getKey(), field.getValue());
+      } catch (RuntimeException invalid) {
+        throw new KlabIllegalArgumentException("Invalid resource descriptor: " + invalid.getMessage(), invalid);
       }
-    } catch (Exception invalid) {
-      throw new KlabIllegalArgumentException("Invalid resource descriptor: " + invalid.getMessage(), invalid);
+    }
+  }
+
+  static List<ResourceCatalogValidator.Issue> applyForValidation(ResourceImpl resource, ObjectNode fields) {
+    var issues = new ArrayList<ResourceCatalogValidator.Issue>();
+    for (var field : fields.properties()) {
+      String key = field.getKey();
+      try {
+        applyField(resource, key, field.getValue());
+      } catch (RuntimeException invalid) {
+        var section = switch (key) {
+          case "geometry" -> ResourceCatalogValidator.Section.GEOMETRY;
+          case "metadata" -> ResourceCatalogValidator.Section.METADATA;
+          case "parameters" -> ResourceCatalogValidator.Section.PARAMETERS;
+          case "attributes", "inputs", "outputs", "categorizables", "codelists", "annotations" ->
+              ResourceCatalogValidator.Section.INTERFACE;
+          default -> ResourceCatalogValidator.Section.OVERVIEW;
+        };
+        String target = key.equals("metadata") ? "extraMetadata" : key;
+        if (invalid instanceof InvalidAttribute error) target += error.path;
+        issues.add(new ResourceCatalogValidator.Issue(section, target, invalid.getMessage()));
+      }
+    }
+    return issues;
+  }
+
+  private static void applyField(ResourceImpl resource, String key, JsonNode value) {
+    switch (key) {
+      case "localName" -> resource.setLocalName(text(value));
+      case "type" -> resource.setType(value.isNull() ? null : Artifact.Type.valueOf(text(value)));
+      case "geometry" -> resource.setGeometry(value.isNull() ? null : Geometry.create(text(value)));
+      case "metadata" -> {
+        var metadata = object(value);
+        var originalUrn = resource.getMetadata().get(Metadata.IM_ORIGINAL_URN);
+        if (metadata.containsKey(Metadata.IM_ORIGINAL_URN)
+            && !Objects.equals(originalUrn, metadata.get(Metadata.IM_ORIGINAL_URN))) {
+          throw new IllegalArgumentException("The original resource URN is assigned by the service");
+        }
+        if (originalUrn != null) metadata.put(Metadata.IM_ORIGINAL_URN, originalUrn);
+        resource.setMetadata(Metadata.create(metadata));
+      }
+      case "parameters" -> resource.setParameters(Parameters.create(object(value)));
+      case "attributes" -> resource.setAttributes(attributes(value));
+      case "inputs" -> resource.setInputs(attributes(value));
+      case "outputs" -> resource.setOutputs(attributes(value));
+      case "categorizables" -> resource.setCategorizables(strings(value));
+      case "codelists" -> resource.setCodelists(strings(value));
+      case "annotations" -> {
+        plain(value);
+        List<Annotation> annotations = MAPPER.convertValue(value, ANNOTATIONS).stream()
+            .<Annotation>map(AnnotationImpl::new).toList();
+        resource.setAnnotations(new ArrayList<>(annotations));
+      }
+      default -> throw new IllegalArgumentException("Unknown field " + key);
     }
   }
 
@@ -166,13 +193,34 @@ public final class ResourceCatalog {
 
   private static List<Resource.Attribute> attributes(JsonNode value) {
     if (!value.isArray()) throw new IllegalArgumentException("Expected a list of attributes");
-    var attributes = new ArrayList<Resource.Attribute>();
-    for (var attribute : MAPPER.convertValue(value, ATTRIBUTES)) {
-      if (attribute == null || attribute.getName() == null || attribute.getName().isBlank()
-          || attribute.getType() == null) throw new IllegalArgumentException("Attributes require a name and a type");
-      attributes.add(attribute);
+    List<AttributeImpl> decoded;
+    try {
+      decoded = MAPPER.convertValue(value, ATTRIBUTES);
+    } catch (IllegalArgumentException invalid) {
+      if (invalid.getCause() instanceof JsonMappingException mapping
+          && mapping.getPath().size() == 2 && "type".equals(mapping.getPath().getLast().getFieldName())) {
+        throw new InvalidAttribute("." + mapping.getPath().getFirst().getIndex() + ".type",
+            "Choose a valid artifact type");
+      }
+      throw invalid;
     }
-    return attributes;
+    for (int row = 0; row < decoded.size(); row++) {
+      var attribute = decoded.get(row);
+      if (attribute == null || attribute.getName() == null || attribute.getName().isBlank())
+        throw new InvalidAttribute("." + row + ".name", "Enter a name");
+      if (attribute.getType() == null)
+        throw new InvalidAttribute("." + row + ".type", "Choose an artifact type");
+    }
+    return new ArrayList<>(decoded);
+  }
+
+  private static final class InvalidAttribute extends IllegalArgumentException {
+    private final String path;
+
+    private InvalidAttribute(String path, String message) {
+      super(message);
+      this.path = path;
+    }
   }
 
   private static Map<String, Object> object(JsonNode value) {

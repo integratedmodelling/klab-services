@@ -189,6 +189,20 @@ class ResourceCatalogTest {
     verify(store).removeCatalogResource(URN);
   }
 
+  @Test void malformedDraftFieldsReportEditorLocationsAndDoNotWrite() throws Exception {
+    var administrator = user("administrator", CRUDOperation.ADMINISTER);
+    var fields = (ObjectNode) JSON.readTree("""
+        {"type":"UNKNOWN","geometry":123,
+         "attributes":[{"name":"flow","type":"UNKNOWN"}],
+         "inputs":[{"name":"","type":"NUMBER"}]}""");
+    var issues = provider.validateCatalogResource(URN,
+        new ResourceCatalog.ValidationEdit(ResourceCatalog.Revision.of(descriptor), null, fields, null),
+        administrator);
+    assertEquals(List.of("type", "geometry", "attributes.0.type", "inputs.0.name"),
+        issues.stream().map(ResourceCatalogValidator.Issue::field).toList());
+    verify(store, never()).storeResource(any(), any());
+  }
+
   @Test void descriptorPatchUsesOrdinaryJsonAndKeepsServerOwnedFields() throws Exception {
     var patch = edit(ResourceCatalog.Revision.of(descriptor), """
         {"geometry":"S2","parameters":{"interpolate":true},

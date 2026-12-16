@@ -8,7 +8,7 @@ interface Preview { encoding: string; time: Timeline | null; space: {
   west: number; south: number; east: number; north: number; grid: boolean; columns: number | null; rows: number | null;
 } | null }
 const ResourceExtentMap = defineAsyncComponent(() => import("./ResourceExtentMap.vue"));
-const props = defineProps<{ api: ServiceApi; readonly: boolean }>();
+const props = defineProps<{ api: ServiceApi; readonly: boolean; fieldId?: string; validationError?: string }>();
 const encoding = defineModel<string>({ required: true });
 const decoded = ref<Preview>();
 const busy = ref(false);
@@ -91,7 +91,7 @@ onBeforeUnmount(() => pending?.abort());
     </div>
     <q-banner v-if="failure" class="geometry-error" role="alert">{{ failure }}</q-banner>
     <q-input v-model="encoding" outlined type="textarea" rows="3" label="Encoded geometry"
-      class="geometry-encoding" :readonly="readonly || busy" />
+      class="geometry-encoding" :for="fieldId" :error="!!validationError" :error-message="validationError" :readonly="readonly || busy" />
     <q-btn v-if="!readonly" flat no-caps color="primary" label="Preview encoding" :loading="busy" @click="preview()" />
   </div>
 </template>

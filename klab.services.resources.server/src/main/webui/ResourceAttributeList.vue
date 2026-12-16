@@ -7,7 +7,7 @@ interface Attribute {
   index: number;
 }
 
-const props = defineProps<{ label: string; attributes: Attribute[]; readonly: boolean }>();
+const props = defineProps<{ label: string; attributes: Attribute[]; readonly: boolean; fieldId: string; errorFor: (key: string) => string | undefined }>();
 const emit = defineEmits<{ change: [attributes: Attribute[]] }>();
 
 function update(index: number, patch: Partial<Attribute>) {
@@ -23,24 +23,32 @@ function remove(index: number) {
 </script>
 
 <template>
-  <div class="attributes">
+  <div class="attributes" :id="fieldId" tabindex="-1">
+    <p v-if="errorFor('')" class="text-negative">{{ errorFor('') }}</p>
     <div class="attributes-heading">
       <h3>{{ label }}</h3>
       <q-btn v-if="!readonly" flat no-caps color="primary" icon="add" :label="'Add ' + label.toLowerCase().slice(0, -1)" @click="add" />
     </div>
     <p v-if="!attributes.length">No {{ label.toLowerCase() }} defined.</p>
     <div v-for="(attribute, index) in attributes" :key="index" class="attribute-row">
-      <q-input outlined dense label="Name" :model-value="attribute.name" :readonly="readonly"
+      <q-input outlined dense label="Name" :for="fieldId + '.' + index + '.name'"
+        :error="!!errorFor('.' + index + '.name')" :error-message="errorFor('.' + index + '.name')" :model-value="attribute.name" :readonly="readonly"
         @update:model-value="update(index, { name: String($event ?? '') })" />
-      <q-input outlined dense label="Artifact type" :model-value="attribute.type" :readonly="readonly"
+      <q-input outlined dense label="Artifact type" :for="fieldId + '.' + index + '.type'"
+        :error="!!errorFor('.' + index + '.type')" :error-message="errorFor('.' + index + '.type')" :model-value="attribute.type" :readonly="readonly"
         @update:model-value="update(index, { type: String($event ?? '').toUpperCase() })" />
       <q-input outlined dense type="number" label="Index" :model-value="attribute.index" :readonly="readonly"
         @update:model-value="update(index, { index: Number($event ?? 0) })" />
       <div class="attribute-options">
         <q-checkbox dense label="Key" :model-value="attribute.key" :disable="readonly"
           @update:model-value="update(index, { key: $event })" />
-        <q-checkbox dense label="Optional" :model-value="attribute.optional" :disable="readonly"
+        <q-checkbox dense label="Optional" :id="fieldId + '.' + index + '.optional'"
+          :class="{ 'text-negative': errorFor('.' + index + '.optional') }"
+          :aria-describedby="errorFor('.' + index + '.optional') ? fieldId + '.' + index + '.optional-error' : undefined" :model-value="attribute.optional" :disable="readonly"
           @update:model-value="update(index, { optional: $event })" />
+        <small v-if="errorFor('.' + index + '.optional')" :id="fieldId + '.' + index + '.optional-error'" class="text-negative">
+          {{ errorFor('.' + index + '.optional') }}
+        </small>
         <q-btn v-if="!readonly" flat round dense icon="delete_outline" color="negative"
           :aria-label="'Remove ' + (attribute.name || label.toLowerCase().slice(0, -1))" @click="remove(index)" />
       </div>

@@ -116,14 +116,24 @@ test("validates the draft and submits only the saved resource to a shared servic
   const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true);
   await (await findRiver(page)).press("Enter");
   const publish = page.getByRole("button", { name: "Publish", exact: true });
+  await expect(publish).toBeDisabled();
+  expect(requests.filter(request => request.includes("/validation") || request.includes("/publication"))).toHaveLength(0);
+  const validate = page.getByRole("button", { name: "Validate", exact: true });
+  await validate.click();
   await expect(publish).toBeEnabled();
-  expect(requests.filter(request => request.includes("/publication"))).toHaveLength(0);
 
-  await page.getByRole("tab", { name: "Metadata & license" }).click();
-  await page.getByRole("textbox", { name: "Description", exact: true }).clear();
-  await page.getByRole("button", { name: "Validate", exact: true }).click();
-  await page.getByRole("button", { name: "Add a description" }).click();
-  await expect(page.getByRole("tabpanel")).toContainText("Description");
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  await description.clear();
+  await expect(publish).toBeDisabled();
+  await page.getByRole("tab", { name: "Overview", exact: true }).click();
+  await validate.click();
+  await expect(page.getByRole("tab", { name: "Metadata & license, validation issues" })).toBeVisible();
+  await page.getByRole("button", { name: "1 validation issue", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Add a description/ }).click();
+  await expect(page.getByRole("tabpanel")).toContainText("Add a description");
+  await expect(description).toBeFocused();
+  await expect(description).toHaveAttribute("aria-invalid", "true");
   await expect(publish).toBeDisabled();
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Revised discharge measurements");
   await expect(publish).toBeDisabled();
@@ -134,6 +144,9 @@ test("validates the draft and submits only the saved resource to a shared servic
     fields: { metadata: { "dc:description": "Revised discharge measurements" } },
   });
   await page.getByRole("button", { name: "Save new version", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+  await expect(publish).toBeDisabled();
+  await validate.click();
   await expect(publish).toBeEnabled();
   await publish.click();
   const dialog = page.getByRole("dialog", { name: "Publish resource" });
@@ -146,6 +159,7 @@ test("validates the draft and submits only the saved resource to a shared servic
   expect(writes.at(-1)).toEqual({
     revision: { version: "1.0.1", timestamp: 101 }, target: "shared", intendedEditor: "reviewer",
   });
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(4);
   expect(requests.filter(request => request.includes("/publication"))).toEqual([
     "GET /api/v1/resource-catalog/resource/publication",
     "POST /api/v1/resource-catalog/resource/publication",
