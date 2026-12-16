@@ -338,7 +338,11 @@ async function validateDraft() {
       current.urn, current.revision, proposedVersion, changedFields(current), retainedFileIndices(current));
     if (generation !== draftGeneration) return;
     validation.value = issues;
-    if (saved && !issues.length) validatedRevision.value = revisionKey(current);
+    if (saved) {
+      const valid = issues.length === 0;
+      if (valid) validatedRevision.value = revisionKey(current);
+      matches.value = matches.value.map(hit => hit.urn === current.urn ? { ...hit, valid } : hit);
+    }
   } catch (cause) {
     if (cause instanceof DraftFieldError) validation.value = [cause.issue];
     else error.value = message(cause);
@@ -500,7 +504,10 @@ onBeforeUnmount(() => {
         <ul :id="id + '-results'" role="listbox" aria-label="Catalog results" :aria-busy="searching">
           <li v-for="(hit, index) in matches" :id="id + '-option-' + index" :key="hit.urn" role="option"
             :aria-selected="active === index" @mousemove="active = index" @mousedown.prevent @click="choose(hit)">
-            <div><strong>{{ hit.label || hit.urn }}</strong><small v-if="hit.label">{{ hit.urn }}</small></div>
+            <div>
+              <strong :class="{ 'valid-resource-urn': !hit.label && hit.valid }">{{ hit.label || hit.urn }}</strong>
+              <small v-if="hit.label" :class="{ 'valid-resource-urn': hit.valid }">{{ hit.urn }}</small>
+            </div>
             <span v-if="hit.stage" class="state-tag">{{ label(hit.stage) }}</span>
           </li>
         </ul>
@@ -757,6 +764,7 @@ onBeforeUnmount(() => {
 .search-results li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 14px; cursor: pointer; overflow-wrap: anywhere; }
 .search-results li[aria-selected="true"] { background: var(--klab-selection); }
 .search-results small { display: block; color: var(--klab-muted); font: .78rem var(--klab-mono); }
+.search-results .valid-resource-urn { color: var(--klab-success); font-weight: 700; }
 .search-status, .search-preview { margin: 0; padding: 10px 14px; color: var(--klab-muted); }
 .search-preview { border-top: 1px solid var(--klab-border); max-height: 100px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .catalog-empty, .resource-editor { border: 1px solid var(--klab-border); border-radius: var(--klab-radius); background: var(--klab-surface); min-width: 0; }

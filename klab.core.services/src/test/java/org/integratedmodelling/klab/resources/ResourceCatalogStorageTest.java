@@ -33,6 +33,7 @@ class ResourceCatalogStorageTest {
       updated.setHistory(new ArrayList<>(java.util.List.of(first)));
       put(store, updated, "hydrology");
       assertEquals(1, store.searchResourceHeaders("discharge", 5, status -> true).size());
+      assertTrue(store.recordEditorValidity(urn, true));
     } finally {
       store.shutdown();
     }
@@ -40,6 +41,7 @@ class ResourceCatalogStorageTest {
     store = open();
     try {
       assertEquals("River discharge", store.getStatus(urn, null).getMetadata().get(Metadata.DC_LABEL));
+      assertEquals(Boolean.TRUE, store.searchResourceHeaders("discharge", 5, status -> true).getFirst().getEditorValid());
       assertEquals("River flow", store.getResource(urn, Version.create("1.0.0")).getMetadata().get(Metadata.DC_LABEL));
       assertTrue(store.removeCatalogResource(urn));
       assertNull(store.getResource(urn, Version.ANY_VERSION));

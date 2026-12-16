@@ -77,8 +77,8 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     }
     if (url.pathname.endsWith("/resource-catalog")) {
       return route.fulfill({ json: [
-        ...removed ? [] : [{ urn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements" }],
-        { urn: second, label: "River level", stage: "STAGING" },
+        ...removed ? [] : [{ urn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements", valid: true }],
+        { urn: second, label: "River level", stage: "STAGING", valid: false },
       ].filter(hit => hit.label.toLowerCase().includes(url.searchParams.get("q") || "")) });
     }
     if (operation === "DELETE") {
@@ -177,7 +177,11 @@ test("omits publication when the host authenticated as a shared service", async 
 async function findRiver(page: Page) {
   const search = page.getByRole("combobox", { name: "Find a resource" });
   await search.fill("river");
-  await expect(page.getByRole("option", { name: /River flow/ })).toBeVisible();
+  const validResult = page.getByRole("option", { name: /River flow/ });
+  await expect(validResult.getByText(urn, { exact: true })).toHaveCSS("font-weight", "700");
+  await expect(validResult.getByText(urn, { exact: true })).toHaveCSS("color", "rgb(39, 115, 69)");
+  const otherResult = page.getByRole("option", { name: /River level/ });
+  await expect(otherResult.getByText(second, { exact: true })).toHaveCSS("font-weight", "400");
   return search;
 }
 

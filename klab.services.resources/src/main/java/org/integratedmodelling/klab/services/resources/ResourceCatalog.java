@@ -38,11 +38,12 @@ public final class ResourceCatalog {
 
   private ResourceCatalog() {}
 
-  public record Hit(String urn, String label, String description, ResourceInfo.Stage stage) {
+  public record Hit(String urn, String label, String description, ResourceInfo.Stage stage, boolean valid) {
     static Hit from(ResourceInfo info) {
       var metadata = info.getMetadata();
       return new Hit(info.getUrn(), summary(metadata, 160, Metadata.DC_LABEL, Metadata.DC_TITLE, Metadata.DC_NAME),
-          summary(metadata, 360, Metadata.DC_DESCRIPTION, Metadata.DC_DESCRIPTION_ABSTRACT), info.getStage());
+          summary(metadata, 360, Metadata.DC_DESCRIPTION, Metadata.DC_DESCRIPTION_ABSTRACT), info.getStage(),
+          Boolean.TRUE.equals(info.getEditorValid()));
     }
   }
 

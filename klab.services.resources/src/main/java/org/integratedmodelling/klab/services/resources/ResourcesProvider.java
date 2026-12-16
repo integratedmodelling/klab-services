@@ -3037,7 +3037,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   public synchronized List<ResourceCatalogValidator.Issue> validateCatalogResource(
       String urn, ResourceCatalog.ValidationEdit edit, UserScope scope) {
-    var permissions = catalogPermissions(resourcesKbox.getStatus(urn, null), scope);
+    var status = resourcesKbox.getStatus(urn, null);
+    var permissions = catalogPermissions(status, scope);
     if (!permissions.contains(CRUDOperation.UPDATE_METADATA))
       throw new KlabResourceAccessException("You do not have permission to edit this resource");
     var resource = requireCatalogRevision(urn, edit.revision());
@@ -3062,6 +3063,10 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         issues.add(new ResourceCatalogValidator.Issue(ResourceCatalogValidator.Section.OVERVIEW,
             "version", "Enter a version newer than " + resource.getVersion()));
       }
+    }
+    if ((edit.fields() == null || edit.fields().isEmpty()) && edit.version() == null
+        && edit.retainedFiles() == null && !Boolean.valueOf(issues.isEmpty()).equals(status.getEditorValid())) {
+      resourcesKbox.recordEditorValidity(urn, issues.isEmpty());
     }
     return issues;
   }
@@ -3112,6 +3117,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     if (!descriptorEdit) {
       resource.setTimestamp(Math.max(System.currentTimeMillis(), resource.getTimestamp() + 1));
       status.setMetadata(Metadata.create(resource.getMetadata()));
+      status.setEditorValid(catalogIssues(resource, null, scope).isEmpty());
       return resourcesKbox.storeResource(resource, status)
           ? catalogChange(resource, CRUDOperation.UPDATE_METADATA)
           : ResourceSet.empty(Notification.error("Could not save resource metadata"));

@@ -39,6 +39,11 @@ public final class ResourceCatalogValidator {
 
   private ResourceCatalogValidator() {}
 
+  public static boolean validForEditor(Resource resource, String serviceName, Adapter adapter) {
+    return adapter != null && validate(resource, serviceName, adapter.getParameters(), file -> true).isEmpty();
+  }
+
+
   static List<Issue> validate(
       Resource resource, String expectedServiceName, List<Adapter.Parameter> adapterParameters,
       Predicate<File> retainedFile) {

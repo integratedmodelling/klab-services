@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.services.resources.storage;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.Version;
@@ -21,6 +22,7 @@ import org.integratedmodelling.klab.api.services.runtime.impl.NotificationImpl;
 import org.integratedmodelling.klab.api.utils.Utils;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
+import org.integratedmodelling.klab.services.resources.ResourceCatalogValidator;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
 
 public class ResourceManager {
@@ -58,6 +60,7 @@ public class ResourceManager {
     var ret = new ResourceSet();
     var submitted = resource;
     var submittedVersion = resource.getVersion();
+    var submittedAdapter = resource.getAdapterType();
     var submittedHistory = previous == null ? null : new ArrayList<>(resource.getHistory());
 
     // validate mandatory parameters for the adapter
@@ -204,6 +207,12 @@ public class ResourceManager {
 
       // add the ResourceInfo with the original rights and the rest.
       var resourceInfo = createInitialMetadata(resource, scope);
+      var catalogAdapter = adapter;
+      if (!Objects.equals(submittedAdapter, resource.getAdapterType()) && resource.getAdapterType() != null) {
+        var typeAndVersion = Version.splitVersion(resource.getAdapterType());
+        catalogAdapter = service.getComponentRegistry().getAdapter(typeAndVersion.getFirst(), typeAndVersion.getSecond(), scope);
+      }
+      resourceInfo.setEditorValid(ResourceCatalogValidator.validForEditor(resource, service.serviceName(), catalogAdapter));
       if (publicationHost != null) {
         resourceInfo.setStage(ResourceInfo.Stage.REVIEWING);
         resourceInfo.setReviewStatus(1);

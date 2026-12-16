@@ -61,6 +61,23 @@ class ResourceCatalogTest {
     when(store.getResource(URN, Version.ANY_VERSION)).thenReturn(descriptor);
   }
 
+  @Test void catalogSearchUsesOnlyTheSavedValidityFlag() {
+    var administrator = user("administrator", CRUDOperation.ADMINISTER);
+    var incomplete = new ResourceInfo();
+    incomplete.setUrn("service:data:river:incomplete");
+    incomplete.setEditorValid(false);
+    var unchecked = new ResourceInfo();
+    unchecked.setUrn("service:data:river:unchecked");
+    status.setEditorValid(true);
+    when(store.searchResourceHeaders(eq("river"), eq(25), any()))
+        .thenReturn(List.of(status, incomplete, unchecked));
+
+    var hits = provider.searchResourceCatalog("river", 25, administrator);
+    assertEquals(List.of(true, false, false), hits.stream().map(ResourceCatalog.Hit::valid).toList());
+    verify(store).searchResourceHeaders(eq("river"), eq(25), any());
+    verify(store, never()).getResource(anyString(), any());
+  }
+
   @Test void catalogPermissionsCoverReadersCuratorsInheritedAccessAndAdministrators() {
     var reader = user("reader", CRUDOperation.READ);
     var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
@@ -162,6 +179,7 @@ class ResourceCatalogTest {
     var persisted = org.mockito.ArgumentCaptor.forClass(ResourceInfo.class);
     verify(store).storeResource(eq(descriptor), persisted.capture());
     assertEquals(ResourceInfo.Stage.REVIEWING, persisted.getValue().getStage());
+    assertEquals(Boolean.FALSE, persisted.getValue().getEditorValid());
     assertEquals(1, persisted.getValue().getReviewStatus());
     assertEquals(Set.of("editor", "owner"), persisted.getValue().getRights().getAllowedUsers());
     verify(adapter).hasValidator(ResourceAdapter.Validator.LifecyclePhase.PostPublication);
@@ -178,7 +196,9 @@ class ResourceCatalogTest {
         edit(revision, "{\"metadata\":{},\"adapterType\":\"different\"}"), List.of(), curator));
     verify(store, never()).storeResource(any(), any());
     when(store.storeResource(descriptor, status)).thenReturn(true);
+    status.setEditorValid(true);
     provider.saveCatalogResource(URN, metadata, List.of(), curator);
+    assertEquals(Boolean.FALSE, status.getEditorValid());
     assertEquals(Map.of("dc:label", "Discharge", "confidence", 0.95), Map.copyOf(descriptor.getMetadata()));
     assertEquals(Version.create("1.0.0"), descriptor.getVersion());
     assertThrows(ConcurrentModificationException.class, () -> provider.deleteCatalogResource(URN, revision, administrator));
@@ -255,6 +275,7 @@ class ResourceCatalogTest {
     assertEquals(Version.create("1.0.0"), saved.getValue().getHistory().getFirst().getVersion());
     assertNull(saved.getValue().getHistory().getFirst().getGeometry());
     assertEquals("owner", status.getOwner());
+    assertEquals(Boolean.TRUE, status.getEditorValid());
   }
 
   @Test void attachmentsStayInTheManagedDirectoryAndRollbackOnFailure(@TempDir Path directory) throws Exception {

@@ -5,6 +5,7 @@ export interface CatalogHit {
   label?: string;
   description?: string;
   stage?: string;
+  valid?: boolean;
 }
 
 export interface ResourceRevision { version: string | null; timestamp: number }

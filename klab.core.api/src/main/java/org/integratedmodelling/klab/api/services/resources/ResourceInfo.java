@@ -196,6 +196,7 @@ public class ResourceInfo implements Serializable {
   private String owner;
   private File fileLocation;
   private boolean legacy;
+  private Boolean editorValid;
   private KnowledgeClass knowledgeClass;
   private Metadata metadata = Metadata.create();
   private String serviceId;
@@ -359,6 +360,15 @@ public class ResourceInfo implements Serializable {
 
   public void setPermissionsOwnerUrn(String permissionsOwnerUrn) {
     this.permissionsOwnerUrn = permissionsOwnerUrn;
+  }
+
+  /** Result of the editor checks for the currently saved descriptor. */
+  public Boolean getEditorValid() {
+    return editorValid;
+  }
+
+  public void setEditorValid(Boolean editorValid) {
+    this.editorValid = editorValid;
   }
 
   public Metadata getMetadata() {

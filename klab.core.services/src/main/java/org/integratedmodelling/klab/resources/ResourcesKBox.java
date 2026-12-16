@@ -340,6 +340,15 @@ public class ResourcesKBox implements WorkflowStore, AutoCloseable {
     return result;
   }
 
+  /** The editor flag belongs to the catalog header and is not part of the text index. */
+  public synchronized boolean recordEditorValidity(String urn, boolean valid) {
+    var status = resourceMetadata.getById(urn);
+    if (status == null) return false;
+    if (Boolean.valueOf(valid).equals(status.getEditorValid())) return true;
+    status.setEditorValid(valid);
+    return resourceMetadata.put(status);
+  }
+
   /** Persist or replace a validated workflow definition. */
   public synchronized boolean putWorkflow(Workflow workflow) {
     var record = new WorkflowRecord();
