@@ -22,6 +22,7 @@ import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowPart
 import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowRole;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.integratedmodelling.resources.server.ResourcesServer;
 
@@ -30,7 +31,7 @@ final class CatalogPublication {
   private final ResourcesServer server;
   private final java.util.Set<String> publishing = ConcurrentHashMap.newKeySet();
 
-  record Target(String id, String name, boolean needsEditor) {}
+  record Target(String id, String name, String defaultEditor) {}
   record Request(ResourceCatalog.Revision revision, String target, String intendedEditor) {}
   record Accepted(String service, String urn) {}
 
@@ -39,17 +40,27 @@ final class CatalogPublication {
   }
 
   List<Target> targets(String urn, UserScope caller) {
-    var detail = requireSource(urn, caller);
+    requireSource(urn, caller);
     var routes = routes();
     var authority = authority(urn);
     requireRepublicationAccess(authority, routes, caller);
+    // A grant on the local publishing host alone does not make the publisher a review editor.
+    var participant = WorkflowParticipant.from(new ServiceUserScope(caller.getUser(), server.klabService()));
+    String workflowId = WorkflowManager.RESOURCE_REVIEW;
+    boolean reviewEditor = participant.hasAnyRole(java.util.Set.of(WorkflowRole.EDITOR))
+        && (participant.isWorkflowPermitted(workflowId)
+            || participant.getPermittedWorkflows().stream()
+                .anyMatch(grant -> grant.startsWith("urn:klab:workflow:" + workflowId + "@")));
+    String username = caller.getUser().getUsername();
     List<Target> targets = new ArrayList<>();
     for (var entry : routes.entrySet()) {
       try {
         ResourcesClient.withPublicationClient(entry.getValue(), caller, client -> {
           var capabilities = client.capabilities(caller);
           if (isDestination(capabilities) && !hasAuthoritativeCopy(authority, capabilities, client, caller)) {
-            targets.add(target(entry.getKey(), capabilities, caller));
+            boolean destinationAdministrator = capabilities.getPermissions().contains(CRUDOperation.ADMINISTER);
+            targets.add(new Target(entry.getKey(), capabilities.getServiceName(),
+                reviewEditor || destinationAdministrator ? username : null));
           }
           return null;
         });
@@ -69,6 +80,10 @@ final class CatalogPublication {
     var routes = routes();
     var destination = request.target() == null ? null : routes.get(request.target());
     if (destination == null) throw new KlabIllegalArgumentException("Choose a shared Resources service");
+    var editor = request.intendedEditor() == null ? "" : request.intendedEditor().strip();
+    if (!editor.matches("[^\\s,*]+")) {
+      throw new KlabIllegalArgumentException("Enter the username of the intended editor");
+    }
     if (!publishing.add(urn)) throw new ConcurrentModificationException("Publication is already in progress");
     try {
       var service = server.klabService();
@@ -82,17 +97,11 @@ final class CatalogPublication {
         if (hasAuthoritativeCopy(authority, capabilities, client, caller)) {
           throw new ConcurrentModificationException("The resource already exists on the authoritative service");
         }
-        var target = target(request.target(), capabilities, caller);
-        var editor = request.intendedEditor() == null ? "" : request.intendedEditor().strip();
-        if (target.needsEditor() && !editor.matches("[^\\s,*]+")) {
-          throw new KlabIllegalArgumentException("Enter the username of the intended editor");
-        }
         var prepared = (ResourceImpl) service.prepareCatalogPublication(
             urn, request.revision(), capabilities.getServiceName(), caller);
         rejectErrors(prepared.getNotifications());
         prepared.setServiceId(capabilities.getServiceId());
-        prepared.getMetadata().remove(ResourcesService.INTENDED_EDITOR_METADATA);
-        if (target.needsEditor()) prepared.getMetadata().put(ResourcesService.INTENDED_EDITOR_METADATA, editor);
+        prepared.getMetadata().put(ResourcesService.INTENDED_EDITOR_METADATA, editor);
 
         var results = client.submit(prepared, ResourcesService.SubmissionMode.PUBLISH, caller);
         rejectErrors(results.stream().flatMap(result -> result.getNotifications().stream()).toList());
@@ -105,7 +114,7 @@ final class CatalogPublication {
           throw new ConcurrentModificationException(
               "The shared service accepted " + authoritativeUrn + ", but the local publication record could not be updated");
         }
-        return new Accepted(target.name(), authoritativeUrn);
+        return new Accepted(capabilities.getServiceName(), authoritativeUrn);
       });
     } finally {
       publishing.remove(urn);
@@ -170,14 +179,6 @@ final class CatalogPublication {
     return capabilities != null && capabilities.isResourcePublicationAllowed()
         && capabilities.getServiceId() != null && !capabilities.getServiceId().isBlank()
         && capabilities.getServiceName() != null && !capabilities.getServiceName().isBlank();
-  }
-
-  private Target target(String id, ResourcesService.Capabilities capabilities, UserScope caller) {
-    // Re-evaluate the user's group roles without inheriting their local service administration.
-    var roles = WorkflowParticipant.from(new ServiceUserScope(caller.getUser(), server.klabService())).getRoles();
-    boolean editor = roles.contains(WorkflowRole.EDITOR) || roles.contains(WorkflowRole.ADMIN)
-        || capabilities.getPermissions().contains(CRUDOperation.ADMINISTER);
-    return new Target(id, capabilities.getServiceName(), !editor);
   }
 
   private static void rejectErrors(List<Notification> notifications) {

@@ -137,6 +137,26 @@ class HubWebAuthenticationTest {
         .getFederationData(scope.getUser()).getId());
   }
 
+  @Test void localBrowserScopeReceivesWorkflowGrantsOnlyForTokenGroups() throws Exception {
+    when(clock.instant()).thenReturn(now);
+    var jwt = token("alice", "im", "engine", now.plusSeconds(900).getEpochSecond(), List.of("ROLE_USER"));
+    var bridge = new HubWebAuthentication(new StandardEnvironment(), clock, (endpoint, access) ->
+        new ObjectMapper().valueToTree(Map.of("jwtToken", jwt, "name", "alice", "groupEntries", List.of(
+            Map.of("group", Map.of("name", "researchers", "customProperties", List.of(
+                Map.of("key", "workflow.roles", "value", "EDITOR"),
+                Map.of("key", "workflow.permitted", "value", "resource-review")))),
+            Map.of("group", Map.of("name", "expired", "customProperties", List.of(
+                Map.of("key", "workflow.permitted", "value", "*"))))))));
+    bridge.configureHub("https://hub.example/hub/", "im");
+    var login = bridge.exchange("keycloak-access-token", instance(true));
+    var scope = (ServiceUserScope) bridge.authorize(login.token(), Map.of()).getScope();
+    var group = scope.getUser().getGroups().iterator().next();
+    assertEquals("researchers", group.getName());
+    assertEquals(Map.of("workflow.roles", "EDITOR", "workflow.permitted", "resource-review"),
+        group.getCustomProperties().stream().collect(java.util.stream.Collectors.toMap(
+            property -> property.getKey(), property -> property.getValue())));
+  }
+
   @Test void expirationAndLogoutInvalidateCredentials() throws Exception {
     var bridge = bridge(token("alice", "im", "engine", now.plusSeconds(900).getEpochSecond(), List.of("ROLE_USER")), "alice");
     var first = bridge.exchange("keycloak-access-token", instance(true));

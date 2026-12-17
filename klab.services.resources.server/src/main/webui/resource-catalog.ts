@@ -39,7 +39,7 @@ export interface CatalogResource {
 }
 
 export interface ValidationIssue { section: string; field: string; message: string }
-export interface PublicationTarget { id: string; name: string; needsEditor: boolean }
+export interface PublicationTarget { id: string; name: string; defaultEditor?: string | null }
 export interface PublicationAccepted { service: string; urn: string }
 
 export const metadataFields = [

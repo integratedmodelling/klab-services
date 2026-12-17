@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
 
-async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false) {
+async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false, defaultEditor: string | null = null) {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
@@ -59,7 +59,7 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     }
     if (url.pathname.endsWith("/publication")) {
       expect(canPublish).toBe(true);
-      if (operation === "GET") return route.fulfill({ json: [{ id: "shared", name: "Shared Resources", needsEditor: true }] });
+      if (operation === "GET") return route.fulfill({ json: [{ id: "shared", name: "Shared Resources", defaultEditor }] });
       writes.push(request.postDataJSON());
       resource.published = true;
       resource.authoritativeResourceUrn = "shared:water:monitoring:river-flow";
@@ -151,7 +151,7 @@ test("validates the draft and submits only the saved resource to a shared servic
   await publish.click();
   const dialog = page.getByRole("dialog", { name: "Publish resource" });
   const submit = dialog.getByRole("button", { name: "Submit for review" });
-  await dialog.getByRole("checkbox", { name: "Submit this saved version for review" }).click();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
   await expect(submit).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Intended editor username" }).fill("reviewer");
   await submit.click();
@@ -164,6 +164,53 @@ test("validates the draft and submits only the saved resource to a shared servic
     "GET /api/v1/resource-catalog/resource/publication",
     "POST /api/v1/resource-catalog/resource/publication",
   ]);
+});
+
+test("prefills an eligible publisher and allows a different intended editor", async ({ page }) => {
+  const { requests, writes } = await dashboard(page,
+    ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true, "fixture");
+  await (await findRiver(page)).press("Enter");
+  await page.getByRole("button", { name: "Validate", exact: true }).click();
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Publish resource" });
+  const editor = dialog.getByRole("textbox", { name: "Intended editor username" });
+  const submit = dialog.getByRole("button", { name: "Submit for review" });
+  await expect(editor).toHaveValue("fixture");
+  await expect(submit).toBeEnabled();
+  await editor.fill("other,editor");
+  await expect(submit).toBeDisabled();
+  await editor.fill("other-editor");
+  await submit.click();
+  await expect(page.getByText(/Submitted to Shared Resources for review/)).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({ intendedEditor: "other-editor" });
+  expect(requests.filter(request => request.includes("/publication"))).toHaveLength(2);
+});
+
+test("aligns the editor footer controls across desktop and mobile widths", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  await (await findRiver(page)).press("Enter");
+  const footer = page.locator(".editor-footer");
+  const version = footer.locator(".q-field__control");
+  const validate = footer.getByRole("button", { name: "Validate", exact: true });
+  const update = footer.getByRole("button", { name: "Update in place", exact: true });
+  const save = footer.getByRole("button", { name: "Save new version", exact: true });
+  await expect(footer).toBeVisible();
+
+  for (const width of [1280, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const [field, check, replace, saveVersion, panel] =
+      await Promise.all([version, validate, update, save, footer].map(item => item.boundingBox()));
+    if (!field || !check || !replace || !saveVersion || !panel) throw new Error("Footer controls are missing");
+    for (const control of [field, check, replace, saveVersion]) {
+      expect(control.height).toBeCloseTo(field.height, 0);
+      expect(control.height).toBeGreaterThanOrEqual(44);
+      expect(control.x).toBeGreaterThanOrEqual(panel.x);
+      expect(control.x + control.width).toBeLessThanOrEqual(panel.x + panel.width + 1);
+    }
+    expect(check.y).toBeCloseTo(field.y, 0);
+    expect(saveVersion.y).toBeCloseTo(replace.y, 0);
+  }
 });
 
 test("omits publication when the host authenticated as a shared service", async ({ page }) => {

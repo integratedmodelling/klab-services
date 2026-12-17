@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.function.Function;
 import org.integratedmodelling.common.services.client.ResourcesClient;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
+import org.integratedmodelling.klab.api.authentication.CustomProperty;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
@@ -20,6 +21,7 @@ import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
+import org.integratedmodelling.klab.rest.GroupImpl;
 import org.integratedmodelling.klab.rest.ServiceReference;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
@@ -49,6 +51,7 @@ class CatalogPublicationTest {
     var user = mock(UserIdentity.class);
     when(scope.getUser()).thenReturn(user);
     when(user.isAuthenticated()).thenReturn(true);
+    when(user.getUsername()).thenReturn("owner");
     when(local.isUserCertificateAuthenticated()).thenReturn(true);
     when(local.getResourcesKbox()).thenReturn(mock(ResourcesKBox.class));
 
@@ -90,7 +93,20 @@ class CatalogPublicationTest {
     try (var transport = mockStatic(ResourcesClient.class)) {
       transport.when(() -> ResourcesClient.withPublicationClient(eq(url), eq(scope), any()))
           .thenAnswer(call -> call.<Function<ResourcesClient, ?>>getArgument(2).apply(remote));
-      assertEquals(List.of(new CatalogPublication.Target("advertised", "shared", true)), publication.targets(URN, scope));
+      assertEquals(List.of(new CatalogPublication.Target("advertised", "shared", null)), publication.targets(URN, scope));
+      var group = new GroupImpl();
+      group.setName("editors");
+      group.setCustomProperties(List.of(
+          property("workflow.roles", "EDITOR"),
+          property("workflow.permitted", "another-workflow")));
+      when(user.getGroups()).thenReturn(Set.of(group));
+      assertNull(publication.targets(URN, scope).getFirst().defaultEditor());
+      group.setCustomProperties(List.of(
+          property("workflow.roles", "EDITOR"),
+          property("workflow.permitted", "urn:klab:workflow:resource-review@1.0")));
+      assertEquals("owner", publication.targets(URN, scope).getFirst().defaultEditor());
+      assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(
+          URN, new CatalogPublication.Request(REVISION, "advertised", ""), scope));
       var request = new CatalogPublication.Request(REVISION, "advertised", "editor");
       assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(URN, request, scope));
       verify(local, never()).markPublished(anyString(), anyString(), anyString(), any());
@@ -98,5 +114,12 @@ class CatalogPublicationTest {
       assertEquals("editor", saved.getMetadata().get(ResourcesService.INTENDED_EDITOR_METADATA));
       verify(local).markPublished(URN, "shared-id", REMOTE_URN, scope);
     }
+  }
+
+  private static CustomProperty property(String key, String value) {
+    var property = new CustomProperty();
+    property.setKey(key);
+    property.setValue(value);
+    return property;
   }
 }

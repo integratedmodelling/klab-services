@@ -42,7 +42,7 @@ const loadingTargets = ref(false);
 const targets = shallowRef<PublicationTarget[]>([]);
 const targetId = ref<string | null>(null);
 const intendedEditor = ref("");
-const publicationConfirmed = ref(false);
+const validEditor = computed(() => /^[^\s,*]+$/.test(intendedEditor.value.trim()));
 const publicationError = ref("");
 const selectedTarget = computed(() => targets.value.find(target => target.id === targetId.value));
 const stale = ref(false);
@@ -353,22 +353,29 @@ async function openPublication() {
   const current = resource.value;
   if (!current || !publicationReady.value || loadingTargets.value) return;
   error.value = ""; feedback.value = ""; publicationError.value = "";
-  targets.value = []; targetId.value = null; intendedEditor.value = ""; publicationConfirmed.value = false;
+  targets.value = []; targetId.value = null; intendedEditor.value = "";
   publicationDialog.value = true;
   loadingTargets.value = true;
   try {
     targets.value = await api.publicationTargets(current.urn);
-    if (targets.value.length === 1) targetId.value = targets.value[0].id;
+    if (targets.value.length === 1) selectPublicationTarget(targets.value[0].id);
   } catch (cause) {
     publicationError.value = message(cause);
   } finally { loadingTargets.value = false; }
 }
 
+function selectPublicationTarget(next: string) {
+  const previousDefault = selectedTarget.value?.defaultEditor;
+  targetId.value = next;
+  if (!intendedEditor.value.trim() || intendedEditor.value === previousDefault) {
+    intendedEditor.value = selectedTarget.value?.defaultEditor ?? "";
+  }
+}
+
 async function publish() {
   const current = resource.value;
   const target = selectedTarget.value;
-  if (!current || !publicationReady.value || !publicationConfirmed.value
-      || !target || target.needsEditor && !intendedEditor.value.trim()) return;
+  if (!current || !publicationReady.value || !target || !validEditor.value) return;
   publicationError.value = "";
   saving.value = true;
   try {
@@ -670,7 +677,7 @@ onBeforeUnmount(() => {
       <footer v-if="canEditMetadata" class="editor-footer">
         <div class="footer-status">
           <span role="status">{{ saving ? 'Saving resource…' : dirty ? 'Unsaved changes' : 'All changes saved' }}</span>
-          <q-btn v-if="validation?.length" outline no-caps dense color="negative" icon="error_outline"
+          <q-btn v-if="validation?.length" outline no-caps color="negative" icon="error_outline"
             :label="validation.length + (validation.length === 1 ? ' validation issue' : ' validation issues')" aria-haspopup="menu">
             <q-menu no-refocus anchor="top left" self="bottom left">
               <q-list class="validation-menu" role="menu" aria-label="Validation issues">
@@ -684,17 +691,17 @@ onBeforeUnmount(() => {
               </q-list>
             </q-menu>
           </q-btn>
-          <span v-if="issuesOutdated" role="status">Validate again after editing.</span>
-          <span v-else-if="validation?.length === 0" role="status">Resource validation passed.</span>
-          <span v-else-if="resource.canPublish && !descriptorDirty && !validating && !saving" role="status">
+          <span v-if="issuesOutdated" role="status" class="footer-detail">Validate again after editing.</span>
+          <span v-else-if="validation?.length === 0" role="status" class="footer-detail">Resource validation passed.</span>
+          <span v-else-if="resource.canPublish && !descriptorDirty && !validating && !saving" role="status" class="footer-detail">
             Validate the saved version to enable Publish.
           </span>
         </div>
         <div class="editor-actions">
-          <q-input v-if="canEdit" v-model="version" outlined dense label="New version" :for="id + '-validation-overview.version'"
+          <q-input v-if="canEdit" v-model="version" outlined dense hide-bottom-space class="footer-version" label="New version" :for="id + '-validation-overview.version'"
             :error="!!fieldError('overview.version')" :error-message="fieldError('overview.version')" :disable="locked" />
-          <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
           <q-btn outline no-caps label="Validate" :disable="locked" :loading="validating" @click="validateDraft" />
+          <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
           <q-btn unelevated no-caps color="primary" :label="canEdit ? 'Save new version' : 'Save metadata'"
             :disable="!descriptorDirty || locked || (canEdit && !version.trim())" @click="save()" />
         </div>
@@ -729,18 +736,17 @@ onBeforeUnmount(() => {
           <p v-if="publicationError" role="alert">{{ publicationError }}</p>
           <p v-else-if="!loadingTargets && !targets.length">No shared Resources service currently accepts submissions from your account.</p>
           <template v-if="targets.length">
-            <q-select v-model="targetId" outlined label="Shared Resources service" :options="targets"
+            <q-select :model-value="targetId" outlined label="Shared Resources service" :options="targets"
               option-value="id" option-label="name" emit-value map-options :disable="saving"
-              @update:model-value="publicationConfirmed = false" />
-            <q-input v-if="selectedTarget?.needsEditor" v-model="intendedEditor" outlined label="Intended editor username"
-              :disable="saving" />
-            <q-checkbox v-model="publicationConfirmed" label="Submit this saved version for review" :disable="saving" />
+              @update:model-value="selectPublicationTarget" />
+            <q-input v-model="intendedEditor" outlined label="Intended editor username" :disable="saving"
+              :error="!!intendedEditor.trim() && !validEditor" error-message="Enter a single username." />
           </template>
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
           <q-btn unelevated no-caps color="primary" label="Submit for review" :loading="saving"
-            :disable="!publicationReady || !selectedTarget || !publicationConfirmed || (selectedTarget.needsEditor && !intendedEditor.trim())"
+            :disable="!publicationReady || !selectedTarget || !validEditor"
             @click="publish" />
         </q-card-actions>
       </q-card>
@@ -801,13 +807,50 @@ onBeforeUnmount(() => {
 .upload-field { display: grid; gap: 6px; margin-top: 14px; font-weight: 600; }
 .upload-field input { width: 100%; color: var(--klab-muted); font: inherit; font-weight: 400; }
 .upload-field input::file-selector-button { min-height: 36px; margin-right: 10px; padding: 3px 10px; border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); background: var(--klab-surface-alt); color: var(--klab-ink); cursor: pointer; }
-.tab-label, .footer-status { display: flex; align-items: center; gap: 8px; }
-.footer-status { flex-wrap: wrap; }
+.tab-label { display: flex; align-items: center; gap: 8px; }
 .validation-menu { max-width: min(440px, 85vw); }
 .file-validation-error { display: block; }
-.editor-footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--klab-border); background: var(--klab-surface); color: var(--klab-muted); }
-.editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.editor-actions .q-field { width: 128px; }
+.editor-footer {
+  --footer-control-height: 44px;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  container-type: inline-size;
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--klab-border);
+  background: var(--klab-surface);
+  color: var(--klab-muted);
+}
+.footer-status {
+  flex: 1 1 12rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  align-content: center;
+  gap: 4px 12px;
+  min-height: var(--footer-control-height);
+  min-width: 0;
+}
+.footer-detail { grid-column: 1 / -1; font-size: .875rem; line-height: 1.3; }
+.editor-actions { display: flex; align-items: start; gap: 8px; margin-inline-start: auto; }
+.editor-footer .q-btn { min-height: var(--footer-control-height); padding: 4px 12px; line-height: 1.2; }
+.footer-version { width: 128px; min-width: 0; }
+.footer-version :deep(.q-field__control),
+.footer-version :deep(.q-field__marginal) { height: var(--footer-control-height); }
+.footer-version :deep(.q-field__bottom) { color: var(--klab-danger); }
+@container (max-width: 34rem) {
+  .footer-status, .editor-actions { flex-basis: 100%; }
+  .editor-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .footer-version { width: 100%; }
+}
+@media (max-height: 480px) {
+  .editor-footer { position: static; }
+}
 .catalog-error { background: var(--klab-danger-bg); color: var(--klab-danger); }
 .catalog-feedback { background: var(--klab-success-bg); color: var(--klab-success); }
 .catalog-dialog { background: var(--klab-surface); color: var(--klab-ink); width: min(100%, 440px); overflow-wrap: anywhere; }
@@ -820,7 +863,5 @@ onBeforeUnmount(() => {
   .editor-header, .editor-body, .editor-footer { padding-inline: 14px; }
   .field-grid { grid-template-columns: minmax(0, 1fr); }
   .search-results li { align-items: start; }
-  .editor-actions { width: 100%; }
-  .editor-actions > * { min-height: 44px; }
 }
 </style>

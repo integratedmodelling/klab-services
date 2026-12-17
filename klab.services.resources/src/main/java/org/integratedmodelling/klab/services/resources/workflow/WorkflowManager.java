@@ -39,7 +39,7 @@ import org.integratedmodelling.klab.resources.WorkflowStore;
  * across clients. Nitrite persists each resulting aggregate in one repository operation.
  */
 public class WorkflowManager {
-  private static final String RESOURCE_REVIEW = "resource-review";
+  public static final String RESOURCE_REVIEW = "resource-review";
 
   public static class ActiveWorkflowException extends KlabIllegalStateException {
     public ActiveWorkflowException() {

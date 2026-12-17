@@ -14,6 +14,8 @@ import java.util.*;
 import org.integratedmodelling.common.authentication.UserIdentityImpl;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.authentication.CustomProperty;
+import org.integratedmodelling.klab.api.identities.UserIdentity;
+import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowParticipant;
 import org.integratedmodelling.klab.rest.GroupImpl;
 import org.integratedmodelling.klab.services.ServiceInstance;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
@@ -153,10 +155,13 @@ public class HubWebAuthentication {
       if (!roles.contains(Role.ROLE_USER)) {
         throw failure(HttpStatus.FORBIDDEN, "Your hub account has no k.LAB user role.");
       }
+      var serviceOwner = instance.getServiceOwner();
+      boolean userCertificateHost = serviceOwner instanceof UserIdentity owner
+          && owner.isAuthenticated() && !owner.isAnonymous();
       var grant =
           ServicePermissionPolicy.resolve(
               instance.klabService().isLocal(),
-              instance.getServiceOwner(),
+              serviceOwner,
               hubIssuer,
               issuer,
               username,
@@ -175,7 +180,7 @@ public class HubWebAuthentication {
       user.setOnline(true);
       var permissions = claims.getStringListClaimValue("perms");
       if (permissions != null) {
-        var federationProperties = new HashMap<String, List<CustomProperty>>();
+        var groupProperties = new HashMap<String, List<CustomProperty>>();
         for (var entry : profile.path("groupEntries")) {
           var group = entry.path("group");
           var groupName = group.path("name").asText();
@@ -183,19 +188,21 @@ public class HubWebAuthentication {
           var properties = new ArrayList<CustomProperty>();
           for (var property : group.path("customProperties")) {
             var key = property.path("key").asText();
-            if ("federation.id".equals(key) || "federation.broker.url".equals(key)) {
+            if ("federation.id".equals(key) || "federation.broker.url".equals(key)
+                || userCertificateHost && (WorkflowParticipant.ROLES_PROPERTY.equals(key)
+                    || WorkflowParticipant.PERMITTED_WORKFLOWS_PROPERTY.equals(key))) {
               var value = new CustomProperty();
               value.setKey(key);
               value.setValue(property.path("value").asText());
               properties.add(value);
             }
           }
-          federationProperties.put(groupName, properties);
+          groupProperties.put(groupName, properties);
         }
         for (String groupId : permissions) {
           var group = new GroupImpl(groupId);
           group.setName(groupId);
-          group.setCustomProperties(federationProperties.getOrDefault(groupId, List.of()));
+          group.setCustomProperties(groupProperties.getOrDefault(groupId, List.of()));
           user.getGroups().add(group);
         }
       }

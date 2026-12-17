@@ -111,7 +111,13 @@ public final class ResourceGeometry {
     if (projection != null && !"EPSG:4326".equalsIgnoreCase(projection)
         && !"CRS:84".equalsIgnoreCase(projection)) return null;
     var bounds = encodedBounds(dimension);
-    return bounds == null ? null : footprint(dimension, bounds[0], bounds[2], bounds[1], bounds[3]);
+    if (bounds == null) return null;
+    var nativeFootprint = footprint(dimension, bounds[0], bounds[2], bounds[1], bounds[3]);
+    if (nativeFootprint != null) return nativeFootprint;
+
+    // Legacy descriptors can contain west, south, east, north in the geographic bbox.
+    if (bounds[0] < -180 || bounds[2] > 180) return null;
+    return footprint(dimension, bounds[0], bounds[1], bounds[2], bounds[3]);
   }
 
   /** Catalog projection can resolve encoded bounds or shapes that lack a literal geographic box. */

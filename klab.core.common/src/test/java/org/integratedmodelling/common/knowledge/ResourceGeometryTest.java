@@ -43,6 +43,24 @@ class ResourceGeometryTest {
     assertTrue(ResourceGeometry.hasEncodedFootprint(projected));
   }
 
+  @Test void previewsLegacyCopernicusBoundsInWestSouthEastNorthOrder() {
+    var geometry = Geometry.create("t1{tstart=1577836800000,ttype=grid}"
+        + "s2{bbox=[-179.9999999 -60.0 179.9999999 84.0],proj=EPSG:4326}");
+    var encoding = geometry.encode();
+
+    assertEquals(new ResourceFootprint(-179.9999999, -60, 179.9999999, 84, false, null, null),
+        ResourceGeometry.footprint(geometry));
+    assertEquals(encoding, geometry.encode());
+  }
+
+  @Test void geographicPreviewPrefersNativeBoundsWhenBothOrdersArePossible() {
+    var geometry = Geometry.create("s2{bbox=[-10 -1 4 25],proj=EPSG:4326}");
+    assertEquals(new ResourceFootprint(-10, 4, -1, 25, false, null, null),
+        ResourceGeometry.footprint(geometry));
+    assertNull(ResourceGeometry.footprint(
+        Geometry.create("s2{bbox=[-10 10 -95 95],proj=EPSG:4326}")));
+  }
+
   @Test void previewsAMosevGridWhoseLongitudeSpanExceedsAFullTurn() {
     var geometry = Geometry.create(
         "τ1{tend=1072915200000,tstart=1041379200000,ttype=logical}"
