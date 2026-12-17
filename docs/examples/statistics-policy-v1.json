@@ -1,0 +1,26 @@
+{
+  "version": "example-v1",
+  "validFrom": "2027-01-01T00:00:00Z",
+  "rates": {
+    "cellStep": {"per": 1000, "credits": "1"},
+    "memberStep": {"per": 100, "credits": "1"},
+    "relationshipStep": {"per": 100, "credits": "1"},
+    "scalarCall": {"per": 100, "credits": "1"},
+    "deliveredByte": {"per": 1048576, "credits": "0.1"},
+    "resourceUse": {"per": 1, "credits": "0.1"},
+    "render": {"per": 1, "credits": "2"},
+    "page": {"per": 1, "credits": "0.25"}
+  },
+  "factors": [
+    {"id": "research", "group": "research", "priority": 10, "factor": "0.75"},
+    {"id": "pilot", "user": "user:1111111111111111111111111111111111111111111111111111111111111111", "factor": "0.5"},
+    {"id": "origin", "project": "water", "factor": "1.25"},
+    {"id": "family", "twin": "https://rt.example/dt/base", "inherit": true, "factor": "1.2"},
+    {"id": "visitor", "twin": "https://rt.example/dt/visitor", "group": "staff", "priority": 5, "factor": "1.1"},
+    {"id": "runoff", "asset": ["model", "demo.runoff", "7"], "factor": "2"},
+    {"id": "source", "asset": ["resource", "demo:water:rain"], "group": "research", "priority": 1, "factor": "0.8"},
+    {"id": "app", "asset": ["application", "demo.water"], "factor": "1.5"},
+    {"id": "report", "asset": ["report", "demo.summary"], "factor": "2"},
+    {"id": "layout", "asset": ["reportTemplate", "demo.brief"], "factor": "0.5"}
+  ]
+}

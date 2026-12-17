@@ -1,0 +1,89 @@
+{
+  "batches": [
+    {
+      "schema": 1,
+      "issuer": "hub-a",
+      "producer": "runtime-a",
+      "epoch": "db-7",
+      "subjects": {
+        "s": {"id": "u17", "groups": ["research", "staff"], "revision": "g8"}
+      },
+      "supports": {
+        "g": {
+          "crs": "OGC:CRS84",
+          "footprint": {"type": "Polygon", "coordinates": [[[-4,40],[-2,40],[-2,41],[-4,41],[-4,40]]]},
+          "grid": [200,100],
+          "interval": ["2025-01-01T00:00:00Z","2025-03-01T00:00:00Z"],
+          "step": "P1M"
+        }
+      },
+      "assets": {
+        "a": ["application","demo.atlas","3"],
+        "m": ["model","demo.runoff","7"],
+        "r": ["resource","urn:demo:water:rain","4"]
+      },
+      "events": [
+        {
+          "kind": "commit", "id": "701", "at": "2026-12-01T10:00:00Z",
+          "subject": "s", "context": "t1", "request": "q1", "app": "a",
+          "elapsedMs": 420,
+          "observations": [["o9","created","demo:Runoff","g"]],
+          "lines": [
+            {"asset": "m", "observation": "o9", "unit": "cellStep", "quantity": 40000},
+            {"asset": "r", "observation": "o9", "unit": "deliveredByte", "quantity": 2097152}
+          ]
+        },
+        {
+          "kind": "commit", "id": "718", "at": "2026-12-01T10:02:00Z",
+          "subject": "s", "context": "t1", "request": "q2", "app": "a",
+          "elapsedMs": 8,
+          "observations": [["o9","reused","demo:Runoff","g"]],
+          "lines": []
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "issuer": "hub-a",
+      "producer": "reporting-a",
+      "epoch": "store-2",
+      "subjects": {
+        "s": {"id": "u17", "groups": ["research", "staff"], "revision": "g8"}
+      },
+      "assets": {
+        "t": ["reportTemplate","demo.summary","2"],
+        "p": ["report","demo.basin-report","1"]
+      },
+      "events": [
+        {
+          "kind": "reportPublished", "id": "render-1", "at": "2026-12-01T10:03:00Z",
+          "subject": "s", "request": "q3", "elapsedMs": 750,
+          "inputs": [["runtime-a","db-7","commit","701","o9"]],
+          "lines": [
+            {"asset": "p", "template": "t", "unit": "page", "quantity": 4}
+          ]
+        }
+      ]
+    }
+  ],
+  "illustrativePolicy": {
+    "version": "v1",
+    "validFrom": "2026-12-01T00:00:00Z",
+    "rates": {
+      "cellStep": {"per": 1000, "credits": "1"},
+      "deliveredByte": {"per": 1048576, "credits": "1"},
+      "page": {"per": 1, "credits": "1"}
+    },
+    "factors": [
+      {"group": "staff", "priority": 1, "factor": "0.9"},
+      {"group": "research", "priority": 2, "factor": "0.75"},
+      {"asset": ["application","demo.atlas","3"], "factor": "1.2"},
+      {"asset": ["model","demo.runoff","7"], "factor": "1.5"},
+      {"asset": ["resource","urn:demo:water:rain","4"], "factor": "2"},
+      {"asset": ["resource","urn:demo:water:rain","4"], "user": "u17", "factor": "0.5"},
+      {"asset": ["reportTemplate","demo.summary","2"], "factor": "1.5"},
+      {"asset": ["report","demo.basin-report","1"], "factor": "2"}
+    ]
+  },
+  "expectedCredits": {"701": "54.900000", "718": "0.000000", "render-1": "9.000000", "total": "63.900000"}
+}

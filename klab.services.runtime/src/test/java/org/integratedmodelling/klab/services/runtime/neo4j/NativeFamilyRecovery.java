@@ -55,7 +55,22 @@ public final class NativeFamilyRecovery implements AutoCloseable {
     when(tx.isOpen()).thenAnswer(ignored->open.get());
     when(tx.run(anyString(),anyMap())).thenAnswer(call->{
       List<org.neo4j.driver.Record> rows;try(var result=embedded.execute(call.getArgument(0),call.getArgument(1))){rows=records(result);}
-      var result=mock(org.neo4j.driver.Result.class);when(result.list()).thenReturn(rows);when(result.hasNext()).thenReturn(!rows.isEmpty());if(!rows.isEmpty()){when(result.single()).thenReturn(rows.getFirst());when(result.next()).thenReturn(rows.getFirst());}return result;
+      // The production single-write guard reads a row, then checks for a second one.
+      var result = mock(org.neo4j.driver.Result.class);
+      var cursor = rows.iterator();
+      when(result.hasNext()).thenAnswer(ignored -> cursor.hasNext());
+      when(result.next()).thenAnswer(ignored -> cursor.next());
+      when(result.list()).thenAnswer(ignored -> {
+        var remaining = new ArrayList<org.neo4j.driver.Record>();
+        cursor.forEachRemaining(remaining::add);
+        return remaining;
+      });
+      when(result.single()).thenAnswer(ignored -> {
+        var only = cursor.next();
+        if (cursor.hasNext()) throw new IllegalStateException("Expected a single row");
+        return only;
+      });
+      return result;
     });
     doAnswer(ignored->{if(open.getAndSet(false)){embedded.commit();embedded.close();}return null;}).when(tx).commit();
     doAnswer(ignored->{if(open.getAndSet(false)){embedded.rollback();embedded.close();}return null;}).when(tx).rollback();
@@ -80,6 +95,16 @@ public final class NativeFamilyRecovery implements AutoCloseable {
     public KnowledgeGraph contextualize(DigitalTwin.Configuration c,UserScope s){throw new UnsupportedOperationException();}
     public KnowledgeGraph merge(URL url){throw new UnsupportedOperationException();}
     public boolean isOnline(){return true;}public void shutdown(){}
+    @Override
+    public org.locationtech.jts.geom.Geometry getCohortMembersConvexHull(long id, ContextScope scope) {
+      // The embedded harness has no Spatial plugin. Only resolve a provably empty shape set.
+      var shapes = query("MATCH (:Cohort {id:$id})-[:HAS_MEMBER]->(o:Observation) "
+          + "WHERE o." + GraphModel.Fields.SHAPE + " IS NOT NULL RETURN o.id LIMIT 1",
+          Map.of("id", id), scope);
+      if (!shapes.records().isEmpty())
+        throw new UnsupportedOperationException("Spatial members require a Spatial-enabled test");
+      return null;
+    }
     protected synchronized EagerResult query(String cypher,Map<String,Object> parameters,Scope scope) {
       try(var tx=database.defaultDatabaseService().beginTx();var result=tx.execute(cypher,parameters==null?Map.of():parameters)) {
         var rows=records(result);tx.commit();var eager=mock(EagerResult.class);when(eager.records()).thenReturn(rows);return eager;

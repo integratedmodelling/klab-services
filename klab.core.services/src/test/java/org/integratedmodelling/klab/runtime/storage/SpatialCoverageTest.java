@@ -38,6 +38,7 @@ class SpatialCoverageTest {
             var found = new HashSet<Long>();
             try (var session = f.storage.open(plan)) {
               for (var scanner : session.scanners()) {
+                int before = found.size();
                 while (scanner.hasNext()) {
                   var cell = scanner.cell();
                   long[] xy = new long[2]; scanner.spatialCoordinates(xy);
@@ -48,6 +49,7 @@ class SpatialCoverageTest {
                   ConformantScanTest.check(scanner,type,code);
                 }
                 assertEquals(scanner.size(),scanner.position());
+                assertEquals(found.size()-before,CoveredScanner.completedLocations(scanner));
                 assertThrows(NoSuchElementException.class,scanner::cell);
               }
             }

@@ -92,7 +92,9 @@ class SelectedModelClassifierSubmissionTest {
     final AtomicInteger valuations=new AtomicInteger();
     final List<String> consumed=new CopyOnWriteArrayList<>();
     final List<DependencyFamily.Input> consumedInputs=new CopyOnWriteArrayList<>();
-    public void aggregate(Observation self,Storage.DoubleScanner output,ContextScope scope) {
+    public void aggregate(Observation self,
+        @org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction.Output(name="self")
+        Storage.DoubleScanner output, ContextScope scope) {
       valuations.incrementAndGet();double total=0;
       for(var family:scope.getDependencyFamilies(self)) {
         if(family.branches().stream().anyMatch(branch->branch.outcome()!=org.integratedmodelling.klab.api.services.runtime.DependencyFamily.Outcome.RESOLVED))
@@ -287,9 +289,10 @@ class SelectedModelClassifierSubmissionTest {
       var aggregateInfo=new ServiceInfoImpl();aggregateDescriptor.serviceInfo=aggregateInfo;
       var aggregateImplementation=new ComponentRegistry.ServiceImplementation();aggregateImplementation.mainClassInstance=classifier;
       aggregateImplementation.method=Classifier.class.getMethod("aggregate",Observation.class,Storage.DoubleScanner.class,ContextScope.class);
-      for(var parameter:aggregateImplementation.method.getParameters())if(parameter.getType()!=ContextScope.class) {
-        var argument=new ServiceInfoImpl.ArgumentImpl();argument.setName(parameter.getName());aggregateInfo.getOutputs().add(argument);
-      }
+      // The target and its scanner describe the same output, not a second model product.
+      var argument=new ServiceInfoImpl.ArgumentImpl();
+      argument.setName("self");
+      aggregateInfo.getOutputs().add(argument);
       when(registry.implementation(aggregateDescriptor)).thenReturn(aggregateImplementation);
       when(registry.getFunctionDescriptor(any(ServiceCall.class),any(Scope.class))).thenAnswer(i->List.of(switch(((ServiceCall)i.getArgument(0)).getUrn()) {
         case "fixture.discover" -> discoveryDescriptor;

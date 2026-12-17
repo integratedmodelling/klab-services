@@ -176,6 +176,9 @@ public final class MemberClassifierExecutor {
     Objects.requireNonNull(event, "Missing event");
     var pending = new ArrayList<PendingAttribution>();
     var outcomes = new ArrayList<ClassificationMemberResult>();
+    var usage = UsageCollector.current(scope);
+    var measure = usage == null ? null : usage.begin(actuator,"classification",support,event);
+    var evaluated = usage == null ? null : new ArrayList<Observation>();
     for (var candidate :
         SemanticUpdateTargets.bind(actuator.getTargetBindings().getFirst(), completedMembers)) {
       requireActive(scope);
@@ -195,7 +198,10 @@ public final class MemberClassifierExecutor {
               ignored -> {
                 var result = new CompletableFuture<InvocationResult>();
                 try {
-                  result.complete(invoke(classifiedMember, support, event, scope));
+                  var invocationResult = invoke(classifiedMember, support, event, scope);
+                  if (evaluated != null && invocationResult.member().origin() != ClassificationMemberResult.Origin.EXISTING)
+                    evaluated.add(candidate);
+                  result.complete(invocationResult);
                 } catch (Throwable failure) {
                   result.completeExceptionally(failure);
                 }
@@ -212,6 +218,10 @@ public final class MemberClassifierExecutor {
     }
     requireActive(scope);
     requireGeneration(scope, preparedGeneration);
+    if (measure != null && !evaluated.isEmpty()) {
+      measure.members(evaluated,evaluated.size(),false);
+      measure.complete(null,List.of());
+    }
     return new DetailedResult(outcomes, pending,
         preparedGeneration == null ? null : preparedGeneration.reasonerId(),
         preparedGeneration == null ? -1 : preparedGeneration.revision());

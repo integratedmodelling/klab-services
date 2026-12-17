@@ -19,6 +19,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 public class ContextualizationScopeImpl
     implements org.integratedmodelling.klab.api.services.RuntimeService.ContextualizationScope {
 
+  UsageCollector.Invocation usage;
   private final Observation target;
   private final Scheduler.Event event;
   private final org.integratedmodelling.klab.api.scope.ContextScope ownerExecution;

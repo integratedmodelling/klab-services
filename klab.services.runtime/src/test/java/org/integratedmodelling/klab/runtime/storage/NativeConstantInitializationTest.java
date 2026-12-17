@@ -95,6 +95,7 @@ class NativeConstantInitializationTest {
     var owner = new TemporalProcessIntegrationTest();
     owner.directory = directory;
     try (var f = new Fixture(owner)) {
+      f.measureUsage();
       when(f.root.getConfiguration().getWorldviewCommitment()).thenReturn(null);
       var workspace = directory.resolve("workspace").toFile();
       var persisted = directory.resolve("persisted");
@@ -142,6 +143,7 @@ class NativeConstantInitializationTest {
         f.failCommit = fail;
         if (fail) {
           assertTrue(scope.commit() <= 0, f::failureDescription);
+          assertTrue(f.measurements.isEmpty());
           assertThrows(org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException.class,
               () -> manager.getStorage(primary));
           assertFalse(f.observations.values().stream().anyMatch(o -> "second".equals(o.getName())));
@@ -153,6 +155,14 @@ class NativeConstantInitializationTest {
           var secondary = f.observations.values().stream().filter(o -> "second".equals(o.getName()))
               .findFirst().orElseThrow();
           assertEquals(primary.getParentId(), secondary.getParentId());
+          var receipt = f.measurements.getFirst();
+          assertEquals(1,receipt.work().size());
+          var work = receipt.work().getFirst();
+          assertEquals("3",work.quantity());
+          assertEquals("fixture.atomic",work.assets().getFirst().urn());
+          assertEquals("b".repeat(64),work.assets().getFirst().revision());
+          assertEquals(java.util.Set.of(""+primary.getId(),""+secondary.getId()),
+              java.util.Set.copyOf(work.outputs()));
           manager.close();
           var restarted = durableStorage(f.root, workspace, persisted);
           for (var output : List.of(primary, secondary)) {
@@ -188,6 +198,7 @@ class NativeConstantInitializationTest {
     for(int value:new int[]{0,7}) {
       var owner=new TemporalProcessIntegrationTest();owner.directory=directory;
       try(var f=new Fixture(owner)) {
+        f.measureUsage();
         f.quality.setEventTimestamps(new ArrayList<>());
         var scope=f.root.executingFresh(Activity.of(Activity.Type.SUBMISSION),f.bearer);
         var plan=plan(f,value,org.integratedmodelling.klab.api.services.RuntimeService.CoreFunctor.CONSTANT_RESOLVER.getServiceCallName());
@@ -203,6 +214,8 @@ class NativeConstantInitializationTest {
         assertTrue(proof.obligations().contains(f.quality.getObservable().getSemantics().getUrn()));
         assertTrue(scope.commit()>0,f::failureDescription);
         assertArrayEquals(new double[]{value,value,value},f.values(TemporalProcessIntegrationTest.START));
+        assertEquals("3",f.measurements.getFirst().work().getFirst().quantity());
+        assertEquals("fixture.input-quantifier",f.measurements.getFirst().work().getFirst().assets().getFirst().urn());
       }
     }
   }

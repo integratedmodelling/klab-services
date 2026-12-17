@@ -16,6 +16,7 @@
         <module>klab.services.resolver.server</module>
         <module>klab.services.runtime.server</module>
         <module>klab.services.runtime</module>
+        <module>klab.services.statistics</module>
         <module>klab.services.resolver</module>
         <module>klab.cli</module>
         <module>klab.modeler</module>

@@ -1,0 +1,9 @@
+{
+  "by": ["modeledMonth", "project", "meter"],
+  "include": { "kind": ["COMMIT"], "group": ["research"] },
+  "analyzedFrom": 1388534400000,
+  "analyzedTo": 1420070400000,
+  "support": "work",
+  "sort": "keys",
+  "limit": 100
+}

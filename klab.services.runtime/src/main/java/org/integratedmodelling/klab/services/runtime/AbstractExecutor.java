@@ -73,6 +73,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
       ServiceContextScope contextScope,
       RuntimeService.ContextualizationScope contextualizationScope) {
 
+    var usage = contextualizationScope instanceof ContextualizationScopeImpl local ? local.usage : null;
     var quality = observation.getObservable().is(SemanticType.QUALITY);
     var temporal = event != null && event.getType() != Scheduler.Event.Type.INITIALIZATION;
     var temporalOutputs = temporal ? temporalOutputPorts() : List.<String>of();
@@ -96,9 +97,14 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         var references = contextualizationScope instanceof ContextualizationScopeImpl local
             ? local.temporalReferences(dependencies) : dependencies;
         for (var scannerMap : temporalScanners(
-            event, contextScope, resources, temporalOutputs, references)) {
+            event, contextScope, resources, temporalOutputs, references, usage)) {
           tasks.add(() -> shardExecution.execute(contextScope::isInterrupted,
-              () -> run(event, scannerMap, contextScope, contextualizationScope), metrics));
+              () -> {
+                boolean ok = run(event, scannerMap, contextScope, contextualizationScope);
+                if (ok && usage != null && !temporalOutputs.isEmpty())
+                  usage.accepted(scannerMap.get(temporalOutputs.getFirst()));
+                return ok;
+              }, metrics));
         }
       } else if (quality) {
 
@@ -116,6 +122,11 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
         var partitions = storage.writeLayout(event);
         var secondary = contextualizationScope instanceof ContextualizationScopeImpl local
             ? local.initializationOutputs() : Map.<String, Observation>of();
+        if (usage != null) {
+          var outputs = new ArrayList<Observation>(secondary.values());
+          outputs.add(observation);
+          usage.partitions(partitions,outputs);
+        }
         Map<String, Storage> outputStores = secondary.isEmpty()
             ? Map.of(Dataflow.SELF_ID, storage) : new LinkedHashMap<>();
         if (!secondary.isEmpty()) outputStores.put(Dataflow.SELF_ID, storage);
@@ -217,6 +228,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
                       if (contextScope.isInterrupted() || Thread.currentThread().isInterrupted())
                         throw new java.util.concurrent.CancellationException("Shard cancelled before finalization");
                       checks.forEach(Runnable::run);
+                      if (usage != null) usage.accepted(scannerMap.get(Dataflow.SELF_ID));
                       outputStores.forEach((name, store) -> store.finalizeRun(scannerMap.get(name)));
                     }
                     return computed;
@@ -358,7 +370,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
 
   private List<Map<String, Storage.Scanner>> temporalScanners(
       Scheduler.Event event, ServiceContextScope scope, ScanResources resources,
-      List<String> outputNames, Map<String, Observation> references) {
+      List<String> outputNames, Map<String, Observation> references, UsageCollector.Invocation usage) {
     var writes = scope.getCurrentTransaction().getTemporalWrites();
     if (writes == null)
       throw new IllegalStateException("Java contextualization requires a temporal write set");
@@ -393,6 +405,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
     }
     var partitions = eventOutput == null
         ? writes.writeLayout(anchor) : eventOutput.description().partitions();
+    if (usage != null && !targets.isEmpty()) usage.partitions(partitions,targets.values());
     if (eventOutput == null) {
       for (var target : targets.sequencedValues().stream().skip(1).toList()) {
         var other = target.getContextualizationData().getNativeShardingStrategy();

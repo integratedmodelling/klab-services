@@ -57,7 +57,8 @@ public class ScalarOperationExecutor extends AbstractExecutor
       RuntimeService.ContextualizationScope results) {
     if (event.getType()!=Scheduler.Event.Type.INITIALIZATION)
       return TemporalScalarExecution.run(scalarMapper,observation,dependencies,event,scope,
-          TemporalScalarExecution.Inputs.CURRENT,shardExecution);
+          TemporalScalarExecution.Inputs.CURRENT,shardExecution,
+          results instanceof ContextualizationScopeImpl local ? local.usage : null);
     return super.execute(event,scope,results);
   }
 

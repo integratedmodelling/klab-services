@@ -3162,8 +3162,11 @@ public class CompiledDataflow {
           scientificProducerState(actuator, executionIdentity(executionScope));
       Throwable failure = null;
       boolean ret = true;
+      var usage = UsageCollector.current(executionScope);
       for (var executor : executors) {
         int firstOutcome = contextualizationScope.getOutcomes().size();
+        if (usage != null)
+          contextualizationScope.usage = usage.begin(actuator,executor.getClass().getSimpleName(),geometry,event);
         diagnoseConfigurationStep(
             "before-engine", actuator, observation, event, executionScope, executor, null);
         boolean completed;
@@ -3191,6 +3194,8 @@ public class CompiledDataflow {
               failure, observation, event, executionScope);
           break;
         }
+        if (usage != null) contextualizationScope.usage.complete(observation,
+            contextualizationScope.getOutcomes().subList(firstOutcome,contextualizationScope.getOutcomes().size()));
         contextualizationScope.bindOutcomes(
             firstOutcome, executorConstraints.getOrDefault(executor, List.of()));
         var index = executorIndices.get(executor);
@@ -3437,8 +3442,11 @@ public class CompiledDataflow {
         // Reserved portable qualifier for future `at start/end set` syntax; absent means both.
         var boundary = call.getParameters().get("_eventBoundary", String.class);
         if (boundary != null && !boundary.equalsIgnoreCase(event.getBoundary().name())) continue;
+        var usage = UsageCollector.current(executionScope);
         if (action.procedure() != null) {
+          var measure = usage == null ? null : usage.begin(actuator,"procedure",observation.getGeometry(),event);
           action.procedure().invoke(event, executionScope, references);
+          if (measure != null) measure.complete(observation,List.of());
           continue;
         }
         var name = call.getParameters().get("_targetId", String.class);
@@ -3466,6 +3474,7 @@ public class CompiledDataflow {
           if (!builder.addIntegration(call.getParameters().get("expression", ExpressionCode.class),
               seconds, outputs.created().containsKey(name))) return false;
         } else if (!builder.add(call)) return false;
+        var measure = usage == null ? null : usage.begin(actuator,"assignment",target.getGeometry(),event);
         var computation = builder.build();
         if (computation == null
             || !TemporalScalarExecution.run(
@@ -3475,7 +3484,8 @@ public class CompiledDataflow {
                 event,
                 targetScope,
                 integrate ? TemporalScalarExecution.Inputs.INTEGRAL : TemporalScalarExecution.Inputs.PRIOR,
-                runtimeService.shardExecution())) return false;
+                runtimeService.shardExecution(),measure)) return false;
+        if (measure != null) measure.complete(target,List.of());
       }
       publishProcessOutputs(executionScope, plan, outputs.created());
       return true;
@@ -3712,7 +3722,13 @@ public class CompiledDataflow {
               throw new IllegalStateException("Characterization dependency failed");
           }
         }
+        var usage = UsageCollector.current(executionScope);
+        var measure = usage == null ? null : usage.begin(actuator,"characterization",geometry,event);
         characterizer.execute(member, geometry, event, executionScope);
+        if (measure != null) {
+          measure.members(List.of(member),1,false);
+          measure.complete(null,List.of());
+        }
         executionScope
             .getCurrentTransaction()
             .link(activity, member, GraphModel.Relationship.CHARACTERIZED);

@@ -128,6 +128,12 @@ No release is available yet, but the artifacts are deployed as SNAPSHOTs in the 
 - [Draft observation grammar](docs/grammar/README.md): evolving Observation.xtext sketch, strategy/context/dataflow fixtures, and integration requirements
 - [Scopes](docs/SCOPES.md): identity, propagation and digital-twin lifetime
 - [Storage](docs/STORAGE.md) and [provenance](docs/PROVENANCE.md): runtime state and traceability
+- [Statistics and credits proposal](docs/STATISTICS_AND_CREDITS.md) and [Stage 0 reference workloads](docs/STATISTICS_STAGE_0.md) cover usage, attribution, incident investigation and Hub migration.
+- [Operating Statistics](docs/STATISTICS_STAGE_1.md) covers Runtime enrollment, the outbox, incident journal and PostgreSQL service.
+- [Stage 2 measurements](docs/STATISTICS_STAGE_2.md) describes actual work, attribution, observation geometry and the administrator totals API.
+- [Stage 3 credits](docs/STATISTICS_STAGE_3.md) covers the credit ledger, cost policies, receipt explanations, simulation and corrections.
+- [Stage 4 reporting](docs/STATISTICS_STAGE_4.md) covers the explorer, spatial and temporal queries, CSV exports, CLI, account statements and restricted Runtime investigations.
+- [Stage 5 Hub integration](docs/STATISTICS_STAGE_5.md) covers the portal, registration sync, reporting scopes, cutover and rollback.
 - [Agent compiler](docs/AGENT_COMPILER.md): k.Actors runtime and behavior execution internals
 - [Components](docs/COMPONENTS.md): plug-ins, adapters and service extensions
 - [Maven and component archetype](docs/MAVEN.md): generate, package, test and publish component projects

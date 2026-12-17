@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reports · k.LAB Statistics</title>
+  <link rel="stylesheet" href="/credits.css">
+  <link rel="stylesheet" href="/reports.css">
+  <script defer src="/reports.js"></script>
+</head>
+<body>
+<header><div class="shell bar">
+  <strong>k.LAB <span>Statistics</span></strong>
+  <nav aria-label="Statistics"><a href="/credits">Credit ledger</a><a href="/reports" aria-current="page">Reports</a></nav>
+  <span id="access">Shadow mode</span>
+  <button id="logout" hidden>Disconnect</button>
+</div></header>
+<main class="shell">
+  <p id="message" role="alert" hidden></p>
+  <section id="login">
+    <h1>Statistics reports</h1>
+    <p>Explore usage and credits with a reporting token. Use an investigator token to review Runtime errors.</p>
+    <form id="connect" class="row">
+      <label>Statistics access token<input type="password" id="token" autocomplete="off" required></label>
+      <button class="primary">Connect</button>
+    </form>
+    <small>Access ends when you disconnect or reload this page.</small>
+  </section>
+  <section id="reports" hidden>
+    <div class="row">
+      <h1 class="grow" id="title">Usage and credits</h1>
+      <button id="saveQuery">Save query</button><button id="json">JSON</button><button id="csv">Export CSV</button>
+    </div>
+    <form id="query">
+      <div class="row">
+        <label class="grow">Group by<select id="by"></select></label>
+        <label class="grow">Then by<select id="then"></select></label>
+        <label>Executed from (UTC)<input type="date" id="from"></label>
+        <label>Until (exclusive)<input type="date" id="to"></label>
+        <label>Order by<select id="sort"><option value="keys">Group</option><option value="credits">Credits</option>
+          <option value="commits">Commits</option><option value="lines">Work lines</option><option value="attempts">Attempts</option></select></label>
+        <button type="submit" class="primary">Run report</button>
+      </div>
+      <details id="more">
+        <summary>Filters, modeled time and area</summary>
+        <div class="row">
+          <label>Modeled from (UTC)<input type="date" id="analyzedFrom"></label>
+          <label>Until (exclusive)<input type="date" id="analyzedTo"></label>
+          <label class="grow">Spatial support<select id="support"><option value="work">Executed work</option><option value="observation">Observations</option></select></label>
+          <button type="button" id="addFilter">Add filter</button><button type="button" id="reset">Reset</button>
+        </div>
+        <div id="filtersList"></div>
+        <div class="row" id="area" hidden>
+          <label>Native CRS<input id="crs" value="EPSG:4326" required></label>
+          <label class="grow">Map extent (west, south, east, north)<input id="extent" placeholder="-180,-90,180,90"></label>
+          <label class="grow">Intersecting polygons (one WKT per line)<textarea id="regions" rows="2"></textarea></label>
+        </div>
+      </details>
+      <details><summary>Advanced query</summary>
+        <p>Paste a saved query or edit the current JSON for more dimensions. Running the form above replaces the advanced query.</p>
+        <textarea id="source" aria-label="Query JSON" spellcheck="false"></textarea>
+        <button id="applySource" type="button">Run JSON</button>
+      </details>
+    </form>
+    <section id="result" hidden aria-live="polite">
+      <p id="fresh"></p>
+      <dl id="metrics"></dl>
+      <div class="plots">
+        <section>
+          <h2>Execution history</h2>
+          <p>Root commits by month in UTC. Select a month to filter.</p>
+          <div class="history" id="timeline"></div>
+          <h3>Measured work</h3>
+          <div id="work"></div>
+        </section>
+        <section>
+          <h2>Spatial coverage</h2>
+          <p id="legend"></p>
+          <div id="map"></div>
+          <small id="bounds"></small>
+        </section>
+      </div>
+      <div class="row"><h2 class="grow">Breakdown</h2><button id="back" hidden>Back to previous result</button>
+        <button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
+      <div class="scroll"><table id="breakdown"></table></div>
+      <details id="native" hidden><summary>Native support</summary><p id="encoding"></p></details>
+      <p>Open a group to see its receipts. Overlapping groups, regions and modeled months share work. Use the overall total for the union.</p>
+    </section>
+  </section>
+  <section id="incidents" hidden>
+    <h1>Runtime incidents</h1>
+    <p>Compare builds by fingerprint. An incident can survive a rollback or occur after a successful commit.</p>
+    <form class="row" id="investigate">
+      <label>From (UTC)<input type="date" name="from"></label>
+      <label>Until (exclusive)<input type="date" name="to"></label>
+      <label>Build<input name="build"></label>
+      <label>Runtime<input name="producer"></label>
+      <label class="grow">Project URN<input name="project"></label>
+      <label class="grow">Fingerprint<input name="fingerprint"></label>
+      <label class="grow">Receipt digest<input name="receipt"></label>
+      <button class="primary">Search</button>
+    </form>
+    <p id="count" role="status"></p>
+    <div class="split">
+      <div class="scroll"><table><thead><tr><th>Issue / last seen</th><th>Build</th><th>Events</th><th>Status</th></tr></thead>
+        <tbody id="issues"></tbody></table></div>
+      <aside id="detail" aria-label="Investigation"></aside>
+    </div>
+  </section>
+  <footer>Shadow credits only. Incident reviews are audited.</footer>
+</main>
+</body>
+</html>

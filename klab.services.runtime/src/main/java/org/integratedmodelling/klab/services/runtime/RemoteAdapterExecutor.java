@@ -107,6 +107,8 @@ public class RemoteAdapterExecutor extends AbstractExecutor
       }
 
       // enqueue data extraction from service method TODO pass the scanner and use its geometry
+      if (res != null && contextualizationScope instanceof ContextualizationScopeImpl local && local.usage != null)
+        local.usage.resource(res);
       contextualizer =
           new RemoteResourceContextualizer(service.get(), res, observation, dependencies);
     }

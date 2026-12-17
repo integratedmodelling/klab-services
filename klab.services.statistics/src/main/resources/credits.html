@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Credit ledger · k.LAB Statistics</title>
+  <link rel="stylesheet" href="/credits.css">
+  <script defer src="/credits.js"></script>
+</head>
+<body>
+<header><div class="shell bar">
+  <strong>k.LAB <span>Statistics</span></strong>
+  <nav aria-label="Credit administration">
+    <button id="ledgerTab" aria-current="page">Credit ledger</button>
+    <button id="policyTab">Cost policies</button>
+    <a href="/reports">Reports</a>
+  </nav>
+  <span id="access">Shadow mode</span>
+  <button id="logout" hidden>Disconnect</button>
+</div></header>
+<main class="shell">
+  <p id="message" role="status" hidden></p>
+  <section id="login">
+    <h1>Credit ledger</h1>
+    <p>Review usage credits, inspect how each receipt was assessed and compare policy versions. Shadow credits have no monetary value.</p>
+    <form id="connect" class="row">
+      <label>Statistics access token<input type="password" id="token" autocomplete="off" required></label>
+      <button class="primary">Connect</button>
+    </form>
+    <small>Your token stays in this tab until you disconnect or reload.</small>
+  </section>
+  <div id="workspace" hidden>
+    <form class="row" id="filters">
+      <label>Filter by<select id="field">
+        <option value="commit">Commit ID</option><option value="receipt">Receipt digest</option>
+        <option value="account">User key</option><option value="group">Group</option>
+        <option value="project">Project URN</option><option value="twin">Twin URL</option>
+        <option value="hierarchy">Parent and instances</option><option value="producer">Runtime</option>
+      </select></label>
+      <label class="grow">Exact value<input type="search" id="value" placeholder="All receipts"></label>
+      <label>From (UTC)<input type="date" id="from"></label>
+      <label>Until (UTC, exclusive)<input type="date" id="to"></label>
+      <button>Apply</button><button type="button" id="clear">Clear</button>
+    </form>
+    <section id="ledger">
+      <div class="row"><h1 class="grow">Credit ledger</h1><button id="refresh">Refresh</button></div>
+      <p id="summary"></p>
+      <div class="split">
+        <div class="scroll"><table>
+          <thead><tr><th>Commit · UTC</th><th>Project / twin</th><th>Policy</th><th class="amount">Credits</th></tr></thead>
+          <tbody id="entries"></tbody>
+        </table><p id="empty"></p></div>
+        <aside aria-label="Receipt explanation" id="explanation"></aside>
+      </div>
+    </section>
+    <section id="policies" hidden>
+      <div class="row"><h1 class="grow">Cost policies</h1><button id="newPolicy">New draft</button></div>
+      <div class="row">
+        <label class="grow">Version<select id="versions"></select></label>
+        <button id="clone">Copy to draft</button><button id="json">JSON</button>
+        <button class="primary" id="simulate">Compare with ledger</button>
+      </div>
+      <p id="policyInfo"></p>
+      <form id="definition">
+        <fieldset id="settings">
+          <div class="row">
+            <label class="grow">Version ID<input id="version" maxlength="128" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label>
+            <label>Effective from (UTC)<input type="datetime-local" step="0.001" id="start" required></label>
+            <label>Until (UTC, optional)<input type="datetime-local" step="0.001" id="end"></label>
+          </div>
+          <div class="row"><h2 class="grow">Base rates</h2><button type="button" id="addRate">Add rate</button></div>
+          <p>Enter credits per quantity. A missing rate leaves the receipt pending.</p>
+          <div id="rates"></div>
+          <div class="row"><h2 class="grow">Multipliers</h2><button type="button" id="addRule">Add rule</button></div>
+          <p>Unmatched factors are 1. A zero factor waives the charge. The highest group priority wins.</p>
+          <div id="rules"></div>
+        </fieldset>
+        <button class="primary" id="save">Save immutable draft</button>
+      </form>
+      <div id="comparison" hidden></div>
+      <form id="publication" hidden>
+        <h2>Publish this version</h2>
+        <p id="successor"></p>
+        <div class="row">
+          <label class="grow">Decision and reason<input required maxlength="512" id="decision"></label>
+          <button class="primary">Publish policy</button>
+        </div>
+      </form>
+    </section>
+    <datalist id="targets"></datalist>
+    <footer>Shadow credits only. No charges or access restrictions apply.</footer>
+  </div>
+</main>
+<dialog id="source">
+  <h2>Policy JSON</h2>
+  <textarea id="code" spellcheck="false" aria-label="Policy JSON"></textarea>
+  <p id="jsonError" role="alert"></p>
+  <div class="row"><button id="closeSource">Close</button><button id="applySource" class="primary">Use in draft</button></div>
+</dialog>
+</body></html>

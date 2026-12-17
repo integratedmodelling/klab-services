@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.runtime.digitaltwin;
 
+import org.integratedmodelling.klab.services.runtime.UsageCollector;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import java.util.*;
@@ -856,6 +857,9 @@ public class DigitalTwinImpl implements DigitalTwin {
   public class TransactionImpl
       implements Transaction,
           org.integratedmodelling.klab.runtime.lifecycle.CycleScopedTransaction {
+
+    private final UsageCollector usage;
+    public UsageCollector usage() { return usage; }
 
     private enum AttemptState {
       OPEN,
@@ -2013,6 +2017,8 @@ public class DigitalTwinImpl implements DigitalTwin {
       this.graph = new DirectedPseudograph<>(RelationshipEdge.class);
       this.activity = activity;
       this.scope = scope;
+      this.usage = knowledgeGraph != null && knowledgeGraph.measuresUsage()
+          ? knowledgeGraph.newUsage(scope) : null;
       this.modified = new HashSet<>();
       this.added = new HashSet<>();
       this.failures = new ConcurrentLinkedQueue<>();
@@ -2031,6 +2037,7 @@ public class DigitalTwinImpl implements DigitalTwin {
                   scope.getConsequenceCause().triggeringActivityId(), scope, Activity.class);
           if (trigger == null || trigger.getId() <= 0)
             throw new IllegalStateException("Consequence triggering activity is unavailable");
+          if (usage != null) usage.continuation(trigger.getId());
           this.graph.addVertex(trigger);
           this.graph.addEdge(
               trigger, activity, new RelationshipEdge(GraphModel.Relationship.TRIGGERED));
@@ -2084,6 +2091,7 @@ public class DigitalTwinImpl implements DigitalTwin {
       this.activity = activity;
       this.scope = parent.scope; // TODO careful with executing() being called outside
       this.parent = parent;
+      this.usage = parent.usage;
       // A child transaction contributes to the one atomic root commit. Keep all mutable commit
       // state root-shared just like the graph itself; otherwise modifications and failures from
       // secondary submissions disappear when the root assembles its commit result.
@@ -3693,6 +3701,7 @@ public class DigitalTwinImpl implements DigitalTwin {
             try {
               action.run();
             } catch (Throwable failure) {
+              knowledgeGraph.recordIncident("postCommit", "ACTIVATION_FAILED", failure, committed);
               scope.error(failure);
             }
           }
@@ -3731,6 +3740,7 @@ public class DigitalTwinImpl implements DigitalTwin {
                       + " for cohort "
                       + change.cohortId());
           } catch (RuntimeException failure) {
+            knowledgeGraph.recordIncident("postCommit", "MEMBERSHIP_FAILED", failure, commitId);
             scope.warn("Cannot propagate committed cohort membership", failure);
           }
         committedMembershipChanges.clear();
@@ -3853,7 +3863,11 @@ public class DigitalTwinImpl implements DigitalTwin {
         try {
           return commitOpen();
         } catch (Throwable failure) {
-          if (attemptState == AttemptState.COMMITTED) throw failure;
+          if (attemptState == AttemptState.COMMITTED) {
+            knowledgeGraph.recordIncident("postCommit", "PUBLICATION_FAILED", failure,
+                committedChanges == null ? 0 : committedChanges.getId());
+            throw failure;
+          }
           failLocked(failure);
           scope.error(failure);
           return -1;
@@ -3920,6 +3934,10 @@ public class DigitalTwinImpl implements DigitalTwin {
         var linked = new ArrayList<Triple<Long, Long, String>>();
         try (kgTransaction) {
           try {
+            if (kgTransaction instanceof KnowledgeGraphNeo4j.TransactionImpl nativeTransaction) {
+              nativeTransaction.usageRoot(commitId, activity);
+              if (usage != null) nativeTransaction.bindUsage(usage);
+            }
             if (inputChanges!=null)
               ((KnowledgeGraphNeo4j.TransactionImpl) kgTransaction).acknowledgeInputs(inputChanges);
             var interests = kgTransaction.contextEventInterests();
@@ -4219,12 +4237,15 @@ public class DigitalTwinImpl implements DigitalTwin {
                                 deltas)));
                 kgTransaction.update(activity);
               }
+              if (usage != null && kgTransaction instanceof KnowledgeGraphNeo4j.TransactionImpl nativeTransaction)
+                nativeTransaction.measured(usage.finish(stored,payloadUpdates,"bookkeeping"));
             }
           } catch (Exception failure) {
             kgTransaction.fail(failure);
             throw failure;
           }
         } catch (Exception e) {
+          knowledgeGraph.recordIncident("commit", "GRAPH_WRITE_FAILED", e, 0);
           rollbackSchedulerState();
           attributions.clear();
           rootAttempt().attemptState = AttemptState.FAILED;
@@ -4291,6 +4312,7 @@ public class DigitalTwinImpl implements DigitalTwin {
               .committed(committedChanges, scope, activity.getId(), committedObserverId);
         } catch (RuntimeException failure) {
           // A scheduling failure must never turn a durable commit into a failed submission.
+          knowledgeGraph.recordIncident("postCommit", "CONSEQUENCE_FAILED", failure, committedChanges.getId());
           scope.warn("Cannot enqueue consequences for commit " + committedChanges.getId(), failure);
         }
       }
@@ -4655,6 +4677,8 @@ public class DigitalTwinImpl implements DigitalTwin {
     }
 
     private Transaction failLocked(Throwable compilationError) {
+      if (compilationError != null && rootAttempt().attemptState != AttemptState.FAILED)
+        knowledgeGraph.recordExecutionFailure(compilationError);
       rootAttempt().attemptState = AttemptState.FAILED;
       rollbackSchedulerState();
       ((ActivityImpl) activity).setOutcome(Activity.Outcome.FAILURE);

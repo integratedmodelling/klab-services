@@ -63,7 +63,24 @@ class TemporalProcessIntegrationTest {
   class Fixture implements AutoCloseable {
     final DigitalTwinImpl twin=mock(DigitalTwinImpl.class);
     final KnowledgeGraphNeo4j graph=mock(KnowledgeGraphNeo4j.class,RETURNS_DEEP_STUBS);
-    final KnowledgeGraph.Transaction graphTx=mock(KnowledgeGraph.Transaction.class);
+    final KnowledgeGraphNeo4j.TransactionImpl graphTx=mock(KnowledgeGraphNeo4j.TransactionImpl.class);
+    final List<org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Measurement>
+        measurements = new ArrayList<>();
+
+    void measureUsage() {
+      when(graph.measuresUsage()).thenReturn(true);
+      var snapshot = new org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Authority(
+          org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Principal.USER,
+          "user:" + "1".repeat(64),List.of("research"),"tester",false);
+      when(graph.newUsage(any())).thenAnswer(call ->
+          new org.integratedmodelling.klab.services.runtime.UsageCollector(snapshot));
+      doAnswer(call -> {
+        var measurement = call.getArgument(0,
+            org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Measurement.class);
+        staged.add(() -> measurements.add(measurement));
+        return null;
+      }).when(graphTx).measured(any());
+    }
     final StorageManagerImpl manager=mock(StorageManagerImpl.class);
     final RuntimeService runtime=org.integratedmodelling.klab.services.runtime.ShardExecutionTestSupport.runtime(2);
     final ServiceContextScope root=mock(ServiceContextScope.class,RETURNS_DEEP_STUBS);

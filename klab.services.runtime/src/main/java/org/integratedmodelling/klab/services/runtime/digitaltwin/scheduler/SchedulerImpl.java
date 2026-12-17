@@ -639,6 +639,9 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
           : original.executingFresh(activity, observation, activation);
       if (activation != null && original.getConsequenceCause() != null)
         scope.getCurrentTransaction().link(activation, activity, GraphModel.Relationship.TRIGGERED);
+      if (scope.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl local
+          && local.usage() != null && original.getConsequenceCause() == null)
+        local.usage().continuation(activation == null ? -1 : activation.getId());
       attempt = scope;
       if (original.getObserver() != null)
         scope

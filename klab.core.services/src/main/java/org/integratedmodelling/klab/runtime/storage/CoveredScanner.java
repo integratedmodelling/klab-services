@@ -6,8 +6,17 @@ import org.integratedmodelling.klab.api.data.*;
 /**
  * Primitive decorators only for constrained coverage. Full rectangles retain the original cursor.
  */
-final class CoveredScanner {
+public final class CoveredScanner {
   private CoveredScanner() {}
+
+  /** Accepted core length of an exhausted sequential writer. No second mask traversal. */
+  public static long completedLocations(Storage.Scanner scanner) {
+    if (scanner instanceof Base base) {
+      if (base.repositioned || base.delegate.position() != scanner.size()) return -1;
+      return scanner.size() - base.skipped;
+    }
+    return scanner.position() == scanner.size() ? scanner.size() : -1;
+  }
 
   static Storage.Scanner unwrap(Storage.Scanner scanner) {
     return scanner instanceof Base base ? base.delegate : scanner;
@@ -28,6 +37,8 @@ final class CoveredScanner {
     final Storage.Scanner delegate;
     final SpatialCoverage coverage;
     final SpatialCoverage.Cursor cursor;
+    long skipped;
+    boolean repositioned;
 
     Base(Storage.Scanner delegate, SpatialCoverage coverage) {
       this.delegate = delegate;
@@ -37,7 +48,10 @@ final class CoveredScanner {
 
     void normalize() {
       long old = delegate.position(), next = cursor.next(old);
-      if (old != next) delegate.seek(next);
+      if (old != next) {
+        skipped += next - old;
+        delegate.seek(next);
+      }
     }
 
     void check() {
@@ -60,6 +74,7 @@ final class CoveredScanner {
     }
 
     public void seek(long offset) {
+      repositioned = true;
       delegate.seek(offset);
       normalize();
     }

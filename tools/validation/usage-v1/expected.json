@@ -1,0 +1,56 @@
+{
+  "meter": 1,
+  "scenarios": {
+    "init": [
+      {"root":"init-0","account":"tester","lines":[["fixture.input-quantifier","cellStep",3,["quality"]]]},
+      {"root":"init-7","account":"tester","lines":[["fixture.input-quantifier","cellStep",3,["quality"]]]}
+    ],
+    "multiOutput": [
+      {"root":"retry","account":"tester","lines":[["fixture.atomic","cellStep",3,["first","second"]]]}
+    ],
+    "monthly": [
+      {"root":"2014-02-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-03-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-04-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-05-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-06-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-07-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-08-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-09-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-10-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-11-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2014-12-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]},
+      {"root":"2015-01-01","account":"tester","lines":[["erosion","cellStep",3,["101"]]]}
+    ],
+    "readReuse": [],
+    "writeReuse": [
+      {"root":"perception","account":"guest-1","reason":"reuse","lines":[]}
+    ],
+    "failed": [],
+    "cancelled": [],
+    "noModel": [
+      {"root":"decision","account":"tester","reason":"noModel","lines":[]}
+    ],
+    "partitioned": [
+      {"root":"grid","account":"tester","lines":[["model","cellStep",36,["grid"]]]}
+    ],
+    "members": [
+      {"root":"classify","account":"tester","lines":[["classifier","memberStep",1,["43"]]]}
+    ],
+    "relationships": [
+      {"root":"connect","account":"system","lines":[["linker","relationshipStep",2,["ab","bc"]]]}
+    ],
+    "scalar": [
+      {"root":"scalar","account":"anonymous-1","lines":[["procedure","scalarCall",1,["result"]]]}
+    ],
+    "resource": [
+      {"root":"delivery","account":"tester","lines":[["raster","deliveredByte",48,["grid"]],["lookup","resourceUse",1,["table"]]]}
+    ],
+    "render": [
+      {"root":"publication","account":"tester","lines":[["interactive-report","render",1,["artifact"]]]}
+    ],
+    "missing": [
+      {"root":"unresolved","account":null,"reason":"pendingIdentity","lines":[["model","cellStep",3,["grid"]]]}
+    ]
+  }
+}

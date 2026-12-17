@@ -19,6 +19,12 @@ final class TemporalScalarExecution {
       ContextScope scope,
       Inputs snapshot,
       ShardExecution shardExecution) {
+    return run(computation,target,inputs,event,scope,snapshot,shardExecution,null);
+  }
+
+  static boolean run(ScalarComputation computation, Observation target, Map<String,Observation> inputs,
+      Scheduler.Event event, ContextScope scope, Inputs snapshot, ShardExecution shardExecution,
+      UsageCollector.Invocation usage) {
     var writes = scope.getCurrentTransaction().getTemporalWrites();
     if (writes == null) throw new IllegalStateException("Temporal computation has no write set");
     var owner = snapshot == Inputs.INTEGRAL
@@ -64,12 +70,14 @@ final class TemporalScalarExecution {
           ? writes.scan(owner, strategy, strategy.getScannerClass(), TemporalWriteSet.Access.WRITE)
           : eventOutput.scanners();
       if (output.size() != partitions.size()) throw new IllegalStateException("Temporal output layout changed");
+      if (usage != null) usage.partitions(partitions,List.of(target));
       for (int n = 0; n < output.size(); n++) {
         var scanners = new HashMap<String, Storage.Scanner>();
         scanners.put("self", output.get(n));
         for (var entry : readers.entrySet()) scanners.put(entry.getKey(), entry.getValue().get(n));
         if (!shardExecution.execute(scope::isInterrupted,
             () -> computation.execute(scanners, event, scope), metrics)) return false;
+        if (usage != null) usage.accepted(output.get(n));
       }
       return true;
     } finally {

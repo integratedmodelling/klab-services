@@ -75,11 +75,14 @@ public class LocalAdapterExecutor extends AbstractExecutor
 
     try {
       // TODO this cannot be the simple executor, needs the scanner to be passed after
-      return contextualizer.contextualize(
+      var ok = contextualizer.contextualize(
           scanner,
           event,
           scope,
           contextualizationScope, geometry);
+      if (ok && contextualizationScope instanceof ContextualizationScopeImpl local && local.usage != null)
+        local.usage.resource(res);
+      return ok;
     } catch (Throwable e) {
       observation.getNotifications().add(Notification.error(e));
       return false;

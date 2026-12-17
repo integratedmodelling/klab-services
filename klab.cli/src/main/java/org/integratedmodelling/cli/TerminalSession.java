@@ -294,6 +294,7 @@ final class TerminalSession implements AutoCloseable {
   }
 
   void register(KlabCommandLine cli) {
+    TerminalStatistics.register(cli);
     new TerminalServiceCommands(this::serviceClients, TerminalServiceCommands::openBrowser).register(cli);
     cli.command("project", "Projects", "Create a project in Resources")
         .subCommand("create", "Create project", "Generate a standard digital twin project")

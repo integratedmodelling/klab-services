@@ -15,6 +15,16 @@ public class KnowledgeGraphNeo4JClient extends KnowledgeGraphNeo4j implements Kn
   private volatile boolean online;
   private boolean driverClosed;
 
+  public void startStatistics(String runtime, String runtimeUrl, java.nio.file.Path directory) {
+    if (driverOwner != this || statistics != null) throw new IllegalStateException();
+    try {
+      statistics = new RuntimeStatistics(driver, runtime, runtimeUrl, directory, System.getenv());
+      statistics.start();
+    } catch (java.io.IOException failure) {
+      throw new IllegalStateException("Cannot initialize the Statistics journal", failure);
+    }
+  }
+
   public KnowledgeGraphNeo4JClient(String url) {
     if (url == null) throw new KlabIllegalArgumentException("Database url is mandatory");
     this.driverOwner = this;
@@ -34,6 +44,7 @@ public class KnowledgeGraphNeo4JClient extends KnowledgeGraphNeo4j implements Kn
   private KnowledgeGraphNeo4JClient(KnowledgeGraphNeo4JClient parent, String scopeId) {
     this.driverOwner = parent.driverOwner;
     this.driver = parent.driver;
+    this.statistics = parent.statistics;
     this.rootContextId = scopeId;
     this.serviceId = parent.serviceId;
   }
@@ -76,6 +87,7 @@ public class KnowledgeGraphNeo4JClient extends KnowledgeGraphNeo4j implements Kn
     if (driverOwner == this && !driverClosed) {
       driverClosed = true;
       online = false;
+      if (statistics != null) statistics.close();
       driver.close();
     }
   }

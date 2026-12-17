@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "producer": "runtime-a",
+  "issuer": "hub-a",
+  "epoch": "incident-fixture",
+  "build": "test-1",
+  "definitions": {
+    "f1": {"phase":"commit","code":"GRAPH_WRITE_FAILED","type":"KlabStorageException","frames":["GraphWriter.commit","Twin.commit"]},
+    "f2": {"phase":"postCommit","code":"ACTIVATION_FAILED","type":"IllegalStateException","frames":["Activation.start"]},
+    "f3": {"phase":"adapter","code":"INVALID_OUTPUT","frames":["Adapter.validate"]},
+    "f4": {"phase":"scheduler","code":"WORKER_DIED","type":"IllegalStateException","frames":["Worker.run"]}
+  },
+  "requests": [
+    {"id":"a","outcome":"failed","commits":[]},
+    {"id":"b","outcome":"success","commits":["701"]},
+    {"id":"c","outcome":"success","commits":["718"]},
+    {"id":"d","outcome":"cancelled","commits":[]},
+    {"id":"e","outcome":"noModel","commits":[]},
+    {"id":"f","outcome":"failed","commits":[]}
+  ],
+  "deliveries": [
+    {"id":"i1","at":"2026-12-01T09:00:00Z","request":"a","attempt":1,"definition":"f1","severity":"error","impact":"rolledBack"},
+    {"id":"i2","at":"2026-12-01T09:59:59Z","request":"b","attempt":1,"definition":"f1","severity":"error","impact":"retried"},
+    {"id":"i2","at":"2026-12-01T09:59:59Z","request":"b","attempt":1,"definition":"f1","severity":"error","impact":"retried"},
+    {"id":"i3","at":"2026-12-01T10:02:01Z","request":"c","attempt":1,"commit":"718","definition":"f2","severity":"error","impact":"degraded"},
+    {"id":"i4","at":"2026-12-01T10:03:00Z","request":"f","attempt":1,"definition":"f3","severity":"error","impact":"rolledBack"},
+    {"id":"i5","at":"2026-12-01T10:04:00Z","definition":"f4","severity":"critical","impact":"unknown"}
+  ],
+  "expected": {
+    "occurrences":5, "distinctSignatures":4, "failedRequests":2,
+    "successfulRequestsWithIncidents":2, "commits":2, "unscopedIncidents":1,
+    "perSignature":{"f1":2,"f2":1,"f3":1,"f4":1}
+  }
+}

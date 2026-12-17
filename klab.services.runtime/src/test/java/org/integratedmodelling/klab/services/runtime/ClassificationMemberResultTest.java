@@ -28,12 +28,23 @@ class ClassificationMemberResultTest {
     var f=new MemberClassifierExecutorTest.Fixture();
     when(f.reasoner.directTraits(f.member.getObservable())).thenReturn(List.of(f.result));
     var fresh=new ObservationImpl();fresh.setId(43);fresh.setObservable(mock(Observable.class));
+    var tx=mock(org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl.TransactionImpl.class);
+    when(f.scope.getCurrentTransaction()).thenReturn(tx);
+    when(tx.readObservation(any())).thenAnswer(call -> call.getArgument(0));
+    var usage = new UsageCollector(new org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Authority(
+        org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Principal.UNKNOWN,
+        null,null,null,false));
+    when(tx.usage()).thenReturn(usage);
     var detailed=f.executor().executeDetailed(Map.of("cohort",List.of(f.member,fresh)),Geometry.UNIVERSAL,f.event,f.scope);
     assertEquals(List.of(ClassificationMemberResult.Origin.EXISTING,ClassificationMemberResult.Origin.CLASSIFIER),
         detailed.members().stream().map(ClassificationMemberResult::origin).toList());
     assertEquals(List.of("test:Concrete"),detailed.members().getFirst().concretePredicates());
     assertEquals(1,detailed.pendingAttributions().size());assertSame(fresh,detailed.pendingAttributions().getFirst().member());
     assertEquals(1,f.classifier.calls.get());assertEquals(-1,detailed.knowledgeRevision(),"Unavailable generation is explicit and unproven");
+    var work=usage.finish(List.of(),List.of(),"bookkeeping").work().getFirst();
+    assertEquals("memberStep",work.meter().name());
+    assertEquals("1",work.quantity());
+    assertEquals(List.of("43"),work.outputs());
   }
   @Test void everyValidExistingPredicateIsRetainedWithoutReinvocationOrCharacterization() throws Exception {
     var f=new MemberClassifierExecutorTest.Fixture();var other=mock(Concept.class);

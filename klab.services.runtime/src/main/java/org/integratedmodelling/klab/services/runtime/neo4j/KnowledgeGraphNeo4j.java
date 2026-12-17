@@ -1,5 +1,7 @@
 package org.integratedmodelling.klab.services.runtime.neo4j;
 
+import org.integratedmodelling.klab.services.runtime.UsageCollector;
+import org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader.InvalidCacheLoadException;
@@ -136,6 +138,53 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           GraphModel.Fields.LONGITUDE);
 
   protected Driver driver;
+  RuntimeStatistics statistics;
+  private org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol.Twin usageTwin;
+
+  public boolean measuresUsage() { return statistics != null && usageTwin != null; }
+
+  /** Capture authorization before dispatch, including attempts which never open a write transaction. */
+  public java.util.function.BiConsumer<UsageProtocol.Outcome,Long> sample(
+      ContextScope scope, UsageProtocol.Kind kind) {
+    if (!measuresUsage()) return null;
+    var snapshot = newUsage(scope).finish(List.of(),List.of(),"diagnostic");
+    var twin = usageTwin;
+    var journal = statistics.incidents;
+    var id = java.util.UUID.randomUUID().toString();
+    var start = System.nanoTime();
+    return (outcome,bytes) -> journal.append(new UsageProtocol.Event(kind,id,System.currentTimeMillis(),
+        twin,snapshot.authority().account(),kind.name(),null,snapshot,
+        new UsageProtocol.Sample(outcome,(System.nanoTime()-start)/1_000_000,bytes)));
+  }
+
+  public UsageCollector newUsage(ContextScope scope) {
+    return new UsageCollector(statistics.authority(scope,usageTwin));
+  }
+
+  void bindStatistics(TwinDeployment.Source deployment) {
+    if (statistics != null) usageTwin = statistics.twin(rootContextId, deployment);
+  }
+
+  public void recordExecutionFailure(Throwable failure) {
+    if (statistics == null) return;
+    while ((failure instanceof java.util.concurrent.CompletionException
+        || failure instanceof java.util.concurrent.ExecutionException) && failure.getCause() != null)
+      failure = failure.getCause();
+    // Absence of a model, rejected input and cancellation are ordinary outcomes.
+    if (failure instanceof IllegalStateException || failure instanceof NullPointerException
+        || failure instanceof ArithmeticException || failure instanceof IndexOutOfBoundsException
+        || failure instanceof KlabStorageException
+        || failure instanceof org.integratedmodelling.klab.api.exceptions.KlabInternalErrorException)
+      recordIncident("execution", "EXECUTION_FAILED", failure, 0);
+  }
+
+  public void recordIncident(String phase, String code, Throwable failure, long committed) {
+    if (statistics != null && usageTwin != null && failure != null
+        && !(failure instanceof java.util.concurrent.CancellationException)
+        && !(failure instanceof InterruptedException))
+      statistics.incidents.record(usageTwin, phase, code, failure,
+          committed > 0 ? Long.toString(committed) : null);
+  }
   private FixedHostCompositions compositions;
 
   public synchronized FixedHostCompositions compositions() {
@@ -510,6 +559,42 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     private ContextEventJournal.Downstream downstream;
     private boolean linkedOrPublished;
     private long graphChangeCommit;
+    private long usageRoot;
+    private String usageOperation;
+    private UsageCollector usage;
+    private UsageProtocol.Measurement measurement;
+    private String usageAuthority;
+
+    public void bindUsage(UsageCollector collector) {
+      usage = collector;
+      if (usage.trigger() != 0) {
+        UsageProtocol.Authority parent = null;
+        if (usage.trigger() > 0) {
+          var source = transaction.run("MATCH (a:Activity {id:$id," + Queries.OWNER_CONTEXT
+              + ":$context}) RETURN a.usageAuthority AS snapshot",
+              Map.of("id",usage.trigger(),"context",rootContextId)).list();
+          if (source.size() == 1 && !source.getFirst().get("snapshot").isNull()) {
+            try {
+              parent = UsageOutbox.JSON.readValue(source.getFirst().get("snapshot").asString(),
+                  UsageProtocol.Authority.class);
+            } catch (IOException ignored) { /* missing original authority stays pending */ }
+          }
+        }
+        usage.inherit(parent,statistics.outbox.producer.runtime());
+      }
+      try {
+        usageAuthority = UsageOutbox.JSON.writeValueAsString(usage.authority());
+      } catch (IOException invalid) { throw new IllegalStateException(invalid); }
+    }
+
+    public void measured(UsageProtocol.Measurement value) { measurement = value; }
+
+    public void usageRoot(long commitId, org.integratedmodelling.klab.api.provenance.Activity activity) {
+      if (statistics == null) return;
+      if (commitId <= 0 || usageRoot != 0) throw new IllegalStateException("Invalid usage root");
+      usageRoot = commitId;
+      usageOperation = activity.getType().name();
+    }
 
     // Discovery also opens native transactions. Only a writer needs to inspect the children.
     @Override public java.util.Set<String> contextEventInterests() {
@@ -1690,6 +1775,12 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
 
       try {
+        if (usageAuthority != null && asset instanceof Activity) {
+          int length = additionalProperties.length;
+          additionalProperties = java.util.Arrays.copyOf(additionalProperties,length+2);
+          additionalProperties[length] = "usageAuthority";
+          additionalProperties[length+1] = usageAuthority;
+        }
         var id =
             KnowledgeGraphNeo4j.this.store(transaction, asset, contextScope, additionalProperties);
         if (id <= 0 || asset.getId() <= 0) {
@@ -1837,6 +1928,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           WITH n OPTIONAL MATCH (n)-[r:PERCEIVES_GEOMETRY]->() DELETE r
           """, Map.of("id", observer.getId(), "revision", revision + 1)).consume();
       storeGeometry(replacement, observer, transaction, GraphModel.Relationship.PERCEIVES_GEOMETRY, after);
+      if (statistics != null && usageRoot == 0) usageOperation = "PERCEPTION";
       semanticUpdates.add(observer.getId());
       if (contextEventInterests().contains(ContextEvent.PERCEPTION) && previous.get("inTwin").asBoolean()) {
         graphChanges.perception(observer.getId(), observer.getObservable().getUrn(), before,
@@ -1861,6 +1953,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             row.getFirst().get("metadata").isNull()
                 ? new HashMap<>()
                 : Utils.Json.parseObject(row.getFirst().get("metadata").asString(), Map.class);
+        if (statistics != null && usageRoot == 0
+            && !Boolean.TRUE.equals(metadata.get(org.integratedmodelling.klab.api.knowledge.DefaultObserver.EXPLICIT)))
+          usageOperation = "EXPLICIT_AGENT";
         metadata.put(org.integratedmodelling.klab.api.knowledge.DefaultObserver.EXPLICIT, true);
         transaction
             .run(
@@ -2040,6 +2135,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
         commitTransaction();
       } catch (RuntimeException e) {
+        if (usageRoot == 0 && usageOperation != null)
+          recordIncident("commit", "DIRECT_WRITE_FAILED", e, 0);
         rollbackOpenTransaction();
         throw e;
       } finally {
@@ -2060,6 +2157,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     public void commitTransaction() {
 
       if (!transaction.isOpen()) {
+        if (usageOperation != null)
+          throw new KlabStorageException("Usage transaction closed before commit");
         Logging.INSTANCE.warn("Transaction is not open, skipping commit. Shouldn't happen");
         return;
       }
@@ -2102,6 +2201,15 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
             Map.of(GraphModel.Fields.ID, rootContextId, GraphModel.Fields.PROPERTIES, props),
             userScope);
         if (downstream != null) requireSingleWrite(updated, "publishing the parent revision");
+        if (statistics != null && usageOperation != null) {
+          String key = usageRoot == 0 ? java.util.UUID.randomUUID().toString() : Long.toString(usageRoot);
+          if (usage == null && measuresUsage()) usage = newUsage(contextScope);
+          if (measurement == null && usage != null)
+            measurement = usage.finish(stored,List.of(),usageRoot == 0 ? "bookkeeping" : "unmeasured");
+          statistics.outbox.append(transaction, new UsageProtocol.Event(UsageProtocol.Kind.COMMIT,
+              key,now,usageTwin,measurement == null ? null : measurement.authority().account(),
+              usageOperation,null,measurement));
+        }
         transaction.commit();
         if (inputBindings != null) hasInheritedInputs = true;
         if (downstream != null && parentRevision != null) parentRevision.incrementAndGet();
@@ -2565,9 +2673,16 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
               Queries.FIND_CONTEXT, Map.of(GraphModel.Fields.CONTEXT_ID, configuration.getId()));
 
       boolean newContext = !result.hasNext();
+      if (newContext) bindStatistics(null);
       if (!newContext) {
         lockContext(transaction, configuration.getId());
         var contextNode = result.single().get(0).asNode();
+        TwinDeployment.Source deployment = null;
+        if ((statistics != null || !contextNode.get("templateParentId").isNull())
+            && !contextNode.get("deploymentSource").isNull())
+          deployment = Utils.Json.parseObject(
+              contextNode.get("deploymentSource").asString(), TwinDeployment.Source.class);
+        bindStatistics(deployment);
         if (contextBinding != null) throw new IllegalStateException("Context already exists");
         ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl) configuration)
             .setBehaviorUrn(contextNode.get("behaviorUrn").asString(null));
@@ -2577,8 +2692,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           bindParentRevision(rootContextId);
         }
         if (!contextNode.get("templateParentId").isNull()) {
-          var source = Utils.Json.parseObject(contextNode.get("deploymentSource").asString(), TwinDeployment.Source.class);
-          inheritTemplate(transaction, configuration, source, false);
+          inheritTemplate(transaction, configuration, deployment, false);
         }
         var persisted = contextNode.get("worldviewCommitment");
         if (!persisted.isNull()) {
@@ -2647,6 +2761,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       if (newContext && configuration instanceof
           org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl implementation
           && implementation.deploymentSource() != null) {
+        bindStatistics(implementation.deploymentSource());
         transaction.run("""
             MATCH (c:Context {id:$id})
             SET c.deploymentPending = true, c.deploymentSource = $source,
@@ -3748,7 +3863,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   @Override
   public void clear() {
     if (rootContextId == null) {
-      driver.executableQuery("MATCH (n) WHERE NOT n:RuntimeAssetSequence DETACH DELETE n").execute();
+      driver.executableQuery("MATCH (n) WHERE NOT (n:RuntimeAssetSequence OR n:UsageProducer OR n:UsageReceipt) DETACH DELETE n").execute();
       assetCache.invalidateAll();
     } else {
       deleteContextAtomically(rootContextId);

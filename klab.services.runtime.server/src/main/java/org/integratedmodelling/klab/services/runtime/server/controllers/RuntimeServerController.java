@@ -50,6 +50,7 @@ import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
+import org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol;
 import org.integratedmodelling.klab.services.runtime.server.RuntimeServer;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.services.scopes.ServiceSessionScope;
@@ -297,6 +298,9 @@ public class RuntimeServerController {
     if (!(principal instanceof EngineAuthorization authorization))
       throw new KlabAuthorizationException("Observation export requires a context scope");
     var scope = authorization.getScope(ContextScope.class);
+    var download = scope.getDigitalTwin().getKnowledgeGraph() instanceof KnowledgeGraphNeo4j graph
+        ? graph.sample(scope,UsageProtocol.Kind.DOWNLOAD) : null;
+    long bytes;
     try (var stream =
         runtimeService
             .klabService()
@@ -304,8 +308,12 @@ public class RuntimeServerController {
                 request.getObservation(), mediaType, request.getParameters(), scope)) {
       if (stream == null) throw new IllegalArgumentException("Exporter returned no data");
       response.setContentType(mediaType);
-      stream.transferTo(response.getOutputStream());
+      bytes = stream.transferTo(response.getOutputStream());
+    } catch (IOException | RuntimeException failure) {
+      if (download != null) download.accept(UsageProtocol.Outcome.FAILED,null);
+      throw failure;
     }
+    if (download != null) download.accept(UsageProtocol.Outcome.SUCCESS,bytes);
   }
 
   @PostMapping(ServicesAPI.OBSERVATION_MEMBERS)

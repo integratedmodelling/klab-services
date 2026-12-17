@@ -79,6 +79,7 @@ import org.integratedmodelling.klab.services.configuration.RuntimeConfiguration;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4JClient;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
+import org.integratedmodelling.klab.api.services.runtime.objects.UsageProtocol;
 import org.integratedmodelling.klab.api.services.runtime.objects.SourceExport;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition;
 import org.integratedmodelling.klab.api.services.runtime.objects.TwinLinkPolicy;
@@ -237,7 +238,17 @@ public class RuntimeService extends BaseService
   private boolean createMainKnowledgeGraph() {
     // TODO choose the DB from configuration - client or embedded server
     //    var path = BaseService.getConfigurationSubdirectory(startupOptions, "dt").toPath();
-    this.knowledgeGraph = new KnowledgeGraphNeo4JClient(this.configuration.getGraphDatabaseUrl());
+    var graph = new KnowledgeGraphNeo4JClient(this.configuration.getGraphDatabaseUrl());
+    this.knowledgeGraph = graph;
+    if (graph.isOnline() && System.getenv("KLAB_STATS_URL") != null) {
+      try {
+        graph.startStatistics(serviceId(), getUrl().toString(),
+            BaseService.getConfigurationSubdirectory(startupOptions, "statistics").toPath());
+      } catch (RuntimeException failure) {
+        graph.shutdown();
+        throw failure;
+      }
+    }
     return this.knowledgeGraph.isOnline();
   }
 
@@ -737,10 +748,34 @@ public class RuntimeService extends BaseService
       }
       return CompletableFuture.failedFuture(ProjectionGraph.readOnly());
     }
-    return withinResolutionCycle(
-        submitted,
-        scope,
-        admitted -> submitWithObserver(submitted, observerSubmissionScope(submitted, admitted)));
+    var attempt = scope instanceof ServiceContextScope local && local.getTransactionId() == null
+        && local.getDigitalTwin() instanceof DigitalTwinImpl twin
+        && twin.getKnowledgeGraph() instanceof KnowledgeGraphNeo4j graph && graph.measuresUsage()
+        && local.getConsequenceCause() == null ? graph.sample(scope,UsageProtocol.Kind.ATTEMPT) : null;
+    try {
+      var result = withinResolutionCycle(
+          submitted,
+          scope,
+          admitted -> submitWithObserver(submitted, observerSubmissionScope(submitted, admitted)));
+      if (attempt != null) result.whenComplete((value,error) ->
+          attempt.accept(submissionOutcome(value,error),null));
+      return result;
+    } catch (RuntimeException | Error failure) {
+      if (attempt != null) attempt.accept(submissionOutcome(null,failure),null);
+      throw failure;
+    }
+  }
+
+  private static UsageProtocol.Outcome submissionOutcome(Observation value, Throwable error) {
+    while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null)
+      error = error.getCause();
+    if (error instanceof java.util.concurrent.CancellationException || error instanceof InterruptedException)
+      return UsageProtocol.Outcome.CANCELLED;
+    if (error instanceof IllegalArgumentException || error instanceof SecurityException)
+      return UsageProtocol.Outcome.REJECTED;
+    if (error != null) return UsageProtocol.Outcome.FAILED;
+    return value == null ? UsageProtocol.Outcome.UNKNOWN :
+        value.isEmpty() ? UsageProtocol.Outcome.EMPTY : UsageProtocol.Outcome.SUCCESS;
   }
 
   /** Root admission precedes observer preparation; causal children inherit their existing cycle. */

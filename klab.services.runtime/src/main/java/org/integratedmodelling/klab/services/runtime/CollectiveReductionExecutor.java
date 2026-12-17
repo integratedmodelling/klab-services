@@ -239,6 +239,8 @@ final class CollectiveReductionExecutor implements CompiledDataflow.ContextualEx
         if (cause == null) cause = new IllegalStateException("Collective scalar storage failed");
         return false;
       }
+      if (results instanceof ContextualizationScopeImpl local && local.usage != null)
+        local.usage.members(List.of(output),ids.size(),false);
       reductionSupport(scope);
       if (readProof != null && readProof.same(scope, event)) readProof.writer = writer;
       return true;
