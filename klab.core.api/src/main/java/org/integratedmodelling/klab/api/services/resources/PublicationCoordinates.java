@@ -10,6 +10,7 @@ public record PublicationCoordinates(String catalog, String namespace, String re
   private static final Pattern COMPONENT = Pattern.compile("[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*");
 
   public static PublicationCoordinates fromSourceUrn(String urn) {
+    if (urn == null) return new PublicationCoordinates("", "", "");
     var value = urn.startsWith(Urn.KLAB_URN_PREFIX) ? urn.substring(Urn.KLAB_URN_PREFIX.length()) : urn;
     var parts = value.split("[@#]", 2)[0].split(":", -1);
     if (parts.length != 4) return new PublicationCoordinates("", "", "");
