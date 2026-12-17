@@ -33,6 +33,23 @@ import org.junit.jupiter.api.Test;
 class LookupTableLanguageAdapterTest {
 
   @Test
+  void savedMosaicPreservesEveryInvocationInDeclarationOrder() throws Exception {
+    var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
+        private namespace test.mosaic version 1.0;
+        model public.data:climate:maps:rain2021 {band: 2},
+              public.data:climate:maps:rain2015 {band: 2}
+          as test:Rainfall in mm;
+        """), "test-project", List.of(), 1L);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var restored = mapper.readValue(mapper.writeValueAsBytes(namespace), KimNamespace.class);
+    var model = assertInstanceOf(KimModel.class, restored.getStatements().getFirst());
+    assertEquals(List.of("rain2021", "rain2015"),
+        model.getResourceUrns().stream().map(urn -> urn.getResourceId()).toList());
+    assertEquals(List.of("2", "2"),
+        model.getResourceUrns().stream().map(urn -> urn.getParameters().get("band")).toList());
+  }
+
+  @Test
   void savedResourceInvocationRetainsInlineAndExplicitSelectors() throws Exception {
     var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
         private namespace test.opendata version 1.0;

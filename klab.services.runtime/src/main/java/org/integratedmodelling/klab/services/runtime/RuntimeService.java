@@ -4999,14 +4999,18 @@ public class RuntimeService extends BaseService
         ret = Utils.Resources.merge(ret, resolution);
       }
 
-      if (!contextualizable.getResourceUrns().isEmpty()) {
-
-        // TODO the pre-resolution step should become the key to handle multiple URNs
-        var preResolveResourceData = preResolveResource(contextualizable.getResourceUrns(), scope);
+      var identifiers = contextualizable.getResourceUrns();
+      if (identifiers.size() > 1) {
+        var mosaic = resolveMosaic(identifiers, resourcesService, scope);
+        if (mosaic.isEmpty()) return mosaic;
+        ret = Utils.Resources.merge(ret, mosaic);
+      } else if (!identifiers.isEmpty()) {
+        var identifier = identifiers.getFirst();
+        var preResolveResourceData = preResolveResource(identifier, scope);
         if (preResolveResourceData == null) {
           return ResourceSet.empty(
               Notification.error(
-                  "Resources " + contextualizable.getResourceUrns() + " not available"));
+                  "Resource " + identifier + " not available"));
         }
         if (preResolveResourceData.getSecond() != null) {
           // put the resource away for later and return
@@ -5017,8 +5021,7 @@ public class RuntimeService extends BaseService
         } else {
 
           var resolvedUrn = Urn.of(preResolveResourceData.getFirst());
-          // Ensure the resource or its adapter is accessible, and pre-cache any multiple-URN
-          // configuration. A universal-resource provider may run an older implementation that
+          // A universal-resource provider may run an older implementation that
           // advertises the adapter component but does not synthesize a RESOURCE result. Do not let
           // that compatibility gap prevent an embeddable adapter from being discovered.
           var resolution =
@@ -5379,83 +5382,57 @@ public class RuntimeService extends BaseService
     }
   }
 
-  /**
-   * Create a single resolvable URN from the set of URNs received, which can be later sent to the
-   * resource resolver unless the URN is specially handled. If the pre-inspection produces a
-   * resource directly, return it as the second field so that the call to the resources service can
-   * be skipped.
-   *
-   * @param resourceUrns
-   * @param scope
-   * @return
-   */
-  private Pair<String, Resource> preResolveResource(List<Urn> resourceUrns, ContextScope scope) {
-
-    if (resourceUrns.size() == 1) {
-
-      if (scope.getData().containsKey(resourceUrns.getFirst().getUrn())) {
-        return Pair.of(
-            resourceUrns.getFirst().getUrn(),
-            scope.getData().get(resourceUrns.getFirst().getUrn(), Resource.class));
-      } else if (Utils.Urns.isNamespaceBound(resourceUrns.getFirst().getUrn())) {
-
-        // must be found in the namespace
-        var definitionUrn =
-            resourceUrns.getFirst().getNamespace() + "." + resourceUrns.getFirst().getResourceId();
-
-        var namespace =
-            Utils.Resources.resolveNamespace(resourceUrns.getFirst().getNamespace(), scope);
-
-        if (namespace == null) {
-          return null;
-        }
-
-        var definition =
-            namespace.getStatements().stream()
-                .filter(s -> s.getUrn().equals(definitionUrn))
-                .findFirst()
-                .orElse(null);
-
-        if (definition instanceof KimSymbolDefinition symbolDefinition
-            && symbolDefinition.getValue() instanceof Map<?, ?> map) {
-
-          // 1. ensure we resolve within the local namespace (TODO) - not legal otherwise
-          // TODO
-
-          // 2. pre-resolve the adapter, which must be embeddable
-          var adapterId = map.get("adapter");
-          boolean adapterOK = false;
-          if (adapterId != null) {
-            var adapter = Utils.Resources.resolveAdapter(adapterId.toString(), scope, this);
-            if (adapter != null) {
-              adapterOK = adapter.isEmbeddable();
-            }
-          }
-
-          if (!adapterOK) {
-            return null;
-          }
-
-          // 3. return the resource once we know we can compute it locally
-
-          return Pair.of(
-              resourceUrns.getFirst().getUrn(),
-              Resource.builder(resourceUrns.getFirst().getUrn()).withInlineDefinition(map).build());
-        }
-
-        return Pair.of(resourceUrns.getFirst().getUrn(), null);
-      }
-
-    } else {
-
-      // TODO register the multiple resource as needed: resolve each of them, then create a
-      // collection
-      //  and store it in the scope with a temporary URN
-      throw new KlabUnimplementedException("Multiple URNs not supported for contextualization");
+  /** Check catalog coverage once during candidate preparation. Merge dependencies in one pass. */
+  private ResourceSet resolveMosaic(List<Urn> identifiers, ResourcesService resources, ContextScope scope) {
+    var requirements = new ArrayList<ResourceSet>();
+    var members = new ArrayList<Resource>();
+    for (var identifier : identifiers) {
+      var urn = identifier.getUrn();
+      if (identifier.isUniversal() || Utils.Urns.isNamespaceBound(urn))
+        return ResourceSet.empty(Notification.error("A mosaic requires catalog resources: " + urn));
+      var resolution = resources.resolve(urn, KlabAsset.KnowledgeClass.RESOURCE, scope);
+      if (resolution == null || resolution.isEmpty())
+        return resolution == null ? ResourceSet.empty(Notification.error("Missing resource " + urn)) : resolution;
+      var descriptor = resolution.getResults().stream()
+          .filter(r -> r.getKnowledgeClass() == KlabAsset.KnowledgeClass.RESOURCE
+              && urn.equals(r.getResourceUrn())).findFirst().orElse(null);
+      var provider = descriptor == null ? null : scope.findService(ResourcesService.class,
+          service -> service.serviceId().equals(descriptor.getServiceId())).orElse(null);
+      var resource = provider == null ? null
+          : provider.retrieve(identifier.toInvocationString(), Resource.class, scope);
+      if (resource == null)
+        return ResourceSet.empty(Notification.error("Unavailable mosaic member " + urn));
+      members.add(resource);
+      requirements.add(resolution);
     }
+    try {
+      ResourceMosaic.of(members).requireCoverage(ContextScope.getResolutionGeometry(scope));
+    } catch (IllegalArgumentException | ArithmeticException invalid) {
+      return ResourceSet.empty(Notification.error(invalid.getMessage()));
+    }
+    return Utils.Resources.merge(requirements.toArray(ResourceSet[]::new));
+  }
 
-    // this will cause normal resolution downstream
-    return Pair.of(resourceUrns.getFirst().getUrn(), null);
+  /** Resolve namespace-local definitions before asking the resource service. */
+  private Pair<String, Resource> preResolveResource(Urn identifier, ContextScope scope) {
+    String urn = identifier.getUrn();
+    if (scope.getData().containsKey(urn))
+      return Pair.of(urn, scope.getData().get(urn, Resource.class));
+    if (Utils.Urns.isNamespaceBound(urn)) {
+      var namespace = Utils.Resources.resolveNamespace(identifier.getNamespace(), scope);
+      if (namespace == null) return null;
+      var definitionUrn = identifier.getNamespace() + "." + identifier.getResourceId();
+      var definition = namespace.getStatements().stream()
+          .filter(s -> s.getUrn().equals(definitionUrn)).findFirst().orElse(null);
+      if (definition instanceof KimSymbolDefinition symbolDefinition
+          && symbolDefinition.getValue() instanceof Map<?, ?> map) {
+        var adapterId = map.get("adapter");
+        var adapter = adapterId == null ? null : Utils.Resources.resolveAdapter(adapterId.toString(), scope, this);
+        if (adapter == null || !adapter.isEmbeddable()) return null;
+        return Pair.of(urn, Resource.builder(urn).withInlineDefinition(map).build());
+      }
+    }
+    return Pair.of(urn, null);
   }
 
   @Override

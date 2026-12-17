@@ -1,0 +1,132 @@
+package org.integratedmodelling.klab.services.runtime;
+
+import java.util.List;
+import java.util.Map;
+import org.integratedmodelling.common.knowledge.GeometryRepository;
+import org.integratedmodelling.klab.api.data.Data;
+import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
+import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
+import org.integratedmodelling.klab.api.services.runtime.Dataflow;
+import org.integratedmodelling.klab.common.data.Instance;
+import org.integratedmodelling.klab.data.AbstractResourceContextualizer;
+import org.integratedmodelling.klab.data.LocalResourceContextualizer;
+import org.integratedmodelling.klab.data.RemoteResourceContextualizer;
+import org.integratedmodelling.klab.runtime.storage.NumericResourceBuffer;
+import org.integratedmodelling.klab.runtime.storage.TemporalHistory;
+
+/** One transaction and traversal per output shard, independent of the number of sources. */
+final class MosaicExecutor extends AbstractExecutor {
+  private final ResourceMosaic mosaic;
+  private final Long initial;
+
+  MosaicExecutor(CompiledDataflow.CallDescriptors info, Observation observation,
+      Map<String, Observation> dependencies, ContextScope scope, ShardExecution shards,
+      ResourceMosaic mosaic) {
+    super(info, observation, scope, dependencies, shards);
+    this.mosaic = mosaic;
+    var time = GeometryRepository.INSTANCE.scale(observation.getGeometry()).getTime();
+    initial = time == null || time.getStart() == null ? null : time.getStart().getMilliseconds();
+  }
+
+  @Override public boolean validate() {
+    var adapter = callInfo.embeddedAdapter();
+    for (var resource : mosaic.resources()) {
+      if (adapter != null && !adapter.validate(resource, scope,
+          ResourceAdapter.Validator.LifecyclePhase.PreContextualization)) {
+        cause = new IllegalArgumentException("Invalid mosaic member " + resource.getUrn());
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @Override protected List<String> temporalOutputPorts() {
+    return mosaic.temporal() && Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL))
+        ? List.of(Dataflow.SELF_ID) : List.of();
+  }
+
+  @Override protected boolean run(Scheduler.Event event, Map<String, Storage.Scanner> scanners,
+      ContextScope scope, RuntimeService.ContextualizationScope context) {
+    Long instant = initial;
+    if (event != null && event.getType() != Scheduler.Event.Type.INITIALIZATION && event.hasTime())
+      instant = event.getTime().getStart().getMilliseconds();
+    else if (!temporalOutputPorts().isEmpty())
+      instant = null; // A changing quality starts from the earliest available state.
+    var tiles = mosaic.select(instant);
+    if (tiles.size() == 1)
+      return read(tiles.getFirst().resource(), scanners.get(Dataflow.SELF_ID), event, scope, context);
+    if (!(scanners.get(Dataflow.SELF_ID) instanceof Storage.DoubleScanner output))
+      throw new IllegalArgumentException("Spatial mosaics require a double output grid");
+    return compose(tiles, output, (resource, buffer) -> read(resource, buffer, event, scope, context));
+  }
+
+  private boolean read(Resource source, Storage.Scanner scanner, Scheduler.Event event,
+      ContextScope scope, RuntimeService.ContextualizationScope context) {
+    var grid = TemporalGeometry.localize(scanner.shard().getGeometry(), event);
+    var adapter = callInfo.embeddedAdapter();
+    Resource resource;
+    AbstractResourceContextualizer reader;
+    if (adapter != null) {
+      resource = adapter.hasContextualizer() ? adapter.contextualize(source, grid, scope) : source;
+      reader = new LocalResourceContextualizer(adapter, resource, observation, dependencies);
+    } else {
+      var service = scope.findService(ResourcesService.class, s -> s.serviceId().equals(source.getServiceId()))
+          .orElseThrow(() -> new IllegalStateException("Unavailable provider for " + source.getUrn()));
+      resource = callInfo.adapterDescriptor().isContextualizing()
+          ? service.contextualizeResource(source, grid, scope) : source;
+      reader = new RemoteResourceContextualizer(service, resource, observation, dependencies);
+    }
+    boolean success = reader.contextualizeMember(scanner, event, scope, context, grid);
+    if (success && context instanceof ContextualizationScopeImpl local && local.usage != null)
+      local.usage.resource(resource);
+    return success;
+  }
+
+  @FunctionalInterface interface Read {
+    boolean read(Resource resource, Storage.DoubleScanner scanner);
+  }
+
+  /** Read just the intersecting windows. Write once in the destination's own (possibly masked) order. */
+  static boolean compose(List<ResourceMosaic.Tile> tiles, Storage.DoubleScanner output, Read reader) {
+    var target = ResourceMosaic.Grid.read(output.shard().getGeometry());
+    if (target == null) throw new IllegalArgumentException("Spatial mosaic needs a target grid");
+    int width = Math.toIntExact(target.width());
+    double[] values = new double[Math.toIntExact(Math.multiplyExact(target.width(), target.height()))];
+    int written = 0;
+    for (var tile : tiles) {
+      var grid = tile.grid();
+      if (!grid.projection().equals(target.projection()))
+        throw new IllegalArgumentException("Spatial mosaic and target projections differ");
+      double west = Math.max(grid.west(), target.west()), east = Math.min(grid.east(), target.east());
+      double south = Math.max(grid.south(), target.south()), north = Math.min(grid.north(), target.north());
+      if (east <= west || north <= south) continue;
+      int x = Math.toIntExact(target.x(west)), y = Math.toIntExact(target.y(south));
+      int w = Math.toIntExact(target.x(east)) - x, h = Math.toIntExact(target.y(north)) - y;
+      if (w == 0 || h == 0) continue;
+      var window = new ResourceMosaic.Grid(target.projection(), west, east, south, north, w, h);
+      var buffer = NumericResourceBuffer.create(window.geometry(), Data.FillCurve.D2_YX,
+          Storage.DoubleScanner.class);
+      if (!reader.read(tile.resource(), (Storage.DoubleScanner) buffer)) return false;
+      var payload = Instance.newBuilder();
+      buffer.finish(payload);
+      var samples = payload.getDoubleData();
+      for (int row = 0; row < h; row++)
+        for (int col = 0; col < w; col++)
+          values[(row + y) * width + x + col] = samples.get(row * w + col);
+      written += w * h;
+    }
+    if (written != values.length)
+      throw new IllegalArgumentException("Requested grid exceeds the spatial mosaic");
+    var xy = new long[2];
+    while (output.hasNext()) {
+      output.spatialCoordinates(xy);
+      output.add(values[Math.toIntExact(xy[1] * width + xy[0])]);
+    }
+    return true;
+  }
+}

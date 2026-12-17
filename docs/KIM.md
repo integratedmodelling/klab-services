@@ -255,6 +255,50 @@ For the exact observable clauses, see [OBSERVABLES.md](OBSERVABLES.md).
 ## 5. Sources and contextualizables
 
 A source before `as` supplies the primary contextualizable for the model.
+
+### Combining resource snapshots and tiles
+
+List the resource URNs in one `model` statement to supply successive states of a numeric
+quality. For example, each map below carries its own dated geometry in the resource catalog.
+
+```kim
+model public.data:climate:maps:rain2015,
+      public.data:climate:maps:rain2018,
+      public.data:climate:maps:rain2021
+  as climate:RainfallVolume in mm;
+```
+
+Runtime uses the start of each resource's time extent. The dates can be irregular and
+declaration order has no effect on selection. A single requested period uses the sample
+closest to its start. Ties go to the earlier sample. Before the first sample and after the
+last, the nearest endpoint applies. An undated request starts with the earliest sample.
+
+On a time grid with multiple intervals, the quality initializes from the earliest map.
+For a quality X, Runtime pre-resolves `change in X` on the same bearer and records
+that it `affects X`. The quality's saved computation selects the nearest sample at each
+interval start. The context grid determines when to run. The list determines which
+resources can supply the values. A later change request can reuse that writer.
+
+Several maps at the same date can tile a rectangular area. For a purely spatial
+mosaic, omit time from every resource. The tiles need a common projection, matching
+cell sizes and aligned boundaries. They must fill the whole rectangle without gaps or
+overlaps. Each date must cover the same grid. Request a grid inside this area in the
+same projection, with tile seams on output cell boundaries. Missing cells in a sample
+stay missing.
+
+Use one directly modeled numeric quality without dependencies or additional computation
+steps. Use catalog resources with a common adapter, units, codelists and interpretation.
+Runtime checks declared fields and geometry during resolution. At each scheduled interval
+it reopens the selected sample under the current caller and checks its recorded revision.
+It cannot infer whether two undocumented bands have the same meaning.
+
+Object snapshots are currently rejected. Extending this rule to objects requires stable
+identities and a comparison with the last committed sample. A new identity would trigger
+instantiation and a changed object would retain its identity. An absent identity could
+indicate cessation only if the new sample completely covers the same population.
+
+### Other model sources
+
 Current grammar forms include:
 
 - network resource URNs, optionally with a parameter map;

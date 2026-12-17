@@ -530,6 +530,7 @@ public class CompiledDataflow {
   }
 
   private final Map<Object, CallDescriptors> callInfo = new HashMap<>();
+  private final Map<ResourceCall, ResourceMosaic> mosaics = new HashMap<>();
 
   private record ResourceCall(List<String> urns) {}
 
@@ -752,7 +753,14 @@ public class CompiledDataflow {
             }
           }
           case URN_RESOLVER -> {
-            resource = resolveResource(((ResourceCall) key).urns(), observation, scope);
+            var request = (ResourceCall) key;
+            if (request.urns().size() > 1) {
+              var mosaic = mosaics.computeIfAbsent(request, group -> ResourceMosaic.of(
+                  group.urns().stream().map(urn -> resolveResource(List.of(urn), observation, scope)).toList()));
+              resource = mosaic.resources().getFirst(); // All members use the same adapter contract.
+            } else {
+              resource = resolveResource(request.urns(), observation, scope);
+            }
             if (resource != null) {
 
               embeddedAdapter =
@@ -799,8 +807,7 @@ public class CompiledDataflow {
     }
 
     if (urns.size() != 1) {
-      throw new KlabInternalErrorException(
-          "TO BE IMPLEMENTED: composite resource retrieval for multiple URNs");
+      throw new IllegalArgumentException("Expected one resource identifier");
     }
 
     var urn = Urn.of(urns.getFirst());
@@ -1461,11 +1468,22 @@ public class CompiledDataflow {
    * Restore a complete occurrence closure using durable observations, without allocation or INIT.
    */
   public DigitalTwin.Executor restoreOccurrenceExecutor(Actuator plan) {
+    return restoreOccurrenceExecutor(plan, null);
+  }
+
+  public DigitalTwin.Executor restoreOccurrenceExecutor(Actuator plan, Scheduler.Event event) {
     validateRestorableOccurrence(plan);
     validateSupportedPlan(plan);
     this.rootActuator = plan;
     bindRestoredOccurrence(plan);
     validateSupportedPlan(plan);
+    if (event != null && event.hasTime() && event.getType() != Scheduler.Event.Type.INITIALIZATION
+        && plan.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
+        && plan.getData().get(ResourceMosaic.INDEX) instanceof String index) {
+      var request = (ResourceCall) descriptorKey(plan.getComputation().getFirst());
+      mosaics.put(request, ResourceMosaic.restore(index, event.getTime().getStart().getMilliseconds(),
+          request.urns(), urn -> resolveResource(List.of(urn), plan.getObservation(), scope)));
+    }
     compileRestoredOccurrence(plan);
     return operations.get(plan);
   }
@@ -2305,6 +2323,16 @@ public class CompiledDataflow {
                 : actuator.getCoverage());
         if (operations.containsKey(actuator)) {
           transaction.resolveWith(actuatorObservations.get(actuator), operations.get(actuator));
+          if (actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
+              && mosaics.containsKey(descriptorKey(actuator.getComputation().getFirst()))) {
+            var quality = actuatorObservations.get(actuator);
+            var bearer = qualityBearers.get(quality);
+            if (bearer == null && quality.getParentId() > 0)
+              bearer = scope.getObservation(quality.getParentId());
+            if (bearer == null) bearer = rootRole == Observation.Role.DEPENDENT
+                ? scope.getContextObservation() : ownershipObservation;
+            SampledResource.stageChange(transaction, scope, actuator, quality, bearer);
+          }
         }
       }
     }
@@ -2769,22 +2797,25 @@ public class CompiledDataflow {
                 }
                 scalarBuilder = null;
               }
-              if (preset == RuntimeService.CoreFunctor.URN_RESOLVER)
+              var mosaic = mosaics.isEmpty() ? null : mosaics.get(descriptorKey(call));
+              if (mosaic != null) {
+                if (!SampledResource.directQuality(actuator))
+                  throw new IllegalArgumentException("A resource mosaic must directly model one quality");
+                mosaic.requireCoverage(observation.getGeometry());
+                mosaic.bindIndex(actuator.getData());
+                SampledResource.configure(actuator, mosaic.temporal());
+              } else if (preset == RuntimeService.CoreFunctor.URN_RESOLVER) {
                 SampledResource.configure(actuator, callInfo.resource());
-              ContextualExecutor executor =
-                  callInfo.embeddedAdapter() != null
-                      ? new LocalAdapterExecutor(
-                          callInfo,
-                          observation,
-                          localReferences,
-                          scope,
-                          runtimeService.shardExecution())
-                      : new RemoteAdapterExecutor(
-                          callInfo,
-                          observation,
-                          localReferences,
-                          scope,
-                          runtimeService.shardExecution());
+              }
+              ContextualExecutor executor;
+              var shards = runtimeService.shardExecution();
+              if (mosaic != null) {
+                executor = new MosaicExecutor(callInfo, observation, localReferences, scope, shards, mosaic);
+              } else if (callInfo.embeddedAdapter() != null) {
+                executor = new LocalAdapterExecutor(callInfo, observation, localReferences, scope, shards);
+              } else {
+                executor = new RemoteAdapterExecutor(callInfo, observation, localReferences, scope, shards);
+              }
               if (!executor.validate()) {
                 var cause = executor.getCause();
                 if (cause != null) {
@@ -2799,7 +2830,8 @@ public class CompiledDataflow {
                 return false;
               }
               executors.add(executor);
-              OpenEOActuatorGraph.capture(actuator, computationIndex - 1, callInfo.resource());
+              if (mosaic == null)
+                OpenEOActuatorGraph.capture(actuator, computationIndex - 1, callInfo.resource());
             }
             case EXPRESSION_RESOLVER, LUT_RESOLVER, CONSTANT_RESOLVER -> {
               (scalarBuilder == null

@@ -37,6 +37,21 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Resource mosaics, 17 December 2026
+
+The previous Runtime rejected multi-URN calls. Checking compatibility now requires one
+resolution and one retrieval per catalog member during candidate preparation. Compilation
+reads each member once to bind its geometry and revision. Scheduled transactions reopen
+only the selected date, and raster extraction skips tiles outside the shard.
+`ResourceMosaicTest` checks the retrieval counts across compilation and restored execution.
+
+A local probe used twelve 2×2 maps with irregular sample starts and 120 fresh plan
+restorations per trial. Rebuilding the whole plan required 1,440 member reads. Restoring
+from the 1,095-byte date index required 120. After one warm-up, the three-trial median
+for the full list was 30.3 ms (25.8–71.6 ms) and for indexed selection was 10.3 ms
+(9.9–17.7 ms). Both paths selected the expected map every time. The probe used in-memory
+resources and excluded network, raster decoding and transaction costs.
+
 ### TAXA release selection and rejection diagnostics
 
 The December 14 authority fixture exercised a numeric pin, a startup with `datasetKey: "latest"`,

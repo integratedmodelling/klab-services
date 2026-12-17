@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime.digitaltwin;
 
 import static org.mockito.Mockito.*;
 import java.util.concurrent.CompletableFuture;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycleBinding;
 import org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle;
@@ -10,6 +11,9 @@ import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 /** Numeric scheduling fixtures isolate admission; real lifecycle/transport have separate tests. */
 public final class CycleFixtureSupport {
  private CycleFixtureSupport() {}
+ public static boolean changeCovered(Observation quality, ServiceContextScope scope) {
+   return ChangeProcessHandler.coveredByProcess(quality, quality.getGeometry(), scope);
+ }
  public static void isolate(DigitalTwinImpl twin) {
    var cycles=mock(ResolutionCycles.class);
    when(twin.getResolutionCycles()).thenReturn(cycles);

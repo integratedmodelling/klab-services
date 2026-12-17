@@ -59,6 +59,14 @@ public abstract class AbstractResourceContextualizer {
       contextualizationData.getParameters().putAll(resource.getParameters());
     }
 
+    return contextualizeMember(scanner, event, scope, contextualizationScope, invocationGeometry);
+  }
+
+  /** One source of a composite. Its private parameters must not overwrite the common observation. */
+  public boolean contextualizeMember(
+      Storage.Scanner scanner, Scheduler.Event event, ContextScope scope,
+      RuntimeService.ContextualizationScope contextualizationScope,
+      org.integratedmodelling.klab.api.geometry.Geometry invocationGeometry) {
     try {
       var builder = getData(scanner, event, scope, invocationGeometry);
 

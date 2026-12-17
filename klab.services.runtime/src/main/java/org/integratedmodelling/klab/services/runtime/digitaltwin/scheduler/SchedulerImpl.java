@@ -1239,6 +1239,10 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
       }
       var compiled =
           new CompiledDataflow(scope.getService(RuntimeService.class), observation, boundScope);
+      // A mosaic can reopen just the sources for the actual interval in this transaction.
+      if (registration.role() == Actuator.ExecutionRole.SAMPLED_RESOURCE)
+        return (geometry, event, execution) ->
+            compiled.restoreOccurrenceExecutor(plan, event).run(geometry, event, execution);
       return compiled.restoreOccurrenceExecutor(plan)::run;
     }
     var snapshot = observation.getMetadata().get(Scheduler.PLAN_METADATA_KEY);

@@ -2,39 +2,53 @@ package org.integratedmodelling.klab.runtime.storage;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import java.awt.image.BufferedImage;
 import java.nio.file.*;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.imageio.ImageIO;
 import com.google.common.cache.CacheBuilder;
 import org.integratedmodelling.common.knowledge.*;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
 import org.integratedmodelling.common.lang.ServiceInfoImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
+import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.*;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
+import org.integratedmodelling.klab.api.knowledge.ObservableBuildStrategy;
+import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.knowledge.observation.*;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.lang.ExpressionCode;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
+import org.integratedmodelling.klab.api.lang.UnarySemanticOperator;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.impl.ActivityImpl;
 import org.integratedmodelling.klab.api.scope.Persistence;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
+import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
+import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.runtime.computation.ScalarComputationGroovy;
+import org.integratedmodelling.klab.services.resolver.RasterModelFixture;
 import org.integratedmodelling.klab.services.runtime.*;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
+import org.integratedmodelling.klab.services.runtime.digitaltwin.CycleFixtureSupport;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.*;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -85,7 +99,7 @@ class TemporalProcessIntegrationTest {
     final RuntimeService runtime=org.integratedmodelling.klab.services.runtime.ShardExecutionTestSupport.runtime(2);
     final ServiceContextScope root=mock(ServiceContextScope.class,RETURNS_DEEP_STUBS);
     final ObservationImpl process=observation("erosion",SemanticType.PROCESS,100);
-    final ObservationImpl quality=observation("relief",SemanticType.QUALITY,101);
+    ObservationImpl quality;
     final ObservationImpl bearer=observation("region",SemanticType.SUBJECT,20);
     final Data.ShardingStrategy layout=Data.ShardingStrategy.trivial(Storage.Type.DOUBLE);
     final BufferArray initialBuffer;
@@ -106,8 +120,28 @@ class TemporalProcessIntegrationTest {
     boolean failCommit;
     Throwable failure;
     Observation observer;
+    final RasterSeries rasters;
+    final Map<Long, String> committedObservations = new HashMap<>();
+    final Map<Long, Long> parents = new HashMap<>();
     Fixture(String expression) throws Exception {
-      observations.put(100L,process); observations.put(101L,quality); observations.put(20L,bearer);
+      this(expression, null);
+    }
+    Fixture(String expression, RasterSeries rasters) throws Exception {
+      this.rasters = rasters;
+      quality = observation(rasters == null ? "relief" : "Relief", SemanticType.QUALITY, 101);
+      if (rasters == null) observations.put(100L,process);
+      else {
+        var annual = Geometry.create("T1(8){ttype=GRID,tstart=" + START + ",tend="
+            + date("2022-01-01") + ",tscope=1,tunit=YEAR}" + RasterSeries.SPACE);
+        quality.setGeometry(annual);
+        quality.setObservable(((ObservableImpl) quality.getObservable()).as(
+            org.integratedmodelling.klab.api.knowledge.Contextualization.QUANTIFICATION));
+        quality.setResolvedCoverage(1);
+        bearer.setGeometry(annual);
+        layout.setCurve(Data.FillCurve.D2_XY);
+        when(runtime.getComponentRegistry()).thenReturn(rasters.registry);
+      }
+      observations.put(101L,quality); observations.put(20L,bearer);
       quality.setParentId(20); quality.setSubstantialQuality(true);
       var cd=new ObservationImpl.ContextualizationDataImpl(); cd.setNativeShardingStrategy(layout); quality.setContextualizationData(cd);
       field(twin,"knowledgeGraph",graph); field(twin,"commitCache",CacheBuilder.newBuilder().build());
@@ -127,7 +161,7 @@ class TemporalProcessIntegrationTest {
         }
         return observation.getId()>0 && observations.containsKey(observation.getId());
       });
-      org.integratedmodelling.klab.services.runtime.digitaltwin.CycleFixtureSupport.isolate(twin);
+      CycleFixtureSupport.isolate(twin);
       for(var observation:observations.values())recordInitialSelection(observation);
       doAnswer(call ->
           creators.values().stream().flatMap(List::stream)
@@ -165,7 +199,9 @@ class TemporalProcessIntegrationTest {
         var direction=call.getArgument(1,GraphModel.Relationship.Direction.class);
         return links.stream().filter(link -> (direction==GraphModel.Relationship.Direction.INCOMING ? link.target() : link.source()).getId()==asset.getId()).toList();
       });
-      when(graph.getScheduledObservations(root)).thenReturn(List.of(process));
+      if (rasters == null) when(graph.getScheduledObservations(root)).thenReturn(List.of(process));
+      else when(graph.getScheduledObservations(root)).thenAnswer(call -> observations.values().stream()
+          .filter(o -> o.getMetadata().containsKey(OccurrenceRegistration.METADATA_KEY)).toList());
       when(manager.isRecordHistogram()).thenReturn(true);
       when(manager.getDoubleBuffer(anyLong())).thenAnswer(call -> (BufferArray)BufferArray.R064.make(call.getArgument(0,Long.class)));
       when(manager.getStorageFile(any())).thenAnswer(call -> directory.resolve(call.getArgument(0,Storage.Shard.class).getUrn()+".dat").toFile());
@@ -180,6 +216,8 @@ class TemporalProcessIntegrationTest {
           ScalarComputationGroovy.builder(call.getArgument(0),call.getArgument(1),call.getArgument(2),call.getArgument(3)));
       when(runtime.getDefaultShardingStrategy(any(),any())).thenReturn(layout);
       doAnswer(call -> {
+        if (rasters != null && call.getArgument(0) instanceof Observation observation)
+          stageSnapshot(observation);
         if(call.getArgument(0) instanceof Activity activity && activity.getMetadata().containsKey(SchedulerJournal.METADATA_KEY)) {
           var serialized=new ArrayList<>((List<String>)activity.getMetadata().get(SchedulerJournal.METADATA_KEY));
           var envelope=activity.getMetadata().get(TransitionCommit.METADATA_KEY);
@@ -197,12 +235,14 @@ class TemporalProcessIntegrationTest {
         return null;
       }).when(graphTx).update(any());
       doAnswer(call -> { if(failCommit) throw new IllegalStateException("injected graph failure"); staged.forEach(Runnable::run); return null; }).when(graphTx).close();
-      var nativeStorage=store(quality);
-      var initial=nativeStorage.scan(Scheduler.Event.initialization(),layout,Storage.DoubleScanner.class,false).getFirst();
-      initialBuffer=((StorageImpl.BaseScanner)initial).data;
-      initial.add(100);initial.add(200);initial.add(350); nativeStorage.finalizeRun(initial);
-      manager.persistTemporalShard(initial.shard(),((StorageImpl.BaseScanner)initial).data);
-      data.computeIfAbsent(101L,ignored->new ArrayList<>()).add(initial.shard());
+      if (rasters == null) {
+        var nativeStorage=store(quality);
+        var initial=nativeStorage.scan(Scheduler.Event.initialization(),layout,Storage.DoubleScanner.class,false).getFirst();
+        initialBuffer=((StorageImpl.BaseScanner)initial).data;
+        initial.add(100);initial.add(200);initial.add(350); nativeStorage.finalizeRun(initial);
+        manager.persistTemporalShard(initial.shard(),((StorageImpl.BaseScanner)initial).data);
+        data.computeIfAbsent(101L,ignored->new ArrayList<>()).add(initial.shard());
+      } else initialBuffer = null;
       // Capture descriptors as graph store operations, and associate them with their owner via HAS_DATA.
       var descriptors=new HashMap<Long,Storage.Shard>();
       doAnswer(call -> {
@@ -212,12 +252,27 @@ class TemporalProcessIntegrationTest {
           activity.setId(keys.incrementAndGet());
           staged.add(() -> storedActivities.add(activity));
         }
-        else if(asset instanceof ObservationImpl observation) { observation.setId(keys.incrementAndGet()); staged.add(() -> observations.put(observation.getId(),observation)); }
+        else if(asset instanceof ObservationImpl observation) {
+          observation.setId(keys.incrementAndGet());
+          staged.add(() -> observations.put(observation.getId(),observation));
+          if (rasters != null) stageSnapshot(observation);
+        }
         return null;
       }).when(graphTx).store(any());
       doAnswer(call -> {
         long source=call.getArgument(0,RuntimeAsset.class).getId(),target=call.getArgument(1,RuntimeAsset.class).getId();
         var type=call.getArgument(2,GraphModel.Relationship.class);
+        if (type == GraphModel.Relationship.HAS_CHILD && rasters != null
+            && call.getArgument(1) instanceof Observation)
+          staged.add(() -> parents.put(target, source));
+        if (type == GraphModel.Relationship.AFFECTS && rasters != null) {
+          var properties = Parameters.create((Object[]) call.getRawArguments()[3]);
+          var edge = mock(KnowledgeGraph.Link.class);
+          when(edge.source()).thenAnswer(ignored -> observations.get(source));
+          when(edge.target()).thenAnswer(ignored -> observations.get(target));
+          doReturn(properties).when(edge).properties();
+          staged.add(() -> links.add(edge));
+        }
         if(type==GraphModel.Relationship.CREATED && call.getArgument(0) instanceof Activity activity)
           staged.add(()->creators.computeIfAbsent(target,ignored->new ArrayList<>()).add(activity));
         if(type==GraphModel.Relationship.TRIGGERED && call.getArgument(0) instanceof Activity activity)
@@ -228,6 +283,10 @@ class TemporalProcessIntegrationTest {
           staged.add(() -> data.computeIfAbsent(source,ignored->new ArrayList<>()).add(descriptors.get(target)));
         return null;
       }).when(graphTx).link(any(),any(),any(),any(Object[].class));
+      if (rasters != null) {
+        scheduler = new SchedulerImpl(root, twin);
+        return;
+      }
       var plan=new ActuatorImpl(); plan.setName("erosion");plan.setObservation(process);plan.setActuatorType(Actuator.Type.RESOLVE);plan.setExecutionRole(Actuator.ExecutionRole.PROCESS);
       var child=new ActuatorImpl();child.setName("elevation");child.setObservation(quality);child.setActuatorType(Actuator.Type.REFERENCE);plan.getChildren().add(child);
       var schedule=new OccurrenceSchedule(1,"","",1,Time.Resolution.Type.MONTH,true,OccurrenceSchedule.Source.MODEL);
@@ -335,7 +394,7 @@ class TemporalProcessIntegrationTest {
       link(input,output,ProcessPlan.PREREQUISITE);return output;
     }
     void configureScope(ServiceContextScope scope,UserIdentity user) {
-      org.integratedmodelling.klab.services.runtime.digitaltwin.CycleFixtureSupport.transparentCycleOverlay(scope);
+      CycleFixtureSupport.transparentCycleOverlay(scope);
       // No semantic service is provisioned by this numeric scheduler fixture. In particular,
       // Mockito's generic deep stub is not a Reasoner or a completeness certificate.
       doReturn(null).when(scope).getService(org.integratedmodelling.klab.api.services.Reasoner.class);
@@ -347,6 +406,12 @@ class TemporalProcessIntegrationTest {
       when(scope.getDigitalTwin()).thenReturn(twin);when(scope.getConfiguration().getPersistence()).thenReturn(Persistence.EXPLICIT_ACTION);
       when(scope.getObservation(anyLong())).thenAnswer(call -> observations.get(call.getArgument(0)));
       doReturn(runtime).when(scope).getService(RuntimeService.class);
+      if (rasters != null) {
+        when(scope.getParentOf(any(Observation.class))).thenAnswer(call ->
+            observations.get(parents.get(call.getArgument(0, Observation.class).getId())));
+        doReturn(rasters.service).when(scope).getService(ResourcesService.class);
+        doReturn(Parameters.create()).when(scope).getData();
+      }
       doCallRealMethod().when(scope).of(any(Observation.class));
       when(scope.withObserver(nullable(Observation.class))).thenAnswer(call -> {
         var copy=mock(ServiceContextScope.class,RETURNS_DEEP_STUBS);configureScope(copy,user);
@@ -407,9 +472,176 @@ class TemporalProcessIntegrationTest {
       var s=store(observation); var shards=s.temporalBaseline(new TransitionEvent("read",at,at+1,null),false);
       return new double[]{(Double)s.nativeValue(shards.getFirst(),0),(Double)s.nativeValue(shards.getFirst(),1),(Double)s.nativeValue(shards.getFirst(),2)};
     }
-    void restart() { scheduler.close();stores.values().forEach(s->s.close(null));stores.clear();scheduler=new SchedulerImpl(root,twin); }
+    void stageSnapshot(Observation observation) {
+      if (observation.getId() == bearer.getId()) return; // Root scope stays open.
+      long id = observation.getId();
+      var snapshot = Utils.Json.asString(Observation.forTransport(observation));
+      staged.add(() -> committedObservations.put(id, snapshot));
+    }
+    void restart() {
+      scheduler.close();
+      stores.values().forEach(s -> s.close(null));
+      stores.clear();
+      if (rasters != null) {
+        observations.clear();
+        committedObservations.forEach((id, json) ->
+            observations.put(id, Utils.Json.parseObject(json, Observation.class)));
+        observations.put(bearer.getId(), bearer);
+        quality = (ObservationImpl) observations.get(quality.getId());
+      }
+      scheduler = new SchedulerImpl(root, twin);
+    }
     long files() throws Exception { try(var paths=Files.list(directory)){return paths.count();} }
     public void close(){scheduler.close();stores.values().forEach(s->s.close(null));}
+  }
+
+  private record RasterRead(long start, String urn) {}
+
+  /** Local TIFFs and the service boundaries used by the annual model. */
+  private class RasterSeries {
+    static final String SPACE = "S2(3,2){proj=EPSG:4326,bbox=[0 3 0 2]}";
+    final ResourcesService service = mock(ResourcesService.class);
+    final ComponentRegistry registry = mock(ComponentRegistry.class);
+    final Map<String, Resource> members = new LinkedHashMap<>();
+    final List<RasterRead> reads = new ArrayList<>();
+    final List<String> lookups = new ArrayList<>();
+    boolean unavailable;
+
+    static String urn(int year) { return "test.data:maps:relief:r" + year; }
+
+    RasterSeries() throws Exception {
+      for (int year : List.of(2021, 2011, 2015)) {
+        var image = new BufferedImage(3, 2, BufferedImage.TYPE_USHORT_GRAY);
+        for (int i = 0; i < 6; i++)
+          image.getRaster().setSample(i % 3, i / 3, 0, year * 10 + i);
+        var file = directory.resolve(year + ".tif").toFile();
+        assertTrue(ImageIO.write(image, "TIFF", file));
+        var resource = new ResourceImpl();
+        resource.setUrn(urn(year));
+        resource.setAdapterType("raster");
+        resource.setType(Artifact.Type.NUMBER);
+        resource.setGeometry(Geometry.create("T0(1){ttype=PHYSICAL,tstart=" + date(year + "-01-01")
+            + ",tend=" + date((year + 1) + "-01-01") + "}" + SPACE));
+        resource.setLocalFiles(List.of(file));
+        members.put(resource.getUrn(), resource);
+      }
+      when(service.retrieve(anyString(), eq(Resource.class), any())).thenAnswer(call -> {
+        String id = call.getArgument(0);
+        lookups.add(id);
+        return unavailable && id.equals(urn(2021)) ? null : members.get(id);
+      });
+      var adapter = mock(Adapter.class);
+      when(registry.getAdapter(eq("raster"), eq(Version.ANY_VERSION), any())).thenReturn(adapter);
+      when(adapter.getAdapterInfo()).thenReturn(new AdapterDescriptor());
+      when(adapter.validate(any(), any(), any())).thenReturn(true);
+      when(adapter.encode(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(call -> {
+            var resource = call.getArgument(0, Resource.class);
+            var event = call.getArgument(2, Scheduler.Event.class);
+            var scanner = call.getArgument(4, Storage.DoubleScanner.class);
+            var id = call.getArgument(7, Urn.class).getUrn();
+            assertEquals(resource.getUrn(), id);
+            reads.add(new RasterRead(event.getType() == Scheduler.Event.Type.INITIALIZATION
+                ? 0 : event.getTime().getStart().getMilliseconds(), id));
+            var raster = ImageIO.read(resource.getLocalFiles().getFirst()).getRaster();
+            var xy = new long[2];
+            while (scanner.hasNext()) {
+              scanner.spatialCoordinates(xy);
+              scanner.add(raster.getSample((int) xy[0], (int) xy[1], 0));
+            }
+            return true;
+          });
+    }
+  }
+
+  @Test void yearlyMosaicResumesAfterRestart() throws Exception {
+    var maps = new RasterSeries();
+    try (var f = new Fixture(null, maps)) {
+      var submission = Activity.of(Activity.Type.SUBMISSION);
+      org.integratedmodelling.common.runtime.ObserverProvenance.recordSelection(submission, null);
+      var scope = f.root.executingFresh(submission, f.quality);
+      var tx = (DigitalTwinImpl.TransactionImpl) scope.getCurrentTransaction();
+      tx.add(f.quality);
+      var reasoner = mock(Reasoner.class);
+      doReturn(reasoner).when(scope).getService(Reasoner.class);
+      when(scope.getNextObservationId()).thenReturn(-101L);
+      var change = observation("changeInRelief", SemanticType.CHANGE, -1).getObservable();
+      change.getSemantics().getType().add(SemanticType.PROCESS);
+      when(reasoner.buildObservable(any(), same(scope))).thenAnswer(call -> {
+        var strategy = call.getArgument(0, ObservableBuildStrategy.class);
+        assertEquals(f.quality.getObservable(), strategy.getBaseObservable());
+        assertEquals(UnarySemanticOperator.CHANGE, strategy.getOperations().getFirst().getOperator());
+        return change;
+      });
+      var compiled = new CompiledDataflow(f.runtime, f.quality, scope);
+      var plan = RasterModelFixture.compile(f.quality, scope);
+      assertTrue(compiled.compile(plan), f::failureDescription);
+      assertTrue(compiled.store(tx), f::failureDescription);
+      assertEquals(Actuator.ExecutionRole.SAMPLED_RESOURCE, plan.getExecutionRole());
+      assertTrue(f.scheduler.submit(f.quality, scope), f::failureDescription);
+      // INIT must use the earliest map even though 2015 is closer to the first annual interval.
+      assertEquals(List.of(new RasterRead(0, RasterSeries.urn(2011))), maps.reads);
+      assertEquals(List.copyOf(maps.members.keySet()), maps.lookups);
+      // Lose the last map after compilation. The first interval needing it must remain pending.
+      maps.unavailable = true;
+      assertTrue(scope.commit() > 0, f::failureDescription);
+      assertTrue(tx.hasTemporalDispatchFailure());
+      assertEquals(1, f.links.size());
+      var edge = f.links.getFirst();
+      var process = assertInstanceOf(Observation.class, edge.source());
+      assertEquals(change, process.getObservable());
+      assertEquals(f.bearer.getId(), process.getParentId());
+      assertSame(f.quality, edge.target());
+      assertEquals(ProcessPlan.INFLUENCE, edge.properties().get(ProcessPlan.EDGE_ROLE));
+      assertTrue(CycleFixtureSupport.changeCovered(f.quality, f.root));
+      assertEquals(plan.getData().get(Actuator.PRODUCING_MODELS_KEY), List.of(edge.properties().get("model")));
+      assertEquals(5, f.journals.size(), f::failureDescription);
+      assertEquals(6, maps.reads.size());
+      assertEquals(Collections.nCopies(5, RasterSeries.urn(2015)), maps.lookups.subList(3, 8));
+      assertEquals(List.of(RasterSeries.urn(2021)), maps.lookups.subList(8, maps.lookups.size()));
+      var original = f.quality;
+      maps.unavailable = false;
+      f.failure = null;
+      f.restart();
+      assertNotSame(original, f.quality);
+      assertSame(f.quality, edge.target());
+      assertEquals(change.getUrn(), ((Observation) edge.source()).getObservable().getUrn());
+      assertTrue(CycleFixtureSupport.changeCovered(f.quality, f.root));
+      assertEquals(List.of(f.quality), f.graph.getScheduledObservations(f.root));
+      var registration = Utils.Json.parseObject(f.quality.getMetadata().get(
+          OccurrenceRegistration.METADATA_KEY).toString(), OccurrenceRegistration.class);
+      assertEquals(Actuator.ExecutionRole.SAMPLED_RESOURCE, registration.role());
+      assertTrue(f.scheduler.advanceTo(date("2022-01-01")), f::failureDescription);
+      assertEquals(8, f.journals.size());
+      assertEquals(9, maps.reads.size());
+      // A second restart at the same horizon may neither duplicate reads nor append commits.
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(date("2022-01-01")), f::failureDescription);
+      assertEquals(8, f.journals.size());
+      var expected = new ArrayList<RasterRead>();
+      expected.add(new RasterRead(0, RasterSeries.urn(2011)));
+      var storage = f.store(f.quality);
+      int year = 2014;
+      // 2018 is equidistant from 2015 and 2021. The earlier map wins the tie.
+      for (int source : List.of(2015, 2015, 2015, 2015, 2015, 2021, 2021, 2021)) {
+        long start = date(year + "-01-01"), end = date((year + 1) + "-01-01");
+        var journal = f.journals.get(year - 2014);
+        assertEquals(start, journal.start());
+        assertEquals(end, journal.end());
+        expected.add(new RasterRead(start, RasterSeries.urn(source)));
+        var shards = storage.temporalBaseline(new TransitionEvent("read", start, end, null), true);
+        assertEquals(1, shards.size(), "year " + year);
+        for (int x = 0; x < 3; x++)
+          for (int y = 0; y < 2; y++)
+            assertEquals((double) (source * 10 + y * 3 + x),
+                storage.nativeValue(shards.getFirst(), x * 2 + y),
+                "year " + year + " cell " + x + "," + y);
+        year++;
+      }
+      assertEquals(expected, maps.reads);
+      // One unavailable lookup, then three successful annual reads.
+      assertEquals(Collections.nCopies(4, RasterSeries.urn(2021)), maps.lookups.subList(8, maps.lookups.size()));
+    }
   }
 
   public static class JavaProcess {
