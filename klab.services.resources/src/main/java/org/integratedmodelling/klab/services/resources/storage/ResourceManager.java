@@ -50,12 +50,11 @@ public class ResourceManager {
   }
 
   /**
-   * Ingest a resource, optionally as a publication. A publication validator may replace the
-   * resource and change its catalog or namespace; after validation, the host segment is forced to
-   * the receiving service name and the resulting authoritative URN must be new.
+   * Ingest a resource, optionally as a publication with a fixed destination URN. The
+   * authoritative URN must be new.
    */
   public ResourceSet ingestResource(
-      Resource resource, Adapter adapter, UserScope scope, String publicationHost, Resource previous) {
+      Resource resource, Adapter adapter, UserScope scope, String destinationUrn, Resource previous) {
 
     var ret = new ResourceSet();
     var submitted = resource;
@@ -162,18 +161,15 @@ public class ResourceManager {
       }
       // Establish the proper local name and URN for the new resource
       var currentName = resource.getLocalName();
-      var currentUrn =
-          publicationHost == null
-              ? resource.getUrn()
-              : ResourcesService.publicationUrn(resource.getUrn(), publicationHost);
+      var currentUrn = destinationUrn == null ? resource.getUrn() : destinationUrn;
       boolean replacingExisting =
           previous != null || resourcesKbox.getResource(currentUrn, Version.ANY_VERSION) != null;
 
-      if (publicationHost != null && replacingExisting) {
+      if (destinationUrn != null && replacingExisting) {
         return ResourceSet.empty(
             Notification.error("Resource " + currentUrn + " is already present"));
       }
-      if (publicationHost != null) {
+      if (destinationUrn != null) {
         ret.getNotifications().addAll(publicationValidation(resource, adapter,
             ResourceAdapter.Validator.LifecyclePhase.PostPublication, Urn.of(currentUrn), scope));
         if (Utils.Notifications.hasErrors(ret.getNotifications())) return ret;
@@ -181,7 +177,7 @@ public class ResourceManager {
 
       // Create or sanitize the URN using the UrnManager
       String sanitizedUrn =
-          publicationHost != null || replacingExisting
+          destinationUrn != null || replacingExisting
               ? currentUrn
               : urnManager.createOrSanitizeUrn(
                   resource,
@@ -213,7 +209,7 @@ public class ResourceManager {
         catalogAdapter = service.getComponentRegistry().getAdapter(typeAndVersion.getFirst(), typeAndVersion.getSecond(), scope);
       }
       resourceInfo.setEditorValid(ResourceCatalogValidator.validForEditor(resource, service.serviceName(), catalogAdapter));
-      if (publicationHost != null) {
+      if (destinationUrn != null) {
         resourceInfo.setStage(ResourceInfo.Stage.REVIEWING);
         resourceInfo.setReviewStatus(1);
         var editor = resource.getMetadata().get(ResourcesService.INTENDED_EDITOR_METADATA, String.class);

@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowParticipant;
@@ -31,8 +32,8 @@ final class CatalogPublication {
   private final ResourcesServer server;
   private final java.util.Set<String> publishing = ConcurrentHashMap.newKeySet();
 
-  record Target(String id, String name, String defaultEditor) {}
-  record Request(ResourceCatalog.Revision revision, String target, String intendedEditor) {}
+  record Target(String id, String name, String urnHost, String defaultEditor) {}
+  record Request(ResourceCatalog.Revision revision, String target, String intendedEditor, PublicationCoordinates coordinates) {}
   record Accepted(String service, String urn) {}
 
   CatalogPublication(ResourcesServer server) {
@@ -60,6 +61,7 @@ final class CatalogPublication {
           if (isDestination(capabilities) && !hasAuthoritativeCopy(authority, capabilities, client, caller)) {
             boolean destinationAdministrator = capabilities.getPermissions().contains(CRUDOperation.ADMINISTER);
             targets.add(new Target(entry.getKey(), capabilities.getServiceName(),
+                PublicationCoordinates.serviceComponent(capabilities.getServiceName()),
                 reviewEditor || destinationAdministrator ? username : null));
           }
           return null;
@@ -84,6 +86,8 @@ final class CatalogPublication {
     if (!editor.matches("[^\\s,*]+")) {
       throw new KlabIllegalArgumentException("Enter the username of the intended editor");
     }
+    if (request.coordinates() == null) throw new KlabIllegalArgumentException("Enter the destination URN components");
+    request.coordinates().validate();
     if (!publishing.add(urn)) throw new ConcurrentModificationException("Publication is already in progress");
     try {
       var service = server.klabService();
@@ -98,7 +102,7 @@ final class CatalogPublication {
           throw new ConcurrentModificationException("The resource already exists on the authoritative service");
         }
         var prepared = (ResourceImpl) service.prepareCatalogPublication(
-            urn, request.revision(), capabilities.getServiceName(), caller);
+            urn, request.revision(), request.coordinates().urn(capabilities.getServiceName()), caller);
         rejectErrors(prepared.getNotifications());
         prepared.setServiceId(capabilities.getServiceId());
         prepared.getMetadata().put(ResourcesService.INTENDED_EDITOR_METADATA, editor);

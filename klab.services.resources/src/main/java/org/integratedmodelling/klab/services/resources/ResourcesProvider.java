@@ -67,9 +67,11 @@ import org.integratedmodelling.klab.services.application.ui.UiApplicationLaunche
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resources.ModelDiscoveryMode;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
+import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -3089,25 +3091,37 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   private List<ResourceCatalogValidator.Issue> catalogIssues(
       Resource resource, List<Integer> retainedFiles, UserScope scope) {
+    return catalogIssues(resource, retainedFiles, catalogAdapter(resource, scope));
+  }
+
+  private Adapter catalogAdapter(Resource resource, UserScope scope) {
     var adapterType = resource.getAdapterType();
     var coords = adapterType == null || adapterType.isBlank() ? null : Version.splitVersion(adapterType);
-    var adapter = coords == null ? null
+    return coords == null ? null
         : getComponentRegistry().getAdapter(coords.getFirst(), coords.getSecond(), scope);
+  }
+
+  private List<ResourceCatalogValidator.Issue> catalogIssues(
+      Resource resource, List<Integer> retainedFiles, Adapter adapter) {
     var files = resource.getLocalFiles();
     var issues = ResourceCatalogValidator.validate(resource, serviceName(),
         adapter == null ? List.of() : adapter.getParameters(), file ->
             retainedFiles == null || retainedFiles.contains(files.indexOf(file)));
-    if (coords != null && adapter == null)
+    if (adapter == null && resource.getAdapterType() != null && !resource.getAdapterType().isBlank())
       issues.add(new ResourceCatalogValidator.Issue(ResourceCatalogValidator.Section.OVERVIEW,
           "adapter", "The saved resource's adapter is unavailable"));
     return issues;
   }
 
   public synchronized Resource prepareCatalogPublication(
-      String urn, ResourceCatalog.Revision revision, String targetServiceName, UserScope scope) {
+      String urn, ResourceCatalog.Revision revision, String destinationUrn, UserScope scope) {
+    requirePublicationAccess(urn, scope);
     var resource = requireCatalogRevision(urn, revision);
-    requireValidCatalogResource(catalogIssues(resource, null, scope));
-    return prepareResourcePublication(urn, targetServiceName, scope);
+    var adapter = catalogAdapter(resource, scope);
+    requireValidCatalogResource(catalogIssues(resource, null, adapter));
+    prepareResourcePublication(resource, destinationUrn, adapter, scope);
+    resource.setUrn(destinationUrn);
+    return resource;
   }
 
   private static void requireValidCatalogResource(List<ResourceCatalogValidator.Issue> issues) {
@@ -3861,17 +3875,37 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   @Override
   public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
+    requirePublicationAccess(resourceUrn, scope);
+    var resource = (ResourceImpl) resourcesKbox.getResource(resourceUrn, Version.ANY_VERSION);
+    if (resource == null || resource.getVersion() == null)
+      throw new KlabIllegalArgumentException("Save the resource locally before publishing");
+    return prepareResourcePublication(resource, ResourcesService.publicationUrn(resourceUrn, targetServiceName),
+        catalogAdapter(resource, scope), scope);
+  }
+
+  @Override
+  public Resource prepareResourcePublication(
+      String resourceUrn, String targetServiceName, PublicationCoordinates coordinates, UserScope scope) {
+    requirePublicationAccess(resourceUrn, scope);
+    var destinationUrn = coordinates.urn(targetServiceName);
+    var resource = (ResourceImpl) resourcesKbox.getResource(resourceUrn, Version.ANY_VERSION);
+    if (resource == null || resource.getVersion() == null)
+      throw new KlabIllegalArgumentException("Save the resource locally before publishing");
+    prepareResourcePublication(resource, destinationUrn, catalogAdapter(resource, scope), scope);
+    resource.setUrn(destinationUrn);
+    return resource;
+  }
+
+  private void requirePublicationAccess(String resourceUrn, UserScope scope) {
     if (!(isLocal() || isUserCertificateAuthenticated())
         || !catalogPermissions(resourcesKbox.getStatus(resourceUrn, null), scope)
         .contains(CRUDOperation.ADMINISTER))
       throw new KlabResourceAccessException("Prepare publication on the local service as the resource owner or an administrator");
-    var resource = (ResourceImpl) resourcesKbox.getResource(resourceUrn, Version.ANY_VERSION);
-    if (resource == null || resource.getVersion() == null)
-      throw new KlabIllegalArgumentException("Save the resource locally before publishing");
-    var coordinates = Version.splitVersion(resource.getAdapterType());
-    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
+  }
+
+  private Resource prepareResourcePublication(ResourceImpl resource, String destinationUrn, Adapter adapter, UserScope scope) {
     if (adapter == null) throw new KlabIllegalArgumentException("The saved resource's adapter is unavailable");
-    var proposedUrn = Urn.of(ResourcesService.publicationUrn(resourceUrn, targetServiceName));
+    var proposedUrn = Urn.of(destinationUrn);
     var notifications = new ArrayList<>(resource.getNotifications());
     notifications.addAll(resourceManager.publicationValidation(resource, adapter,
         ResourceAdapter.Validator.LifecyclePhase.PrePublication, proposedUrn, scope));
@@ -4074,7 +4108,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
             resource,
             adapter,
             scope,
-            submissionMode == SubmissionMode.PUBLISH ? serviceName() : null,
+            submissionMode == SubmissionMode.PUBLISH ? submittedUrn : null,
             existingPrev);
     if (submissionMode == SubmissionMode.PUBLISH
         && !Utils.Notifications.hasErrors(result.getNotifications())) {

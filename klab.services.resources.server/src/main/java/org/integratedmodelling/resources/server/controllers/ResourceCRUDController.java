@@ -20,6 +20,7 @@ import org.integratedmodelling.klab.api.knowledge.organization.impl.ProjectImpl;
 import org.integratedmodelling.klab.api.knowledge.organization.impl.WorkspaceImpl;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -57,11 +58,26 @@ public class ResourceCRUDController {
   public org.integratedmodelling.klab.api.knowledge.Resource prepareResourcePublication(
       @RequestParam("urn") String urn, @RequestParam("targetServiceName") String targetServiceName,
       Principal principal) {
+    return preparePublication(urn, targetServiceName, null, principal);
+  }
+
+  @PostMapping(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION)
+  public org.integratedmodelling.klab.api.knowledge.Resource prepareResourcePublication(
+      @RequestParam("urn") String urn, @RequestParam("targetServiceName") String targetServiceName,
+      @RequestBody PublicationCoordinates coordinates, Principal principal) {
+    return preparePublication(urn, targetServiceName, coordinates, principal);
+  }
+
+  private org.integratedmodelling.klab.api.knowledge.Resource preparePublication(
+      String urn, String targetServiceName, PublicationCoordinates coordinates, Principal principal) {
     if (!(principal instanceof EngineAuthorization authorization)
         || !(authorization.getScope() instanceof UserScope scope))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Sign in to prepare a resource for publication");
     try {
-      return resourcesServer.klabService().prepareResourcePublication(urn, targetServiceName, scope);
+      var service = resourcesServer.klabService();
+      return coordinates == null
+          ? service.prepareResourcePublication(urn, targetServiceName, scope)
+          : service.prepareResourcePublication(urn, targetServiceName, coordinates, scope);
     } catch (org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException forbidden) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, forbidden.getMessage(), forbidden);
     } catch (org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException invalid) {

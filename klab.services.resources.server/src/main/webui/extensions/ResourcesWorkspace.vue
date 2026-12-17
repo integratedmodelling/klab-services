@@ -9,7 +9,7 @@ import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
 import ResourceGeometryFields from "../ResourceGeometryFields.vue";
 import { catalogApi, interfaceFields, label, message, metadataFields, nextVersion,
-  type AdapterParameter, type CatalogHit, type CatalogResource, type PublicationTarget, type ValidationIssue } from "../resource-catalog";
+  type AdapterParameter, type CatalogHit, type CatalogResource, type PublicationCoordinates, type PublicationTarget, type ValidationIssue } from "../resource-catalog";
 
 const props = defineProps<{ context: DashboardContext }>();
 const api = catalogApi(props.context.api);
@@ -40,6 +40,14 @@ const validatedRevision = ref("");
 let draftGeneration = 0;
 const issuesOutdated = ref(false);
 const publicationDialog = ref(false);
+const confirmingPublication = ref(false);
+const publicationHeading = ref<HTMLElement>();
+const publicationCoordinates = ref<PublicationCoordinates>({ catalog: "", namespace: "", resourceId: "" });
+const publicationFields = [
+  { key: "catalog", label: "Catalog" },
+  { key: "namespace", label: "Namespace" },
+  { key: "resourceId", label: "Resource ID" },
+] as const;
 const loadingTargets = ref(false);
 const targets = shallowRef<PublicationTarget[]>([]);
 const targetId = ref<string | null>(null);
@@ -47,6 +55,10 @@ const intendedEditor = ref("");
 const validEditor = computed(() => /^[^\s,*]+$/.test(intendedEditor.value.trim()));
 const publicationError = ref("");
 const selectedTarget = computed(() => targets.value.find(target => target.id === targetId.value));
+const destinationUrn = computed(() => {
+  const { catalog, namespace, resourceId } = publicationCoordinates.value;
+  return selectedTarget.value && [selectedTarget.value.urnHost, catalog, namespace, resourceId].join(":");
+});
 const stale = ref(false);
 const error = ref("");
 const feedback = ref("");
@@ -360,6 +372,10 @@ async function openPublication() {
   if (!current || !publicationReady.value || loadingTargets.value) return;
   error.value = ""; feedback.value = ""; publicationError.value = "";
   targets.value = []; targetId.value = null; intendedEditor.value = "";
+  const [, catalog = "", namespace = "", resourceId = ""] =
+    current.urn.replace(/^urn:klab:/, "").split(/[@#]/, 1)[0].split(":");
+  publicationCoordinates.value = { catalog: catalog.toLowerCase() === "staging" ? "" : catalog, namespace, resourceId };
+  confirmingPublication.value = false;
   publicationDialog.value = true;
   loadingTargets.value = true;
   try {
@@ -378,14 +394,36 @@ function selectPublicationTarget(next: string) {
   }
 }
 
+function publicationFieldError(field: keyof PublicationCoordinates) {
+  const value = publicationCoordinates.value[field];
+  if (!value) return "";
+  if (field === "catalog" && value === "staging") return "Choose a catalog other than staging.";
+  if (value.match(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$/)?.[0] !== value) {
+    return "Use lowercase letters, digits, hyphens, and underscores. Start each dot-separated part with a letter.";
+  }
+  return "";
+}
+
+const canSubmitPublication = computed(() => publicationReady.value && !!selectedTarget.value && validEditor.value
+  && publicationFields.every(({ key }) => !!publicationCoordinates.value[key] && !publicationFieldError(key)));
+
+async function showPublicationConfirmation(show: boolean) {
+  if (show && !canSubmitPublication.value) return;
+  publicationError.value = "";
+  confirmingPublication.value = show;
+  await nextTick();
+  publicationHeading.value?.focus();
+}
+
 async function publish() {
   const current = resource.value;
   const target = selectedTarget.value;
-  if (!current || !publicationReady.value || !target || !validEditor.value) return;
+  if (!current || !target || !confirmingPublication.value || !canSubmitPublication.value || saving.value) return;
   publicationError.value = "";
   saving.value = true;
   try {
-    const receipt = await api.publish(current.urn, current.revision, target.id, intendedEditor.value.trim());
+    const receipt = await api.publish(current.urn, current.revision, target.id, intendedEditor.value.trim(),
+      publicationCoordinates.value);
     publicationDialog.value = false;
     validatedRevision.value = "";
     validation.value = undefined;
@@ -750,24 +788,47 @@ onBeforeUnmount(() => {
     <q-dialog v-model="publicationDialog" :persistent="loadingTargets || saving" :aria-labelledby="id + '-publication-title'">
       <q-card class="catalog-dialog">
         <q-card-section class="publication-form">
-          <h2 :id="id + '-publication-title'">Publish resource</h2>
-          <p>Submit {{ title }} ({{ resource?.revision.version }}) to a shared Resources service for review.</p>
-          <p v-if="loadingTargets" role="status">Finding publication destinations…</p>
+          <h2 :id="id + '-publication-title'" ref="publicationHeading" tabindex="-1">
+            {{ confirmingPublication ? "Confirm publication" : "Publish resource" }}
+          </h2>
           <p v-if="publicationError" role="alert">{{ publicationError }}</p>
-          <p v-else-if="!loadingTargets && !targets.length">No shared Resources service currently accepts submissions from your account.</p>
-          <template v-if="targets.length">
+          <template v-if="confirmingPublication">
+            <p>Submit {{ title }} ({{ resource?.revision.version }}) to {{ selectedTarget?.name }} for review.</p>
+            <p class="publication-urn">{{ destinationUrn }}</p>
+            <p><strong>You can’t edit the URN after submission.</strong></p>
+          </template>
+          <template v-else>
+            <p>Submit {{ title }} ({{ resource?.revision.version }}) to a shared Resources service for review.</p>
+            <p v-if="loadingTargets" role="status">Finding publication destinations…</p>
+            <p v-else-if="!publicationError && !targets.length">No shared Resources service currently accepts submissions from your account.</p>
+          </template>
+          <template v-if="targets.length && !confirmingPublication">
             <q-select :model-value="targetId" outlined label="Shared Resources service" :options="targets"
               option-value="id" option-label="name" emit-value map-options :disable="saving"
               @update:model-value="selectPublicationTarget" />
+            <fieldset v-if="selectedTarget" class="publication-coordinates">
+              <legend>Destination URN</legend>
+              <q-input :model-value="selectedTarget.urnHost" outlined label="URN service" readonly />
+              <q-input v-for="{ key, label: fieldLabel } in publicationFields" :key="key"
+                v-model="publicationCoordinates[key]" outlined :label="fieldLabel" :disable="saving"
+                required autocapitalize="off" :spellcheck="false"
+                :error="!!publicationFieldError(key)" :error-message="publicationFieldError(key)" />
+            </fieldset>
             <q-input v-model="intendedEditor" outlined label="Intended editor username" :disable="saving"
               :error="!!intendedEditor.trim() && !validEditor" error-message="Enter a single username." />
           </template>
         </q-card-section>
         <q-card-actions align="right">
-          <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
-          <q-btn unelevated no-caps color="primary" label="Submit for review" :loading="saving"
-            :disable="!publicationReady || !selectedTarget || !validEditor"
-            @click="publish" />
+          <template v-if="confirmingPublication">
+            <q-btn flat no-caps label="Back" :disable="saving" @click="showPublicationConfirmation(false)" />
+            <q-btn unelevated no-caps color="primary" label="Publish" :loading="saving"
+              :disable="!canSubmitPublication" @click="publish" />
+          </template>
+          <template v-else>
+            <q-btn flat no-caps label="Cancel" v-close-popup />
+            <q-btn unelevated no-caps color="primary" label="Submit for review"
+              :disable="!canSubmitPublication" @click="showPublicationConfirmation(true)" />
+          </template>
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -875,6 +936,12 @@ onBeforeUnmount(() => {
 .catalog-feedback { background: var(--klab-success-bg); color: var(--klab-success); }
 .catalog-dialog { background: var(--klab-surface); color: var(--klab-ink); width: min(100%, 440px); overflow-wrap: anywhere; }
 .publication-form { display: grid; gap: 12px; }
+.publication-coordinates {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px; padding: 0; border: 0; margin: 0; min-width: 0;
+}
+.publication-coordinates legend { margin-bottom: 6px; font-weight: 600; }
+.publication-urn { overflow-wrap: anywhere; font-family: var(--klab-mono, monospace); }
 .catalog-dialog h2 { margin: 0 0 8px; }
 :deep(.q-field__native), :deep(.q-field__input) { color: var(--klab-ink); }
 :deep(.q-field__label), :deep(.q-field__bottom) { color: var(--klab-muted); }

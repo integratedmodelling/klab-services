@@ -39,7 +39,8 @@ export interface CatalogResource {
 }
 
 export interface ValidationIssue { section: string; field: string; message: string }
-export interface PublicationTarget { id: string; name: string; defaultEditor?: string | null }
+export interface PublicationTarget { id: string; name: string; urnHost: string; defaultEditor?: string | null }
+export interface PublicationCoordinates { catalog: string; namespace: string; resourceId: string }
 export interface PublicationAccepted { service: string; urn: string }
 
 export const metadataFields = [
@@ -90,8 +91,9 @@ export const catalogApi = (api: ServiceApi) => ({
     post<ValidationIssue[]>(api, 'validation', urn, { revision, version, fields, retainedFiles }),
   publicationTargets: (urn: string) =>
     api.request<PublicationTarget[]>(publicationPath('publication', urn), { includeProblemDetail: [403, 409] }),
-  publish: (urn: string, revision: ResourceRevision, target: string, intendedEditor: string) =>
-    post<PublicationAccepted>(api, 'publication', urn, { revision, target, intendedEditor }),
+  publish: (urn: string, revision: ResourceRevision, target: string, intendedEditor: string,
+    coordinates: PublicationCoordinates) =>
+    post<PublicationAccepted>(api, 'publication', urn, { revision, target, intendedEditor, coordinates }),
   access: (urn: string, previous: string | null, rules: string) =>
     mutation(api, `${root}/access?${urnQuery(urn)}`, "PUT", { previous, rules }),
   delete: (urn: string, revision: ResourceRevision) => {

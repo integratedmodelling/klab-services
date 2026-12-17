@@ -33,6 +33,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.lang.kim.*;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.*;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -552,6 +553,13 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
   public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
     return client.withScope(scope).get(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION,
         Resource.class, "urn", resourceUrn, "targetServiceName", targetServiceName);
+  }
+
+  @Override
+  public Resource prepareResourcePublication(
+      String resourceUrn, String targetServiceName, PublicationCoordinates coordinates, UserScope scope) {
+    return client.withScope(scope).post(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION,
+        coordinates, Resource.class, "urn", resourceUrn, "targetServiceName", targetServiceName);
   }
 
   @Override

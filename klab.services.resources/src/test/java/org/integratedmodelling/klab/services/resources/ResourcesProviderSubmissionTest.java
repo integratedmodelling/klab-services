@@ -108,6 +108,12 @@ class ResourcesProviderSubmissionTest {
             "local-host:catalog:namespace:resource", "Remote Resources"));
   }
 
+  @Test
+  void publicationUsesTheDefaultCatalogForLegacyStagingSubmissions() {
+    assertEquals("remote:default:water:river-flow",
+        ResourcesService.publicationUrn("local:staging:water:river-flow", "remote"));
+  }
+
   private static ResourceImpl resource(String version) {
     var resource = new ResourceImpl();
     resource.setUrn("local:test:data:resource");

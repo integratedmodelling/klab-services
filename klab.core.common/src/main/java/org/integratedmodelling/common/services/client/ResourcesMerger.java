@@ -30,6 +30,7 @@ import org.integratedmodelling.klab.api.scope.SessionScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -390,6 +391,12 @@ public class ResourcesMerger implements ResourcesService {
   @Override
   public Resource prepareResourcePublication(String resourceUrn, String targetServiceName, UserScope scope) {
     return primary().prepareResourcePublication(resourceUrn, targetServiceName, scope);
+  }
+
+  @Override
+  public Resource prepareResourcePublication(
+      String resourceUrn, String targetServiceName, PublicationCoordinates coordinates, UserScope scope) {
+    return primary().prepareResourcePublication(resourceUrn, targetServiceName, coordinates, scope);
   }
 
   @Override

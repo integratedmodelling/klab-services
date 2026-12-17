@@ -31,6 +31,7 @@ import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
@@ -276,13 +277,20 @@ public interface ResourcesService extends KlabService {
     throw new UnsupportedOperationException("This service cannot prepare a resource for publication");
   }
 
-  /** Replace only the host segment of a resource URN for submission to an authoritative service. */
+  /** Validate the saved resource against an explicit destination and prepare its outgoing descriptor. */
+  default Resource prepareResourcePublication(
+      String resourceUrn, String targetServiceName, PublicationCoordinates coordinates, UserScope scope) {
+    throw new UnsupportedOperationException("This service cannot prepare a resource with a destination URN");
+  }
+
+  /** Use the authoritative host and assign a default catalog to legacy staging submissions. */
   static String publicationUrn(String resourceUrn, String hostServiceName) {
     int separator = resourceUrn == null ? -1 : resourceUrn.indexOf(':');
     if (separator < 1) {
       throw new IllegalArgumentException("A publishable resource must have a valid URN");
     }
-    return Utils.Urns.sanitizeUrnComponent(hostServiceName) + resourceUrn.substring(separator);
+    var suffix = resourceUrn.substring(separator).replaceFirst("^:staging:", ":default:");
+    return Utils.Urns.sanitizeUrnComponent(hostServiceName) + suffix;
   }
 
   /**

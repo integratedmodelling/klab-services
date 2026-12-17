@@ -4,11 +4,11 @@ const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
 
 async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false,
-    defaultEditor: string | null = null, username = "fixture") {
+    defaultEditor: string | null = null, username = "fixture", sourceUrn = urn) {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
-    urn, owner: "hydrology", serviceId: "resources", stage: "STAGING", status: "AVAILABLE", reviewTier: 0,
+    urn: sourceUrn, owner: "hydrology", serviceId: "resources", stage: "STAGING", status: "AVAILABLE", reviewTier: 0,
     revision: { version: "1.0.0", timestamp: 100 }, files: ["river-flow.csv"], history: [],
     fields: { localName: "river flow", adapterType: "table", type: "NUMBER", geometry: "S2",
       metadata: { "dc:label": "River flow", "dc:description": "Daily discharge measurements", "test:value": 0.125 },
@@ -61,10 +61,12 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     }
     if (url.pathname.endsWith("/publication")) {
       expect(canPublish).toBe(true);
-      if (operation === "GET") return route.fulfill({ json: [{ id: "shared", name: "Shared Resources", defaultEditor }] });
-      writes.push(request.postDataJSON());
+      if (operation === "GET") return route.fulfill({ json: [{ id: "shared", name: "Shared Resources", urnHost: "shared", defaultEditor }] });
+      const submission = request.postDataJSON();
+      writes.push(submission);
       resource.published = true;
-      resource.authoritativeResourceUrn = "shared:water:monitoring:river-flow";
+      const { catalog, namespace, resourceId } = submission.coordinates;
+      resource.authoritativeResourceUrn = ["shared", catalog, namespace, resourceId].join(":");
       return route.fulfill({ json: { service: "Shared Resources", urn: resource.authoritativeResourceUrn } });
     }
     if (url.pathname.endsWith("/geometry")) {
@@ -79,7 +81,7 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     }
     if (url.pathname.endsWith("/resource-catalog")) {
       return route.fulfill({ json: [
-        ...removed ? [] : [{ urn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements", valid: true }],
+        ...removed ? [] : [{ urn: sourceUrn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements", valid: true }],
         { urn: second, label: "River level", stage: "STAGING", valid: false },
       ].filter(hit => hit.label.toLowerCase().includes(url.searchParams.get("q") || "")) });
     }
@@ -157,9 +159,14 @@ test("validates the draft and submits only the saved resource to a shared servic
   await expect(submit).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Intended editor username" }).fill("reviewer");
   await submit.click();
+  const confirmation = page.getByRole("dialog", { name: "Confirm publication" });
+  await expect(confirmation.getByText("You can’t edit the URN after submission.")).toBeVisible();
+  expect(requests.filter(request => request.startsWith("POST") && request.includes("/publication"))).toHaveLength(0);
+  await confirmation.getByRole("button", { name: "Publish", exact: true }).click();
   await expect(page.getByText(/Submitted to Shared Resources for review/)).toBeVisible();
   expect(writes.at(-1)).toEqual({
     revision: { version: "1.0.1", timestamp: 101 }, target: "shared", intendedEditor: "reviewer",
+    coordinates: { catalog: "water", namespace: "monitoring", resourceId: "river-flow" },
   });
   expect(requests.filter(request => request.includes("/validation"))).toHaveLength(4);
   expect(requests.filter(request => request.includes("/publication"))).toEqual([
@@ -183,9 +190,59 @@ test("prefills an eligible publisher and allows a different intended editor", as
   await expect(submit).toBeDisabled();
   await editor.fill("other-editor");
   await submit.click();
+  const confirmation = page.getByRole("dialog", { name: "Confirm publication" });
+  await expect(confirmation.getByText("You can’t edit the URN after submission.")).toBeVisible();
+  expect(requests.filter(request => request.startsWith("POST") && request.includes("/publication"))).toHaveLength(0);
+  await confirmation.getByRole("button", { name: "Publish", exact: true }).click();
   await expect(page.getByText(/Submitted to Shared Resources for review/)).toBeVisible();
   expect(writes.at(-1)).toMatchObject({ intendedEditor: "other-editor" });
   expect(requests.filter(request => request.includes("/publication"))).toHaveLength(2);
+});
+
+test("requires a destination catalog for staging and confirms the edited URN before publishing", async ({ page }) => {
+  const { requests, writes } = await dashboard(page,
+    ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true, "fixture", "fixture",
+    "resources:staging:monitoring:river-flow");
+  await page.getByRole("combobox").fill("river");
+  await page.getByRole("option", { name: /River flow/ }).click();
+  await page.getByRole("button", { name: "Validate", exact: true }).click();
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Publish resource" });
+  const catalog = dialog.getByRole("textbox", { name: "Catalog", exact: true });
+  const namespace = dialog.getByRole("textbox", { name: "Namespace", exact: true });
+  const resourceId = dialog.getByRole("textbox", { name: "Resource ID", exact: true });
+  const submit = dialog.getByRole("button", { name: "Submit for review" });
+  await expect(dialog.getByRole("textbox", { name: "URN service" })).toHaveAttribute("readonly", "");
+  await expect(dialog.getByRole("textbox", { name: "URN service" })).toHaveValue("shared");
+  await expect(catalog).toHaveValue("");
+  await expect(namespace).toHaveValue("monitoring");
+  await expect(resourceId).toHaveValue("river-flow");
+  await expect(submit).toBeDisabled();
+  await catalog.fill("staging");
+  await expect(catalog).toHaveAttribute("aria-invalid", "true");
+  await expect(submit).toBeDisabled();
+  await catalog.fill("hydrology");
+  await namespace.fill("surface:water");
+  await expect(namespace).toHaveAttribute("aria-invalid", "true");
+  await expect(submit).toBeDisabled();
+  await namespace.fill("surface.water");
+  await resourceId.fill("river-flow_2");
+
+  await submit.click();
+  const confirmation = page.getByRole("dialog", { name: "Confirm publication" });
+  await expect(confirmation.getByText("shared:hydrology:surface.water:river-flow_2", { exact: true })).toBeVisible();
+  await confirmation.getByRole("button", { name: "Back" }).click();
+  await expect(catalog).toHaveValue("hydrology");
+  await expect(namespace).toHaveValue("surface.water");
+  await expect(resourceId).toHaveValue("river-flow_2");
+  expect(requests.filter(request => request.startsWith("POST") && request.includes("/publication"))).toHaveLength(0);
+  await submit.click();
+  await confirmation.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page.getByText(/Submitted to Shared Resources for review/)).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({
+    coordinates: { catalog: "hydrology", namespace: "surface.water", resourceId: "river-flow_2" },
+  });
 });
 
 test("reuses the five latest successful resource text submissions with Ctrl+Space", async ({ page }) => {

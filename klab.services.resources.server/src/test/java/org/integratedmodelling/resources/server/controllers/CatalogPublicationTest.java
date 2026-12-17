@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
@@ -29,9 +30,12 @@ import org.integratedmodelling.resources.server.ResourcesServer;
 import org.junit.jupiter.api.Test;
 
 class CatalogPublicationTest {
-  private static final String URN = "local:owner:water:flow";
-  private static final String REMOTE_URN = "shared:owner:water:flow";
+  private static final String URN = "local:staging:water:flow";
+  private static final String REMOTE_URN = "shared:hydrology:surface.water:river-flow_2";
   private static final ResourceCatalog.Revision REVISION = new ResourceCatalog.Revision("1.0.0", 10);
+
+  private static final PublicationCoordinates COORDINATES =
+      new PublicationCoordinates("hydrology", "surface.water", "river-flow_2");
 
   private final ResourcesServer server = mock(ResourcesServer.class);
   private final ResourcesProvider local = mock(ResourcesProvider.class);
@@ -42,7 +46,7 @@ class CatalogPublicationTest {
     when(server.klabService()).thenReturn(local);
     assertThrows(KlabResourceAccessException.class, () -> publication.targets(URN, scope));
     assertThrows(KlabResourceAccessException.class, () -> publication.publish(
-        URN, new CatalogPublication.Request(REVISION, "advertised", "editor"), scope));
+        URN, new CatalogPublication.Request(REVISION, "advertised", "editor", COORDINATES), scope));
     verify(server, never()).publicationServiceReferences();
   }
 
@@ -67,7 +71,7 @@ class CatalogPublicationTest {
     advertised.setUrls(List.of(url));
     when(server.publicationServiceReferences()).thenReturn(List.of(advertised));
     assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(
-        URN, new CatalogPublication.Request(REVISION, "https://other.example.test", "editor"), scope));
+        URN, new CatalogPublication.Request(REVISION, "https://other.example.test", "editor", COORDINATES), scope));
 
     var remote = mock(ResourcesClient.class);
     var caps = mock(ResourcesService.Capabilities.class);
@@ -78,8 +82,8 @@ class CatalogPublicationTest {
     when(caps.getPermissions()).thenReturn(Set.of(CRUDOperation.CREATE));
 
     var saved = new ResourceImpl();
-    saved.setUrn(URN);
-    when(local.prepareCatalogPublication(URN, REVISION, "shared", scope)).thenReturn(saved);
+    saved.setUrn(REMOTE_URN);
+    when(local.prepareCatalogPublication(URN, REVISION, REMOTE_URN, scope)).thenReturn(saved);
     when(local.markPublished(URN, "shared-id", REMOTE_URN, scope)).thenReturn(true);
     var accepted = new ResourceSet.Resource();
     accepted.setResourceUrn(REMOTE_URN);
@@ -93,7 +97,7 @@ class CatalogPublicationTest {
     try (var transport = mockStatic(ResourcesClient.class)) {
       transport.when(() -> ResourcesClient.withPublicationClient(eq(url), eq(scope), any()))
           .thenAnswer(call -> call.<Function<ResourcesClient, ?>>getArgument(2).apply(remote));
-      assertEquals(List.of(new CatalogPublication.Target("advertised", "shared", null)), publication.targets(URN, scope));
+      assertEquals(List.of(new CatalogPublication.Target("advertised", "shared", "shared", null)), publication.targets(URN, scope));
       var group = new GroupImpl();
       group.setName("editors");
       group.setCustomProperties(List.of(
@@ -106,8 +110,18 @@ class CatalogPublicationTest {
           property("workflow.permitted", "urn:klab:workflow:resource-review@1.0")));
       assertEquals("owner", publication.targets(URN, scope).getFirst().defaultEditor());
       assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(
-          URN, new CatalogPublication.Request(REVISION, "advertised", ""), scope));
-      var request = new CatalogPublication.Request(REVISION, "advertised", "editor");
+          URN, new CatalogPublication.Request(REVISION, "advertised", "", COORDINATES), scope));
+      for (var invalid : List.of(
+          new PublicationCoordinates("staging", "water", "flow"),
+          new PublicationCoordinates("", "water", "flow"),
+          new PublicationCoordinates("hydrology", "water:levels", "flow"),
+          new PublicationCoordinates("hydrology", "water", "flow#other"),
+          new PublicationCoordinates("hydrology", "water", "flow "))) {
+        assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(
+            URN, new CatalogPublication.Request(REVISION, "advertised", "editor", invalid), scope));
+      }
+      verify(remote, never()).submit(any(), any(), any());
+      var request = new CatalogPublication.Request(REVISION, "advertised", "editor", COORDINATES);
       assertThrows(KlabIllegalArgumentException.class, () -> publication.publish(URN, request, scope));
       verify(local, never()).markPublished(anyString(), anyString(), anyString(), any());
       assertEquals(new CatalogPublication.Accepted("shared", REMOTE_URN), publication.publish(URN, request, scope));
