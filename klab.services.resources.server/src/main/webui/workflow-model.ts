@@ -63,6 +63,7 @@ export interface CatalogEntry {
   name?: string;
   assetUrn: string;
   assetType?: string;
+  assetLabel?: string;
   title?: string;
   stage?: string;
   editing: boolean;
@@ -104,6 +105,11 @@ export interface Workbench {
 export function label(id: string) {
   const words = id.replace(/[-_]+/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function workflowAssetName(entry: CatalogEntry) {
+  const localName = entry.assetUrn.split(/[:/]/).filter(Boolean).at(-1) || entry.assetUrn;
+  return entry.assetLabel || (entry.assetType === "RESOURCE" ? localName : entry.title || localName);
 }
 
 export function defaultStage(flow: Flow) {

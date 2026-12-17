@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { QBtn, QCard, QCardActions, QCardSection, QDialog, QInput } from "quasar";
 import type { DashboardContext } from "@klab-dashboard/types";
+import SubmittedTextField from "./SubmittedTextField.vue";
+import { submittedTextHistory, workflowTextField } from "./submitted-text-history";
 import { reviewError } from "@klab-dashboard/services/review-errors";
 import { downloadAttachment, label, type Attachment, type Candidate, type Workbench } from "./workflow-model";
 
@@ -17,7 +19,9 @@ const decisionAction = computed(() => decision.value?.transitionId
 const controls = computed(() => props.view.controls[props.stageId]);
 const flowPath = computed(() => `api/v1/flows/${encodeURIComponent(props.view.flow.id)}`);
 const stagePath = computed(() => `${flowPath.value}/states/${encodeURIComponent(props.stageId)}`);
-const title = ref(stage.value.title ?? ""), description = ref(stage.value.description ?? "");
+const stageTitle = computed(() => stage.value.title ?? (resourceReview.value ? label(stage.value.schemaId) : ""));
+const stageDescription = computed(() => stage.value.description ?? (resourceReview.value ? schema.value?.description ?? "" : ""));
+const title = ref(stageTitle.value), description = ref(stageDescription.value);
 const busy = ref(false), error = ref(""), notice = ref("");
 const reconcile = ref(false);
 const attachmentType = ref(schema.value?.attachments[0]?.type ?? "");
@@ -38,7 +42,7 @@ const remaining = computed(() => {
   return !selectedRule || selectedRule.arity < 0 ? Infinity
     : selectedRule.arity - stage.value.attachments.filter(file => file.type === selectedRule.type).length;
 });
-const dirtyDetails = computed(() => title.value !== (stage.value.title ?? "") || description.value !== (stage.value.description ?? ""));
+const dirtyDetails = computed(() => title.value !== stageTitle.value || description.value !== stageDescription.value);
 const input = ref<Record<string, string>>({});
 interface Action {
   id: string;
@@ -51,8 +55,8 @@ const actionDirty = computed(() => Object.values(input.value).some(value => valu
 const isDirty = () => dirtyDetails.value || !!files.value.length || !!rationale.value.trim() || actionDirty.value;
 const isBusy = () => busy.value;
 function discard() {
-  title.value = stage.value.title ?? "";
-  description.value = stage.value.description ?? "";
+  title.value = stageTitle.value;
+  description.value = stageDescription.value;
   files.value = [];
   rationale.value = "";
   input.value = {};
@@ -79,8 +83,14 @@ async function operation(run: () => Promise<void>, writing = false) {
 async function save() {
   if (files.value.length || actionDirty.value) return false;
   const toSave = { title: title.value, description: description.value };
+  const history = submittedTextHistory(props.context.auth);
+  const workflow = props.view.workflow.id;
   await operation(async () => {
     await request(`${stagePath.value}/details`, "POST", { expectedRevision: props.view.flow.revision, ...toSave });
+    await history.remember({
+      [workflowTextField(workflow, "title")]: toSave.title,
+      [workflowTextField(workflow, "description")]: toSave.description,
+    });
     notice.value = "Stage details saved.";
     emit("refresh");
   }, true);
@@ -186,6 +196,9 @@ async function confirm() {
   if (!transition || transitionBlocked.value || dirtyDetails.value || files.value.length
       || (transition.commentRequired && !rationale.value.trim())
       || (transition.proposalOperation && (!candidate.value || !submission.value && !rationale.value.trim()))) return;
+  const history = submittedTextHistory(props.context.auth);
+  const decisionNotes = rationale.value.trim();
+  const workflow = props.view.workflow.id;
   await operation(async () => {
     let evidence: unknown;
     if (submission.value && dossier.value) {
@@ -196,10 +209,12 @@ async function confirm() {
       transitionId: transition.id, sourceStateId: props.stageId, expectedRevision: props.view.flow.revision,
       targetState: resourceReview.value ? undefined
         : { assignees: [...new Set(assignees.value.split(/[\s,]+/).filter(Boolean))] },
-      metadata: transition.commentRequired ? { comment: rationale.value.trim() } : undefined,
+      metadata: transition.commentRequired ? { comment: decisionNotes } : undefined,
       proposalReview: transition.proposalOperation
-        ? { version: 1, candidate: candidate.value, rationale: rationale.value.trim(), dossier: evidence } : undefined,
+        ? { version: 1, candidate: candidate.value, rationale: decisionNotes, dossier: evidence } : undefined,
     });
+    if (transition.commentRequired || transition.proposalOperation)
+      await history.remember({ [workflowTextField(workflow, "decision")]: decisionNotes });
     confirmation.value = "";
     rationale.value = "";
     emit("refresh", true);
@@ -242,8 +257,12 @@ onUnmounted(() => unregister?.());
     </section>
     <section v-if="controls?.canEdit || stage.title || stage.description" aria-label="Stage details">
       <form v-if="controls?.canEdit" class="stage-form" @submit.prevent="save">
-        <q-input v-model="title" outlined label="Stage title" maxlength="512" :disable="busy || reconcile" />
-        <q-input v-model="description" outlined type="textarea" label="Stage description" maxlength="65536" :disable="busy || reconcile" />
+        <SubmittedTextField :auth="context.auth" :field="workflowTextField(view.workflow.id, 'title')" @use="title = $event">
+          <q-input v-model="title" outlined label="Stage title" maxlength="512" :disable="busy || reconcile" />
+        </SubmittedTextField>
+        <SubmittedTextField :auth="context.auth" :field="workflowTextField(view.workflow.id, 'description')" @use="description = $event">
+          <q-input v-model="description" outlined type="textarea" label="Stage description" maxlength="65536" :disable="busy || reconcile" />
+        </SubmittedTextField>
         <q-btn outline no-caps label="Save stage details" type="submit" :disable="busy || reconcile || !dirtyDetails || !!files.length || actionDirty" />
       </form>
       <template v-else>
@@ -341,9 +360,12 @@ onUnmounted(() => unregister?.());
               <input type="file" accept=".json,application/json" :disabled="busy || reconcile"
                 @change="dossier = ($event.target as HTMLInputElement).files?.[0]" />
             </label>
-            <q-input v-if="choice?.proposalOperation || choice?.commentRequired" v-model="rationale" outlined type="textarea" maxlength="16000"
-              :label="choice?.commentRequired ? 'Decision comment (required)' : submission ? 'Submission notes' : 'Decision rationale'"
-              :disable="busy || reconcile" />
+            <SubmittedTextField v-if="choice?.proposalOperation || choice?.commentRequired" :auth="context.auth"
+              :field="workflowTextField(view.workflow.id, 'decision')" @use="rationale = $event">
+              <q-input v-model="rationale" outlined type="textarea" maxlength="16000"
+                :label="choice?.commentRequired ? 'Decision comment (required)' : submission ? 'Submission notes' : 'Decision rationale'"
+                :disable="busy || reconcile" />
+            </SubmittedTextField>
             <q-input v-if="!resourceReview" v-model="assignees" outlined label="Next-stage assignees"
               hint="Enter usernames separated by commas." :disable="busy || reconcile" />
           </div>

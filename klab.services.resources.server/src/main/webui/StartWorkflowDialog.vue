@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { QBtn, QCard, QCardActions, QCardSection, QDialog, QInput } from "quasar";
 import type { DashboardContext } from "@klab-dashboard/types";
+import SubmittedTextField from "./SubmittedTextField.vue";
+import { submittedTextHistory, workflowTextField } from "./submitted-text-history";
 import { reviewError } from "@klab-dashboard/services/review-errors";
 import FlowChartViewer from "@klab-dashboard/components/FlowChartViewer.vue";
 import type { FlowChart } from "@klab-dashboard/flowchart/model";
@@ -14,6 +16,11 @@ const workflow = ref(""), stage = ref(""), title = ref(""), description = ref(""
 const loading = ref(false), writing = ref(false), uncertain = ref(false), error = ref("");
 const active = ref(false);
 const selected = computed(() => options.value.find(item => item.urn === workflow.value));
+const selectedStage = computed(() => selected.value?.stages.find(item => item.id === stage.value));
+watch(selectedStage, (next, previous) => {
+  if (!previous || title.value === label(previous.id)) title.value = next ? label(next.id) : "";
+  if (!previous || description.value === (previous.description ?? "")) description.value = next?.description ?? "";
+});
 const diagram = computed(() => selected.value
   ? `api/v1/workflows/${encodeURIComponent(selected.value.urn)}/flowchart` : "");
 const workbenchUrl = computed(() => "ui/workflows?" + new URLSearchParams({ asset: props.asset }));
@@ -43,14 +50,20 @@ async function load() {
 }
 async function start() {
   if (!workflow.value || !stage.value || !title.value.trim() || writing.value || uncertain.value || active.value) return;
+  const history = submittedTextHistory(props.context.auth);
+  const details = { workflow: workflow.value, stage: stage.value, title: title.value.trim(), description: description.value.trim() };
   writing.value = true;
   error.value = "";
   try {
     const flow = await props.context.api.request<Flow>(props.endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workflow: workflow.value, stage: stage.value, title: title.value.trim(), description: description.value.trim() }),
+      body: JSON.stringify(details),
     });
     if (!flow?.id) throw new Error("The service returned no workflow identifier.");
+    await history.remember({
+      [workflowTextField(details.workflow, "title")]: details.title,
+      [workflowTextField(details.workflow, "description")]: details.description,
+    });
     emit("created", flow);
   } catch (cause) {
     const status = cause instanceof Error ? cause.message : "";
@@ -89,8 +102,12 @@ onMounted(load);
                 <option v-for="item in selected.stages" :key="item.id" :value="item.id">{{ item.description || label(item.id) }}</option>
               </select>
             </label>
-            <q-input v-model="title" outlined label="Stage title" maxlength="512" :disable="writing || uncertain" required />
-            <q-input v-model="description" outlined type="textarea" label="Stage description" maxlength="65536" :disable="writing || uncertain" />
+            <SubmittedTextField :auth="context.auth" :field="workflowTextField(workflow, 'title')" @use="title = $event">
+              <q-input v-model="title" outlined label="Stage title" maxlength="512" :disable="writing || uncertain" required />
+            </SubmittedTextField>
+            <SubmittedTextField :auth="context.auth" :field="workflowTextField(workflow, 'description')" @use="description = $event">
+              <q-input v-model="description" outlined type="textarea" label="Stage description" maxlength="65536" :disable="writing || uncertain" />
+            </SubmittedTextField>
           </template>
         </q-card-section>
         <q-card-actions align="right" class="workflow-dialog-actions">

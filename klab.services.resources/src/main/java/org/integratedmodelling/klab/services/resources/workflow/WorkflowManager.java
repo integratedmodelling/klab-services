@@ -477,7 +477,7 @@ public class WorkflowManager {
     if (initial.getOwner() == null || initial.getOwner().isBlank()) {
       initial.setOwner(participant.getIdentity());
     }
-    normalizeNewState(initial, flow.getId(), init.getTargetState(), now);
+    normalizeNewState(initial, flow.getId(), workflow, init.getTargetState(), now);
     flow.setWorkflowId(workflow.getId());
     flow.setWorkflowVersion(workflow.getVersion());
     flow.setAssetUrn(initial.getAssetUrn());
@@ -684,7 +684,11 @@ public class WorkflowManager {
   }
 
   public record CatalogEntry(String id, String name, String assetUrn, KlabAsset.KnowledgeClass assetType, String title,
-                             String stage, boolean editing, Instant updatedAt) {}
+                             String stage, boolean editing, Instant updatedAt, String assetLabel) {
+    public CatalogEntry withAssetLabel(String label) {
+      return new CatalogEntry(id, name, assetUrn, assetType, title, stage, editing, updatedAt, label);
+    }
+  }
 
   public List<CatalogEntry> catalog(UserScope scope) {
     var actor = WorkflowParticipant.from(scope);
@@ -705,7 +709,7 @@ public class WorkflowManager {
       var stage = current.isEmpty() ? null : current.getFirst();
       return new CatalogEntry(flow.getId(), workflow.getName(), flow.getAssetUrn(), flow.getAssetType(),
           stage == null ? null : stage.getTitle(), stage == null ? null : stage.getSchemaId(),
-          editing, flow.getUpdatedAt());
+          editing, flow.getUpdatedAt(), null);
     }).stream().filter(Objects::nonNull).toList();
   }
 
@@ -874,7 +878,7 @@ public class WorkflowManager {
       if (state.getOwner() == null || state.getOwner().isBlank()) {
         state.setOwner(participant.getIdentity());
       }
-      normalizeNewState(state, flowId, schema.getId(), Instant.now());
+      normalizeNewState(state, flowId, workflow, schema.getId(), Instant.now());
       if (flow.getStates().containsKey(state.getId()))
         throw new KlabIllegalArgumentException("Duplicate state id " + state.getId());
       flow.getStates().put(state.getId(), state);
@@ -1021,7 +1025,7 @@ public class WorkflowManager {
         target.setOwner(returnsToEditor(flow, transition)
             ? flow.getOwner() : participant.getIdentity());
       }
-      normalizeNewState(target, flowId, transition.getTargetState(), now);
+      normalizeNewState(target, flowId, workflow, transition.getTargetState(), now);
       if (flow.getStates().containsKey(target.getId()))
         throw new KlabIllegalArgumentException("Duplicate target state id " + target.getId());
       if (workflow.getBehavior() != null && flow.getBehaviorCheckpoint() == null)
@@ -1242,7 +1246,7 @@ public class WorkflowManager {
     if (target.getOwner() == null || target.getOwner().isBlank())
       target.setOwner(returnsToEditor(flow, transition)
           ? flow.getOwner() : participant.getIdentity());
-    normalizeNewState(target, flow.getId(), transition.getTargetState(), now);
+    normalizeNewState(target, flow.getId(), workflow, transition.getTargetState(), now);
     if (flow.getStates().containsKey(target.getId()))
       throw new KlabIllegalArgumentException("Duplicate target state id " + target.getId());
     if (workflow.getBehavior() != null && flow.getBehaviorCheckpoint() == null)
@@ -1440,8 +1444,17 @@ public class WorkflowManager {
     return admin || owner || assignedEditor;
   }
 
-  private void normalizeNewState(Flow.State state, String flowId, String schemaId, Instant now) {
+  private void normalizeNewState(Flow.State state, String flowId, Workflow workflow, String schemaId, Instant now) {
     ReviewWorkflowNotifications.requirePublicMetadata(state.getMetadata());
+    if (RESOURCE_REVIEW.equals(workflow.getId())) {
+      if (state.getTitle() == null || state.getTitle().isBlank()) {
+        var title = schemaId.replace('-', ' ').replace('_', ' ');
+        state.setTitle(title.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + title.substring(1));
+      }
+      if (state.getDescription() == null || state.getDescription().isBlank()) {
+        state.setDescription(requiredStateSchema(workflow, schemaId).getDescription());
+      }
+    }
     state.setId(
         state.getId() == null || state.getId().isBlank()
             ? UUID.randomUUID().toString()

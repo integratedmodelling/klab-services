@@ -7,7 +7,7 @@ import { reviewError } from "@klab-dashboard/services/review-errors";
 import "@klab-dashboard/styles/theme.css";
 import ResourcesReview from "./ResourcesReview.vue";
 import WorkflowStageEditor from "../WorkflowStageEditor.vue";
-import { defaultStage, label, type CatalogEntry, type Flow, type Workbench } from "../workflow-model";
+import { workflowAssetName, defaultStage, label, type CatalogEntry, type Flow, type Workbench } from "../workflow-model";
 
 const props = defineProps<{ context: DashboardContext }>();
 const location = props.context.pageLocation ?? browserPageLocation;
@@ -216,11 +216,12 @@ onUnmounted(() => { disposed = true; });
         <ul class="flow-list">
           <li v-for="row in group.rows" :key="row.id">
             <button type="button" class="flow-row" :aria-current="row.id === flowId ? 'true' : undefined"
-              :disabled="writing" @click="selectFlow(row.id)">
+              :disabled="writing" :title="row.assetUrn" @click="selectFlow(row.id)">
               <span class="flow-row-copy">
-                <strong>{{ row.title || row.name || row.assetUrn }}</strong>
-                <span>{{ row.assetUrn }}</span>
-                <small v-if="row.stage">{{ label(row.stage) }}</small>
+                <strong>{{ workflowAssetName(row) }}</strong>
+                <span v-if="row.name">{{ row.name }}</span>
+                <small v-if="row.stage || row.title">{{ row.assetType === "RESOURCE" && row.title
+                  ? row.title : row.stage ? label(row.stage) : row.title }}</small>
               </span>
               <q-icon name="chevron_right" size="18px" aria-hidden="true" />
             </button>

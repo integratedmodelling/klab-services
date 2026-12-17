@@ -3,7 +3,8 @@ import { expect, test, type Page } from "@playwright/test";
 const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
 
-async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false, defaultEditor: string | null = null) {
+async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false,
+    defaultEditor: string | null = null, username = "fixture") {
   const requests: string[] = [];
   const writes: unknown[] = [];
   const resource = {
@@ -22,7 +23,7 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
   await page.route(/\/src\/services\/auth\.ts(?:\?.*)?$/, route => route.fulfill({
     contentType: "text/javascript",
     body: `
-      export const authState = {ready: true, enabled: true, authenticated: true, username: "fixture"};
+      export const authState = {ready: true, enabled: true, authenticated: true, username: ${JSON.stringify(username)}};
       export async function initializeAuthentication() {}
       export async function accessToken() { return "resource_catalog_fixture"; }
       export function invalidateServiceAuthentication() {}
@@ -37,7 +38,8 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     pages: [{ name: "resource-catalog", title: "Resource catalog", component: "resources-workspace",
       description: "Find resources hosted by this service and manage the resources you can edit.",
       requiresAuthentication: true },
-    { name: "workspaces", title: "Workspaces", component: "resources-workspaces", requiresAuthentication: true }],
+    { name: "workspaces", title: "Workspaces", component: "resources-workspaces", requiresAuthentication: true },
+    { name: "workflows", title: "Workflows", component: "resources-workflows", requiresAuthentication: true }],
   } }));
   await page.route("**/public/status", route => route.fulfill({ json: { operational: true } }));
   await page.route("**/public/capabilities", route => route.fulfill({ json: { permissions, resourceReviewEnabled } }));
@@ -186,6 +188,120 @@ test("prefills an eligible publisher and allows a different intended editor", as
   expect(requests.filter(request => request.includes("/publication"))).toHaveLength(2);
 });
 
+test("reuses the five latest successful resource text submissions with Ctrl+Space", async ({ page }) => {
+  await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  await (await findRiver(page)).press("Enter");
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  const save = page.getByRole("button", { name: "Save new version", exact: true });
+  const saved = page.getByRole("status").filter({ hasText: "All changes saved" });
+  for (let index = 1; index <= 6; index++) {
+    await description.fill("Discharge entry " + index);
+    await save.click();
+    await expect(saved).toBeVisible();
+  }
+  await page.route("**/api/v1/resource-catalog/resource?*", route =>
+    route.request().method() === "PUT" ? route.fulfill({ status: 409, json: { detail: "Resource revision changed." } })
+      : route.fallback());
+  await description.fill("Rejected draft");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("Resource revision changed.");
+  await description.press("Control+Space");
+  const history = page.locator('[aria-label="Recent submissions"]');
+  await expect(history.getByRole("button")).toHaveText([
+    "Discharge entry 6", "Discharge entry 5", "Discharge entry 4", "Discharge entry 3", "Discharge entry 2",
+  ]);
+  await expect(history.getByRole("button").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(description).toHaveValue("Discharge entry 5");
+  await expect(description).toBeFocused();
+  await expect(history).toHaveCount(0);
+});
+
+test("remembers submitted text across tabs and sessions by account and service", async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  const permissions = ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"];
+  async function openDescription(tab: Page, username = "fixture") {
+    await dashboard(tab, permissions, false, false, null, username);
+    await (await findRiver(tab)).press("Enter");
+    await tab.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+    return tab.getByRole("textbox", { name: "Description", exact: true });
+  }
+  const description = await openDescription(page);
+  const legacyKey = await page.evaluate(() => {
+    const key = "klab.submitted-text." + JSON.stringify([
+      new URL("api/v1/", document.baseURI).href, "fixture", "resource.dc:description",
+    ]);
+    sessionStorage.setItem(key, JSON.stringify(["Earlier tab-only notes"]));
+    return key;
+  });
+  await description.press("Control+Space");
+  await expect(page.getByRole("button", { name: "Earlier tab-only notes", exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), legacyKey))
+    .toBe(JSON.stringify(["Earlier tab-only notes"]));
+  await page.keyboard.press("Escape");
+  await description.fill("Persistent discharge notes");
+  await page.getByRole("button", { name: "Save new version", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+
+  const nextTab = await page.context().newPage();
+  const nextDescription = await openDescription(nextTab);
+  const suggestion = (tab: Page) => tab.getByRole("button", { name: "Persistent discharge notes", exact: true });
+  await nextDescription.press("Control+Space");
+  await expect(suggestion(nextTab)).toBeVisible();
+  await nextTab.keyboard.press("Escape");
+  await expect(suggestion(nextTab)).toHaveCount(0);
+
+  const otherAccount = await page.context().newPage();
+  const otherDescription = await openDescription(otherAccount, "other-account");
+  await otherDescription.press("Control+Space");
+  await expect(suggestion(otherAccount)).toHaveCount(0);
+
+  await nextTab.evaluate(() => document.querySelector("base")!.setAttribute("href", "/other-service/"));
+  await nextDescription.press("Control+Space");
+  await expect(suggestion(nextTab)).toHaveCount(0);
+
+  const reopened = await browser.newContext({ storageState: await page.context().storageState(),
+    baseURL: new URL(page.url()).origin });
+  try {
+    const reopenedTab = await reopened.newPage();
+    const reopenedDescription = await openDescription(reopenedTab);
+    await reopenedDescription.press("Control+Space");
+    await suggestion(reopenedTab).click();
+    await expect(reopenedDescription).toHaveValue("Persistent discharge notes");
+  } finally { await reopened.close(); }
+});
+
+test("recalls submitted review details when starting a workflow on another resource", async ({ page }) => {
+  await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], true);
+  await page.route("**/api/v1/resource-catalog/resource/workflows?*", route =>
+    route.request().method() === "POST"
+      ? route.fulfill({ json: { id: "created-flow", currentStateIds: [], states: {} } })
+      : route.fulfill({ json: [{ urn: "urn:klab:workflow:resource-review@1.0", name: "Resource review",
+          stages: [{ id: "editing" }], recommended: true }] }));
+  await page.route("**/api/v1/workflows/*/flowchart", route =>
+    route.fulfill({ path: "tests/workflow.json", contentType: "application/json" }));
+  await page.route("**/api/v1/flows/**", route => route.fulfill({ status: 404 }));
+  await (await findRiver(page)).press("Enter");
+  await page.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Start workflow" });
+  await dialog.getByRole("textbox", { name: "Stage title" }).fill("Check the discharge series");
+  await dialog.getByRole("textbox", { name: "Stage description" }).fill("Compare the station coverage.");
+  await dialog.getByRole("button", { name: "Start workflow", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Resource catalog", exact: true }).click();
+  await findRiver(page);
+  await page.getByRole("option", { name: /River level/ }).click();
+  await page.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const nextDescription = dialog.getByRole("textbox", { name: "Stage description" });
+  await nextDescription.press("Control+Space");
+  await page.getByRole("group", { name: "Recent submissions" })
+    .getByRole("button", { name: "Compare the station coverage." }).click();
+  await expect(nextDescription).toHaveValue("Compare the station coverage.");
+});
+
 test("aligns the editor footer controls across desktop and mobile widths", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
@@ -211,6 +327,19 @@ test("aligns the editor footer controls across desktop and mobile widths", async
     expect(check.y).toBeCloseTo(field.y, 0);
     expect(saveVersion.y).toBeCloseTo(replace.y, 0);
   }
+});
+
+test("shows resource labels and workflow context while retaining the URN as a tooltip", async ({ page }) => {
+  await dashboard(page, ["READ", "UPDATE"]);
+  await page.route("**/api/v1/flows/catalog", route => route.fulfill({ json: [
+    { id: "review", assetUrn: urn, assetType: "RESOURCE", assetLabel: "River flow", name: "Resource review",
+      title: "Editorial preparation", stage: "editing", editing: true },
+  ] }));
+  await page.getByRole("link", { name: "Workflows", exact: true }).click();
+  const row = page.getByRole("button", { name: /River flow.*Resource review.*Editorial preparation/ });
+  await expect(row).toBeVisible();
+  await expect(row).toHaveAttribute("title", urn);
+  await expect(row).not.toContainText(urn);
 });
 
 test("omits publication when the host authenticated as a shared service", async ({ page }) => {
@@ -241,7 +370,8 @@ test("preselects resource review, previews only the selected definition and hand
     if (route.request().method() === "GET") {
       return route.fulfill({ json: [
         { urn: alternate, name: "Asset review", stages: [{ id: "editing" }] },
-        { urn: workflow, name: "Resource review", recommended: true, stages: [{ id: "editing" }] },
+        { urn: workflow, name: "Resource review",
+          stages: [{ id: "editing", description: "Prepare the resource for an editorial decision." }], recommended: true },
       ] });
     }
     expect(route.request().postDataJSON()).toMatchObject({ workflow, stage: "editing", title: "Review River flow" });
@@ -259,6 +389,8 @@ test("preselects resource review, previews only the selected definition and hand
   const dialog = page.getByRole("dialog", { name: "Start workflow" });
   const choice = dialog.getByRole("combobox", { name: "Workflow", exact: true });
   await expect(choice).toHaveValue(workflow);
+  await expect(dialog.getByRole("textbox", { name: "Stage title" })).toHaveValue("Editing");
+  await expect(dialog.getByRole("textbox", { name: "Stage description" })).toHaveValue("Prepare the resource for an editorial decision.");
   await expect(dialog.locator(".flowchart-canvas .sprotty-edge")).toHaveCount(6);
   expect(diagramRequests).toEqual([workflow]);
   const graphWidth = () => dialog.locator(".flowchart-canvas .sprotty-node").first()

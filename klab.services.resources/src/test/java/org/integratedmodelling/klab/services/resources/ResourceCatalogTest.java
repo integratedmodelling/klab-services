@@ -28,6 +28,10 @@ import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
 import org.integratedmodelling.klab.services.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
+import org.integratedmodelling.klab.services.configuration.ResourcesConfiguration;
+import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
+import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +79,33 @@ class ResourceCatalogTest {
     var hits = provider.searchResourceCatalog("river", 25, administrator);
     assertEquals(List.of(true, false, false), hits.stream().map(ResourceCatalog.Hit::valid).toList());
     verify(store).searchResourceHeaders(eq("river"), eq(25), any());
+    verify(store, never()).getResource(anyString(), any());
+  }
+
+  @Test void workflowCatalogBatchesOnlyVisibleResourceLabels() throws Exception {
+    var reader = user("reader", CRUDOperation.READ);
+    var workflowManager = mock(WorkflowManager.class);
+    var field = ResourcesProvider.class.getDeclaredField("workflowManager");
+    field.setAccessible(true);
+    field.set(provider, workflowManager);
+    String restrictedUrn = "service:data:river:restricted";
+    var restricted = new ResourceInfo();
+    restricted.setUrn(restrictedUrn);
+    restricted.setKnowledgeClass(KnowledgeClass.RESOURCE);
+    restricted.setRights(ResourcePrivileges.create("other"));
+    restricted.getMetadata().put("dc:label", "Restricted title");
+    status.getMetadata().put("dc:title", "River flow");
+    when(workflowManager.catalog(reader)).thenReturn(List.of(
+        new WorkflowManager.CatalogEntry("first", "Resource review", URN, KnowledgeClass.RESOURCE,
+            "Editing", "editing", true, null, null),
+        new WorkflowManager.CatalogEntry("second", "Resource review", restrictedUrn, KnowledgeClass.RESOURCE,
+            "Editing", "editing", true, null, null)));
+    when(store.getResourceHeaders(Set.of(URN, restrictedUrn))).thenReturn(List.of(status, restricted));
+
+    var entries = provider.workflowCatalog(reader);
+    assertEquals("River flow", entries.getFirst().assetLabel());
+    assertNull(entries.getLast().assetLabel());
+    verify(store).getResourceHeaders(Set.of(URN, restrictedUrn));
     verify(store, never()).getResource(anyString(), any());
   }
 
@@ -151,8 +182,28 @@ class ResourceCatalogTest {
     verify(store, never()).storeResource(any(), any());
   }
 
-  @Test void publishedVersionUsesTheRemoteUrnAndStartsUnderReviewWithAnIntendedEditor() throws Exception {
-    var owner = user("owner", CRUDOperation.READ);
+  @Test void publishedVersionUsesTheRemoteUrnAndRecordsTheIntendedEditor() throws Exception {
+    checkResourcePublication(false);
+  }
+
+  @Test void editorPublicationStartsResourceReviewWithAnExistingDefaultConfiguration() throws Exception {
+    checkResourcePublication(true);
+  }
+
+  private void checkResourcePublication(boolean editor) throws Exception {
+    var owner = editor ? user("owner", CRUDOperation.ADMINISTER) : user("owner", CRUDOperation.READ);
+    var workspaces = mock(WorkspaceManager.class);
+    var configuration = new ResourcesConfiguration();
+    assertEquals("resource-review", configuration.getPublicationReviewWorkflow());
+    configuration.setPublicationReviewWorkflow("asset-review");
+    when(workspaces.getConfiguration()).thenReturn(configuration);
+    var workspaceField = ResourcesProvider.class.getDeclaredField("workspaceManager");
+    workspaceField.setAccessible(true);
+    workspaceField.set(provider, workspaces);
+    var workflowManager = mock(WorkflowManager.class);
+    var workflowField = ResourcesProvider.class.getDeclaredField("workflowManager");
+    workflowField.setAccessible(true);
+    workflowField.set(provider, workflowManager);
     when(owner.getUser().isAuthenticated()).thenReturn(true);
     var hostingScope = mock(org.integratedmodelling.klab.api.scope.ServiceScope.class);
     when(hostingScope.getIdentity()).thenReturn(mock(org.integratedmodelling.klab.api.identities.PartnerIdentity.class));
@@ -183,6 +234,14 @@ class ResourceCatalogTest {
     assertEquals(1, persisted.getValue().getReviewStatus());
     assertEquals(Set.of("editor", "owner"), persisted.getValue().getRights().getAllowedUsers());
     verify(adapter).hasValidator(ResourceAdapter.Validator.LifecyclePhase.PostPublication);
+    if (editor) {
+      var initial = org.mockito.ArgumentCaptor.forClass(Flow.State.class);
+      verify(workflowManager).createFlow(eq("resource-review"), initial.capture(), eq(owner));
+      assertEquals(authoritativeUrn, initial.getValue().getAssetUrn());
+      assertEquals("editing", initial.getValue().getSchemaId());
+    } else {
+      verifyNoInteractions(workflowManager);
+    }
   }
 
   @Test void metadataOnlyWriteCannotEditTheDescriptorAndAnOldRevisionCannotDelete() throws Exception {

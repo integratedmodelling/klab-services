@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import StartWorkflowDialog from "../StartWorkflowDialog.vue";
+import SubmittedTextField from "../SubmittedTextField.vue";
+import { submittedTextHistory } from "../submitted-text-history";
 import { defaultStage, openFlow, type Flow } from "../workflow-model";
 import "@klab-dashboard/styles/theme.css";
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId, watch } from "vue";
@@ -94,6 +96,10 @@ const validationSections: Record<string, string> = {
   PARAMETERS: "parameters", INTERFACE: "interface", FILES: "history",
 };
 
+const historyMetadata = new Set([
+  "dc:label", "dc:description", "dc:originator", "dc:creator", "dc:publisher",
+  "im:keywords", "dc:rights", "dc:license", "im:usage", "im:license-text",
+]);
 const metadataIssueFields: Record<string, string> = {
   "dc:label": "label", "dc:description": "description", "dc:originator": "originator",
   "dc:contact": "contact", "dc:license": "license", "im:usage": "usage", "im:license-text": "licenseText",
@@ -409,10 +415,18 @@ async function save(temporary = false) {
     rules.value = pendingRules;
     return true;
   }
+  const history = submittedTextHistory(props.context.auth);
   saving.value = true;
   try {
     const retainedFiles = retainedFileIndices(current);
     await api.save(current.urn, current.revision, version.value, temporary, fields, retainedFiles, newFiles.value);
+    const changedMetadata = (fields.metadata ?? {}) as Record<string, unknown>;
+    await history.remember({
+      "resource.localName": fields.localName,
+      ...Object.fromEntries(Object.entries(changedMetadata)
+        .filter(([key, value]) => historyMetadata.has(key) && value !== current.fields.metadata[key])
+        .map(([key, value]) => ["resource." + key, value])),
+    });
     stale.value = true;
     resultQuery.value = undefined;
     feedback.value = canEdit.value && !temporary ? "Resource version saved." : "Resource changes saved.";
@@ -568,8 +582,10 @@ onBeforeUnmount(() => {
             <div v-if="resource.published"><dt>Authoritative resource</dt><dd>{{ resource.authoritativeResourceUrn || 'Published' }}</dd></div>
           </dl>
           <div class="field-grid">
-            <q-input outlined label="Local name" :model-value="text(draft.localName)" :readonly="!canEdit || locked"
-              @update:model-value="draft.localName = $event || null" />
+            <SubmittedTextField :auth="context.auth" field="resource.localName" @use="draft.localName = $event">
+              <q-input outlined label="Local name" :model-value="text(draft.localName)" :readonly="!canEdit || locked"
+                @update:model-value="draft.localName = $event || null" />
+            </SubmittedTextField>
             <q-input outlined label="Adapter" :for="id + '-validation-overview.adapter'"
               :error="!!fieldError('overview.adapter')" :error-message="fieldError('overview.adapter')" :model-value="text(resource.fields.adapterType)" readonly />
             <q-input outlined label="Artifact type" :for="id + '-validation-overview.type'"
@@ -582,12 +598,16 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section v-else-if="section === 'metadata'" class="editor-body field-grid" aria-label="Metadata and license">
-          <q-input v-for="field in metadataFields" :key="field.key" outlined :label="field.label" :hint="field.required ? 'Required' : undefined"
-            :for="metadataIssueFields[field.key] ? id + '-validation-metadata.' + metadataIssueFields[field.key] : undefined"
-            :error="!!fieldError('metadata.' + metadataIssueFields[field.key])"
-            :error-message="fieldError('metadata.' + metadataIssueFields[field.key])"
-            :class="{ wide: field.multiline }" :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
-            :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
+          <SubmittedTextField v-for="field in metadataFields" :key="field.key" :auth="context.auth"
+            :field="historyMetadata.has(field.key) ? 'resource.' + field.key : undefined"
+            :class="{ wide: field.multiline }" @use="changeMetadata(field.key, $event)">
+            <q-input outlined :label="field.label" :hint="field.required ? 'Required' : undefined"
+              :for="metadataIssueFields[field.key] ? id + '-validation-metadata.' + metadataIssueFields[field.key] : undefined"
+              :error="!!fieldError('metadata.' + metadataIssueFields[field.key])"
+              :error-message="fieldError('metadata.' + metadataIssueFields[field.key])"
+              :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
+              :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
+          </SubmittedTextField>
           <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
             :for="id + '-validation-metadata.extraMetadata'"
             :error="!!fieldError('metadata.extraMetadata')" :error-message="fieldError('metadata.extraMetadata')" :readonly="!canEditMetadata || locked" class="wide source-field" />

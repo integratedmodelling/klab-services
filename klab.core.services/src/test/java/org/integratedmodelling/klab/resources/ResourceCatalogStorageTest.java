@@ -34,6 +34,9 @@ class ResourceCatalogStorageTest {
       put(store, updated, "hydrology");
       assertEquals(1, store.searchResourceHeaders("discharge", 5, status -> true).size());
       assertTrue(store.recordEditorValidity(urn, true));
+      var headers = store.getResourceHeaders(java.util.Set.of(urn, "service:data:river:missing"));
+      assertEquals(1, headers.size());
+      assertEquals("River discharge", headers.getFirst().getMetadata().get(Metadata.DC_LABEL));
     } finally {
       store.shutdown();
     }

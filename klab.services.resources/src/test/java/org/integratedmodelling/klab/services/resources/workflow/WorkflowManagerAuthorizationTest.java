@@ -494,6 +494,9 @@ class WorkflowManagerAuthorizationTest {
     assertEquals(1, store.assetFlowLookups);
 
     var flow = manager.createFlow(recommended.urn(), asset, editor);
+    var editing = flow.getStates().values().iterator().next();
+    assertEquals("Editing", editing.getTitle());
+    assertEquals("Prepare the resource for an editorial decision.", editing.getDescription());
     assertEquals(2, store.assetFlowLookups);
     var restarted = new WorkflowManager(store);
     assertThrows(WorkflowManager.ActiveWorkflowException.class,
@@ -522,7 +525,12 @@ class WorkflowManagerAuthorizationTest {
     assertEquals("Confirmed against the published source.", decision.getMetadata().get("comment"));
     assertEquals(4, store.assetFlowLookups);
 
-    var next = restarted.createFlow(recommended.urn(), initial(), editor);
+    var authored = initial();
+    authored.setTitle("Editorial review of river flow");
+    authored.setDescription("Check the temporal coverage.");
+    var next = restarted.createFlow(recommended.urn(), authored, editor);
+    assertEquals("Editorial review of river flow", authored.getTitle());
+    assertEquals("Check the temporal coverage.", authored.getDescription());
     assertThrows(WorkflowManager.ActiveWorkflowException.class,
         () -> restarted.reopenFlow(flow.getId(), scope("admin", "ADMIN")));
     request.setSourceStateId(next.getCurrentStateIds().iterator().next());
@@ -531,6 +539,9 @@ class WorkflowManagerAuthorizationTest {
     request.setMetadata(Metadata.create());
     var deciding = restarted.transition(next.getId(), request, editor);
     request.setSourceStateId(deciding.getCurrentStateIds().iterator().next());
+    var decisionStage = deciding.getStates().get(request.getSourceStateId());
+    assertEquals("Decision", decisionStage.getTitle());
+    assertEquals("Decide whether to accept or reject the resource.", decisionStage.getDescription());
     request.setExpectedRevision(deciding.getRevision());
     request.setTransitionId("reject");
     request.setMetadata(Map.of("comment", "Incomplete source documentation."));

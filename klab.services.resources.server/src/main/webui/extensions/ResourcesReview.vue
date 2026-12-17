@@ -2,6 +2,8 @@
 import { browserPageLocation } from "@klab-dashboard/services/page-location";
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from "vue";
 import type {DashboardContext} from "@klab-dashboard/types";
+import SubmittedTextField from "../SubmittedTextField.vue";
+import { submittedTextHistory, workflowTextField } from "../submitted-text-history";
 import ProposalReader from "@klab-dashboard/components/ProposalReader.vue";
 import {reviewError} from "@klab-dashboard/services/review-errors";
 import ReviewCyclesPanel from "./ReviewCyclesPanel.vue";
@@ -259,6 +261,8 @@ async function flowChanged(keepStage = false) {
 
 async function createFlow() {
   if (!showCreation.value || uncertainCreation.value || !newAsset.value.trim() || !newTitle.value.trim() || busy.value || keepDraft()) return;
+  const history = submittedTextHistory(props.context.auth);
+  const title = newTitle.value.trim(), description = newDescription.value.trim();
   const finish = beginOperation("Creating your private bootstrap and loading its preparation tools...", "create");
   try {
     const attachments = await Promise.all([...(newProposal.value ? [uploadPayload(newProposal.value, "bootstrap-proposal")] : []),
@@ -269,9 +273,13 @@ async function createFlow() {
       body: JSON.stringify({
         initialState: {
           schemaId: "bootstrap", assetUrn: newAsset.value.trim(), assetType: "ONTOLOGY",
-          title: newTitle.value.trim(), description: newDescription.value.trim()
+          title, description
         }, attachments
       }),
+    });
+    if (created?.id) await history.remember({
+      [workflowTextField("ontology-review-pilot", "title")]: title,
+      [workflowTextField("ontology-review-pilot", "description")]: description,
     });
     if (disposed) return; // Keep the recovery marker; accepted writes are not canceled on navigation.
     pendingCreation("");
@@ -541,15 +549,21 @@ async function saveProposal() {
 
 async function saveDetails() {
   if (busy.value || !canEdit.value || !detailsDirty.value || !editTitle.value.trim()) return;
+  const history = submittedTextHistory(props.context.auth);
+  const title = editTitle.value.trim(), description = editDescription.value.trim();
   const finish = beginOperation("Saving stage title and description...", "details");
   try {
     const updated = await props.context.api.request<Flow>(stageEndpoint.value, {
       method: "PATCH", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         expectedRevision: detailsRevision.value,
-        title: editTitle.value.trim(),
-        description: editDescription.value.trim()
+        title,
+        description
       })
+    });
+    if (updated?.id) await history.remember({
+      [workflowTextField("ontology-review-pilot", "title")]: title,
+      [workflowTextField("ontology-review-pilot", "description")]: description,
     });
     flow.value = updated;
     emit("details", updated);
@@ -793,11 +807,17 @@ onMounted(async () => {
       <p v-if="creation?.version">New reviews use workflow version {{ creation.version }}.</p>
       <label>Ontology URN<input :disabled="!!uncertainCreation" v-model="newAsset"
                                 placeholder="project.ontology"/></label>
-      <label>Review title<input :disabled="!!uncertainCreation" v-model="newTitle" maxlength="500"
-                                placeholder="What is this review about?" required/></label>
-      <label>Review description<textarea class="prose-input" :disabled="!!uncertainCreation" v-model="newDescription"
-                                         maxlength="16000"
-                                         placeholder="Describe the goals, scope and questions for this review."/></label>
+      <SubmittedTextField :auth="context.auth"
+        :field="workflowTextField('ontology-review-pilot', 'title')" @use="newTitle = $event">
+        <label>Review title<input :disabled="!!uncertainCreation" v-model="newTitle" maxlength="500"
+                                  placeholder="What is this review about?" required/></label>
+      </SubmittedTextField>
+      <SubmittedTextField :auth="context.auth"
+        :field="workflowTextField('ontology-review-pilot', 'description')" @use="newDescription = $event">
+        <label>Review description<textarea class="prose-input" :disabled="!!uncertainCreation" v-model="newDescription"
+                                           maxlength="16000"
+                                           placeholder="Describe the goals, scope and questions for this review."/></label>
+      </SubmittedTextField>
       <div :key="creationInputKey" class="controls">
         <label>Initial proposal file (optional)<input type="file" accept=".json,.yaml,.yml"
                                                       :disabled="!!uncertainCreation"
@@ -867,8 +887,14 @@ onMounted(async () => {
       <summary>1. Review details and materials</summary>
       <fieldset :disabled="busy" class="preparation-section">
         <legend>Stage details</legend>
-        <label>Stage title<input v-model="editTitle" maxlength="500"/></label>
-        <label>Stage description<textarea class="prose-input" v-model="editDescription" maxlength="16000"/></label>
+        <SubmittedTextField :auth="context.auth"
+        :field="workflowTextField('ontology-review-pilot', 'title')" @use="editTitle = $event">
+          <label>Stage title<input v-model="editTitle" maxlength="500"/></label>
+        </SubmittedTextField>
+        <SubmittedTextField :auth="context.auth"
+        :field="workflowTextField('ontology-review-pilot', 'description')" @use="editDescription = $event">
+          <label>Stage description<textarea class="prose-input" v-model="editDescription" maxlength="16000"/></label>
+        </SubmittedTextField>
         <div class="controls">
           <q-btn no-caps color="primary" :disabled="!detailsDirty || !editTitle.trim()" @click="saveDetails">
             {{ savingDetails ? 'Saving stage details...' : 'Save stage details' }}
@@ -1167,7 +1193,7 @@ textarea {
   margin-block-end: 16px;
 }
 
-.preparation-section > label {
+.preparation-section > :is(label, .submitted-text-field) {
   margin-block: 16px;
 }
 

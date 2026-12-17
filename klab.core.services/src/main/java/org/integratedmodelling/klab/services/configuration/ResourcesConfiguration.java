@@ -241,7 +241,8 @@ public class ResourcesConfiguration extends ServiceConfiguration implements Seri
   private Map<String, ComponentConfiguration> componentConfiguration = new HashMap<>();
 
   /** Workflow started automatically for editor submissions; blank disables automatic review. */
-  private String publicationReviewWorkflow = "asset-review";
+  private static final String DEFAULT_PUBLICATION_REVIEW = "resource-review";
+  private String publicationReviewWorkflow = DEFAULT_PUBLICATION_REVIEW;
 
   public String getServicePath() {
     return servicePath;
@@ -289,7 +290,10 @@ public class ResourcesConfiguration extends ServiceConfiguration implements Seri
   }
 
   public void setPublicationReviewWorkflow(String publicationReviewWorkflow) {
-    this.publicationReviewWorkflow = publicationReviewWorkflow;
+    // Upgrade the old built-in default in existing Resources configurations.
+    this.publicationReviewWorkflow = "asset-review".equals(publicationReviewWorkflow)
+        || "klab-asset-review".equals(publicationReviewWorkflow)
+        ? DEFAULT_PUBLICATION_REVIEW : publicationReviewWorkflow;
   }
 
 }

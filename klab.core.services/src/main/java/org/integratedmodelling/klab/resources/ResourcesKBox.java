@@ -321,6 +321,11 @@ public class ResourcesKBox implements WorkflowStore, AutoCloseable {
    * @param version same as in {@link #getResource(String, Version)}
    * @return status or null
    */
+  /** Read catalog headers for a set of asset URNs without loading descriptors. */
+  public List<ResourceInfo> getResourceHeaders(java.util.Collection<String> urns) {
+    return urns.isEmpty() ? List.of() : resourceMetadata.in("urn", urns);
+  }
+
   public ResourceInfo getStatus(String urn, Version version) {
     // TODO handle version
     var ret = resourceMetadata.getById(urn);

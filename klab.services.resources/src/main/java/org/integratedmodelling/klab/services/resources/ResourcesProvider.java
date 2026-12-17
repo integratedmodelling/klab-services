@@ -473,7 +473,23 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   }
 
   public List<WorkflowManager.CatalogEntry> workflowCatalog(UserScope scope) {
-    return workflowManager.catalog(scope);
+    var entries = workflowManager.catalog(scope);
+    boolean administrator = isAllowed(CRUDOperation.ADMINISTER, scope);
+    if (!administrator && !isAllowed(CRUDOperation.READ, scope)) return entries;
+    var urns = entries.stream().filter(entry -> entry.assetType() == KnowledgeClass.RESOURCE)
+        .map(WorkflowManager.CatalogEntry::assetUrn).collect(Collectors.toSet());
+    if (urns.isEmpty()) return entries;
+    var labels = new HashMap<String, String>();
+    for (var header : resourcesKbox.getResourceHeaders(urns)) {
+      if (header.getKnowledgeClass() == KnowledgeClass.RESOURCE
+          && canReadCatalogResource(header, scope, administrator)) {
+        var label = ResourceCatalog.displayLabel(header.getMetadata());
+        if (label != null) labels.put(header.getUrn(), label);
+      }
+    }
+    return entries.stream().map(entry -> entry.assetType() == KnowledgeClass.RESOURCE
+            && labels.containsKey(entry.assetUrn()) ? entry.withAssetLabel(labels.get(entry.assetUrn())) : entry)
+        .toList();
   }
 
   public WorkflowManager.Workbench workflowWorkbench(String id, UserScope scope) {
