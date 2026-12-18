@@ -14,7 +14,8 @@ public community review, acceptance, rejection, and requests for changes. Defini
 service startup.
 
 For Resource assets, the dashboard preselects `resource-review` on a certified remote Resources
-service. After import or publication, open the asset in Resource Catalog and select **Start workflow**.
+service. Open the asset in Resource Catalog and select **Start workflow**. The button is disabled
+while the catalog shows **Reviewing**, including when publication has already set that stage.
 The chooser previews the selected workflow with its versioned diagram. Editors need permission to
 update the resource and an `EDITOR` workflow role with `workflow.permitted` granting
 `resource-review` or `*`. Workflow administrators can also act within their asset permissions.
@@ -31,6 +32,40 @@ for its asset URN and knowledge class, including flows the caller cannot see. Cl
 available in history. The guard changes the number of asset-flow lookups from zero to one per
 chooser request, activation, or reopen attempt. Production uses the asset URN index for this
 lookup. Stage edits and transitions still make zero asset-flow lookups.
+
+In Workspaces, **Split view** disables **Start workflow** while the selected project or document
+has an active flow. A project review leaves its documents available for separate review. Closed
+flows and other visible reviews remain accessible through **Workflows**. Use **Reload from
+service** to refresh the selection after a review changes elsewhere. This refresh makes one
+access request. Each access check still uses one lookup for the project and selected document
+together.
+
+Removing a resource from the catalog also removes its active flows and their attachments. Closed
+flows remain in history and cannot be reopened while the resource is absent. The service checks
+delete permission and the supplied resource revision before looking up flows. Deletion adds one
+indexed lookup per resource (previously zero), even when several reviews exist. This finds
+reviews missing from the catalog summary without scanning unrelated flows. The editor uses the
+stage already present in the catalog response, so the button adds no requests.
+
+Deleting a project also removes its active reviews and the active reviews of its documents,
+including their attachments. A project deletion adds one streaming pass over the workflows
+(previously zero) to find documents that may be missing from the loaded project. A confirmed
+document deletion adds one indexed lookup per change batch (previously zero). The service checks
+the owning project, document type and URN, so a same-named document in another project keeps
+its reviews. Repository changes also check for a surviving source before removing a review.
+
+At startup, after database restoration and before notification or archive replay, the service
+removes active reviews and attachments for missing resources, projects and documents. It
+preserves closed history. The check uses stored resource IDs and the unfiltered workspace
+inventory. It keeps reviews when a project cannot be loaded or a document still has a source
+file. If workspace configuration was reset or loading failed, the service skips workspace
+cleanup. If the inventory query fails, it skips all cleanup until the next startup.
+
+All three asset types share one workflow scan per startup. Adding projects and documents
+keeps that count at one. The service indexes the loaded documents of each reviewed project
+once and checks up to 500 distinct resource IDs per query. In the regression test, 502 active
+resource reviews of 501 resources require two ID queries. No reviews are deleted if either
+query fails.
 
 ## Domain model
 

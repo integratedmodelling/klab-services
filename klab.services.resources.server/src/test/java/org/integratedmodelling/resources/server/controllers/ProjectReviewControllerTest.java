@@ -37,10 +37,10 @@ class ProjectReviewControllerTest {
     verifyNoInteractions(manager);
     var readable = get(endpoint).param("workspace", "local").param("project", "demo").principal(principal);
     when(resources.discussionAccess("demo", null, scope))
-        .thenReturn(new ResourcesProvider.DiscussionAccess(false, false, false, java.util.List.of()));
+        .thenReturn(new ResourcesProvider.DiscussionAccess(false, false, false, false, java.util.List.of()));
     mvc.perform(readable).andExpect(status().isOk()).andExpect(jsonPath("$.canComment").value(false));
     when(resources.discussionAccess("demo", null, scope))
-        .thenReturn(new ResourcesProvider.DiscussionAccess(true, false, false, java.util.List.of()));
+        .thenReturn(new ResourcesProvider.DiscussionAccess(true, false, false, false, java.util.List.of()));
     mvc.perform(readable).andExpect(status().isOk())
         .andExpect(jsonPath("$.canComment").value(true)).andExpect(jsonPath("$.canPropose").value(false))
         .andExpect(jsonPath("$.canUpload").value(false));

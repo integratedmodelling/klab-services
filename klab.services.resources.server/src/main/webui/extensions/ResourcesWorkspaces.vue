@@ -193,7 +193,13 @@ function updateEditorOrientation() {
 }
 const visibleLines = ref<[number, number]>();
 const splitButton = ref<HTMLButtonElement>();
-interface SplitAccess { canComment: boolean; canViewComments: boolean; canStartWorkflow: boolean; workflows: string[] }
+interface SplitAccess {
+  canComment: boolean;
+  canViewComments: boolean;
+  canStartWorkflow: boolean;
+  workflowActive: boolean;
+  workflows: string[];
+}
 const splitAccess = ref<SplitAccess>();
 const commentEndpoint = computed(() => project.value && url("/comments",
   source.value ? { document: source.value.document.id } : {}));
@@ -227,7 +233,7 @@ function onSplitFocusOut(event: FocusEvent) {
 function chooseWorkflow() {
   const document = source.value?.document;
   const asset = document?.urn || project.value?.urn;
-  if (!asset || !splitAccess.value?.canStartWorkflow) return;
+  if (!asset || !splitAccess.value?.canStartWorkflow || splitAccess.value.workflowActive) return;
   closeSplitMenu(true);
   workflowStart.value = { asset, endpoint: url("/workflows", document ? { document: document.id } : {}) };
 }
@@ -236,6 +242,9 @@ function openWorkflow(id: string, stage?: string) {
   openFlow(props.context, id, stage);
 }
 function workflowCreated(flow: Flow) {
+  if (splitAccess.value && flow.status === "ACTIVE" && flow.assetUrn === (source.value?.document.urn || project.value?.urn)) {
+    splitAccess.value.workflowActive = true;
+  }
   workflowStart.value = undefined;
   openWorkflow(flow.id, defaultStage(flow));
 }
@@ -883,10 +892,12 @@ async function saveThenProceed() {
 function reload() {
   const document = source.value?.document;
   navigate(() => { void load(async () => {
+    const endpoint = commentEndpoint.value;
     discard();
     await fetchProject(true);
     if (document && project.value?.documents.some(item => item.id === document.id)) await fetchSource(document);
     else if (document) clearSource();
+    if (endpoint === commentEndpoint.value) await refreshSplitAccess();
   }); });
 }
 function revisionStatus(project: Project | undefined, document: DocumentItem) {
@@ -1234,7 +1245,9 @@ onBeforeUnmount(() => {
               </button>
               <div v-if="splitMenuOpen" id="workspace-split-actions" class="workspace-split-actions" aria-label="Split view actions">
                 <button v-if="splitAccess?.canViewComments" type="button" @click="switchSidePane(false, false, true)">Comment</button>
-                <button v-if="splitAccess?.canStartWorkflow" type="button" @click="chooseWorkflow">Start workflow</button>
+                <button v-if="splitAccess?.canStartWorkflow" type="button" :disabled="splitAccess.workflowActive"
+                        :title="splitAccess.workflowActive ? 'This asset already has an active workflow.' : undefined"
+                        @click="chooseWorkflow">Start workflow</button>
                 <button v-if="splitAccess?.workflows.length" type="button" :aria-expanded="workflowMenuOpen"
                         @click="workflowMenuOpen = !workflowMenuOpen">Workflows <q-icon name="chevron_right"/></button>
                 <div v-if="workflowMenuOpen" class="workspace-workflow-actions" aria-label="Workflows">

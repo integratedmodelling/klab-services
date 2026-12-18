@@ -12,10 +12,14 @@ import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowBeha
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.services.resources.workflow.impl.FlowImpl;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
@@ -23,6 +27,8 @@ import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService.SubmissionMode;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
+import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.AuthoringSource;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
 import org.integratedmodelling.klab.api.services.resources.workflow.Workflow;
 import org.integratedmodelling.klab.api.services.resources.workflow.WorkflowParticipant;
@@ -506,7 +512,11 @@ public class WorkflowManager {
   }
 
   /** Reopen the latest actionable stage. Only workflow administrators may do this. */
-  public synchronized Flow reopenFlow(String flowId, UserScope scope) {
+  public Flow reopenFlow(String flowId, UserScope scope) {
+    return reopenFlow(flowId, scope, flow -> true);
+  }
+
+  public synchronized Flow reopenFlow(String flowId, UserScope scope, Predicate<Flow> targetExists) {
     var participant = WorkflowParticipant.from(scope);
     requireAdmin(participant);
     var flow = Utils.Json.parseObject(Utils.Json.asString(requiredFlow(flowId)), Flow.class);
@@ -518,6 +528,8 @@ public class WorkflowManager {
     var workflow = requiredWorkflowVersion(flow);
     if (ProposalReviewProtocol.enabled(workflow) || ReviewStageProtocol.enabled(workflow))
       throw new KlabIllegalStateException("Proposal review stages and evidence use the transition lifecycle; direct create/delete/reopen is blocked");
+    if (!targetExists.test(flow))
+      throw new KlabIllegalStateException("Cannot reopen a review of a deleted asset");
     requireNoActiveWorkflow(flow.getAssetUrn(), flow.getAssetType());
     var latest =
         flow.getHistory().stream()
@@ -645,6 +657,130 @@ public class WorkflowManager {
     var participant = WorkflowParticipant.from(scope);
     requireAdmin(participant);
     var flow = requiredFlow(id);
+    checkFlowDeletion(flow, scope);
+    removeFlow(flow);
+    return true;
+  }
+
+  /** Startup maintenance, before notification and archive replay. No user visibility filter. */
+  public synchronized int removeOrphanedFlows(Predicate<Flow> missingWorkspaceTarget) {
+    int removed = 0;
+    for (var flow : kbox.orphanedFlows(missingWorkspaceTarget)) {
+      try {
+        if (stageLifecycleHandler != WorkflowStageLifecycleHandler.NO_OP) {
+          hydrateCoordinates(flow);
+          checkFlowDeletion(flow, null);
+        }
+        removeFlow(flow);
+        removed++;
+      } catch (RuntimeException failure) {
+        Logging.INSTANCE.warn("Could not complete orphan review cleanup for flow " + flow.getId(), failure);
+      }
+    }
+    return removed;
+  }
+
+  private void removeFlow(Flow flow) {
+    deleteAggregate(flow);
+    boolean payloadCleanup = deletePayloads(flow);
+    boolean catalogCleanup = kbox.removeResourceInfoForFlow(flow);
+    if (!payloadCleanup || !catalogCleanup)
+      throw new KlabIllegalStateException(
+          "Flow was deleted, but attachment or resource catalog cleanup did not complete");
+  }
+
+  /**
+   * The provider has authorized and revision-checked the resource deletion. Use the same
+   * lock as workflow creation and transitions, including for reviews hidden from the caller.
+   * The catalog operation removes the entire status record, so there is no summary to rewrite.
+   */
+  public synchronized boolean deleteCatalogResource(
+      String urn, UserScope scope, BooleanSupplier removeResource) {
+    var active = activeFlows(urn, KlabAsset.KnowledgeClass.RESOURCE).toList();
+    return deleteWithReviews(urn, active, scope, removeResource, true);
+  }
+
+  /** Include documents no longer listed in the project (e.g. sources that failed to load). */
+  public synchronized boolean deleteProject(String project, UserScope scope, BooleanSupplier removeProject) {
+    var active = new ArrayList<Flow>();
+    kbox.visitActiveFlows(flow -> {
+      var target = WorkspaceReviewTarget.of(flow);
+      if (target != null && project.equals(target.project())) active.add(flow);
+    });
+    return deleteWithReviews(project, active, scope, removeProject, false);
+  }
+
+  /** Apply only confirmed deletes, including repository changes reported in multiple workspaces. */
+  public synchronized void removeDeletedDocumentFlows(
+      String project, String workspace, List<ResourceSet> changes, UserScope scope, Predicate<Flow> missing) {
+    var deleted = new java.util.HashSet<WorkspaceReviewTarget>();
+    var urns = new java.util.HashSet<String>();
+    for (var set : changes) {
+      for (var change : Utils.Resources.collectChanges(set)) {
+        if (change.getOperation() != CRUDOperation.DELETE || !project.equals(change.getProjectUrn())
+            || !WorkspaceReviewTarget.isDocument(change.getKnowledgeClass())) continue;
+        var urn = change.getResourceUrn();
+        deleted.add(new WorkspaceReviewTarget(project, change.getKnowledgeClass(), urn, null));
+        urns.add(urn);
+        urns.add(project + "/" + urn);
+        if (workspace != null) urns.add(workspace + "/" + project + "/" + urn);
+        if (AuthoringSource.id(change) != null) {
+          deleted.add(new WorkspaceReviewTarget(project, change.getKnowledgeClass(), urn, AuthoringSource.id(change)));
+          urns.add(AuthoringSource.selector(change));
+        }
+      }
+    }
+    if (urns.isEmpty()) return;
+    for (var flow : kbox.listFlowsForAssets(urns)) {
+      if (flow.getStatus() != Flow.Status.ACTIVE || !deleted.contains(WorkspaceReviewTarget.of(flow))
+          || !missing.test(flow)) continue;
+      if (stageLifecycleHandler != WorkflowStageLifecycleHandler.NO_OP) {
+        hydrateCoordinates(flow);
+        checkFlowDeletion(flow, scope);
+      }
+      removeFlow(flow);
+    }
+  }
+
+  private boolean deleteWithReviews(String urn, List<Flow> active, UserScope scope,
+      BooleanSupplier removeAsset, boolean removesStatus) {
+    if (active.isEmpty()) return removeAsset.getAsBoolean();
+    if (stageLifecycleHandler != WorkflowStageLifecycleHandler.NO_OP) {
+      for (var flow : active) {
+        hydrateCoordinates(flow);
+        checkFlowDeletion(flow, scope);
+      }
+    }
+
+    // Keep payloads intact until both the aggregates and the asset have been removed.
+    var removed = new ArrayList<Flow>();
+    boolean committed = false;
+    try {
+      for (var flow : active) {
+        deleteAggregate(flow);
+        removed.add(flow);
+      }
+      committed = removeAsset.getAsBoolean();
+    } finally {
+      if (!committed) {
+        boolean restored = true;
+        for (var flow : removed) restored &= kbox.putFlow(flow);
+        if (!restored)
+          throw new KlabIllegalStateException("Could not restore all reviews for " + urn);
+      }
+    }
+    if (!committed) return false;
+    boolean cleaned = true;
+    for (var flow : removed) {
+      cleaned &= deletePayloads(flow);
+      if (!removesStatus) cleaned &= kbox.removeResourceInfoForFlow(flow);
+    }
+    if (!cleaned)
+      throw new KlabIllegalStateException("Asset and reviews were deleted, but cleanup did not complete");
+    return true;
+  }
+
+  private void checkFlowDeletion(Flow flow, UserScope scope) {
     var workflow = requiredWorkflowVersion(flow);
 
     // Run every veto-capable lifecycle callback before removing any persistent data.
@@ -652,11 +788,14 @@ public class WorkflowManager {
       notifyStageDeleting(
           flow, state, workflow, requiredStateSchema(workflow, state.getSchemaId()), scope);
     }
+  }
 
-    // Do not destroy payloads if the aggregate delete fails. Once the aggregate is gone,
-    // remaining payloads are inaccessible through workflow APIs even if cleanup fails.
-    if (!kbox.deleteFlow(id))
-      throw new KlabIllegalStateException("Cannot delete flow " + id);
+  private void deleteAggregate(Flow flow) {
+    if (!kbox.deleteFlow(flow.getId()))
+      throw new KlabIllegalStateException("Cannot delete flow " + flow.getId());
+  }
+
+  private boolean deletePayloads(Flow flow) {
     var attachmentIds = new java.util.LinkedHashSet<String>();
     for (var state : flow.getStates().values())
       for (var attachment : state.getAttachments()) attachmentIds.add(attachment.getId());
@@ -671,11 +810,7 @@ public class WorkflowManager {
       if (attachmentId != null && kbox.getWorkflowAttachment(attachmentId) != null
           && !kbox.deleteWorkflowAttachment(attachmentId)) payloadCleanup = false;
     }
-    boolean catalogCleanup = kbox.removeResourceInfoForFlow(flow);
-    if (!payloadCleanup || !catalogCleanup)
-      throw new KlabIllegalStateException(
-          "Flow was deleted, but attachment or resource catalog cleanup did not complete");
-    return true;
+    return payloadCleanup;
   }
 
   public List<Flow> listFlows(boolean includeClosed, UserScope scope) {
@@ -737,9 +872,12 @@ public class WorkflowManager {
   }
 
   private void requireNoActiveWorkflow(String assetUrn, KlabAsset.KnowledgeClass type) {
-    if (kbox.listFlowsForAssets(java.util.Set.of(assetUrn)).stream()
-        .anyMatch(flow -> flow.getAssetType() == type && flow.getStatus() == Flow.Status.ACTIVE))
-      throw new ActiveWorkflowException();
+    if (activeFlows(assetUrn, type).findAny().isPresent()) throw new ActiveWorkflowException();
+  }
+
+  private Stream<Flow> activeFlows(String assetUrn, KlabAsset.KnowledgeClass type) {
+    return kbox.listFlowsForAssets(Set.of(assetUrn)).stream()
+        .filter(flow -> flow.getAssetType() == type && flow.getStatus() == Flow.Status.ACTIVE);
   }
 
   public record TransitionOption(String id, String target, String label, String blocked,
@@ -822,18 +960,22 @@ public class WorkflowManager {
 
   public record FlowReference(String id, String assetUrn, KlabAsset.KnowledgeClass assetType) {}
 
-  public record DiscussionAccess(boolean contributor, boolean editor, List<String> workflows) {}
+  public record DiscussionAccess(boolean contributor, boolean editor, boolean workflowActive, List<String> workflows) {}
 
   public DiscussionAccess discussionAccess(String project, String document, KlabAsset.KnowledgeClass type, UserScope scope) {
     var actor = WorkflowParticipant.from(scope);
     var ids = new java.util.TreeSet<String>();
     boolean contributor = false;
     boolean editor = false;
+    boolean workflowActive = false;
     var targets = document == null || project.equals(document) ? Set.of(project) : Set.of(project, document);
     for (var flow : kbox.listFlowsForAssets(targets)) {
       boolean projectFlow = flow.getAssetType() == KlabAsset.KnowledgeClass.PROJECT && project.equals(flow.getAssetUrn());
       boolean documentFlow = type != null && flow.getAssetType() == type && Objects.equals(document, flow.getAssetUrn());
       if (!projectFlow && !documentFlow) continue;
+      // Creation is blocked even by a private flow, but only on the selected asset.
+      if ((document == null ? projectFlow : documentFlow) && flow.getStatus() == Flow.Status.ACTIVE)
+        workflowActive = true;
       var workflow = requiredWorkflowVersion(flow);
       if (!canSee(flow, workflow, actor)) continue;
       ids.add(flow.getId());
@@ -845,7 +987,7 @@ public class WorkflowManager {
       if (eligible && actor.getRoles().contains(WorkflowRole.EDITOR)) editor = true;
       if (eligible && actor.hasAnyRole(Set.of(WorkflowRole.EDITOR, WorkflowRole.REVIEWER))) contributor = true;
     }
-    return new DiscussionAccess(contributor, editor, List.copyOf(ids));
+    return new DiscussionAccess(contributor, editor, workflowActive, List.copyOf(ids));
   }
 
   public List<FlowReference> listFlowReferences(UserScope scope) {

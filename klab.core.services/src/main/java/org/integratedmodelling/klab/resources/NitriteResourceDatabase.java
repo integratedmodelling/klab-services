@@ -4,7 +4,9 @@ import static org.dizitart.no2.filters.FluentFilter.where;
 
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.dizitart.no2.Nitrite;
 import org.dizitart.no2.collection.UpdateOptions;
 import org.dizitart.no2.common.mapper.JacksonMapper;
@@ -39,6 +41,14 @@ public final class NitriteResourceDatabase extends TypedResourceDatabase {
     }
     return new Repository<>() {
       @Override public T getById(String id) { return repository.getById(id); }
+      @Override public Set<String> existingIds(Collection<String> ids) {
+        if (ids.isEmpty()) return Set.of();
+        var field = entity.getIdField().getFieldName();
+        var result = new HashSet<String>();
+        var matches = repository.getDocumentCollection().find(where(field).in(ids.toArray(String[]::new)));
+        for (var document : matches) result.add(document.get(field, String.class));
+        return result;
+      }
       @Override public boolean put(T value) {
         return repository.update(value, true).getAffectedCount() == 1;
       }

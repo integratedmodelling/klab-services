@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
 import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
+import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
@@ -25,6 +26,9 @@ import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.components.ComponentRegistry;
+import org.integratedmodelling.klab.indexing.ResourceIndexer;
+import org.integratedmodelling.klab.resources.NitriteResourceDatabase;
+import org.integratedmodelling.klab.resources.ResourceDatabase;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
 import org.integratedmodelling.klab.services.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.services.resources.library.ResourceLicensePresets;
@@ -32,7 +36,9 @@ import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
 import org.integratedmodelling.klab.services.configuration.ResourcesConfiguration;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
 import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowStageLifecycleHandler;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
+import org.integratedmodelling.klab.api.services.resources.workflow.impl.FlowImpl;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,10 +52,17 @@ class ResourceCatalogTest {
   private final ResourceInfo status = new ResourceInfo();
   private final ResourceImpl descriptor = new ResourceImpl();
 
-  @BeforeEach void setUp() throws Exception {
+  private void useCatalog(ResourcesKBox catalog, WorkflowManager manager) throws Exception {
     var field = ResourcesProvider.class.getDeclaredField("resourcesKbox");
     field.setAccessible(true);
-    field.set(provider, store);
+    field.set(provider, catalog);
+    var workflows = ResourcesProvider.class.getDeclaredField("workflowManager");
+    workflows.setAccessible(true);
+    workflows.set(provider, manager);
+  }
+
+  @BeforeEach void setUp() throws Exception {
+    useCatalog(store, null);
     var configuration = mock(ServiceConfiguration.class);
     when(configuration.getPermissions()).thenReturn(Map.of());
     doReturn(configuration).when(provider).getServiceConfiguration();
@@ -290,6 +303,7 @@ class ResourceCatalogTest {
   }
 
   @Test void metadataOnlyWriteCannotEditTheDescriptorAndAnOldRevisionCannotDelete() throws Exception {
+    useCatalog(store, new WorkflowManager(store));
     var reader = user("reader", CRUDOperation.READ);
     var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
     var administrator = user("administrator", CRUDOperation.ADMINISTER);
@@ -308,9 +322,184 @@ class ResourceCatalogTest {
     assertThrows(ConcurrentModificationException.class, () -> provider.deleteCatalogResource(URN, revision, administrator));
     assertThrows(KlabResourceAccessException.class,
         () -> provider.deleteCatalogResource(URN, ResourceCatalog.Revision.of(descriptor), reader));
+    verify(store, never()).listFlowsForAssets(any());
     when(store.removeCatalogResource(URN)).thenReturn(true);
     provider.deleteCatalogResource(URN, ResourceCatalog.Revision.of(descriptor), administrator);
     verify(store).removeCatalogResource(URN);
+    verify(store).listFlowsForAssets(Set.of(URN));
+    verify(store, never()).listFlows();
+  }
+
+  @Test void startupChecksDistinctTargetsInBatchesBeforeDeletingAnything() throws Exception {
+    var db = mock(ResourceDatabase.class);
+    ResourceDatabase.Repository<FlowImpl> flows = mock();
+    ResourceDatabase.Repository<ResourceImpl> resources = mock();
+    when(db.repository(any())).thenAnswer(call -> {
+      org.dizitart.no2.repository.EntityDecorator<?> entity = call.getArgument(0);
+      return switch (entity.getEntityName()) {
+        case "workflowFlows" -> flows;
+        case "resources" -> resources;
+        default -> mock(ResourceDatabase.Repository.class);
+      };
+    });
+    doAnswer(call -> {
+      ResourceDatabase.Visitor<FlowImpl> visitor = call.getArgument(0);
+      for (int i = 0; i < 502; i++) {
+        var flow = new FlowImpl();
+        flow.setId("review-" + i);
+        flow.setAssetType(KnowledgeClass.RESOURCE);
+        flow.setAssetUrn(URN + (i % 501));
+        visitor.accept(flow);
+      }
+      return null;
+    }).when(flows).visit(any());
+    when(resources.existingIds(any())).thenReturn(Set.of()).thenThrow(new IllegalStateException("Offline"));
+    var box = spy(new ResourcesKBox(db, false, null));
+    var manager = new WorkflowManager(box);
+    assertThrows(IllegalStateException.class, () -> manager.removeOrphanedFlows(flow -> false));
+    verify(flows).visit(any());
+    verify(resources).existingIds(argThat(ids -> ids.size() == 500));
+    verify(resources).existingIds(argThat(ids -> ids.size() == 1));
+    verifyNoMoreInteractions(resources);
+    verify(box, never()).deleteFlow(anyString());
+  }
+
+  @Test void startupRemovesLegacyOrphansOnceAndPreservesLiveAndClosedReviews(@TempDir Path home) {
+    var database = home.resolve("resources.db");
+    try (var box = new ResourcesKBox(new NitriteResourceDatabase(database), false, ResourceIndexer::create)) {
+      assertTrue(box.storeResource(descriptor, status));
+      var flow = new FlowImpl();
+      flow.setWorkflowId("resource-review");
+      flow.setWorkflowVersion("1.0");
+      flow.setAssetType(KnowledgeClass.RESOURCE);
+      flow.setAssetUrn(URN);
+      flow.setId("orphan");
+      var stage = Flow.State.create();
+      stage.setId("editing");
+      var attachment = new FlowImpl.AttachmentImpl();
+      attachment.setId("evidence");
+      stage.getAttachments().add(attachment);
+      flow.getStates().put(stage.getId(), stage);
+      assertTrue(box.putFlow(flow));
+      assertTrue(box.putWorkflowAttachment("evidence", "orphan", "editing", new byte[] {1}));
+      flow.getStates().clear();
+      flow.setId("other-orphan");
+      assertTrue(box.putFlow(flow));
+      flow.setId("history");
+      flow.setStatus(Flow.Status.CLOSED);
+      assertTrue(box.putFlow(flow));
+      flow.setId("project");
+      flow.setAssetType(KnowledgeClass.PROJECT);
+      flow.setStatus(Flow.Status.ACTIVE);
+      assertTrue(box.putFlow(flow));
+      // Reproduce the old catalog deletion path, bypassing the provider.
+      assertTrue(box.removeCatalogResource(URN));
+      descriptor.setUrn(URN + "-live");
+      assertTrue(box.putResource(descriptor)); // no status or search visibility required
+      flow.setAssetType(KnowledgeClass.RESOURCE);
+      flow.setId("live");
+      flow.setAssetUrn(descriptor.getUrn());
+      assertTrue(box.putFlow(flow));
+      flow.setId("versioned");
+      flow.setAssetUrn(descriptor.getUrn() + "@1.0.0");
+      assertTrue(box.putFlow(flow));
+    }
+
+    for (int startup = 0; startup < 2; startup++) {
+      try (var box = spy(new ResourcesKBox(new NitriteResourceDatabase(database), false, ResourceIndexer::create))) {
+        var workflows = new WorkflowManager(box);
+        assertEquals(startup == 0 ? 2 : 0, workflows.removeOrphanedFlows(flow -> false));
+        verify(box).orphanedFlows(any());
+        verify(box, never()).listResourcesUrns();
+        verify(box, never()).getResource(anyString(), any());
+        verify(box, times(startup == 0 ? 2 : 0)).deleteFlow(anyString());
+        assertNull(box.getFlow("orphan"));
+        assertNull(box.getFlow("other-orphan"));
+        assertNull(box.getWorkflowAttachment("evidence"));
+        assertNull(box.getStatus(URN, null));
+        for (var id : List.of("history", "project", "live", "versioned")) assertNotNull(box.getFlow(id));
+      }
+    }
+  }
+
+  @Test void catalogDeletionRemovesOnlyOpenResourceReviewsAndTheirAttachments(@TempDir Path home)
+      throws Exception {
+    var admin = user("administrator", CRUDOperation.ADMINISTER);
+    when(admin.getUser().isAuthenticated()).thenReturn(true);
+    doReturn(true).when(provider).resourceReviewEnabled();
+    var database = home.resolve("resources.db");
+    String reviewId, attachmentId;
+    try (var box = spy(new ResourcesKBox(new NitriteResourceDatabase(database), false, ResourceIndexer::create))) {
+      useCatalog(box, new WorkflowManager(box));
+      assertTrue(box.storeResource(descriptor, status));
+      var initial = Flow.State.create();
+      initial.setSchemaId("editing");
+      initial.setAssetType(KnowledgeClass.RESOURCE);
+      initial.setAssetUrn(URN);
+      var review = provider.createFlow("resource-review", initial, admin);
+      reviewId = review.getId();
+      var upload = Flow.AttachmentUpload.create();
+      upload.setType("supporting-material");
+      upload.setFileName("notes.txt");
+      upload.setMediaType("text/plain");
+      upload.setContent(new byte[] {1, 2, 3});
+      attachmentId = provider.addFlowAttachment(reviewId, initial.getId(), upload, admin).getId();
+      assertEquals(ResourceInfo.Stage.REVIEWING, box.getStatus(URN, null).getStage());
+
+      // Older catalogs can contain multiple open flows, including ones missing from the summary.
+      var copy = box.getFlow(reviewId);
+      copy.getStates().values().forEach(state -> state.getAttachments().clear());
+      copy.setId("legacy");
+      assertTrue(box.putFlow(copy));
+      copy.setId("history");
+      copy.setStatus(Flow.Status.CLOSED);
+      assertTrue(box.putFlow(copy));
+      copy.setId("different-type");
+      copy.setStatus(Flow.Status.ACTIVE);
+      copy.setAssetType(KnowledgeClass.PROJECT);
+      assertTrue(box.putFlow(copy));
+      copy.setId("another-resource");
+      copy.setAssetUrn(URN + "-other");
+      copy.setAssetType(KnowledgeClass.RESOURCE);
+      assertTrue(box.putFlow(copy));
+
+      var revision = ResourceCatalog.Revision.of(descriptor);
+      useCatalog(box, new WorkflowManager(box, new WorkflowStageLifecycleHandler() {
+        @Override public void beforeStageDeleted(Context context) {
+          throw new IllegalStateException("Deletion veto");
+        }
+      }));
+      assertThrows(KlabIllegalStateException.class, () -> provider.deleteCatalogResource(URN, revision, admin));
+      verify(box, never()).deleteFlow(anyString());
+      verify(box, never()).removeCatalogResource(anyString());
+
+      useCatalog(box, new WorkflowManager(box));
+      doReturn(false).doCallRealMethod().when(box).removeCatalogResource(URN);
+      assertTrue(org.integratedmodelling.common.utils.Utils.Notifications.hasErrors(
+          provider.deleteCatalogResource(URN, revision, admin).getNotifications()));
+      assertNotNull(box.getFlow(reviewId));
+      assertNotNull(box.getFlow("legacy"));
+      assertArrayEquals(upload.getContent(), box.getWorkflowAttachment(attachmentId));
+      clearInvocations(box);
+      provider.deleteCatalogResource(URN, revision, admin);
+      verify(box).listFlowsForAssets(Set.of(URN));
+      verify(box, never()).listFlows();
+      verify(box, never()).putStatus(any());
+      var workspaceField = ResourcesProvider.class.getDeclaredField("workspaceManager");
+      workspaceField.setAccessible(true);
+      workspaceField.set(provider, mock(WorkspaceManager.class));
+      assertThrows(KlabIllegalStateException.class, () -> provider.reopenFlow("history", admin));
+    }
+    try (var box = new ResourcesKBox(new NitriteResourceDatabase(database), false, ResourceIndexer::create)) {
+      assertNull(box.getStatus(URN, null));
+      assertNull(box.getResource(URN, Version.ANY_VERSION));
+      assertNull(box.getFlow(reviewId));
+      assertNull(box.getFlow("legacy"));
+      assertNull(box.getWorkflowAttachment(attachmentId));
+      assertNotNull(box.getFlow("history"));
+      assertNotNull(box.getFlow("different-type"));
+      assertNotNull(box.getFlow("another-resource"));
+    }
   }
 
   @Test void malformedDraftFieldsReportEditorLocationsAndDoNotWrite() throws Exception {

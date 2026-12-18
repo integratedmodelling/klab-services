@@ -18,6 +18,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EStructuralFeature;
@@ -81,6 +83,8 @@ import org.integratedmodelling.klab.runtime.language.KimOntologyVisitor;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.ResourcesConfiguration;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
+import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
+import org.integratedmodelling.klab.services.resources.workflow.WorkspaceReviewTarget;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
 import org.integratedmodelling.klab.runtime.language.WorldviewValidationScope;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -1301,6 +1305,8 @@ public class WorkspaceManager {
   private ResourcesConfiguration configuration;
   private final Map<String, Long> lastProjectUpdates = new HashMap<>();
   private final List<Pair<String, Version>> unresolvedProjects = new ArrayList<>();
+  private boolean reviewInventoryReady;
+  private volatile BiConsumer<String, List<ResourceSet>> documentDeletionListener;
   private final ResourcesKBox resourcesKbox;
 
   // TODO fix the API - just pass the service, get options and scope from it like the kbox
@@ -1316,7 +1322,7 @@ public class WorkspaceManager {
     this.startupOptions = options;
     this.resourcesKbox = resourcesKbox;
     readConfiguration(options);
-    loadWorkspace();
+    if (!loadWorkspace()) reviewInventoryReady = false;
     scheduler.scheduleAtFixedRate(this::checkForProjectUpdates, 1, 1, TimeUnit.MINUTES);
   }
 
@@ -1361,6 +1367,7 @@ public class WorkspaceManager {
         this.configuration =
             org.integratedmodelling.common.utils.Utils.YAML.load(
                 config, ResourcesConfiguration.class);
+        reviewInventoryReady = true;
       } catch (Exception e) {
         Logging.INSTANCE.warn("Configuration file is being reset after corruption was detected");
         Utils.Files.deleteQuietly(config);
@@ -1859,6 +1866,58 @@ public class WorkspaceManager {
     return this.configuration;
   }
 
+  /** One short-lived inventory per cleanup. Never use a caller's filtered workspace view. */
+  public synchronized Predicate<Flow> missingReviewTargets() {
+    if (!reviewInventoryReady) return flow -> false;
+    return missingWorkspaceTargets();
+  }
+
+  /** Also used for changes made during this session, including to newly created projects. */
+  public synchronized Predicate<Flow> missingWorkspaceTargets() {
+    if (loading.get()) return flow -> false;
+    var known = new HashSet<>(projectDescriptors.keySet());
+    configuration.getWorkspaces().values().forEach(known::addAll);
+    unresolvedProjects.forEach(project -> known.add(project.getFirst()));
+    var local = new HashMap<String, FileProjectStorage>();
+    projectDescriptors.forEach((name, descriptor) -> {
+      if (descriptor.storage instanceof FileProjectStorage storage) local.put(name, storage);
+    });
+    var loaded = new HashMap<>(projects);
+    var documents = new HashMap<String, Set<WorkspaceReviewTarget>>();
+    var checked = new HashMap<WorkspaceReviewTarget, Boolean>();
+    return flow -> {
+      var target = WorkspaceReviewTarget.of(flow);
+      if (target == null) return false;
+      if (!known.contains(target.project())) return true;
+      if (target.type() == KlabAsset.KnowledgeClass.PROJECT) return false;
+      var storage = local.get(target.project());
+      var project = loaded.get(target.project());
+      if (storage == null || project == null) return false;
+      var index = documents.computeIfAbsent(target.project(), name -> {
+        var result = new HashSet<WorkspaceReviewTarget>();
+        for (var document : project.allDocuments()) {
+          var type = KlabAsset.classify(document);
+          result.add(new WorkspaceReviewTarget(name, type, document.getUrn(), null));
+          if (AuthoringSource.id(document) != null)
+            result.add(new WorkspaceReviewTarget(name, type, document.getUrn(), AuthoringSource.id(document)));
+        }
+        return result;
+      });
+      if (index.contains(target)) return false;
+      return checked.computeIfAbsent(target, key -> {
+        // A parse error or an unavailable checkout is not proof of deletion.
+        var root = storage.getRootFolder().toPath();
+        if (!java.nio.file.Files.isReadable(root.resolve("META-INF/manifest.json"))) return false;
+        var path = key.source() == null
+            ? ProjectStorage.getRelativeFilePath(key.urn(), key.type().getResourceType()) : key.source();
+        var file = root.resolve(path).normalize();
+        if (!file.startsWith(root) || !java.nio.file.Files.notExists(file)) return false;
+        return !path.endsWith(".kactors")
+            || java.nio.file.Files.notExists(root.resolve(path.substring(0, path.length() - 1)));
+      });
+    };
+  }
+
   public List<KActorsBehavior> getBehaviors() {
 
     if (_behaviorOrder == null) {
@@ -2278,7 +2337,21 @@ public class WorkspaceManager {
    * @param project
    * @param changes
    */
-  public synchronized List<ResourceSet> handleFileChange(
+  public List<ResourceSet> handleFileChange(
+      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes) {
+    var result = applyFileChanges(project, changes);
+    if (documentDeletionListener != null && !result.isEmpty()
+        && changes.stream().anyMatch(change -> change.getSecond() == CRUDOperation.DELETE)) {
+      documentDeletionListener.accept(project, result);
+    }
+    return result;
+  }
+
+  public void setDocumentDeletionListener(BiConsumer<String, List<ResourceSet>> listener) {
+    documentDeletionListener = listener;
+  }
+
+  private synchronized List<ResourceSet> applyFileChanges(
       String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes) {
 
     if (loading.get()) {
@@ -4370,19 +4443,23 @@ public class WorkspaceManager {
     return this.observableParser.parseObservable(observableDefinition);
   }
 
-  public boolean removeProject(String projectName) {
+  public synchronized boolean removeProject(String projectName) {
     ResourcesConfiguration.ProjectConfiguration configuration =
         this.configuration.getProjectConfiguration().get(projectName);
-    var project = this.projectDescriptors.remove(projectName);
-    if (project != null && project.storage != null) {
-      Workspace workspace = getWorkspace(project.workspace);
-      Utils.Files.deleteQuietly(configuration.getLocalPath());
-      if (this.configuration.getWorkspaces().get(project.workspace) != null) {
-        this.configuration.getWorkspaces().get(project.workspace).remove(projectName);
-      }
-      workspace.getProjects().remove(project.externalProject);
-      saveConfiguration();
+    var project = this.projectDescriptors.get(projectName);
+    if (project == null || project.storage == null || configuration == null || configuration.getLocalPath() == null)
+      return false;
+    Workspace workspace = getWorkspace(project.workspace);
+    Utils.Files.deleteQuietly(configuration.getLocalPath());
+    if (!java.nio.file.Files.notExists(configuration.getLocalPath().toPath())) return false;
+    projectDescriptors.remove(projectName);
+    projects.remove(projectName);
+    this.configuration.getProjectConfiguration().remove(projectName);
+    if (this.configuration.getWorkspaces().get(project.workspace) != null) {
+      this.configuration.getWorkspaces().get(project.workspace).remove(projectName);
     }
+    workspace.getProjects().removeIf(member -> projectName.equals(member.getUrn()));
+    saveConfiguration();
 
     // rebuild all
     loadWorkspace();

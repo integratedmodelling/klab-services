@@ -31,7 +31,7 @@ public class ProjectDiscussionController {
   }
 
   public record Access(boolean canComment, boolean canViewComments, boolean canStartWorkflow,
-                       List<String> workflows) {}
+                       boolean workflowActive, List<String> workflows) {}
   public record Entry(CommentThread thread, boolean canResolve, boolean orphaned, StatementLocation statement) {}
   public record StatementLocation(String revision, String label, int start, int end) {}
   public record Cursor(String revision, int offset) {}
@@ -83,7 +83,7 @@ public class ProjectDiscussionController {
     var target = target(workspace, project, document, principal);
     var rights = target.rights();
     boolean view = rights.canComment() || rights.canModerate() || target.threads().stream().anyMatch(target::canResolve);
-    return new Access(rights.canComment(), view, rights.canStartWorkflow(), rights.workflows());
+    return new Access(rights.canComment(), view, rights.canStartWorkflow(), rights.workflowActive(), rights.workflows());
   }
 
   @GetMapping

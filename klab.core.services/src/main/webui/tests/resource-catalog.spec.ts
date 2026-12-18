@@ -108,7 +108,7 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     }
     if (url.pathname.endsWith("/resource-catalog")) {
       return route.fulfill({ json: [
-        ...removed ? [] : [{ urn: sourceUrn, label: "River flow", stage: "STAGING", description: "Daily discharge measurements", valid: true }],
+        ...removed ? [] : [{ urn: sourceUrn, label: "River flow", stage: resource.stage, description: "Daily discharge measurements", valid: true }],
         { urn: second, label: "River level", stage: "STAGING", valid: false },
       ].filter(hit => hit.label.toLowerCase().includes(url.searchParams.get("q") || "")) });
     }
@@ -137,10 +137,11 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
       resource.revision = { version: "1.0.1", timestamp: 101 };
       return route.fulfill({ json: { notifications: [] } });
     }
-    return route.fulfill({ json: { ...resource, urn: url.searchParams.get("urn") } });
+    const requestedUrn = url.searchParams.get("urn");
+    return route.fulfill({ json: { ...resource, urn: requestedUrn, stage: requestedUrn === second ? "STAGING" : resource.stage } });
   });
   await page.goto("/ui/resource-catalog", { waitUntil: "domcontentloaded" });
-  return { requests, writes, initialMetadata: resource.fields.metadata };
+  return { requests, writes, resource, initialMetadata: resource.fields.metadata };
 }
 
 test("validates the draft and submits only the saved resource to a shared service", async ({ page }) => {
@@ -457,10 +458,10 @@ test("remembers submitted text across tabs and sessions by account and service",
 });
 
 test("recalls submitted review details when starting a workflow on another resource", async ({ page }) => {
-  await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], true);
+  const { resource } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], true);
   await page.route("**/api/v1/resource-catalog/resource/workflows?*", route =>
     route.request().method() === "POST"
-      ? route.fulfill({ json: { id: "created-flow", currentStateIds: [], states: {} } })
+      ? route.fulfill({ json: { id: "created-flow", status: "ACTIVE", currentStateIds: [], states: {} } })
       : route.fulfill({ json: [{ urn: "urn:klab:workflow:resource-review@1.0", name: "Resource review",
           stages: [{ id: "editing" }], recommended: true }] }));
   await page.route("**/api/v1/workflows/*/flowchart", route =>
@@ -474,7 +475,9 @@ test("recalls submitted review details when starting a workflow on another resou
   await dialog.getByRole("button", { name: "Start workflow", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
+  resource.stage = "REVIEWING";
   await page.getByRole("link", { name: "Resource catalog", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Start workflow", exact: true })).toBeDisabled();
   await findRiver(page);
   await page.getByRole("option", { name: /River level/ }).click();
   await page.getByRole("button", { name: "Start workflow", exact: true }).click();
@@ -543,6 +546,26 @@ async function findRiver(page: Page) {
   await expect(otherResult.getByText(second, { exact: true })).toHaveCSS("font-weight", "400");
   return search;
 }
+
+test("disables workflow creation while reviewing and enables it for the next staged resource", async ({ page }) => {
+  const { requests, resource } = await dashboard(page, ["READ", "UPDATE", "ADMINISTER"], true);
+  resource.stage = "REVIEWING";
+  const search = await findRiver(page);
+  await expect(page.getByRole("option", { name: /River flow/ })).toContainText("Reviewing");
+  await search.press("Enter");
+  const start = page.getByRole("button", { name: "Start workflow", exact: true });
+  await expect(start).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(page.getByText("Reviewing", { exact: true })).toBeVisible();
+  resource.stage = "REVIEWED";
+  await search.fill("river flow");
+  await page.getByRole("option", { name: /River flow.*Reviewed/ }).click();
+  await expect(start).toBeEnabled();
+  await findRiver(page);
+  await page.getByRole("option", { name: /River level/ }).click();
+  await expect(start).toBeEnabled();
+  expect(requests.filter(request => request.includes("/workflows"))).toHaveLength(0);
+});
 
 test("preselects resource review, previews only the selected definition and handles concurrent activation", async ({ page }, info) => {
   const workflow = "urn:klab:workflow:resource-review@1.0";

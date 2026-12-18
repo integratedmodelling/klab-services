@@ -69,7 +69,7 @@
   width: 100%; border: 0; justify-content: space-between; text-align: start;
   white-space: normal; overflow-wrap: anywhere; background: transparent;
 }
-.workspace-split-actions button:hover, .workspace-split-actions button[aria-expanded="true"] {
+.workspace-split-actions button:enabled:hover, .workspace-split-actions button[aria-expanded="true"] {
   background: var(--klab-selection);
 }
 .workspace-split-actions button:focus-visible {

@@ -105,6 +105,11 @@ const workflowEndpoint = computed(() => "api/v1/resource-catalog/resource/workfl
 const canStartWorkflow = computed(() => props.context.capabilities?.resourceReviewEnabled === true
   && (canEdit.value || canManageAccess.value));
 function workflowCreated(flow: Flow) {
+  // The catalog editor is retained while the workbench is open.
+  if (flow.status === "ACTIVE" && resource.value?.urn === workflowAsset.value) {
+    resource.value = { ...resource.value, stage: "REVIEWING" };
+    resultQuery.value = undefined;
+  }
   workflowAsset.value = "";
   openFlow(props.context, flow.id, defaultStage(flow));
 }
@@ -423,7 +428,11 @@ function keydown(event: KeyboardEvent) {
 }
 function choose(hit: CatalogHit) {
   searchOpen.value = false;
-  if (saving.value || addingLicense.value || validating.value || hit.urn === resource.value?.urn && !stale.value) return;
+  if (saving.value || addingLicense.value || validating.value) return;
+  if (hit.urn === resource.value?.urn && !stale.value) {
+    if (hit.stage && hit.stage !== resource.value.stage) resource.value = { ...resource.value, stage: hit.stage };
+    return;
+  }
   if (dirty.value) { pendingHit.value = hit; discardDialog.value = true; }
   else void load(hit.urn);
 }
@@ -720,7 +729,8 @@ onBeforeUnmount(() => {
         <div class="editor-state">
           <span v-if="resource.stage" class="state-tag">{{ label(resource.stage) }}</span>
           <span class="state-tag">{{ canEdit ? 'Editor' : canEditMetadata ? 'Metadata editor' : 'Read only' }}</span>
-          <q-btn v-if="canStartWorkflow" outline no-caps label="Start workflow" :disable="locked"
+          <q-btn v-if="canStartWorkflow" outline no-caps label="Start workflow"
+            :disable="locked || resource.stage === 'REVIEWING'"
             @click="workflowAsset = resource.urn" />
           <q-btn v-if="resource.canPublish" unelevated no-caps color="primary" label="Publish"
             :disable="!publicationReady"
@@ -945,7 +955,8 @@ onBeforeUnmount(() => {
     </q-dialog>
     <q-dialog v-model="deleteDialog" :aria-labelledby="id + '-delete-title'">
       <q-card class="catalog-dialog"><q-card-section><h2 :id="id + '-delete-title'">Remove this resource?</h2>
-        <p><code>{{ resource?.urn }}</code> and its version history will be removed from this service’s catalog.</p></q-card-section>
+        <p><code>{{ resource?.urn }}</code> and its version history will be removed from this service’s catalog.</p>
+        <p>Any open review and its attachments will also be deleted.</p></q-card-section>
         <q-card-actions align="right"><q-btn flat no-caps label="Cancel" v-close-popup />
           <q-btn unelevated no-caps color="negative" label="Remove resource" @click="remove" /></q-card-actions>
       </q-card>

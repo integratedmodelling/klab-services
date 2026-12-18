@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.services.resources.storage.*;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalog;
 import org.integratedmodelling.klab.services.resources.persistence.ResourcesDatabaseManager;
 import org.integratedmodelling.klab.services.resources.workflow.ReviewNotificationWorker;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,6 +53,10 @@ class ReviewNotificationProviderTest {
     var service = mock(ResourcesProvider.class, CALLS_REAL_METHODS); var store = mock(ResourcesKBox.class);
     var observed = new CountDownLatch(1); when(store.listFlows()).thenAnswer(invocation -> { observed.countDown(); return List.of(); });
     field(service, "resourcesKbox", store);
+    field(service, "workflowManager", new WorkflowManager(store));
+    var workspace = mock(WorkspaceManager.class);
+    when(workspace.missingReviewTargets()).thenReturn(flow -> false);
+    field(service, "workspaceManager", workspace);
     field(service, "resourcesDatabase", mock(ResourcesDatabaseManager.class));
     field(service, "kbox", mock(ModelCatalog.class));
     var options = org.integratedmodelling.common.services.ServiceStartupOptions.create(
@@ -65,6 +70,10 @@ class ReviewNotificationProviderTest {
       assertTrue(service.initializeService()); assertSame(worker, field.get(service));
       assertTrue(observed.await(5, TimeUnit.SECONDS));
     } finally { assertTrue(service.shutdown(1)); }
+    verify(store, times(1)).orphanedFlows(any());
+    var order = inOrder(store);
+    order.verify(store).orphanedFlows(any());
+    order.verify(store, atLeastOnce()).listFlows();
     assertFalse(worker.health(1).deliveryEnabled());
     assertTrue(java.nio.file.Files.isRegularFile(directory.resolve("services/resources/private/review-notifications/review-notifications.lock")));
   }

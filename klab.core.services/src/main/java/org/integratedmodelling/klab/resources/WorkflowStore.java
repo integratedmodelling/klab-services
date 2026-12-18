@@ -36,6 +36,16 @@ public interface WorkflowStore {
 
   List<Flow> listFlows();
 
+  default void visitActiveFlows(java.util.function.Consumer<Flow> visitor) {
+    for (var flow : listFlows()) if (flow.getStatus() == Flow.Status.ACTIVE) visitor.accept(flow);
+  }
+
+  /** Check workspace targets in the same pass as the resource catalog inventory. */
+  default List<Flow> orphanedFlows(java.util.function.Predicate<Flow> missingWorkspaceTarget) {
+    return listFlows().stream().filter(flow -> flow.getStatus() == Flow.Status.ACTIVE)
+        .filter(missingWorkspaceTarget).toList();
+  }
+
   default List<Flow> listFlowsForAssets(java.util.Set<String> urns) {
     return listFlows().stream().filter(flow -> flow.getAssetUrn() != null && urns.contains(flow.getAssetUrn())).toList();
   }

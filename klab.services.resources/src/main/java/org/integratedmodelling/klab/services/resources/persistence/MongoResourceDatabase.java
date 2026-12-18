@@ -13,7 +13,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -109,6 +111,13 @@ final class MongoResourceDatabase extends TypedResourceDatabase {
       }
 
       @Override public T getById(String id) { return decode(documents.find(eq("_id", id)).first()); }
+
+      @Override public Set<String> existingIds(Collection<String> ids) {
+        if (ids.isEmpty()) return Set.of();
+        var matches = documents.find(com.mongodb.client.model.Filters.in("_id", ids))
+            .projection(new Document("_id", 1));
+        return matches.map(document -> document.getString("_id")).into(new HashSet<>());
+      }
 
       @Override public boolean put(T value) {
         var document = document(value);

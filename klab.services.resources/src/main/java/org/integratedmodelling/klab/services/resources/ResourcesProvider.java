@@ -15,6 +15,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.integratedmodelling.common.data.SerializingDataBuilder;
@@ -248,6 +249,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     this.resourcesDatabase.setWorkspaceMonitor(workspaceManager);
     this.resourceManager = new ResourceManager(this.resourcesKbox, this);
     this.workflowManager = new WorkflowManager(this.resourcesKbox, resourceReviewEnabled());
+    workspaceManager.setDocumentDeletionListener((project, changes) ->
+        workflowManager.removeDeletedDocumentFlows(project, workspaceManager.getWorkspaceForProject(project),
+            changes, null, workspaceManager.missingWorkspaceTargets()));
     ((SettingsImpl) settings())
         .setExecutionHandler(
             Setting.RESET_ALL_GIT_PROJECTS,
@@ -320,8 +324,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   @Override
   public Flow createFlow(String workflowId, Flow.State initialState, UserScope scope) {
-    validateFlowTarget(initialState, scope);
-    return workflowManager.createFlow(workflowId, initialState, scope);
+    return withFlowTarget(initialState, scope, () -> workflowManager.createFlow(workflowId, initialState, scope));
   }
 
   @Override
@@ -329,8 +332,13 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       String workflowId, Flow.InitializationRequest request, UserScope scope) {
     if (request == null)
       throw new KlabIllegalArgumentException("An initialization request is required");
-    validateFlowTarget(request.getInitialState(), scope);
-    return workflowManager.initializeFlow(workflowId, request, scope);
+    return withFlowTarget(request.getInitialState(), scope, () -> workflowManager.initializeFlow(workflowId, request, scope));
+  }
+
+  private synchronized Flow withFlowTarget(Flow.State initial, UserScope scope, Supplier<Flow> create) {
+    // Deletion must not run between checking the target and storing the flow.
+    validateFlowTarget(initial, scope);
+    return create.get();
   }
 
   /** Resolve the target before creating persistent workflow/catalog records for it. */
@@ -469,8 +477,13 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   }
 
   @Override
-  public Flow reopenFlow(String flowId, UserScope scope) {
-    return workflowManager.reopenFlow(flowId, scope);
+  public synchronized Flow reopenFlow(String flowId, UserScope scope) {
+    var missing = workspaceManager.missingWorkspaceTargets();
+    return workflowManager.reopenFlow(flowId, scope, flow -> {
+      if (flow.getAssetType() != KnowledgeClass.RESOURCE) return !missing.test(flow);
+      var status = resourcesKbox.getStatus(flow.getAssetUrn(), null);
+      return status != null && status.getKnowledgeClass() == KnowledgeClass.RESOURCE;
+    });
   }
 
   @Override
@@ -524,12 +537,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   }
 
   public record DiscussionAccess(boolean canComment, boolean canModerate, boolean canStartWorkflow,
-                                 List<String> workflows) {}
+                                 boolean workflowActive, List<String> workflows) {}
 
   public DiscussionAccess discussionAccess(String project, KlabDocument<?> document, UserScope scope) {
     var actor = WorkflowParticipant.from(scope);
     if (!actor.isAuthenticated() || !canProjectOperation(project, CRUDOperation.READ, scope))
-      return new DiscussionAccess(false, false, false, List.of());
+      return new DiscussionAccess(false, false, false, false, List.of());
     var projectInfo = resourcesKbox.getStatus(project, null);
     var documentInfo = document == null ? null : resourcesKbox.getStatus(document.getUrn(), null);
     var type = document == null ? null : KlabAsset.classify(document);
@@ -539,8 +552,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     boolean editor = canEdit || workflow.editor();
     boolean open = projectInfo != null && projectInfo.underCommunityReview()
         || documentInfo != null && documentInfo.getKnowledgeClass() == type && documentInfo.underCommunityReview();
+    boolean canStartWorkflow = canEdit || administrator;
     return new DiscussionAccess(open || administrator || workflow.contributor(), editor || administrator,
-        canEdit || administrator, workflow.workflows());
+        canStartWorkflow, canStartWorkflow && workflow.workflowActive(), workflow.workflows());
   }
 
   public List<org.integratedmodelling.klab.api.services.resources.CommentThread> commentThreads(String project) {
@@ -613,6 +627,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     Logging.INSTANCE.setSystemIdentifier("Resources service: ");
     resourcesDatabase.start();
     if (reviewNotificationWorker == null) {
+      try {
+        int removed = workflowManager.removeOrphanedFlows(workspaceManager.missingReviewTargets());
+        if (removed > 0) Logging.INSTANCE.info("Removed " + removed + " orphaned asset reviews");
+      } catch (RuntimeException failure) {
+        Logging.INSTANCE.warn("Could not check for orphaned asset reviews at startup", failure);
+      }
       reviewNotificationWorker = new org.integratedmodelling.klab.services.resources.workflow.ReviewNotificationWorker(
           resourcesKbox, getConfigurationDirectory(getStartupOptions()).toPath().resolve("private/review-notifications"));
       reviewNotificationWorker.start();
@@ -1707,12 +1727,17 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     observables.invalidateAll();
   }
 
-  public List<ResourceSet> deleteProject(String projectName, UserScope scope) {
+  public synchronized List<ResourceSet> deleteProject(String projectName, UserScope scope) {
     requireProjectOperation(projectName, CRUDOperation.DELETE, scope);
 
-    //    updateLock.writeLock().lock();
     var workspaceName = workspaceManager.getWorkspaceForProject(projectName);
-    if (workspaceName != null && workspaceManager.removeProject(projectName)) {
+    boolean deleted;
+    // Repository changes can notify the workflow manager while holding the workspace lock.
+    synchronized (workspaceManager) {
+      deleted = workspaceName != null && workflowManager.deleteProject(projectName, scope,
+          () -> workspaceManager.removeProject(projectName));
+    }
+    if (deleted) {
       invalidateCaches();
       // a project deletion can have deep consequences, so the client should rebuild the
       // entire workspace
@@ -1737,7 +1762,6 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
       return List.of(resourceSet);
     }
-    //    updateLock.writeLock().unlock();
     return List.of(
         ResourceSet.empty(Notification.info("Project " + projectName + " was not deleted")));
   }
@@ -1749,7 +1773,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
           ResourceSet.empty(Notification.info("Workspace " + workspaceName + " was not deleted")));
     }
     List<ResourceSet> changes = new ArrayList<>();
-    for (Project project : workspace.getProjects()) {
+    for (Project project : List.copyOf(workspace.getProjects())) {
       changes.addAll(deleteProject(project.getUrn(), scope));
     }
     invalidateCaches();
@@ -2211,10 +2235,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
           if (initialState.getAssetUrn() == null) initialState.setAssetUrn(flow.getAssetUrn());
           if (initialState.getAssetType() == null) initialState.setAssetType(flow.getAssetType());
         }
-        validateFlowTarget(initialState, scope);
         return List.of(
             workflowResource(
-                workflowManager.submitFlow(flow, submissionMode, scope),
+                withFlowTarget(initialState, scope, () -> workflowManager.submitFlow(flow, submissionMode, scope)),
                 KnowledgeClass.FLOW,
                 CRUDOperation.CREATE));
       case Flow.State state:
@@ -2863,13 +2886,16 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     return ResourceInfo.offline();
   }
 
-  public List<ResourceSet> deleteDocument(
+  public synchronized List<ResourceSet> deleteDocument(
       String projectName,
       String assetUrn,
       ProjectStorage.ResourceType resourceType,
       UserScope scope) {
     requireProjectOperation(projectName, CRUDOperation.DELETE, scope);
-    return this.workspaceManager.deleteDocument(projectName, resourceType, assetUrn, scope);
+    var changes = workspaceManager.deleteDocument(projectName, resourceType, assetUrn, scope);
+    workflowManager.removeDeletedDocumentFlows(projectName, workspaceManager.getWorkspaceForProject(projectName),
+        changes, scope, flow -> true);
+    return changes;
   }
 
   @Override
@@ -3217,7 +3243,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     if (!catalogPermissions(status, scope).contains(CRUDOperation.DELETE))
       throw new KlabResourceAccessException("You do not have permission to delete this resource");
     var resource = requireCatalogRevision(urn, revision);
-    return resourcesKbox.removeCatalogResource(urn)
+    return workflowManager.deleteCatalogResource(urn, scope, () -> resourcesKbox.removeCatalogResource(urn))
         ? catalogChange(resource, CRUDOperation.DELETE)
         : ResourceSet.empty(Notification.error("Could not delete the resource"));
   }

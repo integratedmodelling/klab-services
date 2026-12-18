@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.resources;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -19,6 +20,7 @@ import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.services.resources.CommentThread;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
@@ -415,6 +417,47 @@ public class ResourcesKBox implements WorkflowStore, AutoCloseable {
         .map(flow -> (Flow) flow).toList();
   }
 
+  @Override
+  public synchronized void visitActiveFlows(java.util.function.Consumer<Flow> visitor) {
+    try {
+      flows.visit(flow -> {
+        if (flow.getStatus() == Flow.Status.ACTIVE) visitor.accept(flow);
+      });
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  /** Startup repair uses descriptor identities, independent of permissions, status and search. */
+  @Override
+  public synchronized List<Flow> orphanedFlows(Predicate<Flow> missingWorkspaceTarget) {
+    var active = new LinkedHashMap<String, List<Flow>>();
+    var missing = new ArrayList<Flow>();
+    visitActiveFlows(flow -> {
+      var urn = flow.getAssetUrn();
+      if (urn == null || urn.isBlank()) return;
+      if (flow.getAssetType() != KlabAsset.KnowledgeClass.RESOURCE) {
+        if (missingWorkspaceTarget.test(flow)) missing.add(flow);
+        return;
+      }
+      // A review of a particular version still belongs to the base descriptor.
+      var target = Urn.removeParameters(urn);
+      int version = target.indexOf('@');
+      if (version >= 0) target = target.substring(0, version);
+      if (target.isBlank()) return;
+      active.computeIfAbsent(target, key -> new ArrayList<>()).add(flow);
+    });
+
+    // Complete all reads before returning any deletion candidates. Bound Mongo query sizes.
+    var targets = new ArrayList<>(active.keySet());
+    for (int start = 0; start < targets.size(); start += 500) {
+      var batch = targets.subList(start, Math.min(start + 500, targets.size()));
+      resources.existingIds(batch).forEach(active::remove);
+    }
+    active.values().forEach(missing::addAll);
+    return missing;
+  }
+
   /**
    * Synchronize the compact, one-to-many flow catalog stored with an asset's status record.
    *
@@ -482,8 +525,8 @@ public class ResourcesKBox implements WorkflowStore, AutoCloseable {
   public synchronized boolean removeResourceInfoForFlow(Flow flow) {
     if (flow == null || flow.getAssetUrn() == null) return false;
     var info = resourceMetadata.getById(flow.getAssetUrn());
-    if (info == null) return true;
-    info.getFlows().remove(flow.getUrn());
+    if (info == null || info.getKnowledgeClass() != flow.getAssetType()) return true;
+    if (info.getFlows().remove(flow.getUrn()) == null) return true;
     if (info.getFlows().isEmpty()) {
       boolean firstClass =
           java.util.Set.of(

@@ -199,6 +199,7 @@ test("shows review activity on the right of each associated workspace tree item"
 
 
 async function discussionFixture(page: Page, mode: "community" | "none" | "workflow" = "community", anchored = false) {
+  const reviews = { project: false, document: false };
   const document = { id: "ONTOLOGY:habitat", label: "Habitat", path: "src/habitat.kwv", urn: "demo.habitat",
     type: "ONTOLOGY", language: "kwv", extension: "kwv", errors: 0, warnings: 0 };
   const lines = Array.from({ length: 240 }, (_, index) => "// line " + (index + 1));
@@ -238,6 +239,7 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
     if (path === "/source") return route.fulfill({ json: { document, revision: "saved", text: lines.join("\n"), diagnostics: [], lock } });
     if (path === "/comments/access") return route.fulfill({ json: {
       canComment: mode === "community", canViewComments: mode === "community", canStartWorkflow: mode === "workflow",
+      workflowActive: url.searchParams.has("document") ? reviews.document : reviews.project,
       workflows: mode === "workflow" ? ["review-existing"] : [],
     } });
     if (path === "/workflows") {
@@ -272,6 +274,7 @@ async function discussionFixture(page: Page, mode: "community" | "none" | "workf
   const access = page.waitForResponse(response => response.url().includes("/comments/access?") && response.url().includes("document="));
   await page.getByText("Habitat", { exact: true }).click();
   await access;
+  return reviews;
 }
 
 test("opens an empty community discussion and keeps resolved replies in history", async ({ page }) => {
@@ -297,6 +300,34 @@ test("opens an empty community discussion and keeps resolved replies in history"
   await page.getByLabel("Show resolved").check();
   await expect(page.getByText("A traceable reply")).toBeVisible();
   await expect(page.getByText(/Resolved by alice/)).toBeVisible();
+});
+
+test("disables Start workflow only for the project or document under review", async ({ page }) => {
+  const reviews = await discussionFixture(page, "workflow");
+  const split = page.getByRole("button", { name: "Split view", exact: true });
+  const start = page.getByRole("button", { name: "Start workflow", exact: true });
+  const reload = page.getByRole("button", { name: "Reload from service" });
+  reviews.project = true;
+  await page.getByRole("button", { name: "sample.project", exact: true }).click();
+  await split.click();
+  await expect(start).toBeDisabled();
+  await page.getByRole("button", { name: "Workflows", exact: true }).click();
+  await expect(page.getByRole("button", { name: "review-existing" })).toBeEnabled();
+
+  await page.getByText("Habitat", { exact: true }).click();
+  await split.click();
+  await expect(start).toBeEnabled();
+  reviews.document = true;
+  await reload.click();
+  await split.click();
+  await expect(start).toBeDisabled();
+  await page.getByRole("button", { name: "Workflows", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Review material" })).toBeEnabled();
+
+  reviews.document = false;
+  await reload.click();
+  await split.click();
+  await expect(start).toBeEnabled();
 });
 
 test("authorizes workflow creation from the selected workspace document", async ({ page }) => {

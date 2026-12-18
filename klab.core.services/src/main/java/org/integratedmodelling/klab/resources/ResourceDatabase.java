@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.dizitart.no2.repository.EntityDecorator;
 
 /** Storage contract for the authoritative repositories used by Resources. */
@@ -12,6 +13,8 @@ public interface ResourceDatabase extends AutoCloseable {
 
   interface Repository<T> {
     T getById(String id);
+    /** Return only the matching keys, without decoding the stored payloads. */
+    Set<String> existingIds(Collection<String> ids);
     boolean put(T value);
     boolean remove(T value);
     boolean replace(String id, String revisionField, long expectedRevision, T value);

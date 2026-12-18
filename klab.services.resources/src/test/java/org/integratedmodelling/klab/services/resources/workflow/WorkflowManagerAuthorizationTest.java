@@ -551,6 +551,42 @@ class WorkflowManagerAuthorizationTest {
   }
 
   @Test
+  void discussionAccessChecksOnlyTheSelectedAssetForAnActiveWorkflow() {
+    var store = new MemoryStore();
+    var manager = new WorkflowManager(store);
+    var editor = scope("editor", "EDITOR", "*");
+    var draft = initial();
+    draft.setAssetUrn("project");
+    draft.setPermissionsOwnerUrn("project");
+    draft.setAssetType(KlabAsset.KnowledgeClass.PROJECT);
+    var project = manager.createFlow("asset-review", draft, editor);
+    var ontology = KlabAsset.KnowledgeClass.ONTOLOGY;
+    int before = store.assetFlowLookups;
+    assertTrue(manager.discussionAccess("project", null, null, editor).workflowActive());
+    var inherited = manager.discussionAccess("project", "habitat", ontology, editor);
+    assertEquals(List.of(project.getId()), inherited.workflows());
+    assertFalse(inherited.workflowActive());
+
+    var document = new FlowImpl();
+    document.setId("private");
+    document.setAssetUrn("habitat");
+    document.setAssetType(ontology);
+    document.setPermissionsOwnerUrn("project");
+    document.setWorkflowId("ontology-review-pilot");
+    document.setWorkflowVersion(store.getWorkflow(document.getWorkflowId()).getVersion());
+    store.putFlow(document);
+    var reviewing = manager.discussionAccess("project", "habitat", ontology, editor);
+    assertTrue(reviewing.workflowActive());
+    assertEquals(inherited.workflows(), reviewing.workflows());
+
+    store.getFlow(project.getId()).setStatus(Flow.Status.CLOSED);
+    assertFalse(manager.discussionAccess("project", null, null, editor).workflowActive());
+    document.setStatus(Flow.Status.CLOSED);
+    assertFalse(manager.discussionAccess("project", "habitat", ontology, editor).workflowActive());
+    assertEquals(5, store.assetFlowLookups - before);
+  }
+
+  @Test
   void editorCanDeclareCommunityReviewFromTheActiveWorkflowStage() {
     var store = new MemoryStore();
     var manager = new WorkflowManager(store);

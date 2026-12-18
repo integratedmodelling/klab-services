@@ -65,8 +65,18 @@ class ProjectDiscussionControllerTest {
   }
 
   @Test
+  void reportsAnActiveWorkflowWithoutExposingPrivateWorkflowIds() throws Exception {
+    when(resources.discussionAccess("demo", document, scope))
+        .thenReturn(new ResourcesProvider.DiscussionAccess(true, false, true, true, List.of()));
+    mvc.perform(request(get(COMMENTS + "/access"))).andExpect(status().isOk())
+        .andExpect(jsonPath("$.canStartWorkflow").value(true))
+        .andExpect(jsonPath("$.workflowActive").value(true))
+        .andExpect(jsonPath("$.workflows.length()").value(0));
+  }
+
+  @Test
   void permitsEmptyCommunityDiscussionAndRetainsResolvedReplyHistory() throws Exception {
-    var access = new ResourcesProvider.DiscussionAccess(true, false, false, List.of());
+    var access = new ResourcesProvider.DiscussionAccess(true, false, false, false, List.of());
     when(resources.discussionAccess("demo", document, scope)).thenReturn(access);
     mvc.perform(request(get(COMMENTS + "/access"))).andExpect(status().isOk())
         .andExpect(jsonPath("$.canViewComments").value(true)).andExpect(jsonPath("$.workflows.length()").value(0));
@@ -92,7 +102,7 @@ class ProjectDiscussionControllerTest {
   @Test
   void resolvesCursorToStatementAndKeepsIdentityAfterEdits() throws Exception {
     when(resources.discussionAccess("demo", document, scope))
-        .thenReturn(new ResourcesProvider.DiscussionAccess(true, false, false, List.of()));
+        .thenReturn(new ResourcesProvider.DiscussionAccess(true, false, false, false, List.of()));
     var source = "domain ecology;\n\nconcept Soil {}\n\nconcept Water {}\n";
     document.setSourceCode(source);
     var soil = statement("Soil", source.indexOf("concept Soil"), "concept Soil {}".length());
@@ -144,7 +154,7 @@ class ProjectDiscussionControllerTest {
   @Test
   void rejectsPostedCommentsWhenClosedAndNeverOpensUnreadableProjects() throws Exception {
     when(resources.discussionAccess("demo", document, scope))
-        .thenReturn(new ResourcesProvider.DiscussionAccess(false, false, false, List.of()));
+        .thenReturn(new ResourcesProvider.DiscussionAccess(false, false, false, false, List.of()));
     mvc.perform(request(get(COMMENTS + "/access"))).andExpect(status().isOk())
         .andExpect(jsonPath("$.canViewComments").value(false));
     mvc.perform(request(post(COMMENTS)).contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Denied\"}"))
