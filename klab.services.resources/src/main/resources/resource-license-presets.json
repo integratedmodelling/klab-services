@@ -1,0 +1,14 @@
+[
+  { "value": "CC0-1.0", "label": "CC0 1.0", "url": "https://creativecommons.org/publicdomain/zero/1.0/", "usage": "open" },
+  { "value": "CC-BY-4.0", "label": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "usage": "open" },
+  { "value": "CC-BY-SA-4.0", "label": "CC BY-SA 4.0", "url": "https://creativecommons.org/licenses/by-sa/4.0/", "usage": "open" },
+  { "value": "CC-BY-ND-4.0", "label": "CC BY-ND 4.0", "url": "https://creativecommons.org/licenses/by-nd/4.0/", "usage": "restricted" },
+  { "value": "CC-BY-NC-4.0", "label": "CC BY-NC 4.0", "url": "https://creativecommons.org/licenses/by-nc/4.0/", "usage": "restricted" },
+  { "value": "CC-BY-NC-SA-4.0", "label": "CC BY-NC-SA 4.0", "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/", "usage": "restricted" },
+  { "value": "CC-BY-NC-ND-4.0", "label": "CC BY-NC-ND 4.0", "url": "https://creativecommons.org/licenses/by-nc-nd/4.0/", "usage": "restricted" },
+  { "value": "ODC-BY-1.0", "label": "ODC Attribution 1.0", "url": "https://opendatacommons.org/licenses/by/1-0/", "usage": "open" },
+  { "value": "ODbL-1.0", "label": "Open Database License 1.0", "url": "https://opendatacommons.org/licenses/odbl/1-0/", "usage": "open" },
+  { "value": "PDDL-1.0", "label": "ODC Public Domain Dedication 1.0", "url": "https://opendatacommons.org/licenses/pddl/1-0/", "usage": "open" },
+  { "value": "COPERNICUS-12", "label": "Copernicus data license 12", "url": "https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products", "usage": "open" },
+  { "value": "OGL-UK-3.0", "label": "UK Open Government Licence 3.0", "url": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/", "usage": "open" }
+]

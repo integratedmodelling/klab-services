@@ -35,6 +35,7 @@ class LegacyResourceImportTest {
   @Test
   void validManifestUsesIdempotentIngestionAndPreservesActualSourceUrn() throws Exception {
     var service = mock(ResourcesProvider.class);
+    when(service.resourceLicensePresets()).thenReturn(new ResourceLicensePresets(directory.resolve("licenses.json")));
     var scope = mock(UserScope.class);
     when(service.serviceId()).thenReturn("resources-id");
     var expected = new org.integratedmodelling.klab.api.services.resources.ResourceSet();
@@ -63,9 +64,12 @@ class LegacyResourceImportTest {
     assertEquals("Survey agency", metadata.get(Metadata.DC_ORIGINATOR));
     assertEquals("Data curator", metadata.get(Metadata.DC_CREATOR));
     assertEquals("Open data portal", metadata.get(Metadata.DC_PUBLISHER));
+    assertEquals("Open data portal", metadata.get("dc:contact"));
     assertEquals("coasts, habitats", metadata.get(Metadata.IM_KEYWORDS));
     assertEquals("https://example.test/landing", metadata.get(Metadata.DC_SOURCE));
     assertEquals("Attribution required", metadata.get(Metadata.DC_RIGHTS));
+    assertEquals("Attribution required", metadata.get("im:license-url"));
+    assertEquals("custom", metadata.get("dc:license"));
     verify(service, never()).ingestResource(any(), any());
   }
 
@@ -98,7 +102,141 @@ class LegacyResourceImportTest {
     assertEquals("Original citation", metadata.get(Metadata.DC_SOURCE));
     assertEquals("Edited keyword", metadata.get(Metadata.IM_KEYWORDS));
     assertEquals("Descriptor author", metadata.get(Metadata.DC_CREATOR));
-    assertNull(metadata.get(Metadata.DC_ORIGINATOR));
+    assertEquals("Descriptor author", metadata.get(Metadata.DC_ORIGINATOR));
+    assertNull(metadata.get("dc:license"));
+  }
+
+  @Test
+  void importsLicenseDetailsAndKeepsExplicitLicenses() throws Exception {
+    var file = directory.resolve("resource.json");
+    var service = mock(ResourcesProvider.class);
+    when(service.resourceLicensePresets()).thenReturn(new ResourceLicensePresets(directory.resolve("licenses.json")));
+    var scope = mock(UserScope.class);
+    var imported = new java.util.ArrayList<Metadata>();
+    when(service.ingestLegacyResource(any(), eq(scope))).thenAnswer(call -> {
+      imported.add(call.<org.integratedmodelling.klab.api.knowledge.Resource>getArgument(0).getMetadata());
+      return new org.integratedmodelling.klab.api.services.resources.ResourceSet();
+    });
+
+    for (var metadata : new String[] {
+        """
+        {"dc:originator":"Survey team","dc:contact":"survey@example.test",
+         "dc:rights":"  ","im:license-url":"https://example.test/terms","dc:license":" "}
+        """,
+        """
+        {"im:license-text":"Terms for this dataset"}
+        """,
+        """
+        {"dc:license":"CC-BY-4.0","dc:rights":"Attribution required",
+         "dc:publisher":"Portal","dc:contact":"survey@example.test"}
+        """,
+        """
+        {"dc:rights":"Usage conditions","im:license-url":"https://example.test/terms"}
+        """,
+        """
+        {"dc:license":"  CC by NC 4.0  ","im:license-url":"https://example.test/terms","im:usage":" "}
+        """,
+        """
+        {"dc:license":"COPERNICUS-12","im:license-url":" ","im:usage":"restricted"}
+        """,
+        """
+        {"dc:license":"CC0-1.0","im:license-url":"https://example.test/dedication","im:usage":"restricted"}
+        """,
+        """
+        {"dc:license":"Dataset-specific terms","dc:rights":"Use by permission"}
+        """,
+        """
+        {"dc:license":"  ","im:license-url":"https://creativecommons.org/licenses/by-nc/4.0/","im:usage":" "}
+        """,
+        """
+        {"im:license-url":"  https://creativecommons.org/licenses/by/4.0  ","im:usage":"restricted"}
+        """,
+        """
+        {"dc:rights":"https://creativecommons.org/publicdomain/zero/1.0/"}
+        """,
+        """
+        {"dc:license":"custom","im:license-url":"https://creativecommons.org/licenses/by/4.0/"}
+        """
+    }) {
+      Files.writeString(file, """
+          {"urn":"local:old:namespace:item","type":"NUMBER","geometry":"*",
+           "adapterType":"missing-adapter","version":"0.0.1","metadata":%s}
+          """.formatted(metadata));
+      var result = ResourcesLibrary.importLegacyResource(file.toFile(), service, scope);
+      assertTrue(result.getNotifications().isEmpty(), () -> result.getNotifications().toString());
+    }
+
+    assertEquals("Survey team", imported.get(0).get(Metadata.DC_CREATOR));
+    assertEquals("survey@example.test", imported.get(0).get(Metadata.DC_PUBLISHER));
+    assertEquals("https://example.test/terms", imported.get(0).get(Metadata.DC_RIGHTS));
+    assertEquals("custom", imported.get(0).get("dc:license"));
+    assertNull(imported.get(0).get("im:usage"));
+    assertEquals("custom", imported.get(1).get("dc:license"));
+    assertNull(imported.get(1).get("im:usage"));
+    assertEquals("CC-BY-4.0", imported.get(2).get("dc:license"));
+    assertEquals("https://creativecommons.org/licenses/by/4.0/", imported.get(2).get("im:license-url"));
+    assertEquals("open", imported.get(2).get("im:usage"));
+    assertEquals("Attribution required", imported.get(2).get(Metadata.DC_RIGHTS));
+    assertEquals("Portal", imported.get(2).get(Metadata.DC_PUBLISHER));
+    assertEquals("Usage conditions", imported.get(3).get(Metadata.DC_RIGHTS));
+    assertEquals("https://example.test/terms", imported.get(3).get("im:license-url"));
+    assertEquals("  CC by NC 4.0  ", imported.get(4).get("dc:license"));
+    assertEquals("https://example.test/terms", imported.get(4).get("im:license-url"));
+    assertEquals("restricted", imported.get(4).get("im:usage"));
+    assertEquals("https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products",
+        imported.get(5).get("im:license-url"));
+    assertEquals("restricted", imported.get(5).get("im:usage"));
+    assertEquals("https://example.test/dedication", imported.get(6).get("im:license-url"));
+    assertEquals("restricted", imported.get(6).get("im:usage"));
+    assertEquals("Dataset-specific terms", imported.get(7).get("dc:license"));
+    assertNull(imported.get(7).get("im:license-url"));
+    assertNull(imported.get(7).get("im:usage"));
+    assertEquals("CC-BY-NC-4.0", imported.get(8).get("dc:license"));
+    assertEquals("https://creativecommons.org/licenses/by-nc/4.0/", imported.get(8).get("im:license-url"));
+    assertEquals("restricted", imported.get(8).get("im:usage"));
+    assertEquals("CC-BY-4.0", imported.get(9).get("dc:license"));
+    assertEquals("  https://creativecommons.org/licenses/by/4.0  ", imported.get(9).get("im:license-url"));
+    assertEquals("restricted", imported.get(9).get("im:usage"));
+    assertEquals("CC0-1.0", imported.get(10).get("dc:license"));
+    assertEquals("https://creativecommons.org/publicdomain/zero/1.0/", imported.get(10).get("im:license-url"));
+    assertEquals("open", imported.get(10).get("im:usage"));
+    assertEquals("custom", imported.get(11).get("dc:license"));
+    assertNull(imported.get(11).get("im:usage"));
+    verify(service, times(12)).ingestLegacyResource(any(), eq(scope));
+    verify(service, never()).ingestResource(any(), any());
+  }
+
+  @Test
+  void importsAnAddedLicenseByUrlAfterTheServiceReloadsItsCatalog() throws Exception {
+    var path = directory.resolve("licenses.json");
+    var service = mock(ResourcesProvider.class);
+    var scope = mock(UserScope.class);
+    var preset = new ResourceLicensePresets.Preset("LOCAL-1.0", "Local data terms",
+        "https://example.test/local-terms", "restricted");
+    var catalog = new ResourceLicensePresets(path);
+    int before = catalog.entries().size();
+    assertEquals(preset, catalog.add(preset));
+    assertEquals(preset, catalog.add(preset));
+    var restored = new ResourceLicensePresets(path);
+    assertEquals(before + 1, restored.entries().size());
+    assertEquals(preset, restored.findByName("Local data terms"));
+    when(service.resourceLicensePresets()).thenReturn(restored);
+    when(service.ingestLegacyResource(any(), eq(scope)))
+        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+    var file = directory.resolve("resource.json");
+    Files.writeString(file, """
+        {"urn":"local:old:namespace:item","type":"NUMBER","geometry":"*","version":"0.0.1",
+         "adapterType":"missing-adapter","metadata":{"im:license-url":"https://example.test/local-terms"}}
+        """);
+
+    var result = ResourcesLibrary.importLegacyResource(file.toFile(), service, scope);
+
+    assertTrue(result.getNotifications().isEmpty(), () -> result.getNotifications().toString());
+    var resource = org.mockito.ArgumentCaptor.forClass(
+        org.integratedmodelling.klab.api.knowledge.Resource.class);
+    verify(service).ingestLegacyResource(resource.capture(), eq(scope));
+    assertEquals("LOCAL-1.0", resource.getValue().getMetadata().get("dc:license"));
+    assertEquals("restricted", resource.getValue().getMetadata().get("im:usage"));
   }
 
   @Test

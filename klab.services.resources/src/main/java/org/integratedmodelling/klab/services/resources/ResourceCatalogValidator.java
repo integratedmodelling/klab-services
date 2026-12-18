@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.function.Predicate;
@@ -21,6 +22,7 @@ public final class ResourceCatalogValidator {
   public static final String LICENSE_ID = "dc:license";
   public static final String LICENSE_TEXT = "im:license-text";
   public static final String LICENSE_URL = "im:license-url";
+  public static final String CUSTOM_LICENSE = "custom";
   public static final String USAGE = "im:usage";
   private static final Pattern URN_TOKEN = Pattern.compile("[^\\s:#@]+");
   private static final Pattern IDENTIFIER = Pattern.compile("[a-z0-9][a-z0-9._-]*");
@@ -187,26 +189,23 @@ public final class ResourceCatalogValidator {
         "description",
         "Add a description",
         issues);
-    required(
-        metadata.get(LICENSE_ID),
-        Section.LICENSE,
-        "license",
-        "Choose or describe a license",
-        issues);
+    Object license = metadata.get(LICENSE_ID);
+    if (missing(license) && !hasLicenseDetails(metadata)) {
+      issues.add(new Issue(Section.LICENSE, "license", "Choose a license"));
+    } else if (license instanceof String id && CUSTOM_LICENSE.equals(id.strip()) && !hasLicenseDetails(metadata)) {
+      issues.add(new Issue(
+          Section.LICENSE, "licenseText", "Provide a URL or text for the custom license"));
+    }
     required(
         metadata.get(USAGE),
         Section.LICENSE,
         "usage",
         "State whether usage is open or restricted",
         issues);
-    if ("custom".equals(metadata.get(LICENSE_ID))) {
-      required(
-          metadata.get(LICENSE_TEXT),
-          Section.LICENSE,
-          "licenseText",
-          "Provide the custom license text",
-          issues);
-    }
+  }
+
+  public static boolean hasLicenseDetails(Map<String, ?> metadata) {
+    return !missing(metadata.get(LICENSE_URL)) || !missing(metadata.get(LICENSE_TEXT));
   }
 
   private static void validateFiles(Collection<File> files, Predicate<File> retainedFile, List<Issue> issues) {
@@ -226,8 +225,12 @@ public final class ResourceCatalogValidator {
 
   private static void required(
       Object value, Section section, String field, String message, List<Issue> issues) {
-    if (value == null || value.toString().isBlank()) {
+    if (missing(value)) {
       issues.add(new Issue(section, field, message));
     }
+  }
+
+  private static boolean missing(Object value) {
+    return value == null || value.toString().isBlank();
   }
 }

@@ -17,6 +17,7 @@ import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.adapters.Importer;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.extension.Library;
+import org.integratedmodelling.klab.services.resources.ResourceCatalogValidator;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
 
 @Library(
@@ -153,6 +154,14 @@ public class ResourcesLibrary {
       fillMetadata(metadata, Metadata.DC_DESCRIPTION, Metadata.DC_COMMENT, Metadata.DC_DESCRIPTION_ABSTRACT);
       fillMetadata(metadata, Metadata.DC_SOURCE, Metadata.DC_URL);
       fillMetadata(metadata, Metadata.IM_KEYWORDS, Metadata.DC_SUBJECT);
+      mirrorMetadata(metadata, Metadata.DC_CREATOR, Metadata.DC_ORIGINATOR);
+      mirrorMetadata(metadata, ResourceCatalogValidator.CONTACT, Metadata.DC_PUBLISHER);
+      Object license = metadata.get(ResourceCatalogValidator.LICENSE_ID);
+      if (license == null || license.toString().isBlank()) {
+        inferLicense(metadata, service);
+      } else if (license instanceof String name) {
+        fillPresetLicense(metadata, name, service);
+      }
       metadata.forEach(builder::withMetadata);
     }
 
@@ -184,9 +193,45 @@ public class ResourcesLibrary {
     return service.ingestLegacyResource(builder.build(), scope);
   }
 
+  private static void inferLicense(Map<String, Object> metadata, ResourcesProvider service) {
+    mirrorMetadata(metadata, Metadata.DC_RIGHTS, ResourceCatalogValidator.LICENSE_URL);
+    Object url = metadata.get(ResourceCatalogValidator.LICENSE_URL);
+    var preset = url instanceof String link && !link.isBlank()
+        ? service.resourceLicensePresets().findByUrl(link)
+        : null;
+    if (preset != null) {
+      metadata.put(ResourceCatalogValidator.LICENSE_ID, preset.value());
+      if (missingMetadata(metadata.get(ResourceCatalogValidator.USAGE))) {
+        metadata.put(ResourceCatalogValidator.USAGE, preset.usage());
+      }
+    } else if (ResourceCatalogValidator.hasLicenseDetails(metadata)) {
+      metadata.put(ResourceCatalogValidator.LICENSE_ID, ResourceCatalogValidator.CUSTOM_LICENSE);
+    }
+  }
+
+  private static void fillPresetLicense(
+      Map<String, Object> metadata, String license, ResourcesProvider service) {
+    boolean needsUrl = missingMetadata(metadata.get(ResourceCatalogValidator.LICENSE_URL));
+    boolean needsUsage = missingMetadata(metadata.get(ResourceCatalogValidator.USAGE));
+    if (!needsUrl && !needsUsage) return;
+
+    var preset = service.resourceLicensePresets().findByName(license);
+    if (preset == null) return;
+    if (needsUrl) metadata.put(ResourceCatalogValidator.LICENSE_URL, preset.url());
+    if (needsUsage) metadata.put(ResourceCatalogValidator.USAGE, preset.usage());
+  }
+
+  private static boolean missingMetadata(Object value) {
+    return value == null || value instanceof String text && text.isBlank();
+  }
+
+  private static void mirrorMetadata(Map<String, Object> metadata, String first, String second) {
+    fillMetadata(metadata, first, second);
+    fillMetadata(metadata, second, first);
+  }
+
   private static void fillMetadata(Map<String, Object> metadata, String target, String... sources) {
-    Object current = metadata.get(target);
-    if (current != null && !(current instanceof String text && text.isBlank())) return;
+    if (!missingMetadata(metadata.get(target))) return;
     for (String source : sources) {
       if (metadata.get(source) instanceof String text && !text.isBlank()) {
         metadata.put(target, text);

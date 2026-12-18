@@ -1,4 +1,7 @@
 import type { ServiceApi } from "@klab-dashboard/services/api";
+import licensePresets from "../../../../klab.services.resources/src/main/resources/resource-license-presets.json";
+
+export { licensePresets };
 
 export interface CatalogHit {
   urn: string;
@@ -42,6 +45,14 @@ export interface ValidationIssue { section: string; field: string; message: stri
 export interface PublicationTarget { id: string; name: string; urnHost: string; defaultEditor?: string | null }
 export interface PublicationCoordinates { catalog: string; namespace: string; resourceId: string }
 export interface PublicationAccepted { service: string; urn: string }
+export interface LicensePreset { value: string; label: string; url: string; usage: string }
+export interface LicenseCatalog { presets: LicensePreset[]; canAdd: boolean }
+
+export const customLicense = "custom";
+export const usageOptions = [
+  { value: "open", label: "Open" },
+  { value: "restricted", label: "Restricted" },
+] as const;
 
 export const metadataFields = [
   { key: "dc:label", label: "Display label", required: true },
@@ -54,7 +65,7 @@ export const metadataFields = [
   { key: "im:keywords", label: "Keywords" },
   { key: "dc:rights", label: "Rights statement", multiline: true },
   { key: "dc:license", label: "License", required: true },
-  { key: "im:usage", label: "Usage (open or restricted)", required: true },
+  { key: "im:usage", label: "Usage", required: true },
   { key: "im:license-url", label: "License URL" },
   { key: "im:license-text", label: "License text", multiline: true },
 ];
@@ -76,6 +87,15 @@ export const catalogApi = (api: ServiceApi) => ({
     api.get<CatalogHit[]>(`${root}?${new URLSearchParams({ q })}`, true, { signal }),
   open: (urn: string, signal?: AbortSignal) =>
     api.get<CatalogResource>(`${root}/resource?${urnQuery(urn)}`, true, { signal }),
+  licenses: (signal: AbortSignal) =>
+    api.get<LicenseCatalog>(`${root}/licenses`, true, { signal }),
+  addLicense: (preset: LicensePreset) =>
+    api.request<LicensePreset>(`${root}/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(preset),
+      includeProblemDetail: [400, 403, 409],
+    }),
   save: (urn: string, revision: ResourceRevision, version: string, temporary: boolean,
     fields: Record<string, unknown>, retainedFiles?: number[], files: File[] = []) => {
     const path = `${root}/resource?${urnQuery(urn)}`;
@@ -87,8 +107,8 @@ export const catalogApi = (api: ServiceApi) => ({
     return mutation(api, path, "POST", body);
   },
   validate: (urn: string, revision: ResourceRevision, version: string | null,
-    fields: Record<string, unknown>, retainedFiles?: number[]) =>
-    post<ValidationIssue[]>(api, 'validation', urn, { revision, version, fields, retainedFiles }),
+    fields: Record<string, unknown>, retainedFiles?: number[], signal?: AbortSignal) =>
+    post<ValidationIssue[]>(api, 'validation', urn, { revision, version, fields, retainedFiles }, signal),
   publicationTargets: (urn: string) =>
     api.request<PublicationTarget[]>(publicationPath('publication', urn), { includeProblemDetail: [403, 409] }),
   publish: (urn: string, revision: ResourceRevision, target: string, intendedEditor: string,
@@ -107,11 +127,12 @@ function publicationPath(action: string, urn: string) {
   return root + "/resource/" + action + "?" + urnQuery(urn);
 }
 
-function post<T>(api: ServiceApi, action: string, urn: string, body: unknown) {
+function post<T>(api: ServiceApi, action: string, urn: string, body: unknown, signal?: AbortSignal) {
   return api.request<T>(publicationPath(action, urn), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
     includeProblemDetail: [400, 403, 409],
   });
 }

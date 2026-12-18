@@ -92,6 +92,7 @@ import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.resources.lang.ConceptCodelistBuilder;
+import org.integratedmodelling.klab.services.resources.library.ResourceLicensePresets;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalog;
 import org.integratedmodelling.klab.services.resources.persistence.ModelCatalogs;
 import org.integratedmodelling.klab.services.resources.persistence.ResourcesDatabaseManager;
@@ -184,6 +185,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   private final ResourcesKBox resourcesKbox;
   private final ResourcesDatabaseManager resourcesDatabase;
   private final ResourceManager resourceManager;
+  private final ResourceLicensePresets resourceLicensePresets;
   private final WorkflowManager workflowManager;
   private AtomicBoolean semanticSearchAvailable = new AtomicBoolean(false);
   private NamespaceModelIndex namespaceModelIndex = new NamespaceModelIndex();
@@ -231,6 +233,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     super(scope, Type.RESOURCES, options);
     try {
       var directory = getConfigurationDirectory(options).toPath();
+      this.resourceLicensePresets =
+          new ResourceLicensePresets(directory.resolve("resource-license-catalog.json"));
       this.resourcesDatabase = new ResourcesDatabaseManager(directory,
           isLocal(), () -> org.integratedmodelling.klab.indexing.ResourceIndexer.create(
               directory.resolve("index/resources").toFile()));
@@ -3941,6 +3945,23 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
    */
   public ResourceSet ingestResource(Resource resource, UserScope scope) {
     return ingestResource(resource, SubmissionMode.CREATE_OR_UPDATE, scope);
+  }
+
+  public ResourceLicensePresets resourceLicensePresets() {
+    return resourceLicensePresets;
+  }
+
+  public boolean canAddResourceLicense(UserScope scope) {
+    return scope != null && scope.getUser() != null && !scope.getUser().isAnonymous()
+        && (isAllowed(CRUDOperation.CREATE, scope) || isAllowed(CRUDOperation.ADMINISTER, scope));
+  }
+
+  public ResourceLicensePresets.Preset addResourceLicense(
+      ResourceLicensePresets.Preset preset, UserScope scope) {
+    if (!canAddResourceLicense(scope)) {
+      throw new KlabResourceAccessException("Adding a license requires service creation or administration access");
+    }
+    return resourceLicensePresets().add(preset);
   }
 
   /**

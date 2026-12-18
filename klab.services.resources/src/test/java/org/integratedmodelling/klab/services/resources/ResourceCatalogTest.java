@@ -27,6 +27,7 @@ import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
 import org.integratedmodelling.klab.services.configuration.ServiceConfiguration;
+import org.integratedmodelling.klab.services.resources.library.ResourceLicensePresets;
 import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
 import org.integratedmodelling.klab.services.configuration.ResourcesConfiguration;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
@@ -184,6 +185,50 @@ class ResourceCatalogTest {
 
   @Test void publishedVersionUsesTheRemoteUrnAndRecordsTheIntendedEditor() throws Exception {
     checkResourcePublication(false);
+  }
+
+  @Test void customLicenseAcceptsEitherUrlOrTextThroughCatalogValidation() {
+    var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    var revision = ResourceCatalog.Revision.of(descriptor);
+    for (var details : List.of(
+        Map.of("im:license-url", "https://example.test/terms", "im:license-text", " "),
+        Map.of("im:license-text", "Terms for this dataset"),
+        Map.of("im:license-url", " ", "im:license-text", " "))) {
+      var metadata = JSON.createObjectNode().put("dc:license", "custom").put("im:usage", "open");
+      details.forEach(metadata::put);
+      ObjectNode draft = JSON.createObjectNode().set("metadata", metadata);
+      var issues = provider.validateCatalogResource(URN,
+          new ResourceCatalog.ValidationEdit(revision, null, draft, null), curator);
+      var expected = details.values().stream().allMatch(String::isBlank) ? List.of("licenseText") : List.of();
+      assertEquals(expected, issues.stream()
+          .filter(issue -> issue.section() == ResourceCatalogValidator.Section.LICENSE)
+          .map(ResourceCatalogValidator.Issue::field).toList());
+    }
+    verify(store, never()).storeResource(any(), any());
+  }
+
+  @Test void validatesTheSavedRevisionOnceWithoutWritesWhenValidityIsUnchanged() {
+    var curator = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    descriptor.setAdapterType("table");
+    descriptor.getMetadata().put("im:license-url", "https://example.test/legacy-terms");
+    descriptor.getMetadata().put("im:usage", "open");
+    status.setEditorValid(false);
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    doReturn(registry).when(provider).getComponentRegistry();
+    when(registry.getAdapter("table", Version.ANY_VERSION, curator)).thenReturn(adapter);
+
+    var issues = provider.validateCatalogResource(URN, new ResourceCatalog.ValidationEdit(
+        ResourceCatalog.Revision.of(descriptor), null, JSON.createObjectNode(), null), curator);
+
+    assertTrue(issues.stream().anyMatch(issue -> issue.field().equals("label")));
+    assertFalse(issues.stream().anyMatch(issue -> issue.section() == ResourceCatalogValidator.Section.LICENSE));
+    verify(store).getResource(URN, Version.ANY_VERSION);
+    verify(registry).getAdapter("table", Version.ANY_VERSION, curator);
+    verify(adapter).getParameters();
+    verifyNoMoreInteractions(adapter);
+    verify(store, never()).recordEditorValidity(anyString(), anyBoolean());
+    verify(store, never()).storeResource(any(), any());
   }
 
   @Test void editorPublicationStartsResourceReviewWithAnExistingDefaultConfiguration() throws Exception {
@@ -374,5 +419,24 @@ class ResourceCatalogTest {
     when(identity.getGroups()).thenReturn(List.of());
     for (var permission : permissions) when(scope.isAuthorized(permission)).thenReturn(true);
     return scope;
+  }
+
+  @Test void addingLicensesRequiresServiceCreationAccessAndProtectsExistingEntries(@TempDir Path directory) {
+    var reader = user("curator", CRUDOperation.READ, CRUDOperation.UPDATE_METADATA);
+    var creator = user("creator", CRUDOperation.CREATE);
+    var catalog = new ResourceLicensePresets(directory.resolve("licenses.json"));
+    doReturn(catalog).when(provider).resourceLicensePresets();
+    var preset = new ResourceLicensePresets.Preset("SURVEY-1.0", "Survey license",
+        "https://example.test/survey-terms", "open");
+    assertFalse(provider.canAddResourceLicense(reader));
+    assertThrows(KlabResourceAccessException.class, () -> provider.addResourceLicense(preset, reader));
+    assertTrue(provider.canAddResourceLicense(creator));
+    assertEquals(preset, provider.addResourceLicense(preset, creator));
+    var conflict = new ResourceLicensePresets.Preset("survey-1.0", "Changed terms",
+        "https://example.test/other-terms", "restricted");
+    assertThrows(ConcurrentModificationException.class, () -> provider.addResourceLicense(conflict, creator));
+    var invalid = new ResourceLicensePresets.Preset("OTHER-1.0", "Other terms", "file:///terms", "open");
+    assertThrows(KlabIllegalArgumentException.class, () -> provider.addResourceLicense(invalid, creator));
+    assertEquals(preset, catalog.entries().getLast());
   }
 }

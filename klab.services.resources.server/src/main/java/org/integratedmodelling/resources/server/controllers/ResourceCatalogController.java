@@ -19,11 +19,13 @@ import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.ResourceCatalog;
+import org.integratedmodelling.klab.services.resources.library.ResourceLicensePresets;
 import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
 import org.integratedmodelling.resources.server.ResourcesServer;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.annotation.Secured;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -48,6 +50,8 @@ public class ResourceCatalogController {
 
   public record GeometryRequest(String encoding, ResourceGeometry.Timeline time) {}
 
+  public record LicenseCatalog(List<ResourceLicensePresets.Preset> presets, boolean canAdd) {}
+
   private final CatalogPublication publication;
 
   public ResourceCatalogController(ResourcesServer server) {
@@ -66,6 +70,20 @@ public class ResourceCatalogController {
     var resource = server.klabService().catalogResource(urn, user(principal));
     if (resource == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource unavailable");
     return resource;
+  }
+
+  @GetMapping("/licenses")
+  public ResponseEntity<LicenseCatalog> licenses(Principal principal) {
+    var scope = user(principal);
+    var service = server.klabService();
+    return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+        .body(new LicenseCatalog(service.resourceLicensePresets().entries(), service.canAddResourceLicense(scope)));
+  }
+
+  @PostMapping("/licenses")
+  public ResourceLicensePresets.Preset addLicense(
+      @RequestBody ResourceLicensePresets.Preset preset, Principal principal) {
+    return server.klabService().addResourceLicense(preset, user(principal));
   }
 
   @PostMapping("/resource/validation")

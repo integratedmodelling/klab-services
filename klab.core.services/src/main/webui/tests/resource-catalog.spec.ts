@@ -1,4 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+const builtInLicenses: Array<{ value: string }> = JSON.parse(readFileSync(new URL(
+  "../../../../../klab.services.resources/src/main/resources/resource-license-presets.json", import.meta.url,
+), "utf8"));
 
 const urn = "resources:water:monitoring:river-flow";
 const second = "resources:water:monitoring:river-level";
@@ -7,6 +12,7 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     defaultEditor: string | null = null, username = "fixture", sourceUrn = urn) {
   const requests: string[] = [];
   const writes: unknown[] = [];
+  const presets = [...builtInLicenses];
   const resource = {
     urn: sourceUrn, owner: "hydrology", serviceId: "resources", stage: "STAGING", status: "AVAILABLE", reviewTier: 0,
     revision: { version: "1.0.0", timestamp: 100 }, files: ["river-flow.csv"], history: [],
@@ -52,12 +58,28 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     const url = new URL(request.url());
     const operation = request.method();
     requests.push(operation + " " + url.pathname);
+    if (url.pathname.endsWith("/licenses")) {
+      const canAdd = permissions.includes("CREATE") || permissions.includes("ADMINISTER");
+      if (operation === "GET") return route.fulfill({ json: { presets, canAdd } });
+      expect(canAdd).toBe(true);
+      const preset = request.postDataJSON();
+      if (presets.some(existing => existing.value === preset.value)) {
+        return route.fulfill({ status: 409, json: { detail: "The license tag is already in the catalog" } });
+      }
+      presets.push(preset);
+      writes.push(preset);
+      return route.fulfill({ json: preset });
+    }
     if (url.pathname.endsWith("/validation")) {
       const validation = request.postDataJSON();
       writes.push(validation);
       const metadata = validation.fields.metadata ?? resource.fields.metadata;
-      return route.fulfill({ json: !metadata["dc:description"]
-        ? [{ section: "METADATA", field: "description", message: "Add a description" }] : [] });
+      const issues = !metadata["dc:description"]
+        ? [{ section: "METADATA", field: "description", message: "Add a description" }] : [];
+      if (metadata["dc:license"] === "custom" && !metadata["im:license-url"]?.trim() && !metadata["im:license-text"]?.trim()) {
+        issues.push({ section: "LICENSE", field: "licenseText", message: "Provide a URL or text for the custom license" });
+      }
+      return route.fulfill({ json: issues });
     }
     if (url.pathname.endsWith("/publication")) {
       expect(canPublish).toBe(true);
@@ -113,18 +135,18 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     return route.fulfill({ json: { ...resource, urn: url.searchParams.get("urn") } });
   });
   await page.goto("/ui/resource-catalog", { waitUntil: "domcontentloaded" });
-  return { requests, writes };
+  return { requests, writes, initialMetadata: resource.fields.metadata };
 }
 
 test("validates the draft and submits only the saved resource to a shared service", async ({ page }) => {
   const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true);
   await (await findRiver(page)).press("Enter");
   const publish = page.getByRole("button", { name: "Publish", exact: true });
-  await expect(publish).toBeDisabled();
-  expect(requests.filter(request => request.includes("/validation") || request.includes("/publication"))).toHaveLength(0);
   const validate = page.getByRole("button", { name: "Validate", exact: true });
-  await validate.click();
   await expect(publish).toBeEnabled();
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(1);
+  expect(requests.filter(request => request.includes("/publication"))).toHaveLength(0);
+  expect(writes[0]).toEqual({ revision: { version: "1.0.0", timestamp: 100 }, version: null, fields: {} });
 
   await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
   const description = page.getByRole("textbox", { name: "Description", exact: true });
@@ -173,6 +195,105 @@ test("validates the draft and submits only the saved resource to a shared servic
     "GET /api/v1/resource-catalog/resource/publication",
     "POST /api/v1/resource-catalog/resource/publication",
   ]);
+});
+
+test("validates automatically once per editable resource when opening the editor", async ({ page }) => {
+  const { requests } = await dashboard(page, ["READ", "UPDATE_METADATA"]);
+  const search = await findRiver(page);
+  await search.press("Enter");
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(1);
+
+  await search.click();
+  await page.getByRole("option", { name: /River level/ }).click();
+  await expect.poll(() => requests.filter(request => request.includes("/validation")).length).toBe(2);
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+
+  await search.click();
+  await page.getByRole("option", { name: /River flow/ }).click();
+  await expect(page.getByRole("heading", { name: "River flow" })).toBeFocused();
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(2);
+});
+
+test("fills URLs and usage from license presets and lets custom licenses set usage", async ({ page }) => {
+  const { requests, writes, initialMetadata } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA"]);
+  Object.assign(initialMetadata, { "im:license-url": "https://example.test/legacy-terms" });
+  await (await findRiver(page)).press("Enter");
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  const license = page.getByRole("combobox", { name: "License", exact: true });
+  const usage = page.getByRole("combobox", { name: "Usage", exact: true });
+  const url = page.getByRole("textbox", { name: "License URL", exact: true });
+  await expect(page.getByText("Custom license", { exact: true })).toBeVisible();
+  await expect(url).toHaveValue("https://example.test/legacy-terms");
+  await license.click();
+  await page.getByRole("option", { name: "CC BY 4.0", exact: true }).click();
+  await expect(url).toHaveValue("https://creativecommons.org/licenses/by/4.0/");
+  await expect(page.getByText("Open", { exact: true })).toBeVisible();
+  await license.click();
+  await page.getByRole("option", { name: "CC BY-NC 4.0", exact: true }).click();
+  await expect(url).toHaveValue("https://creativecommons.org/licenses/by-nc/4.0/");
+  await expect(page.getByText("Restricted", { exact: true })).toBeVisible();
+  await license.click();
+  await page.getByRole("option", { name: "Custom license", exact: true }).click();
+  await expect(url).toHaveValue("");
+  await expect(page.getByText("Restricted", { exact: true })).toHaveCount(0);
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(1);
+  const validate = page.getByRole("button", { name: "Validate", exact: true });
+  await validate.click();
+  await expect(page.getByText("Provide a URL or text for the custom license", { exact: true })).toBeVisible();
+  await url.fill("https://example.test/new-terms");
+  await usage.click();
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.getByRole("option", { name: "Open", exact: true }).click();
+  await validate.click();
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({
+    fields: { metadata: { "dc:license": "custom", "im:license-url": "https://example.test/new-terms", "im:usage": "open" } },
+  });
+  await page.getByRole("button", { name: "Save new version", exact: true }).click();
+  await expect(page.getByText("Resource version saved.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Custom license", { exact: true })).toBeVisible();
+  await expect(page.getByText("Open", { exact: true })).toBeVisible();
+  await expect(url).toHaveValue("https://example.test/new-terms");
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(3);
+});
+
+test("adds a service license through the chooser and selects the stored preset", async ({ page }) => {
+  const { requests, writes } = await dashboard(page, ["READ", "CREATE", "UPDATE", "UPDATE_METADATA"]);
+  await (await findRiver(page)).press("Enter");
+  await expect(page.getByText("Resource validation passed.")).toBeVisible();
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  await expect.poll(() => requests.filter(request => request === "GET /api/v1/resource-catalog/licenses")).toHaveLength(1);
+  const license = page.getByRole("combobox", { name: "License", exact: true });
+  await license.click();
+  await page.getByRole("option", { name: "Add…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add license" });
+  const add = dialog.getByRole("button", { name: "Add and select" });
+  await expect(add).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "License tag" }).fill("CC-BY-4.0");
+  await dialog.getByRole("textbox", { name: "Label", exact: true }).fill("Survey terms 1.0");
+  await dialog.getByRole("textbox", { name: "License URL" }).fill("https://example.test/survey/1.0");
+  await dialog.getByRole("combobox", { name: "Usage" }).click();
+  await page.getByRole("option", { name: "Restricted", exact: true }).click();
+  await add.click();
+  await expect(dialog.getByRole("alert")).toContainText("The license tag is already in the catalog");
+  await dialog.getByRole("textbox", { name: "License tag" }).fill("SURVEY-1.0");
+  await add.click();
+  await expect(dialog).toBeHidden();
+  expect(writes.at(-1)).toEqual({
+    value: "SURVEY-1.0", label: "Survey terms 1.0", url: "https://example.test/survey/1.0", usage: "restricted",
+  });
+  await expect(page.getByText("Survey terms 1.0", { exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "License URL" })).toHaveValue("https://example.test/survey/1.0");
+  await expect(page.getByText("Restricted", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save new version", exact: true }).click();
+  await expect(page.getByText("Resource version saved.", { exact: true })).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({ fields: { metadata: {
+    "dc:license": "SURVEY-1.0", "im:license-url": "https://example.test/survey/1.0", "im:usage": "restricted",
+  } } });
+  expect(requests.filter(request => request.endsWith("/validation"))).toHaveLength(1);
 });
 
 test("prefills an eligible publisher and allows a different intended editor", async ({ page }) => {
@@ -481,12 +602,16 @@ test("keyboard search fetches one descriptor, saves its changed fields and confi
   await search.press("ArrowUp");
   await search.press("Enter");
   await expect(page.getByRole("heading", { name: "River flow" })).toBeFocused();
-  expect(requests).toHaveLength(2);
+  expect(requests).toEqual([
+    "GET /api/v1/resource-catalog",
+    "GET /api/v1/resource-catalog/resource",
+    "POST /api/v1/resource-catalog/resource/validation",
+  ]);
   await page.getByRole("tab", { name: "Metadata & license" }).click();
   await page.getByLabel("Display label").fill("River discharge");
   await page.getByRole("button", { name: "Save new version" }).click();
   await expect(page.getByRole("heading", { name: "River discharge" })).toBeVisible();
-  expect(writes).toEqual([{ revision: { version: "1.0.0", timestamp: 100 }, version: "1.0.1",
+  expect(writes.slice(1)).toEqual([{ revision: { version: "1.0.0", timestamp: 100 }, version: "1.0.1",
     temporary: false, fields: { metadata: { "dc:label": "River discharge",
       "dc:description": "Daily discharge measurements", "test:value": 0.125 } } }]);
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -528,7 +653,7 @@ test("previews grid coverage on demand and applies the time type, unit and step"
   await page.screenshot({ path: info.outputPath("catalog-geometry.png") });
   await page.getByRole("button", { name: "Save new version" }).click();
   await expect(page.getByText("Resource version saved.")).toBeVisible();
-  expect(writes[0]).toMatchObject({ fields: { geometry: "T1(3){tscope=2,tunit=day,ttype=grid}S2" } });
+  expect(writes.at(-1)).toMatchObject({ fields: { geometry: "T1(3){tscope=2,tunit=day,ttype=grid}S2" } });
 });
 
 test("saves selected file changes with the resource version", async ({ page }) => {
@@ -543,7 +668,7 @@ test("saves selected file changes with the resource version", async ({ page }) =
   await expect(page.getByText("Pending upload", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Save new version" }).click();
   await expect(page.getByText("new-measurements.csv", { exact: true })).toBeVisible();
-  expect(requests.filter(request => request.startsWith("POST"))).toHaveLength(1);
+  expect(requests.filter(request => request === "POST /api/v1/resource-catalog/resource")).toHaveLength(1);
 });
 
 test("resource attachments and workspace edits survive links and browser history", async ({ page }) => {
@@ -617,19 +742,19 @@ test("resource attachments and workspace edits survive links and browser history
   expect(workspaceRequests.filter(request => request === "GET /api/v1/workspaces/project/lock")).toHaveLength(1);
   expect(workspaceRequests.filter(request => request === "GET /api/v1/workspaces/source")).toHaveLength(1);
   expect(workspaceRequests.filter(request => request === "POST /api/v1/workspaces/source/diagnostics")).toHaveLength(0);
-  expect(requests).toHaveLength(2);
-  expect(writes).toHaveLength(0);
+  expect(requests).toHaveLength(4);
+  expect(writes).toHaveLength(1);
 
   await page.goBack();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
   await page.getByRole("link", { name: "Open the resource catalog", exact: true }).click();
   await expect(page.getByLabel("Display label")).toHaveValue("Unsaved river label");
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(4);
 });
 
 test("read-only access on mobile keeps editor fields and removal locked", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await dashboard(page, ["READ"]);
+  const { requests } = await dashboard(page, ["READ"]);
   const search = await findRiver(page);
   await search.press("Enter");
   await expect(page.getByText("Read only", { exact: true })).toBeVisible();
@@ -637,6 +762,7 @@ test("read-only access on mobile keeps editor fields and removal locked", async 
   await expect(page.getByRole("button", { name: "Save new version" })).toHaveCount(0);
   await page.getByRole("tab", { name: "Access" }).click();
   await expect(page.getByText("You have read access to this resource.")).toBeVisible();
+  expect(requests.filter(request => request.includes("/validation"))).toHaveLength(0);
   await expect(page.getByRole("button", { name: "Remove resource" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: info.outputPath("catalog-mobile.png") });

@@ -413,6 +413,55 @@ currently cannot deserialize the response body of its generic HTTP DELETE helper
 empty Java list after a successful request; this transport limitation must be fixed before remote
 callers can react to deletion change sets.
 
+## Adding a resource license preset
+
+In an editable resource, open **Metadata & license**, choose **Add…** at the bottom of the
+**License** list, and enter the tag, label, official URL, and Usage. **Add and select** stores
+the preset in the current Resources service and applies it to the resource draft. Save the
+draft to apply the license to the resource. Adding a preset requires service-level creation
+or administration access.
+
+The service stores its additions in `resource-license-catalog.json` in its configuration
+directory. They are available to the web editor and the legacy JSON importer after restart.
+Tags, labels, and URLs must be unique within the service's license catalog.
+
+To add a preset to the bundled defaults for all services, edit
+[`resource-license-presets.json`](../klab.services.resources/src/main/resources/resource-license-presets.json).
+Use a unique, stable `value` for the license identifier, a readable `label` for the dropdown,
+the license publisher's official `url` for that version, and a `usage` of `"open"` or
+`"restricted"`. The CC BY 4.0 entry shows the format.
+
+```json
+{ "value": "CC-BY-4.0", "label": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "usage": "open" }
+```
+
+In **Metadata & license**, selecting a preset sets `dc:license`, `im:license-url`, and
+`im:usage` together. Keep existing identifiers stable because saved descriptors store them.
+Use **Open** for licenses that allow commercial reuse and sharing of adaptations, and
+**Restricted** for presets with noncommercial or no-derivatives terms.
+[Open Definition](https://opendefinition.org/od/)
+
+On legacy JSON import, `dc:license` matches a preset identifier or label regardless of letter
+case or spaces versus hyphens. The importer keeps the original license and fills only blank
+or missing `im:license-url` and `im:usage` values. If `dc:license` is blank, the importer
+can identify the preset by `im:license-url`, including a URL copied from the rights statement.
+The match ignores surrounding whitespace and an optional trailing slash. The importer records
+the preset identifier and fills missing Usage while retaining the source URL. An unrecognized
+URL or license text without a matching URL selects **Custom license**.
+
+With **Custom license**, choose **Open** or **Restricted** in the **Usage** dropdown
+and supply either `im:license-url` or `im:license-text`. The identifier `custom` is reserved
+for this choice. The
+[catalog validator](../klab.services.resources/src/main/java/org/integratedmodelling/klab/services/resources/ResourceCatalogValidator.java)
+accepts a nonblank named license without consulting the preset list.
+
+To verify a new entry, import a legacy JSON manifest with that license and check the defaults.
+In an editable resource, select the preset, confirm the official URL and Usage appear, then
+save and reopen the resource to check the stored values. Run the
+[resource-catalog browser tests](../klab.core.services/src/main/webui/tests/resource-catalog.spec.ts)
+from `klab.core.services/src/main/webui` with
+`npx playwright test tests/resource-catalog.spec.ts`.
+
 ## Migration from specialized methods
 
 | Old operation | Generic operation |

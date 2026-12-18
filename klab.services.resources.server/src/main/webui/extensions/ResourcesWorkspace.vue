@@ -8,8 +8,9 @@ import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, us
 import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
 import ResourceGeometryFields from "../ResourceGeometryFields.vue";
-import { catalogApi, interfaceFields, label, message, metadataFields, nextVersion,
-  type AdapterParameter, type CatalogHit, type CatalogResource, type PublicationCoordinates, type PublicationTarget, type ValidationIssue } from "../resource-catalog";
+import { catalogApi, customLicense, interfaceFields, label, licensePresets, message, metadataFields, nextVersion, usageOptions,
+  type AdapterParameter, type CatalogHit, type CatalogResource, type LicenseCatalog, type LicensePreset,
+  type PublicationCoordinates, type PublicationTarget, type ValidationIssue } from "../resource-catalog";
 
 const props = defineProps<{ context: DashboardContext }>();
 const api = catalogApi(props.context.api);
@@ -26,6 +27,7 @@ const active = ref(-1);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let searchRequest: AbortController | undefined;
 let detailRequest: AbortController | undefined;
+const validatedOnOpen = new Set<string>();
 let disposed = false;
 
 const resource = shallowRef<CatalogResource>();
@@ -34,6 +36,14 @@ const pendingHit = shallowRef<CatalogHit>();
 const discardDialog = ref(false);
 const deleteDialog = ref(false);
 const saving = ref(false);
+const addLicenseOption = "@add-license";
+const licenseCatalog = shallowRef<LicenseCatalog>();
+const presets = computed(() => licenseCatalog.value?.presets ?? licensePresets);
+const licenseDialog = ref(false);
+const licenseDraft = ref<LicensePreset>({ value: "", label: "", url: "", usage: "" });
+const addingLicense = ref(false);
+const licenseError = ref("");
+let licenseRequest: AbortController | undefined;
 const validating = ref(false);
 const validation = shallowRef<ValidationIssue[]>();
 const validatedRevision = ref("");
@@ -102,7 +112,7 @@ const descriptorDirty = computed(() => {
       ? extraMetadata(fields.metadata) : fields[key] ?? (key === "parameters" ? {} : []))));
 });
 const dirty = computed(() => accessDirty.value || descriptorDirty.value);
-const locked = computed(() => saving.value || validating.value || !!loadingUrn.value || stale.value);
+const locked = computed(() => saving.value || addingLicense.value || validating.value || !!loadingUrn.value || stale.value);
 const validationSections: Record<string, string> = {
   OVERVIEW: "overview", METADATA: "metadata", LICENSE: "metadata", GEOMETRY: "geometry",
   PARAMETERS: "parameters", INTERFACE: "interface", FILES: "history",
@@ -110,7 +120,7 @@ const validationSections: Record<string, string> = {
 
 const historyMetadata = new Set([
   "dc:label", "dc:description", "dc:originator", "dc:creator", "dc:publisher",
-  "im:keywords", "dc:rights", "dc:license", "im:usage", "im:license-text",
+  "im:keywords", "dc:rights", "im:license-text",
 ]);
 const metadataIssueFields: Record<string, string> = {
   "dc:label": "label", "dc:description": "description", "dc:originator": "originator",
@@ -154,7 +164,7 @@ async function goToIssue(issue: ValidationIssue) {
   section.value = tab;
   await nextTick();
   const field = document.getElementById(id + "-validation-" + issueTarget(issue));
-  const focus = field?.querySelector<HTMLElement>("input, textarea, [tabindex]:not([tabindex='-1'])")
+  const focus = field?.querySelector<HTMLElement>("input, textarea, [role='combobox'], [tabindex]:not([tabindex='-1'])")
     ?? field ?? document.getElementById(id + "-tab-" + tab);
   focus?.focus();
 }
@@ -168,6 +178,98 @@ function extraMetadata(metadata: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(metadata).filter(([key]) => !metadataFields.some(field => field.key === key)));
 }
 function metadata() { return draft.value.metadata as Record<string, unknown>; }
+const licenseId = computed(() => {
+  const values = metadata();
+  return text(values["dc:license"]).trim()
+    || (text(values["im:license-url"]).trim() || text(values["im:license-text"]).trim() ? customLicense : null);
+});
+const licenseOptions = computed(() => {
+  const options = [...presets.value, { value: customLicense, label: "Custom license" }];
+  const current = licenseId.value;
+  if (current && !options.some(option => option.value === current)) {
+    options.push({ value: current, label: current });
+  }
+  if (licenseCatalog.value?.canAdd && canEditMetadata.value) {
+    options.push({ value: addLicenseOption, label: "Add…" });
+  }
+  return options;
+});
+
+const usage = computed(() => {
+  const saved = text(metadata()["im:usage"]).trim();
+  return usageOptions.find(option => option.value === saved.toLowerCase())?.value ?? (saved || null);
+});
+
+function changeLicense(value: string) {
+  if (value === addLicenseOption) {
+    if (licenseCatalog.value?.canAdd && canEditMetadata.value && !locked.value) {
+      licenseDraft.value = { value: "", label: "", url: "", usage: "" };
+      licenseError.value = "";
+      licenseDialog.value = true;
+    }
+    return;
+  }
+  const updated: Record<string, unknown> = { ...metadata(), "dc:license": value };
+  const preset = presets.value.find(license => license.value === value);
+  if (preset) {
+    updated["im:license-url"] = preset.url;
+    updated["im:usage"] = preset.usage;
+  } else {
+    const previous = presets.value.find(license => license.value === licenseId.value);
+    if (previous && updated["im:license-url"] === previous.url) delete updated["im:license-url"];
+    if (previous && updated["im:usage"] === previous.usage) delete updated["im:usage"];
+  }
+  draft.value.metadata = updated;
+}
+
+watch(section, tab => { if (tab === "metadata") void loadLicenses(); });
+
+async function loadLicenses() {
+  if (licenseCatalog.value || licenseRequest) return;
+  const controller = new AbortController();
+  licenseRequest = controller;
+  try {
+    const catalog = await api.licenses(controller.signal);
+    if (!controller.signal.aborted) licenseCatalog.value = catalog;
+  } catch {
+    // The bundled presets remain available if the service catalog cannot be loaded.
+  } finally {
+    licenseRequest = undefined;
+  }
+}
+
+const licenseDraftComplete = computed(() => Object.values(licenseDraft.value).every(value => value.trim()));
+
+async function addLicense() {
+  const catalog = licenseCatalog.value;
+  if (!catalog?.canAdd || !canEditMetadata.value || !licenseDraftComplete.value || locked.value) return;
+  addingLicense.value = true;
+  licenseError.value = "";
+  try {
+    const added = await api.addLicense(licenseDraft.value);
+    if (disposed) return;
+    licenseCatalog.value = { ...catalog, presets: [...catalog.presets.filter(preset => preset.value !== added.value), added] };
+    changeLicense(added.value);
+    licenseDialog.value = false;
+  } catch (cause) {
+    if (!disposed) licenseError.value = message(cause);
+  } finally {
+    addingLicense.value = false;
+  }
+}
+
+function metadataHint(field: typeof metadataFields[number]) {
+  if (field.required) return "Required";
+  if (licenseId.value === customLicense) {
+    if (field.key === "im:license-url" && !text(metadata()["im:license-text"]).trim()) {
+      return "Required if license text is blank";
+    }
+    if (field.key === "im:license-text" && !text(metadata()["im:license-url"]).trim()) {
+      return "Required if license URL is blank";
+    }
+  }
+}
+
 function changeMetadata(key: string, value: unknown) {
   const updated = { ...metadata() };
   if (value === "" || value == null) delete updated[key]; else updated[key] = value;
@@ -307,7 +409,7 @@ function keydown(event: KeyboardEvent) {
 }
 function choose(hit: CatalogHit) {
   searchOpen.value = false;
-  if (saving.value || validating.value || hit.urn === resource.value?.urn && !stale.value) return;
+  if (saving.value || addingLicense.value || validating.value || hit.urn === resource.value?.urn && !stale.value) return;
   if (dirty.value) { pendingHit.value = hit; discardDialog.value = true; }
   else void load(hit.urn);
 }
@@ -329,6 +431,10 @@ async function load(urn: string) {
       if (!failedUrn.value) void nextTick(() => editorHeading.value?.focus());
     }
   }
+  if (!controller.signal.aborted && !failedUrn.value && !validatedOnOpen.has(urn)
+      && await validateDraft(controller.signal)) {
+    validatedOnOpen.add(urn);
+  }
 }
 function discardAndOpen() {
   discardDialog.value = false;
@@ -341,7 +447,7 @@ function retainedFileIndices(current: CatalogResource) {
     : undefined;
 }
 
-async function validateDraft() {
+async function validateDraft(signal?: AbortSignal) {
   const current = resource.value;
   if (!current || locked.value || !canEditMetadata.value) return;
   error.value = ""; feedback.value = ""; validation.value = undefined;
@@ -352,18 +458,22 @@ async function validateDraft() {
     const generation = draftGeneration;
     const saved = !descriptorDirty.value;
     const proposedVersion = !saved && canEdit.value ? version.value : null;
+    const fields = saved ? {} : changedFields(current);
     const issues = await api.validate(
-      current.urn, current.revision, proposedVersion, changedFields(current), retainedFileIndices(current));
-    if (generation !== draftGeneration) return;
+      current.urn, current.revision, proposedVersion, fields, retainedFileIndices(current), signal);
+    if (signal?.aborted || disposed || generation !== draftGeneration) return;
     validation.value = issues;
     if (saved) {
       const valid = issues.length === 0;
       if (valid) validatedRevision.value = revisionKey(current);
       matches.value = matches.value.map(hit => hit.urn === current.urn ? { ...hit, valid } : hit);
     }
+    return true;
   } catch (cause) {
-    if (cause instanceof DraftFieldError) validation.value = [cause.issue];
-    else error.value = message(cause);
+    if (!signal?.aborted && !disposed) {
+      if (cause instanceof DraftFieldError) validation.value = [cause.issue];
+      else error.value = message(cause);
+    }
   } finally { validating.value = false; }
 }
 
@@ -519,18 +629,20 @@ async function remove() {
 }
 const unregister = props.context.registerNavigationGuard?.({
   isDirty: () => dirty.value || saving.value,
-  isBusy: () => saving.value,
+  isBusy: () => saving.value || addingLicense.value,
   canSave: () => dirty.value && !locked.value,
   save: async () => (!descriptorDirty.value || await save()) && (!accessDirty.value || await saveAccess()),
   discard: () => { if (resource.value) initialize(resource.value); },
 });
 onDeactivated(() => {
+  if (!addingLicense.value) licenseDialog.value = false;
   discardDialog.value = false;
   deleteDialog.value = false;
   publicationDialog.value = false;
   pendingHit.value = undefined;
 });
 onBeforeUnmount(() => {
+  licenseRequest?.abort();
   disposed = true; unregister?.(); clearTimeout(timer); searchRequest?.abort(); detailRequest?.abort();
 });
 </script>
@@ -636,16 +748,27 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section v-else-if="section === 'metadata'" class="editor-body field-grid" aria-label="Metadata and license">
-          <SubmittedTextField v-for="field in metadataFields" :key="field.key" :auth="context.auth"
-            :field="historyMetadata.has(field.key) ? 'resource.' + field.key : undefined"
-            :class="{ wide: field.multiline }" @use="changeMetadata(field.key, $event)">
-            <q-input outlined :label="field.label" :hint="field.required ? 'Required' : undefined"
-              :for="metadataIssueFields[field.key] ? id + '-validation-metadata.' + metadataIssueFields[field.key] : undefined"
-              :error="!!fieldError('metadata.' + metadataIssueFields[field.key])"
-              :error-message="fieldError('metadata.' + metadataIssueFields[field.key])"
-              :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
-              :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
-          </SubmittedTextField>
+          <template v-for="field in metadataFields" :key="field.key">
+            <q-select v-if="field.key === 'dc:license'" outlined :label="field.label" :hint="metadataHint(field)"
+              :for="id + '-validation-metadata.license'" :error="!!fieldError('metadata.license')"
+              :error-message="fieldError('metadata.license')" :model-value="licenseId" :options="licenseOptions"
+              @popup-show="loadLicenses"
+              emit-value map-options :readonly="!canEditMetadata || locked" @update:model-value="changeLicense" />
+            <q-select v-else-if="field.key === 'im:usage'" outlined :label="field.label" :hint="metadataHint(field)"
+              :for="id + '-validation-metadata.usage'" :error="!!fieldError('metadata.usage')"
+              :error-message="fieldError('metadata.usage')" :model-value="usage" :options="usageOptions"
+              emit-value map-options :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
+            <SubmittedTextField v-else :auth="context.auth"
+              :field="historyMetadata.has(field.key) ? 'resource.' + field.key : undefined"
+              :class="{ wide: field.multiline }" @use="changeMetadata(field.key, $event)">
+              <q-input outlined :label="field.label" :hint="metadataHint(field)"
+                :for="metadataIssueFields[field.key] ? id + '-validation-metadata.' + metadataIssueFields[field.key] : undefined"
+                :error="!!fieldError('metadata.' + metadataIssueFields[field.key])"
+                :error-message="fieldError('metadata.' + metadataIssueFields[field.key])"
+                :type="field.multiline ? 'textarea' : 'text'" :rows="field.multiline ? 3 : undefined"
+                :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
+            </SubmittedTextField>
+          </template>
           <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
             :for="id + '-validation-metadata.extraMetadata'"
             :error="!!fieldError('metadata.extraMetadata')" :error-message="fieldError('metadata.extraMetadata')" :readonly="!canEditMetadata || locked" class="wide source-field" />
@@ -758,7 +881,7 @@ onBeforeUnmount(() => {
         <div class="editor-actions">
           <q-input v-if="canEdit" v-model="version" outlined dense hide-bottom-space class="footer-version" label="New version" :for="id + '-validation-overview.version'"
             :error="!!fieldError('overview.version')" :error-message="fieldError('overview.version')" :disable="locked" />
-          <q-btn outline no-caps label="Validate" :disable="locked" :loading="validating" @click="validateDraft" />
+          <q-btn outline no-caps label="Validate" :disable="locked" :loading="validating" @click="validateDraft()" />
           <q-btn v-if="resource.temporaryUpdate" outline no-caps label="Update in place" :disable="!descriptorDirty || locked" @click="save(true)" />
           <q-btn unelevated no-caps color="primary" :label="canEdit ? 'Save new version' : 'Save metadata'"
             :disable="!descriptorDirty || locked || (canEdit && !version.trim())" @click="save()" />
@@ -771,6 +894,30 @@ onBeforeUnmount(() => {
       <p>Open a search result to inspect its descriptor, access rules, and version history.</p>
     </div>
 
+    <q-dialog v-model="licenseDialog" :persistent="addingLicense" :aria-labelledby="id + '-license-title'">
+      <q-card class="catalog-dialog">
+        <q-form @submit.prevent="addLicense">
+          <q-card-section>
+            <h2 :id="id + '-license-title'">Add license</h2>
+          </q-card-section>
+          <q-card-section class="field-grid">
+            <q-input v-model="licenseDraft.value" outlined label="License tag" maxlength="80"
+              :readonly="addingLicense" autofocus />
+            <q-input v-model="licenseDraft.label" outlined label="Label" maxlength="160" :readonly="addingLicense" />
+            <q-input v-model="licenseDraft.url" outlined label="License URL" type="url" maxlength="2048"
+              :readonly="addingLicense" class="wide" />
+            <q-select v-model="licenseDraft.usage" outlined label="Usage" :options="usageOptions"
+              emit-value map-options :readonly="addingLicense" />
+            <p v-if="licenseError" class="text-negative wide" role="alert">{{ licenseError }}</p>
+          </q-card-section>
+          <q-card-actions align="right">
+            <q-btn flat no-caps label="Cancel" :disable="addingLicense" v-close-popup />
+            <q-btn unelevated no-caps color="primary" type="submit" label="Add and select"
+              :disable="!licenseDraftComplete" :loading="addingLicense" />
+          </q-card-actions>
+        </q-form>
+      </q-card>
+    </q-dialog>
     <q-dialog v-model="discardDialog" :aria-labelledby="id + '-discard-title'">
       <q-card class="catalog-dialog"><q-card-section><h2 :id="id + '-discard-title'">Discard your changes?</h2>
         <p>Opening another resource will discard the unsaved changes in this editor.</p></q-card-section>
