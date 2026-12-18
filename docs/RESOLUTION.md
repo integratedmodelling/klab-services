@@ -256,6 +256,9 @@ discovery/resolution contract and negative controls.
 
 ## Coverage and references
 
+The [resource time guide](RESOURCE_TIME.md) describes forward reuse of Logical states
+and exact selection of alternative models for gaps in Physical coverage.
+
 `Geometry` describes support; `Coverage` additionally records how much of the requested domain
 an explanation fulfils. Resolver Coverage implementations do not cross service transport: use a
 portable geometry projection and resolved fraction. Scalar, universal and empty domains retain

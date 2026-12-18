@@ -96,7 +96,11 @@ public class RemoteAdapterExecutor extends AbstractExecutor
       var res = this.resource;
       // TODO validate type chain
       // TODO DEPS!
-      if (adapterInfo.isContextualizing()) {
+      if (resourceExecution != null) {
+        geometry = resourceExecution.geometry(geometry, event);
+        res = resourceExecution.bind(resource, event);
+      }
+      if (adapterInfo.isContextualizing() && (resourceExecution == null || !resourceExecution.contextualized())) {
         res =
             service
                 .get()
@@ -118,6 +122,7 @@ public class RemoteAdapterExecutor extends AbstractExecutor
 
   @Override
   protected java.util.List<String> temporalOutputPorts() {
+    if (resourceExecution != null) return java.util.List.of(Dataflow.SELF_ID);
     return SampledResource.outputPorts(resource, observation);
   }
 

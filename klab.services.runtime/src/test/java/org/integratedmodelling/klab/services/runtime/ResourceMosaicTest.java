@@ -10,6 +10,8 @@ import java.util.Optional;
 import org.integratedmodelling.common.lang.ContextualizableImpl;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
+import org.integratedmodelling.common.knowledge.ResourceTime;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
@@ -175,7 +177,9 @@ class ResourceMosaicTest {
       when(service.retrieve(resource.getUrn(), Resource.class, scope)).thenReturn(resource);
     }
     var step = new ContextualizableImpl(List.of(Urn.of(a.getUrn()), Urn.of(b.getUrn())));
-    assertEquals(2, runtime.resolveContextualizables(List.of(step), scope).getResults().size());
+    var resolved = runtime.resolveContextualizables(List.of(step), scope).getResults();
+    assertEquals(2, resolved.size());
+    assertTrue(resolved.stream().allMatch(r -> r.getMetadata().containsKey(ResourceTime.DECLARATION)));
     verify(service, times(2)).retrieve(anyString(), eq(Resource.class), same(scope));
     b.setGeometry(a.getGeometry());
     assertTrue(runtime.resolveContextualizables(List.of(step), scope).isEmpty());
@@ -252,6 +256,64 @@ class ResourceMosaicTest {
     var stale = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
     assertThrows(IllegalArgumentException.class, () ->
         stale.restoreOccurrenceExecutor(Utils.Json.parseObject(saved, Actuator.class), transition));
+  }
+
+  @Test void restoredSecondDayReadsOnlyTheSecondProducer() {
+    var scope = mock(ServiceContextScope.class);
+    var service = mock(ResourcesService.class);
+    var runtime = mock(RuntimeService.class);
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    when(scope.getData()).thenReturn(Parameters.create());
+    when(scope.getService(ResourcesService.class)).thenReturn(service);
+    when(runtime.shardExecution()).thenReturn(mock(ShardExecution.class));
+    when(registry.getAdapter("raster", Version.ANY_VERSION, scope)).thenReturn(adapter);
+    when(adapter.getAdapterInfo()).thenReturn(new AdapterDescriptor());
+    when(adapter.validate(any(), any(), any())).thenReturn(true);
+    when(adapter.encode(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(true);
+    var quality = new ObservationImpl();
+    var concept = new ConceptImpl();
+    concept.setName("Rain");
+    concept.setNamespace("test");
+    concept.setUrn("test:Rain");
+    concept.getType().add(SemanticType.QUALITY);
+    quality.setObservable(ObservableImpl.promote(concept, null));
+    quality.setId(101);
+    quality.setUrn("context.101");
+    when(scope.getObservation(101L)).thenReturn(quality);
+    quality.setGeometry(Geometry.create(GRID + WEST));
+    var plan = new ActuatorImpl();
+    plan.setObservation(quality);
+    long day = 86400000L, start = 1577836800000L;
+    for (int i = 0; i < 2; i++) {
+      var source = member("p" + i, null, WEST);
+      source.setGeometry(Geometry.create(GRID + WEST));
+      when(service.retrieve(source.getUrn(), Resource.class, scope)).thenReturn(source);
+      var declaration = new ResourceTime.Declaration(ResourceGeometry.timeline(source.getGeometry()),
+          false, source.getTimestamp(), java.util.Objects.toString(source.getVersion(), ""), "raster");
+      var span = new ResourceTime.Span(start + i * day, start + (i + 1) * day, start, null);
+      plan.getData().put(ResourceTime.PLAN + i, Utils.Json.asString(
+          new ResourceTime.Plan(source.getUrn(), declaration, new ResourceTime.Support(List.of(span)))));
+      plan.getComputation().add(new ServiceCallImpl("klab.core.urn.resolver", "urns", List.of(Urn.of(source.getUrn()))));
+    }
+    var compiled = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
+    var execution = compiled.new ExecutorImpl(plan);
+    assertEquals(2, execution.executors.size());
+    assertEquals(2, plan.getOccurrenceSchedules().size());
+    var saved = Utils.Json.asString(CompiledDataflow.portableOccurrencePlan(plan));
+    clearInvocations(service);
+    var restored = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
+    var event = new TransitionEvent("tick", start + day, start + 2 * day, null);
+    var tick = (CompiledDataflow.ExecutorImpl) restored.restoreOccurrenceExecutor(
+        Utils.Json.parseObject(saved, Actuator.class), event);
+    assertEquals(1, tick.executors.size());
+    var active = assertInstanceOf(LocalAdapterExecutor.class, tick.executors.getFirst());
+    assertTrue(active.run(event, Map.of(), scope, new ContextualizationScopeImpl(quality, event)));
+    verify(service).retrieve("test.data:maps:rain:p1", Resource.class, scope);
+    verify(service, never()).retrieve("test.data:maps:rain:p0", Resource.class, scope);
+    verify(adapter).encode(argThat(r -> r.getUrn().endsWith(":p1")), any(), same(event), any(), any(),
+        any(), any(), any(), any(), any());
+    assertThrows(IllegalStateException.class, () -> ResourceExecution.writer(plan, start, start + 2 * day));
   }
 
   @Test void sampledChangeClaimsTheQualityInItsOwnTransaction() {

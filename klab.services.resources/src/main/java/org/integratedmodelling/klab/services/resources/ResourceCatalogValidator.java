@@ -66,6 +66,12 @@ public final class ResourceCatalogValidator {
     Geometry geometry = resource.getGeometry();
     if (geometry == null || geometry.encode().isBlank() || "X".equals(geometry.encode())) {
       issues.add(new Issue(Section.GEOMETRY, "geometry", "Specify a usable geometry"));
+    } else {
+      try {
+        org.integratedmodelling.common.knowledge.ResourceGeometry.validate(geometry);
+      } catch (RuntimeException invalid) {
+        issues.add(new Issue(Section.GEOMETRY, "geometry", invalid.getMessage()));
+      }
     }
 
     validateAttributes(resource.getAttributes(), "attributes", "attribute", issues);

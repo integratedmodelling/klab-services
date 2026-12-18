@@ -92,11 +92,16 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
       return route.fulfill({ json: { service: "Shared Resources", urn: resource.authoritativeResourceUrn } });
     }
     if (url.pathname.endsWith("/geometry")) {
-      const { time } = request.postDataJSON();
+      const { time, encoding } = request.postDataJSON();
+      if (encoding === "t1{time=0}") return route.fulfill({ json: {
+        encoding, locator: true, hasSpace: false, space: null,
+        time: { start: 0, end: null, type: "PHYSICAL", step: null, unit: null },
+      } });
       const start = Date.UTC(2026, 0, 1, 6);
       const end = Date.UTC(2026, 0, 5, 6);
       return route.fulfill({ json: {
-        encoding: time ? "T1(3){tscope=2,tunit=day,ttype=grid}S2" : "S2",
+        encoding: time && time.end == null ? `T1{tpolicy=${time.policy.toLowerCase()},tscope=1,tunit=day,tstart=${start},ttype=grid}S2`
+          : time ? "T1(3){tscope=2,tunit=day,ttype=grid}S2" : "S2",
         time: time ?? { start, end, type: "GRID", unit: "DAY", step: 1 },
         space: { west: -4, south: 39, east: -1, north: 42, grid: true, columns: 30, rows: 20 },
       } });
@@ -654,6 +659,54 @@ test("previews grid coverage on demand and applies the time type, unit and step"
   await page.getByRole("button", { name: "Save new version" }).click();
   await expect(page.getByText("Resource version saved.")).toBeVisible();
   expect(writes.at(-1)).toMatchObject({ fields: { geometry: "T1(3){tscope=2,tunit=day,ttype=grid}S2" } });
+});
+
+test("explains an open grid while editing and saves pending changes across tabs", async ({ page }, info) => {
+  const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  await page.route("https://tile.openstreetmap.org/**", route => route.abort());
+  await (await findRiver(page)).press("Enter");
+  await page.getByRole("tab", { name: "Geometry" }).click();
+  const summary = page.getByRole("region", { name: "What this geometry means" });
+  await expect(summary).toContainText("Saved");
+  await expect(summary).toContainText("Each interval needs coverage");
+  await page.getByRole("checkbox", { name: "Until last applicable time" }).click();
+  await expect(summary).toContainText("Pending changes");
+  await expect(summary).toContainText("through the last applicable date");
+  await expect(page.getByLabel("End (UTC)")).toBeDisabled();
+  await page.getByRole("checkbox", { name: "Until last applicable time" }).click();
+  await expect(summary).toContainText("Saved");
+  await expect(summary).toContainText("exclusive");
+  await page.getByRole("checkbox", { name: "Until last applicable time" }).click();
+  await page.getByLabel("How to use time").click();
+  await page.getByRole("option", { name: "Logical" }).click();
+  await expect(summary).toContainText("last known state");
+  await page.getByLabel("Step", { exact: true }).fill("0");
+  await expect(summary).toContainText("positive step");
+  await page.getByLabel("Step", { exact: true }).fill("1");
+  await page.screenshot({path: info.outputPath("open-grid.png")});
+  await page.getByRole("tab", { name: "Overview" }).click();
+  expect(requests.filter(request => request.includes("/geometry"))).toHaveLength(1);
+  await page.getByRole("button", { name: "Save new version" }).click();
+  await expect(page.getByText("Resource version saved.")).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({fields: {geometry: expect.stringContaining("tpolicy=logical")}});
+});
+
+test("replaces a stale preview while decoding a single instant", async ({ page }) => {
+  const { requests } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"]);
+  await page.route("https://tile.openstreetmap.org/**", route => route.abort());
+  await (await findRiver(page)).press("Enter");
+  await page.getByRole("tab", { name: "Geometry" }).click();
+  const summary = page.getByRole("region", { name: "What this geometry means" });
+  await expect(summary).toContainText("Saved");
+  const raw = page.getByLabel("Encoded geometry");
+  await raw.fill("t1{time=");
+  await raw.fill("t1{time=0}");
+  await expect(summary).toContainText("Reading geometry");
+  await expect(summary).toContainText("single instant at 1970-01-01");
+  await expect(summary).toContainText("No spatial constraint");
+  await expect(summary).not.toContainText("last applicable");
+  await expect(page.getByLabel("Until last applicable time")).toHaveCount(0);
+  expect(requests.filter(request => request.includes("/geometry"))).toHaveLength(2);
 });
 
 test("saves selected file changes with the resource version", async ({ page }) => {

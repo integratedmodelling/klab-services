@@ -1707,7 +1707,8 @@ public class WorkspaceManager {
               var namespaceUrn = storageUrn;
               try {
                 if (parsed != null && parsed.getNamespace() != null) {
-                  namespaceUrn = parsed.getNamespace().getName();
+                  var name = parsed.getNamespace().getName();
+                  if (name != null && !name.isBlank()) namespaceUrn = name;
                 }
               } catch (Throwable ignored) {
                 // Use the file-derived URN below.
@@ -3529,7 +3530,8 @@ public class WorkspaceManager {
     var declaredUrn = fallbackUrn;
     try {
       if (parsed != null && parsed.getNamespace() != null) {
-        declaredUrn = parsed.getNamespace().getName();
+        var name = parsed.getNamespace().getName();
+        if (name != null && !name.isBlank()) declaredUrn = name;
       }
     } catch (Throwable ignored) {
       // Keep the storage-derived URN when the declaration itself is incomplete.
@@ -3539,9 +3541,9 @@ public class WorkspaceManager {
 
       // TODO extract lexical context
       Logging.INSTANCE.error(
-          "k.Actors submitted code has errors: ",
+          "Namespace submitted code has errors: ",
           Klab.ErrorCode.RESOURCE_VALIDATION,
-          Klab.ErrorContext.OBSERVATION_STRATEGY);
+          Klab.ErrorContext.NAMESPACE);
 
       Logging.INSTANCE.notifications(notams.toArray(new Notification[0]));
 

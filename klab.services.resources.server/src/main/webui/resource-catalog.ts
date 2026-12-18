@@ -38,6 +38,7 @@ export interface CatalogResource {
   files: string[];
   history: Array<ResourceRevision & { label?: string }>;
   adapterParameters: AdapterParameter[];
+  temporalAvailability?: boolean;
   notifications: Array<{ level: string; message: string }>;
 }
 

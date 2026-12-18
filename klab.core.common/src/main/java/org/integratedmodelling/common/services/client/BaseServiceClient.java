@@ -269,7 +269,8 @@ public abstract class BaseServiceClient implements KlabService {
   public boolean requestShutdown() {
     if (monitor.isLocal()) {
       // FIXME needs the admin user scope
-      return client.withScope(serviceScope).put(ServicesAPI.ADMIN.SHUTDOWN, null, Boolean.class);
+      return Boolean.TRUE.equals(
+          client.withScope(serviceScope).put(ServicesAPI.ADMIN.SHUTDOWN, null, Boolean.class));
     }
     return false;
   }

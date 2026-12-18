@@ -74,6 +74,17 @@ const error = ref("");
 const feedback = ref("");
 const failedUrn = ref("");
 const section = ref("overview");
+const geometryOpened = ref(false);
+const geometryPending = ref(false);
+const geometryGeneration = ref(0);
+const geometryEditor = ref<InstanceType<typeof ResourceGeometryFields>>();
+watch(section, value => { if (value === "geometry") geometryOpened.value = true; });
+async function applyGeometry() {
+  if (!geometryPending.value) return true;
+  section.value = "geometry";
+  await nextTick();
+  return await geometryEditor.value?.apply() === true;
+}
 const draft = ref<Record<string, unknown>>({});
 const jsonDraft = ref<Record<string, string>>({});
 const version = ref("");
@@ -106,7 +117,7 @@ const accessDirty = computed(() => !!resource.value && canManageAccess.value
   && rules.value !== (resource.value.rights ?? ""));
 const descriptorDirty = computed(() => {
   const fields = resource.value?.fields;
-  return !!fields && (detachedFiles.value.length > 0 || newFiles.value.length > 0
+  return !!fields && (geometryPending.value || detachedFiles.value.length > 0 || newFiles.value.length > 0
     || Object.entries(draft.value).some(([key, value]) => !same(value, fields[key]))
     || Object.entries(jsonDraft.value).some(([key, value]) => value !== json(key === "extraMetadata"
       ? extraMetadata(fields.metadata) : fields[key] ?? (key === "parameters" ? {} : []))));
@@ -140,7 +151,7 @@ const invalidSections = computed(() => new Set(validation.value?.map(issue => va
 const publicationReady = computed(() => !!resource.value?.canPublish && !!resource.value.revision.version
   && !locked.value && !descriptorDirty.value && validatedRevision.value === revisionKey(resource.value));
 
-watch([draft, jsonDraft, version, detachedFiles, newFiles], () => {
+watch([draft, jsonDraft, version, detachedFiles, newFiles, geometryPending], () => {
   draftGeneration++;
   validatedRevision.value = "";
   if (validation.value?.length) issuesOutdated.value = true;
@@ -333,6 +344,9 @@ function changedFields(current: CatalogResource) {
   return fields;
 }
 function initialize(current: CatalogResource) {
+  geometryGeneration.value++;
+  geometryOpened.value = section.value === "geometry";
+  geometryPending.value = false;
   validation.value = undefined;
   validatedRevision.value = "";
   issuesOutdated.value = false;
@@ -450,6 +464,7 @@ function retainedFileIndices(current: CatalogResource) {
 async function validateDraft(signal?: AbortSignal) {
   const current = resource.value;
   if (!current || locked.value || !canEditMetadata.value) return;
+  if (!await applyGeometry() || current !== resource.value || signal?.aborted) return;
   error.value = ""; feedback.value = ""; validation.value = undefined;
   validatedRevision.value = "";
   issuesOutdated.value = false;
@@ -554,6 +569,7 @@ async function publish() {
 async function save(temporary = false) {
   const current = resource.value;
   if (!current || locked.value || !descriptorDirty.value || !canEditMetadata.value) return false;
+  if (!await applyGeometry() || current !== resource.value || locked.value) return false;
   error.value = ""; feedback.value = "";
   let fields: Record<string, unknown>;
   try { fields = changedFields(current); } catch (cause) { error.value = message(cause); return false; }
@@ -773,13 +789,15 @@ onBeforeUnmount(() => {
             :for="id + '-validation-metadata.extraMetadata'"
             :error="!!fieldError('metadata.extraMetadata')" :error-message="fieldError('metadata.extraMetadata')" :readonly="!canEditMetadata || locked" class="wide source-field" />
         </section>
-        <section v-else-if="section === 'geometry'" class="editor-body" aria-label="Geometry">
-          <ResourceGeometryFields :key="resource.urn + resource.revision.timestamp" :api="context.api"
+        <section v-if="geometryOpened" v-show="section === 'geometry'" class="editor-body" aria-label="Geometry">
+          <ResourceGeometryFields ref="geometryEditor" :key="geometryGeneration" :api="context.api"
+            :saved="text(resource.fields.geometry)" :temporal-availability="resource.temporalAvailability"
+            @pending="geometryPending = $event"
             :model-value="text(draft.geometry)" :field-id="id + '-validation-geometry.geometry'"
             :validation-error="fieldError('geometry.geometry')" :readonly="!canEdit || locked"
             @update:model-value="draft.geometry = $event || null" />
         </section>
-        <section v-else-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
+        <section v-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
           <div v-if="resource.adapterParameters.length && adapterValues" class="field-grid parameter-fields">
             <template v-for="parameter in resource.adapterParameters" :key="parameter.name">
               <q-select v-if="parameter.enumValues?.length || parameter.type === 'BOOLEAN'" outlined
@@ -824,7 +842,7 @@ onBeforeUnmount(() => {
             <q-btn outline no-caps color="negative" icon="delete_outline" label="Remove resource" :disable="locked" @click="deleteDialog = true" />
           </div>
         </section>
-        <section v-else class="editor-body field-grid" aria-label="Files and history">
+        <section v-else-if="section === 'history'" class="editor-body field-grid" aria-label="Files and history">
           <div><h3>Associated files</h3><ul v-if="resource.files.length || newFiles.length" class="record-list">
             <li v-for="(file, index) in resource.files" :key="'stored-' + index" class="file-row"
               :id="id + '-validation-history.files.' + index" :tabindex="fieldError('history.files.' + index) ? -1 : undefined"

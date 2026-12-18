@@ -303,8 +303,11 @@ public @interface ResourceAdapter {
    */
   @Documented
   @Retention(RetentionPolicy.RUNTIME)
-  @Target(ElementType.TYPE)
-  @interface Contextualizer {}
+  @Target({ElementType.METHOD, ElementType.TYPE})
+  @interface Contextualizer {
+    /** Refine temporal support during resolution, before committing to this producer. */
+    boolean availability() default true;
+  }
 
   /**
    * Batch ingestion.

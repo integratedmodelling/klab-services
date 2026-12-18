@@ -40,6 +40,7 @@ public abstract class AbstractExecutor implements CompiledDataflow.ContextualExe
   protected final ContextScope scope;
   protected final CompiledDataflow.CallDescriptors callInfo;
   protected final Observation observation;
+  ResourceExecution resourceExecution;
   protected Throwable cause;
   protected final ShardExecution shardExecution;
   protected Map<String, Observation> dependencies = new HashMap<>();

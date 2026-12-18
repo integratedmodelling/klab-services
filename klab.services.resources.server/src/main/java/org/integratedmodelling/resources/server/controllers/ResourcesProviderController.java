@@ -357,7 +357,8 @@ public class ResourcesProviderController {
               resourcesServer
                   .klabService()
                   .retrieveResource(List.of(request.getUrn()), authorization.getScope()),
-              GeometryRepository.INSTANCE.get(request.getGeometry(), Geometry.class),
+              // Preserve the requested time policy. Canonicalizing via Scale loses resource parameters.
+              Geometry.create(request.getGeometry()),
               authorization.getScope());
     }
     throw new KlabInternalErrorException("Resources service: unexpected authorization");
@@ -677,6 +678,13 @@ public class ResourcesProviderController {
                   .retrieveResource(
                       request.getResourceUrns().stream().map(CharSequence::toString).toList(),
                       scope);
+          var binding = requestBody.getHeader(org.integratedmodelling.common.knowledge.ResourceTime.HEADER);
+          if (binding != null) {
+            if (!binding.matches("[a-zA-Z0-9._-]{1,256}"))
+              throw new IllegalArgumentException("Invalid temporal selection reference");
+            resource = org.integratedmodelling.common.knowledge.ResourceTime.detached(resource);
+            resource.getMetadata().put(org.integratedmodelling.common.knowledge.ResourceTime.BINDING, binding);
+          }
           var observable =
               serviceUserScope
                   .getService(Reasoner.class)

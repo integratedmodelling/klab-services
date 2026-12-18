@@ -1088,12 +1088,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   @Override
   public Resource contextualizeResource(Resource resource, Geometry geometry, Scope scope) {
-    var adapter =
-        getComponentRegistry()
-            .getAdapter(
-                resource.getAdapterType(), /* TODO needs adapter version */
-                Version.ANY_VERSION,
-                scope);
+    var coordinates = Version.splitVersion(resource.getAdapterType());
+    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
     if (adapter == null) {
       throw new KlabIllegalStateException(
           "Cannot contextualize resource "
@@ -1171,16 +1167,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     // TODO figure out what kind of dependencies may be needed by a resource - possibly
     //  other resources, e.g. for codelists
 
-    ret.getResults()
-        .add(
-            new ResourceSet.Resource(
-                this.serviceId(),
-                resource.getUrn(),
-                null,
-                resource.getVersion(),
-                KnowledgeClass.RESOURCE,
-                adapter.getAdapterInfo().getTimestamp(),
-                false));
+    var descriptor = new ResourceSet.Resource(serviceId(), resource.getUrn(), null,
+        resource.getVersion(), KnowledgeClass.RESOURCE, info.getTimestamp(), false);
+    org.integratedmodelling.common.knowledge.ResourceTime.describe(
+        resource, adapter.hasContextualizer() && info.isTemporalAvailability(), descriptor.getMetadata());
+    ret.getResults().add(descriptor);
 
     return ret;
   }
@@ -1208,7 +1199,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     var observable = observation.getObservable();
     var name = observable.getStatedName() == null ? observable.getUrn() : observable.getStatedName();
     var builder = new SerializingDataBuilder(name, observable, input, geometry, null);
-    var adapter = getComponentRegistry().getAdapter(resource.getAdapterType(), resource.getVersion(), scope);
+    var coordinates = Version.splitVersion(resource.getAdapterType());
+    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
     if (adapter == null) {
       builder.notification(Notification.error("Adapter " + resource.getAdapterType() + " not available"));
       return builder.build();
@@ -3054,7 +3046,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         resource.getHistory().stream().map(previous -> new ResourceCatalog.VersionEntry(
             Objects.toString(previous.getVersion(), null), previous.getTimestamp(),
             previous.getMetadata().get(Metadata.DC_LABEL, String.class))).toList(),
-        adapter == null ? List.of() : adapter.getParameters(), resource.getNotifications());
+        adapter == null ? List.of() : adapter.getParameters(), resource.getNotifications(),
+        adapter != null && adapter.hasContextualizer() && adapter.getAdapterInfo().isTemporalAvailability());
   }
 
   public synchronized List<ResourceCatalogValidator.Issue> validateCatalogResource(
@@ -3126,6 +3119,18 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     prepareResourcePublication(resource, destinationUrn, adapter, scope);
     resource.setUrn(destinationUrn);
     return resource;
+  }
+
+  static void requirePublishableTime(Resource resource, Adapter adapter) {
+    org.integratedmodelling.common.knowledge.ResourceGeometry.validate(resource.getGeometry());
+    var timeline = org.integratedmodelling.common.knowledge.ResourceGeometry.timeline(resource.getGeometry());
+    if (timeline != null && timeline.start() != null && timeline.end() == null && !timeline.logical()
+        && (timeline.type() == org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time.Type.GRID
+            || timeline.type() == org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time.Type.PHYSICAL)
+        && !resource.getGeometry().dimension(Geometry.Dimension.Type.TIME).getParameters().containsKey("time")
+        && (!adapter.hasContextualizer() || !adapter.getAdapterInfo().isTemporalAvailability()))
+      throw new KlabIllegalArgumentException(
+          "Set a fixed end or choose an adapter that can check available dates");
   }
 
   private static void requireValidCatalogResource(List<ResourceCatalogValidator.Issue> issues) {
@@ -3909,6 +3914,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   private Resource prepareResourcePublication(ResourceImpl resource, String destinationUrn, Adapter adapter, UserScope scope) {
     if (adapter == null) throw new KlabIllegalArgumentException("The saved resource's adapter is unavailable");
+    requirePublishableTime(resource, adapter);
     var proposedUrn = Urn.of(destinationUrn);
     var notifications = new ArrayList<>(resource.getNotifications());
     notifications.addAll(resourceManager.publicationValidation(resource, adapter,
@@ -4124,6 +4130,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       }
     }
 
+    try {
+      if (publishing) requirePublishableTime(resource, adapter);
+      else org.integratedmodelling.common.knowledge.ResourceGeometry.validate(resource.getGeometry());
+    } catch (RuntimeException invalid) {
+      return ResourceSet.empty(Notification.error(invalid.getMessage()));
+    }
     var result =
         resourceManager.ingestResource(
             resource,

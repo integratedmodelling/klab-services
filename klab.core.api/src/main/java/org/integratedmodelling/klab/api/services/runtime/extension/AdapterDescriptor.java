@@ -168,6 +168,11 @@ public class AdapterDescriptor implements KlabAsset {
     this.reentrant = reentrant;
   }
 
+  private boolean temporalAvailability;
+
+  public boolean isTemporalAvailability() { return temporalAvailability; }
+  public void setTemporalAvailability(boolean value) { temporalAvailability = value; }
+
   public boolean isContextualizing() {
     return contextualizing;
   }

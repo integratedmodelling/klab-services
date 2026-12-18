@@ -16,6 +16,41 @@ import org.junit.jupiter.api.io.TempDir;
 
 public class WorkspaceDomainIngestionTest {
   @TempDir Path directory;
+
+  @Test void unnamedResourceAlternativesHaveDistinctRepeatableSourceIdentities() throws Exception {
+    var manager = manager(directory, Map.of("imod", ROOT));
+    set(manager, "namespaceParser", new WorkspaceManager.KimParser());
+    var read = WorkspaceManager.class.getDeclaredMethod(
+        "readNamespace", String.class, long.class, String.class, String.class);
+    read.setAccessible(true);
+    var source = """
+        private namespace fixture.alternatives version 1.0;
+        private model local:staging:example:primary as imod:Physical;
+        private model local:staging:example:secondary as imod:Physical;
+        private model local:staging:example:third as imod:Physical named independent;
+        """;
+    for (int pass = 0; pass < 2; pass++) {
+      var namespace = (org.integratedmodelling.klab.api.lang.kim.KimNamespace) read.invoke(
+          manager, source, 1L, "fixture", "fixture.alternatives");
+      var statements = namespace.getStatements();
+      assertEquals(3, statements.size(), namespace.getNotifications().toString());
+      assertEquals(statements.getFirst().getUrn() + "-2", statements.get(1).getUrn());
+      assertTrue(statements.get(2).getUrn().startsWith("fixture.alternatives.independent-"));
+    }
+  }
+
+  @Test void damagedDeclarationRetainsStorageIdentityForRepairAndRemoval() throws Exception {
+    var manager = manager(directory, Map.of("imod", ROOT));
+    set(manager, "namespaceParser", new WorkspaceManager.KimParser());
+    var read = WorkspaceManager.class.getDeclaredMethod(
+        "readNamespace", String.class, long.class, String.class, String.class);
+    read.setAccessible(true);
+    var namespace = (org.integratedmodelling.klab.api.lang.kim.KimNamespace) read.invoke(
+        manager, "private namespace staging.vxii.test.timecheck7d551110logical version 1.0;",
+        1L, "fixture", "fixture.repair");
+    assertEquals("fixture.repair", namespace.getUrn());
+    assertFalse(namespace.getNotifications().isEmpty());
+  }
   public static final String ROOT = "ontology imod in domain root version 1.0; "
       + "abstract domain Physical is core odo:PhysicalDomain; abstract domain Knowledge is core odo:KnowledgeDomain; "
       + "domain Life is imod:Physical; domain Biology \"Biological explanations grounded in physical Life.\" is imod:Knowledge about imod:Life;";

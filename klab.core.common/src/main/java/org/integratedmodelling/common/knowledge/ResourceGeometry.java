@@ -16,8 +16,42 @@ import org.integratedmodelling.klab.api.services.ResourcesService.ResourceFootpr
 public final class ResourceGeometry {
   private ResourceGeometry() {}
 
-  public record Timeline(Long start, Long end, Time.Type type, Resolution.Type unit, Double step) {}
-  public record Preview(String encoding, Timeline time, ResourceFootprint space) {}
+  public static final String POLICY = "tpolicy";
+  public enum Policy { LOGICAL, PHYSICAL }
+  public record Timeline(Long start, Long end, Time.Type type, Resolution.Type unit, Double step,
+                         Policy policy) {
+    public Timeline(Long start, Long end, Time.Type type, Resolution.Type unit, Double step) {
+      this(start, end, type, unit, step, null);
+    }
+
+    public boolean logical() {
+      return type == Time.Type.LOGICAL || type == Time.Type.GRID && policy == Policy.LOGICAL;
+    }
+
+    public boolean requiresPhysical() {
+      return type == Time.Type.PHYSICAL || type == Time.Type.GRID && policy == Policy.PHYSICAL;
+    }
+  }
+  public record Preview(String encoding, Timeline time, ResourceFootprint space,
+                        boolean locator, boolean irregular, boolean hasSpace) {
+    public Preview(Geometry geometry, ResourceFootprint space) {
+      this(geometry.encode(), timeline(geometry), space, has(geometry, PARAMETER_TIME_LOCATOR),
+          has(geometry, PARAMETER_TIME_TRANSITIONS), geometry.dimension(Geometry.Dimension.Type.SPACE) != null);
+    }
+  }
+
+  private static boolean has(Geometry geometry, String parameter) {
+    var dimension = geometry.dimension(Geometry.Dimension.Type.TIME);
+    return dimension != null && dimension.getParameters().containsKey(parameter);
+  }
+
+  /** Keep a point distinct from an open interval. Irregular schedules have their own sampler. */
+  public static Timeline declaration(Geometry geometry) {
+    if (geometry == null || has(geometry, PARAMETER_TIME_TRANSITIONS)) return null;
+    var time = timeline(geometry);
+    return has(geometry, PARAMETER_TIME_LOCATOR)
+        ? new Timeline(time.start(), time.start(), Time.Type.PHYSICAL, null, null) : time;
+  }
 
   public static Timeline timeline(Geometry geometry) {
     var dimension = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.TIME);
@@ -52,23 +86,49 @@ public final class ResourceGeometry {
         step = resolution.getMultiplier();
       }
     }
-    return new Timeline(start, end, type, unit, step);
+    var policy = parameters.get(POLICY, String.class);
+    return new Timeline(start, end, type, unit, step,
+        policy == null ? null : Policy.valueOf(policy.toUpperCase(Locale.ROOT)));
   }
 
-  public static Geometry updateTime(Geometry geometry, Timeline edit) {
+  /** Locators, legacy grids without cadence and irregular transitions are not form edits. */
+  public static void validate(Geometry geometry) {
+    var dimension = geometry == null ? null : geometry.dimension(Geometry.Dimension.Type.TIME);
+    if (dimension == null) return;
+    var parameters = dimension.getParameters();
+    var time = timeline(geometry);
+    if (time.type() == null || parameters.containsKey(PARAMETER_TIME_LOCATOR)
+        || parameters.containsKey(PARAMETER_TIME_TRANSITIONS)) return;
+    validate(time, time.policy() == null && !dimension.isRegular());
+  }
+
+  private static void validate(Timeline edit, boolean legacy) {
     if (edit.type() == null) throw new IllegalArgumentException("Select a time type");
+    if (edit.policy() != null && edit.type() != Time.Type.GRID)
+      throw new IllegalArgumentException("Only a time grid takes a separate coverage policy");
     if (edit.start() != null && edit.end() != null && edit.start() >= edit.end())
       throw new IllegalArgumentException("End must be after start");
     if ((edit.type() == Time.Type.GRID || edit.type() == Time.Type.PHYSICAL)
-        && (edit.start() == null || edit.end() == null))
-      throw new IllegalArgumentException("This time type requires a start and end");
+        && edit.start() == null)
+      throw new IllegalArgumentException("This time type requires a start");
     if (edit.type() == Time.Type.REAL && edit.start() == null)
       throw new IllegalArgumentException("Real time requires a start");
     if (edit.step() != null && (edit.unit() == null || !Double.isFinite(edit.step()) || edit.step() <= 0))
       throw new IllegalArgumentException("Enter a positive step and select its unit");
-    if (edit.type() == Time.Type.GRID && edit.unit() == null)
+    if (edit.type() == Time.Type.GRID && edit.unit() == null && !legacy)
       throw new IllegalArgumentException("A time grid requires a unit");
+    if (edit.type() == Time.Type.GRID && edit.unit() != null) {
+      try {
+        new org.integratedmodelling.klab.api.digitaltwin.OccurrenceSchedule.Cadence(
+            edit.step() == null ? 1 : edit.step(), edit.unit());
+      } catch (RuntimeException invalid) {
+        throw new IllegalArgumentException(invalid.getMessage(), invalid);
+      }
+    }
+  }
 
+  public static Geometry updateTime(Geometry geometry, Timeline edit) {
+    validate(edit, false);
     if (edit.equals(timeline(geometry))) return geometry;
     var updated = ((GeometryImpl) Geometry.create(
         geometry == null || geometry.isUniversal() ? "X" : geometry.encode()))
@@ -85,10 +145,13 @@ public final class ResourceGeometry {
     parameters.remove(PARAMETER_TIME_GRIDRESOLUTION);
     set(parameters, PARAMETER_TIME_START, edit.start());
     set(parameters, PARAMETER_TIME_END, edit.end());
+    set(parameters, POLICY, edit.policy() == null ? null : edit.policy().name().toLowerCase(Locale.ROOT));
     set(parameters, PARAMETER_TIME_SCOPE_UNIT, edit.unit() == null ? null : edit.unit().name().toLowerCase(Locale.ROOT));
     set(parameters, PARAMETER_TIME_SCOPE, edit.unit() == null ? null : edit.step() == null ? 1.0 : edit.step());
     long count = 1;
-    if (edit.type() == Time.Type.GRID && edit.unit().isRegular()) {
+    if (edit.type() == Time.Type.GRID && edit.end() == null) {
+      count = Geometry.UNDEFINED;
+    } else if (edit.type() == Time.Type.GRID && edit.unit().isRegular()) {
       double interval = edit.unit().getMilliseconds() * (edit.step() == null ? 1.0 : edit.step());
       double steps = ((double) edit.end() - edit.start()) / interval;
       count = steps >= Long.MAX_VALUE ? Geometry.INFINITE_SIZE : (long) steps + 1;

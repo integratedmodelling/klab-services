@@ -1292,6 +1292,11 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
       public CompletableFuture<org.integratedmodelling.klab.api.data.Data> postData(
           DataRequest dataRequest) {
+        return postData(dataRequest, null);
+      }
+
+      public CompletableFuture<org.integratedmodelling.klab.api.data.Data> postData(
+          DataRequest dataRequest, String binding) {
 
         var apiCall = substituteTemplateParameters(ServicesAPI.RESOURCES.CONTEXTUALIZE, Map.of());
         responseHeaders.clear();
@@ -1318,6 +1323,8 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
             requestBuilder = requestBuilder.header(header, headers.get(header));
           }
 
+          if (binding != null)
+            requestBuilder.header(org.integratedmodelling.common.knowledge.ResourceTime.HEADER, binding);
           ByteArrayOutputStream dataStream = new ByteArrayOutputStream();
           var encoder = EncoderFactory.get().binaryEncoder(dataStream, null);
           var writer = new SpecificDatumWriter<>(DataRequest.class);
@@ -2040,6 +2047,13 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
             if (e instanceof RequestFailure failure) throw failure;
             throw new RequestFailure(
                 0, "Diagnostic transport or decoding failed", Logging.safeFailure(e));
+          }
+          // A closing twin revokes its semantic pin before in-flight work drains. The caller
+          // must still see the rejection, but the cancelled scope cannot act on a notification.
+          if (propagateFailure && e instanceof KlabServiceAccessException rejected
+              && ServicesAPI.REASONER.SEMANTIC_CYCLE_INVOKE.equals(apiRequest)
+              && scope instanceof ContextScope context && context.isInterrupted()) {
+            throw rejected;
           }
           if (reportFailure) {
             if (scope != null) {

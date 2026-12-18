@@ -87,6 +87,14 @@ final class ResourceMosaic {
   }
 
   void bindIndex(Map<String, Object> data) {
+    bindIndex(data, 0);
+  }
+
+  static String indexKey(int stage) {
+    return stage == 0 ? INDEX : INDEX + "." + stage;
+  }
+
+  void bindIndex(Map<String, Object> data, int stage) {
     if (restoredInstant != null) return;
     var positions = new IdentityHashMap<Resource, Integer>();
     for (int i = 0; i < members.size(); i++) positions.put(members.get(i), i);
@@ -94,7 +102,7 @@ final class ResourceMosaic {
     slices.forEach((start, tiles) -> samples.add(new Sample(start,
         tiles.stream().map(tile -> positions.get(tile.resource())).toList(), revision(tiles))));
     var encoded = Utils.Json.asString(new Index(samples));
-    var saved = data.putIfAbsent(INDEX, encoded);
+    var saved = data.putIfAbsent(indexKey(stage), encoded);
     if (saved != null && !encoded.equals(saved))
       throw new IllegalArgumentException("Saved resource mosaic no longer matches its sources");
   }
@@ -113,7 +121,7 @@ final class ResourceMosaic {
         seen.set(i);
       }
     }
-    if (byDate.size() < 2 || seen.cardinality() != urns.size())
+    if (byDate.isEmpty() || seen.cardinality() != urns.size())
       throw new IllegalArgumentException("Incomplete saved mosaic");
     var selected = nearest(byDate, instant);
     var members = selected.positions().stream().map(urns::get).map(retrieve).toList();

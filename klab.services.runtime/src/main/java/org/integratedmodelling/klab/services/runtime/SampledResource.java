@@ -26,11 +26,19 @@ final class SampledResource {
   private SampledResource() {}
 
   static boolean directQuality(Actuator actuator) {
-    return actuator.getComputation().size() == 1
-        && CoreFunctor.classify(actuator.getComputation().getFirst()) == CoreFunctor.URN_RESOLVER
+    return !actuator.getComputation().isEmpty()
+        && (actuator.getComputation().size() == 1 || planned(actuator))
+        && actuator.getComputation().stream().allMatch(c -> CoreFunctor.classify(c) == CoreFunctor.URN_RESOLVER)
         && actuator.getChildren().isEmpty()
         && actuator.getObservation() != null
         && actuator.getObservation().getObservable().is(SemanticType.QUALITY);
+  }
+
+  static boolean planned(Actuator actuator) {
+    for (int i = 0; i < actuator.getComputation().size(); i++)
+      if (!(actuator.getData().get(org.integratedmodelling.common.knowledge.ResourceTime.PLAN + i)
+          instanceof String)) return false;
+    return !actuator.getComputation().isEmpty();
   }
 
   private static boolean datedRaster(Resource resource) {
@@ -56,11 +64,13 @@ final class SampledResource {
     var schedule = dated && directQuality(actuator)
         ? schedule(actuator.getObservation().getGeometry()) : null;
     if (role == Actuator.ExecutionRole.SAMPLED_RESOURCE) {
-      if (schedule == null || !Map.of(0, schedule).equals(actuator.getOccurrenceSchedules()))
+      if (schedule == null || actuator.getOccurrenceSchedules().size() != actuator.getComputation().size()
+          || !actuator.getOccurrenceSchedules().values().stream().allMatch(schedule::equals))
         throw new IllegalArgumentException("Saved sampled resource no longer matches its source and grid");
     } else if (schedule != null) {
       ((ActuatorImpl) actuator).setExecutionRole(Actuator.ExecutionRole.SAMPLED_RESOURCE);
-      actuator.getOccurrenceSchedules().put(0, schedule);
+      for (int i = 0; i < actuator.getComputation().size(); i++)
+        actuator.getOccurrenceSchedules().put(i, schedule);
     }
   }
 
@@ -68,9 +78,10 @@ final class SampledResource {
   static void stageChange(DigitalTwinImpl.TransactionImpl transaction, ServiceContextScope scope,
       Actuator actuator, Observation quality, Observation bearer) {
     if (!(actuator.getData().get(Actuator.PRODUCING_MODELS_KEY) instanceof List<?> models)
-        || models.size() != 1 || !(models.getFirst() instanceof String model)
-        || model.isBlank() || bearer == null)
-      throw new IllegalArgumentException("A temporal mosaic needs one producing model and a bearer");
+        || models.isEmpty() || models.stream().anyMatch(m -> !(m instanceof String id) || id.isBlank())
+        || models.size() > 1 && (!planned(actuator) || models.size() != actuator.getComputation().size())
+        || bearer == null)
+      throw new IllegalArgumentException("A temporal mosaic needs producing models and a bearer");
     var meaning = quality.getObservable().builder(scope).as(UnarySemanticOperator.CHANGE).buildObservable();
     if (meaning == null || !meaning.is(SemanticType.CHANGE))
       throw new IllegalArgumentException("Cannot infer change in " + quality.getObservable().getUrn());
@@ -85,7 +96,8 @@ final class SampledResource {
     transaction.recordObservationCreation(change, scope.getObserver());
     transaction.link(bearer, change, GraphModel.Relationship.HAS_CHILD);
     transaction.link(transaction.getActivity(), change, GraphModel.Relationship.RESOLVED);
-    transaction.linkProcessInfluence(change, quality, model, Dataflow.SELF_ID);
+    for (var model : models)
+      transaction.linkProcessInfluence(change, quality, (String) model, Dataflow.SELF_ID);
   }
 
   private static OccurrenceSchedule schedule(Geometry geometry) {

@@ -53,8 +53,8 @@ public class RemoteResourceContextualizer extends AbstractResourceContextualizer
               .contextualize(
                   resource,
                   observation,
-                  scanner == null ? invocationGeometry == null ? observation.getGeometry() : invocationGeometry
-                      : scanner.shard().getGeometry(),
+                  invocationGeometry != null && (scanner == null || event != null) ? invocationGeometry
+                      : scanner == null ? observation.getGeometry() : scanner.shard().getGeometry(),
                   event,
                   getInputData(scope),
                   scope)

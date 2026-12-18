@@ -112,7 +112,12 @@ public enum GeometryRepository {
      * Guava rejects as a recursive load. This path is exercised whenever a geometry is rebuilt
      * from its persisted definition (for example while adapting an observation from Neo4j).
      */
-    var cached = getOrCreate(Geometry.create(encoded, identifier), identifier);
+    var parsed = Geometry.create(encoded, identifier);
+    // A resource may describe a grid whose last applicable step is determined at resolution.
+    // Only concrete observation scales need a finite size here.
+    if (geometryClass == Geometry.class && encoded.contains("tstart=")
+        && !encoded.contains("tend=") && !encoded.contains("period=")) return (T) parsed;
+    var cached = getOrCreate(parsed, identifier);
     return (T)
         (Scale.class.isAssignableFrom(geometryClass) ? cached.getSecond() : cached.getFirst());
   }

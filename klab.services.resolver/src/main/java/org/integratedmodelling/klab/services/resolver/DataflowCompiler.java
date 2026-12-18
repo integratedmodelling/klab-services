@@ -288,6 +288,12 @@ public class DataflowCompiler {
         actuator.setStrategyUrn(observationStrategy.getUrn());
         actuator.setContextBinding(observationStrategy.getContextBinding());
         compileStrategy(actuator, observation, childCoverage, observationStrategy);
+        if (!edge.resourcePlans.isEmpty()) {
+          var direct = observationStrategy.getOperations().getFirst().getContextualizables().getFirst();
+          actuator.getComputation().add(adaptContextualizer(direct, Map.of(), null));
+          actuator.getData().put(org.integratedmodelling.common.knowledge.ResourceTime.PLAN + 0,
+              org.integratedmodelling.klab.utilities.Utils.Json.asString(edge.resourcePlans.get(0)));
+        }
         ret.add(actuator);
       } else if (child instanceof Observable) {
         references.add(
@@ -386,6 +392,10 @@ public class DataflowCompiler {
          * the transformation ID that brought along from the strategy's operation, which is the
          * localName in the edge connecting to the strategy.
          */
+        int first = observationActuator.getComputation().size();
+        edge.resourcePlans.forEach((stage, plan) -> observationActuator.getData().put(
+            org.integratedmodelling.common.knowledge.ResourceTime.PLAN + (first + stage),
+            org.integratedmodelling.klab.utilities.Utils.Json.asString(plan)));
         compileModel(
             observationActuator, observation, coverage, observationStrategy, model, edge.localName);
 
@@ -419,7 +429,6 @@ public class DataflowCompiler {
       }
     }
 
-    // THEN any APPLY must be added to the actuator
   }
 
   /**

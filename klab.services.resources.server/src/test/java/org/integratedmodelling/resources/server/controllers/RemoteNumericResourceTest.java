@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.integratedmodelling.common.data.BaseDataImpl;
 import org.integratedmodelling.common.data.SerializingDataBuilder;
+import org.integratedmodelling.common.knowledge.ResourceTime;
 import org.integratedmodelling.common.services.client.ResourcesClient;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.ServicesAPI;
@@ -87,9 +88,10 @@ class RemoteNumericResourceTest {
     when(registry.implementation(adapter.getEncoder())).thenReturn(implementation);
     when(registry.getAdapter(eq("raster"), any(), same(scope))).thenReturn(adapter);
     when(provider.retrieveResource(eq(List.of(resource.getUrn())), same(scope))).thenReturn(resource);
-    when(adapter.validate(eq(resource), same(scope), any())).thenReturn(true);
-    when(adapter.encode(eq(resource), any(), isNull(), any(), any(), any(), same(observable), any(), any(), same(scope)))
+    when(adapter.validate(any(), same(scope), any())).thenReturn(true);
+    when(adapter.encode(any(), any(), isNull(), any(), any(), any(), same(observable), any(), any(), same(scope)))
         .thenAnswer(call -> {
+          assertEquals("date.digest", call.getArgument(0, ResourceImpl.class).getMetadata().get(ResourceTime.BINDING));
           assertEquals(grid.encode(), call.getArgument(1, Geometry.class).encode());
           var urn = call.getArgument(7, org.integratedmodelling.klab.api.knowledge.Urn.class);
           assertEquals("max_value", urn.getParameters().get("bandMixer"));
@@ -99,7 +101,10 @@ class RemoteNumericResourceTest {
     when(provider.contextualize(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
     when(provider.contextualizeSynchronous(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
 
-    var transfer = remoteJob(resource, target, scope, provider);
+    var invocation = ResourceTime.detached(resource);
+    invocation.getMetadata().put(ResourceTime.BINDING, "date.digest");
+    var transfer = remoteJob(invocation, target, scope, provider);
+    assertFalse(resource.getMetadata().containsKey(ResourceTime.BINDING));
     var dest = NumericResourceBuffer.create(grid, Data.FillCurve.D2_YX, Storage.FloatScanner.class);
     new WrappingDataBuilder(transfer.data(), target, null, dest, "raster", scope).fillShards();
     var reencoded = (BaseDataImpl) builder().build(dest::finish);
@@ -107,6 +112,48 @@ class RemoteNumericResourceTest {
     assertEquals(6, transfer.data().size());
     assertTrue(transfer.bytes() >= 6 * Double.BYTES && transfer.bytes() < 512);
     verify(scope, never()).observation(any(Observable.class));
+  }
+
+  @Test void availabilityPostKeepsTheInvocationAndTargetGeometry() throws Exception {
+    var source = new ResourceImpl();
+    source.setUrn("local:test:rasters:elevation#band=1");
+    source.setAdapterType("raster");
+    var scope = mock(ServiceContextScope.class);
+    var principal = mock(EngineAuthorization.class);
+    when(principal.getScope()).thenReturn(scope);
+    var provider = mock(ResourcesProvider.class);
+    var resources = mock(ResourcesServer.class);
+    when(resources.klabService()).thenReturn(provider);
+    var controller = new ResourcesProviderController();
+    ReflectionTestUtils.setField(controller, "resourcesServer", resources);
+    when(provider.retrieveResource(List.of(source.getUrn()), scope)).thenReturn(source);
+    var target = Geometry.create("T1(3){ttype=grid,tstart=1000,tend=3000,tunit=second,tscope=1,tpolicy=physical}");
+    when(provider.contextualizeResource(same(source), any(), same(scope))).thenAnswer(call -> {
+      var selected = ResourceTime.detached(source);
+      ResourceTime.publish(selected, List.of(new ResourceTime.Span(1000, 2000, 1000, "chosen")));
+      return selected;
+    });
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(ServicesAPI.RESOURCES.CONTEXTUALIZE_RESOURCE, exchange -> {
+      try (exchange) {
+        var json = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        var request = Utils.Json.parseObject(json,
+            org.integratedmodelling.klab.rest.ResourceContextualizationRequest.class);
+        var reply = Utils.Json.asString(controller.contextualizeResource(request, principal))
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, reply.length);
+        exchange.getResponseBody().write(reply);
+      }
+    });
+    server.start();
+    try (var http = Utils.Http.getClient("http://127.0.0.1:" + server.getAddress().getPort(), null)) {
+      var client = mock(ResourcesClient.class, CALLS_REAL_METHODS);
+      ReflectionTestUtils.setField(client, "client", http);
+      var selected = client.contextualizeResource(source, target, null);
+      assertEquals("chosen", ResourceTime.evidence(selected).at(1000L).token());
+      verify(provider).contextualizeResource(same(source), argThat(g -> g.encode().equals(target.encode())), same(scope));
+    } finally { server.stop(0); }
   }
 
   @Test void objectAdapterReceivesItsUrnRulesAndReturnsSeparatePredicatesInOneDownload() throws Exception {
@@ -178,6 +225,8 @@ class RemoteNumericResourceTest {
         var request = request(HttpMethod.valueOf(exchange.getRequestMethod()), path).principal(principal);
         if (path.equals(ServicesAPI.RESOURCES.CONTEXTUALIZE)) {
           submissions.incrementAndGet();
+          var binding = exchange.getRequestHeaders().getFirst(ResourceTime.HEADER);
+          if (binding != null) request.header(ResourceTime.HEADER, binding);
           request.contentType("application/octet-stream").content(exchange.getRequestBody().readAllBytes());
         }
         var result = mvc.perform(request).andReturn().getResponse();

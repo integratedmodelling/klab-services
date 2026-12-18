@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import org.integratedmodelling.common.knowledge.CandidateHeadMatcher;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
+import org.integratedmodelling.common.knowledge.ResourceTime;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
@@ -67,6 +68,14 @@ public class ResolutionCompiler {
     var selected = root.createChild(strategy,scale);
     var producer = selected.createChild(model,scale);
     producer.admitModel(model,bound.admission());
+    if (model.getComputation().stream().anyMatch(c -> !c.getResourceUrns().isEmpty())) {
+      var requirements = scope.getService(RuntimeService.class)
+          .resolveContextualizables(model.getComputation(), scope);
+      if (requirements == null || requirements.isEmpty())
+        throw new KlabIllegalStateException("Selected resource unavailable");
+      producer.resourcePlans = new ResourceTimePlanner(target.getGeometry())
+          .stages(model.getComputation(), requirements, scope, false);
+    }
     var remaining = new LinkedHashMap<>(inputs);
     for (var dependency : model.getDependencies()) {
       String name = ProcessModelBindings.name(dependency);
@@ -209,7 +218,7 @@ public class ResolutionCompiler {
         + (observation.getGeometry() == null ? null : observation.getGeometry().encode());
   }
 
-  private static String preparationScopeWitness(ContextScope scope) {
+  static String preparationScopeWitness(ContextScope scope) {
     return observationWitness(scope.getContextObservation())
         + "#"
         + observationWitness(scope.getObserver())
@@ -303,6 +312,8 @@ public class ResolutionCompiler {
   }
 
   private int modelQueries;
+  private final Map<ResourceTimePlanner.Key, ResourceTimePlanner.Selection> temporalSelections =
+      new java.util.concurrent.ConcurrentHashMap<>();
   private int matchedModels;
   private boolean discoveryIncomplete;
   private final List<org.integratedmodelling.klab.api.services.runtime.Notification> discoveryNotifications = new ArrayList<>();
@@ -356,6 +367,7 @@ public class ResolutionCompiler {
         var candidates = resolver.openCandidateSession(scope)) {
       return resolveAttempt(observation, scope);
     } finally {
+      temporalSelections.clear();
       long elapsed = System.nanoTime() - started;
       if (profileCharacterization || elapsed >= java.util.concurrent.TimeUnit.SECONDS.toNanos(1)) {
         var semanticEnd = org.integratedmodelling.common.services.client.SemanticCycleFacade.metrics();
@@ -943,6 +955,10 @@ public class ResolutionCompiler {
                       .getObservable()
                       .getSemantics();
 
+          var planner = new ResourceTimePlanner(contextualizedScope.getSecond(), temporalSelections);
+          ResourceTime.Remaining remaining = null;
+          var contributions = new ArrayList<ResolutionGraph>();
+          candidates:
           for (Model model :
               queryModels(
                   operation.getObservable(),
@@ -982,7 +998,7 @@ public class ResolutionCompiler {
                     modelScope,
                     explainedObservation,
                     contextualizedScope.getFirst(),
-                    operation.getObservable());
+                    operation.getObservable(), planner);
             if (modelResolution.isEmpty()) continue;
             if (operation.getTransformationTarget() != null
                 && !supportsTransformer(model, operation.getTransformationTarget(), modelResolution)) {
@@ -998,6 +1014,35 @@ public class ResolutionCompiler {
               }
               modelResolution.merge(prerequisite, input.getKey());
             }
+            if (!modelResolution.resourcePlans.isEmpty()) {
+              // Only direct, independently writable qualities can be composed by time.
+              // Hold their graphs aside until every step has one producer.
+              boolean direct = model.getComputation().size() == 1 && model.getDependencies().isEmpty()
+                  && model.getObservables().size() == 1 && operation.getObservable().is(SemanticType.QUALITY)
+                  && operation.getInputs().isEmpty() && operation.getTransformationTarget() == null
+                  && modelResolution.processPlan == null && modelResolution.scheduleNegotiation == null;
+              if (modelResolution.getResolvedCoverage() < 1.0) continue;
+              if (direct) {
+                if (remaining == null) remaining = new ResourceTime.Remaining(planner.request());
+                var plan = modelResolution.resourcePlans.get(0);
+                var claimed = remaining.claim(plan.selection());
+                if (claimed.spans().isEmpty()) continue;
+                modelResolution.resourcePlans = Map.of(0,
+                    new ResourceTime.Plan(plan.invocation(), plan.declaration(), claimed));
+                contributions.add(modelResolution);
+                if (!remaining.complete()) continue;
+                for (var contribution : contributions) ret.merge(contribution);
+                acceptedModel = true;
+                break;
+              }
+              for (var plan : modelResolution.resourcePlans.values()) {
+                // A pipeline has no independent sample dispatcher. Its INIT reads the entire period.
+                if (plan.selection().spans().size() != 1) continue candidates;
+                var required = new ResourceTime.Remaining(planner.request());
+                required.claim(plan.selection());
+                if (!required.complete()) continue candidates;
+              }
+            }
             var cov = ret.checkCoverage(modelResolution);
             if (!cov.isRelevant()) {
               continue;
@@ -1009,6 +1054,8 @@ public class ResolutionCompiler {
             }
           }
 
+          if (!acceptedModel && remaining != null && !remaining.complete())
+            scope.warn("Incomplete resource coverage. First missing instant (UTC ms) " + remaining.firstGap());
           // A REFERENCE is an input, not an output-value fill operator. Partial specific
           // computation cannot be declared complete by unioning absolute reference coverage.
           // Keep trying complete models; the outer phase can return the full absolute source.
@@ -1077,6 +1124,21 @@ public class ResolutionCompiler {
               return ResolutionGraph.empty();
             }
 
+            try {
+              var plans = new ResourceTimePlanner(scaleToCover, temporalSelections).stages(
+                  operation.getContextualizables(), requirements, scope, false);
+              if (!plans.isEmpty()) {
+                if (observationStrategy.getOperations().size() != 1
+                    || operation.getContextualizables().size() != 1
+                    || explainedObservation == null || !explainedObservation.getObservable().is(SemanticType.QUALITY)
+                    || plans.get(0).invocation() == null)
+                  throw new IllegalArgumentException("A dated APPLY must directly supply a single quality");
+                ret.acceptResource(scaleToCover, plans.get(0));
+              }
+            } catch (RuntimeException unavailable) {
+              scope.warn(unavailable.getMessage());
+              return ResolutionGraph.empty();
+            }
             updateServiceInfo(requirements, ret, scope);
             ret.setDependencies(Utils.Resources.merge(ret.getDependencies(), requirements));
           }
@@ -1130,7 +1192,7 @@ public class ResolutionCompiler {
         scope,
         null,
         scope,
-        model.getObservables().isEmpty() ? null : model.getObservables().getFirst());
+        model.getObservables().isEmpty() ? null : model.getObservables().getFirst(), null);
   }
 
   private ResolutionGraph resolve(
@@ -1140,7 +1202,7 @@ public class ResolutionCompiler {
       ContextScope scope,
       Observation occurrentObservation,
       ContextScope selectionScope,
-      Observable selectedRequest) {
+      Observable selectedRequest, ResourceTimePlanner planner) {
 
     if (model.isLearningModel())
       throw new IllegalArgumentException("Learning models require an explicit training operation");
@@ -1227,10 +1289,15 @@ public class ResolutionCompiler {
           "; check that the Runtime and Resolver services use compatible API versions");
       return ResolutionGraph.empty();
     }
-    // TODO filter the results to accommodate constraints w.r.t. the geometry and (possibly) the
-    // semantics.
-
     if (requirements.isEmpty()) {
+      return ResolutionGraph.empty();
+    }
+
+    try {
+      ret.resourcePlans = (planner == null ? new ResourceTimePlanner(scaleToCover) : planner)
+          .stages(model.getComputation(), requirements, scope, planner != null);
+    } catch (RuntimeException unavailable) {
+      scope.warn("Cannot establish temporal coverage for " + model.getUrn() + ": " + unavailable.getMessage());
       return ResolutionGraph.empty();
     }
 

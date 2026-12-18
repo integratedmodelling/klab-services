@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
+import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.common.services.ServiceStartupOptions;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.Version;
@@ -26,10 +28,12 @@ class ResourceCatalogStorageTest {
         put(store, resource("service:data:river:hidden" + i, "River flow hidden", 1), "private");
       }
       var first = resource(urn, "River flow", 1);
+      first.setGeometry(Geometry.create("T1{ttype=grid,tstart=0,tunit=day,tpolicy=physical}"));
       put(store, first, "hydrology");
       assertEquals(urn, store.searchResourceHeaders("", 1,
           status -> "hydrology".equals(status.getOwner())).getFirst().getUrn());
       var updated = resource(urn, "River discharge", 2);
+      updated.setGeometry(Geometry.create("T1{ttype=grid,tstart=0,tunit=day,tpolicy=logical}"));
       updated.setHistory(new ArrayList<>(java.util.List.of(first)));
       put(store, updated, "hydrology");
       assertEquals(1, store.searchResourceHeaders("discharge", 5, status -> true).size());
@@ -46,6 +50,12 @@ class ResourceCatalogStorageTest {
       assertEquals("River discharge", store.getStatus(urn, null).getMetadata().get(Metadata.DC_LABEL));
       assertEquals(Boolean.TRUE, store.searchResourceHeaders("discharge", 5, status -> true).getFirst().getEditorValid());
       assertEquals("River flow", store.getResource(urn, Version.create("1.0.0")).getMetadata().get(Metadata.DC_LABEL));
+      var time = ResourceGeometry.timeline(store.getResource(urn, Version.ANY_VERSION).getGeometry());
+      assertEquals(0L, time.start());
+      assertNull(time.end());
+      assertTrue(time.logical());
+      assertEquals(ResourceGeometry.Policy.PHYSICAL, ResourceGeometry.timeline(
+          store.getResource(urn, Version.create("1.0.0")).getGeometry()).policy());
       assertTrue(store.removeCatalogResource(urn));
       assertNull(store.getResource(urn, Version.ANY_VERSION));
       assertNull(store.getStatus(urn, null));

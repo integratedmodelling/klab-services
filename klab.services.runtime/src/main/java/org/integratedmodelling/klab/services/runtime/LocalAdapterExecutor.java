@@ -31,6 +31,7 @@ public class LocalAdapterExecutor extends AbstractExecutor
 
   @Override
   protected java.util.List<String> temporalOutputPorts() {
+    if (resourceExecution != null) return java.util.List.of(Dataflow.SELF_ID);
     return SampledResource.outputPorts(resource, observation);
   }
 
@@ -54,7 +55,11 @@ public class LocalAdapterExecutor extends AbstractExecutor
     var geometry = TemporalGeometry.localize(scanner == null
         ? invocationGeometry == null ? observation.getGeometry() : invocationGeometry
         : scanner.shard().getGeometry(), event);
-    if (adapter.hasContextualizer()) {
+    if (resourceExecution != null) {
+      geometry = resourceExecution.geometry(geometry, event);
+      res = resourceExecution.bind(resource, event);
+    }
+    if (adapter.hasContextualizer() && (resourceExecution == null || !resourceExecution.contextualized())) {
       try {
         res =
             adapter.contextualize(

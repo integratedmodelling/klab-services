@@ -9,6 +9,27 @@ import org.integratedmodelling.klab.api.services.ResourcesService.ResourceFootpr
 import org.junit.jupiter.api.Test;
 
 class ResourceGeometryTest {
+  @Test void openGridRoundTripsWithoutCountingUnboundedSteps() {
+    var spatial = Geometry.create("S2(30,20){bbox=[-4 -1 39 42],proj=EPSG:4326}");
+    for (var unit : java.util.List.of(Time.Resolution.Type.MONTH, Time.Resolution.Type.DAY))
+      for (var policy : ResourceGeometry.Policy.values()) {
+        var edit = new ResourceGeometry.Timeline(0L, null, Time.Type.GRID, unit, 1d, policy);
+        var open = ResourceGeometry.updateTime(spatial, edit);
+        assertFalse(open.encode().contains("tend="));
+        assertEquals(Geometry.UNDEFINED, open.dimension(Geometry.Dimension.Type.TIME).size());
+        assertEquals(edit, ResourceGeometry.timeline(Geometry.create(open.encode())));
+        assertEquals(ResourceGeometry.footprint(spatial), ResourceGeometry.footprint(open));
+        assertSame(open, ResourceGeometry.updateTime(open, edit));
+        ResourceGeometry.validate(open);
+      }
+    var physical = new ResourceGeometry.Timeline(0L, null, Time.Type.PHYSICAL, null, null);
+    assertEquals(physical, ResourceGeometry.timeline(ResourceGeometry.updateTime(spatial, physical)));
+    for (String invalid : java.util.List.of("T1{ttype=grid,tunit=day}", "T1{ttype=grid,tstart=1}",
+        "T1{ttype=grid,tstart=1,tunit=month,tscope=0.5}", "t1{ttype=physical,tstart=3,tend=2}"))
+      assertThrows(IllegalArgumentException.class, () -> ResourceGeometry.validate(Geometry.create(invalid)));
+    ResourceGeometry.validate(Geometry.create("t1{ttype=grid,tstart=1}"));
+  }
+
   @Test void timeGridUsesItsStepAndPreservesTheSpatialExtent() {
     var original = Geometry.create("S2(30,20){bbox=[-4 -1 39 42],proj=EPSG:4326}");
     long start = Instant.parse("2026-01-01T06:00:00Z").toEpochMilli();

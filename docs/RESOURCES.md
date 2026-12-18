@@ -28,6 +28,9 @@ service, not a claim that every asset it manages is a `Resource`.
 The publication lifecycle in this document applies to that concrete `Resource` contract. It must
 not be generalized to arbitrary assets without defining their own submission and review rules.
 
+The [open-ended resource time guide](RESOURCE_TIME.md) describes how to edit maintained
+datasets and check their actual availability during model selection.
+
 ## Core concepts
 
 Every managed object is a `KlabAsset`, identified by a URN and classified by

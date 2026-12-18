@@ -564,15 +564,20 @@ public class ScopeManager {
 
       if (requestHeaders.get(ServicesAPI.SOURCE_OBSERVATION_ID_HEADER) != null
           && requestHeaders.get(ServicesAPI.TARGET_OBSERVATION_ID_HEADER) != null) {
-        // lookup observations either in the current transaction or knowledge graph
-        var src =
-            ret.getObservation(
-                parseHeaderLong(
-                    requestHeaders, ServicesAPI.SOURCE_OBSERVATION_ID_HEADER, serviceContextScope));
-        var tgt =
-            ret.getObservation(
-                parseHeaderLong(
-                    requestHeaders, ServicesAPI.TARGET_OBSERVATION_ID_HEADER, serviceContextScope));
+        long sourceId = parseHeaderLong(
+            requestHeaders, ServicesAPI.SOURCE_OBSERVATION_ID_HEADER, serviceContextScope);
+        long targetId = parseHeaderLong(
+            requestHeaders, ServicesAPI.TARGET_OBSERVATION_ID_HEADER, serviceContextScope);
+        // Only Runtime can look up provisional IDs in the owning transaction. Resolver and
+        // Reasoner restore and validate both snapshots together from the resolution constraints.
+        // Looking up the committed half of a mixed pair here would also waste a graph request.
+        if (!(service instanceof RuntimeService)
+            && (sourceId < Observation.UNASSIGNED_ID || targetId < Observation.UNASSIGNED_ID)
+            && sourceId != targetId && sourceId != Observation.UNASSIGNED_ID
+            && targetId != Observation.UNASSIGNED_ID && sourceId != Observation.QUERY_ID
+            && targetId != Observation.QUERY_ID) return ret;
+        var src = ret.getObservation(sourceId);
+        var tgt = ret.getObservation(targetId);
         if (src != null && tgt != null) {
           ret = (ServiceContextScope) ret.between(src, tgt);
           Logging.INSTANCE.debug(

@@ -685,7 +685,7 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
 
     return client
         .withResourceSupplierScope(scope)
-        .post(ServicesAPI.RESOURCES.CONTEXTUALIZE_RESOURCE, resource, ResourceImpl.class);
+        .post(ServicesAPI.RESOURCES.CONTEXTUALIZE_RESOURCE, request, ResourceImpl.class);
   }
 
   @Override
@@ -757,7 +757,10 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
             .setEndTime(period == null || period.getEnd() == null ? 0 : period.getEnd().getMilliseconds())
             .build();
 
-    return client.withScope(scope).postData(request);
+    var transport = client.withScope(scope);
+    var binding = contextualizedResource.getMetadata() == null ? null
+        : contextualizedResource.getMetadata().get(org.integratedmodelling.common.knowledge.ResourceTime.BINDING);
+    return transport.postData(request, binding instanceof String token ? token : null);
   }
 
   @Override

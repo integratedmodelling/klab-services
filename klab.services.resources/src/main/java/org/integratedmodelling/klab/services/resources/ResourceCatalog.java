@@ -77,7 +77,8 @@ public final class ResourceCatalog {
       ResourceInfo.Type status, ResourceInfo.Stage stage, int reviewTier, Set<CRUDOperation> permissions,
       boolean temporaryUpdate, boolean canPublish, boolean published, String authoritativeResourceUrn,
       String permissionsOwnerUrn, String rights, List<String> files, List<VersionEntry> history,
-      List<Adapter.Parameter> adapterParameters, List<Notification> notifications) {}
+      List<Adapter.Parameter> adapterParameters, List<Notification> notifications,
+      boolean temporalAvailability) {}
 
   public record Edit(
       Revision revision, String version, boolean temporary, ObjectNode fields, List<Integer> retainedFiles) {}

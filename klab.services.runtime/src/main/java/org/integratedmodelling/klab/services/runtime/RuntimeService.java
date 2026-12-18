@@ -5013,6 +5013,13 @@ public class RuntimeService extends BaseService
                   "Resource " + identifier + " not available"));
         }
         if (preResolveResourceData.getSecond() != null) {
+          var local = preResolveResourceData.getSecond();
+          if (local.getGeometry() != null && local.getGeometry().dimension(Geometry.Dimension.Type.TIME) != null) {
+            var descriptor = new ResourceSet.Resource(serviceId(), identifier.getUrn(), null,
+                local.getVersion(), KlabAsset.KnowledgeClass.RESOURCE, local.getTimestamp(), false);
+            org.integratedmodelling.common.knowledge.ResourceTime.describe(local, false, descriptor.getMetadata());
+            ret.getResults().add(descriptor);
+          }
           // put the resource away for later and return
           scope
               .getData()
@@ -5233,6 +5240,11 @@ public class RuntimeService extends BaseService
                               + " is in a service that is not available"));
                 }
                 var res = service.retrieve(resource.getResourceUrn(), Resource.class, scope);
+                if (res != null && !resource.getMetadata().containsKey(
+                    org.integratedmodelling.common.knowledge.ResourceTime.DECLARATION)) {
+                  // Older providers cannot attest to dynamic support. Keep the finite declaration only.
+                  org.integratedmodelling.common.knowledge.ResourceTime.describe(res, false, resource.getMetadata());
+                }
                 if (res == null) {
                   return ResourceSet.empty(
                       Notification.error(
@@ -5402,6 +5414,8 @@ public class RuntimeService extends BaseService
           : provider.retrieve(identifier.toInvocationString(), Resource.class, scope);
       if (resource == null)
         return ResourceSet.empty(Notification.error("Unavailable mosaic member " + urn));
+      if (!descriptor.getMetadata().containsKey(org.integratedmodelling.common.knowledge.ResourceTime.DECLARATION))
+        org.integratedmodelling.common.knowledge.ResourceTime.describe(resource, false, descriptor.getMetadata());
       members.add(resource);
       requirements.add(resolution);
     }

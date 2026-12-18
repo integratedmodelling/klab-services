@@ -4396,10 +4396,15 @@ public class ComponentRegistry {
     @Override
     public Resource contextualize(
         Resource resource, Geometry geometry, Scope scope, Object... contextParameters) {
-      if (contextualizer != null) {
-        // TODO
-      }
-      return resource;
+      if (contextualizer == null) return resource;
+      var copy = org.integratedmodelling.common.knowledge.ResourceTime.detached(resource);
+      var urn = Urn.of(resource.getUrn());
+      var result = executeMethod(implementation(contextualizer), copy, geometry, null, null, null,
+          urn, Parameters.create(urn.getParameters()), null, null, null, null, null, null, null, scope);
+      if (result instanceof Resource selected && java.util.Objects.equals(selected.getUrn(), resource.getUrn()))
+        return selected;
+      throw new IllegalArgumentException("Invalid contextualization of " + resource.getUrn(),
+          result instanceof Throwable failure ? failure : null);
     }
 
     @Override
@@ -4513,6 +4518,7 @@ public class ComponentRegistry {
       var capabilities = service.capabilities(service.serviceScope());
 
       var validations = EnumSet.noneOf(ResourceAdapter.Validator.LifecyclePhase.class);
+      boolean temporalAvailability = false;
       List<ResourceTransport.Schema> exportSchemata = new ArrayList<>();
       List<ResourceTransport.Schema> importSchemata = new ArrayList<>();
 
@@ -4528,6 +4534,10 @@ public class ComponentRegistry {
           this.encoder = funcData.getFirst();
 
         } else if (method.isAnnotationPresent(ResourceAdapter.Contextualizer.class)) {
+          if (contextualizer != null)
+            throw new KlabIllegalStateException("Multiple contextualizers for adapter " + name);
+          var annotation = method.getAnnotation(ResourceAdapter.Contextualizer.class);
+          temporalAvailability = annotation.availability();
 
           if (!Resource.class.isAssignableFrom(method.getReturnType())) {
             throw new KlabIllegalStateException(
@@ -4536,7 +4546,7 @@ public class ComponentRegistry {
 
           var funcData =
               createServiceImplementation(
-                  method, method.getAnnotation(ResourceAdapter.Validator.class));
+                  method, annotation);
           serviceImplementations.put(
               funcData.getFirst().serviceInfo.getName(), funcData.getSecond());
           this.contextualizer = funcData.getFirst();
@@ -4655,6 +4665,7 @@ public class ComponentRegistry {
               exportSchemata,
               this.parameters);
       descriptor.setMaxSize(maxShardSize);
+      descriptor.setTemporalAvailability(temporalAvailability);
       return descriptor;
     }
 
@@ -4698,7 +4709,7 @@ public class ComponentRegistry {
 
       // function URN is non-conflicting with anything user-related and will be linked to
       // the service implementation so it can be called as usual
-      String functionUrn = "ADAPTER." + name + "." + annotation.getClass().getCanonicalName();
+      String functionUrn = "ADAPTER." + name + "." + annotation.annotationType().getCanonicalName();
       var ret = new Extensions.FunctionDescriptor();
       ret.methodCall = 3;
       ret.staticMethod = Modifier.isStatic(method.getModifiers());

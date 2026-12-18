@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * for other resolutions before searching for models.
  */
 public class ResolutionGraph {
+  Map<Integer, org.integratedmodelling.common.knowledge.ResourceTime.Plan> resourcePlans = Map.of();
   Model tableModel;
   org.integratedmodelling.common.services.client.engine.TableObservation.Plan tablePlan;
 
@@ -87,6 +88,12 @@ public class ResolutionGraph {
     return result;
   }
   private Coverage targetCoverage;
+
+  /** A direct strategy APPLY has no model edge. Only call after all requested steps were verified. */
+  void acceptResource(Scale scale, org.integratedmodelling.common.knowledge.ResourceTime.Plan plan) {
+    resourcePlans = Map.of(0, plan);
+    targetCoverage = Coverage.create(scale, 1.0);
+  }
   private ContextScope rootScope;
   private String semanticReasonerId;
   private long semanticRevision = -1;
@@ -302,6 +309,7 @@ public class ResolutionGraph {
     this.graph.addVertex(this.target);
     this.graph.addVertex(childGraph.target);
     var edge = new ResolutionEdge(childGraph.targetCoverage, localName);
+    edge.resourcePlans = childGraph.resourcePlans;
     edge.processPlan = childGraph.processPlan;
     edge.scheduleNegotiation = childGraph.scheduleNegotiation;
     edge.scheduleRequest = childGraph.scheduleRequest;
@@ -459,6 +467,7 @@ public class ResolutionGraph {
    * >1 resolving nodes, successively covering the extents up to "sufficient" coverage.
    */
   public static class ResolutionEdge extends DefaultEdge {
+    Map<Integer, org.integratedmodelling.common.knowledge.ResourceTime.Plan> resourcePlans = Map.of();
     org.integratedmodelling.klab.api.digitaltwin.OccurrenceNegotiation.Request scheduleRequest;
     org.integratedmodelling.klab.api.digitaltwin.OccurrenceNegotiation scheduleNegotiation;
     org.integratedmodelling.klab.api.digitaltwin.ProcessPlan processPlan;

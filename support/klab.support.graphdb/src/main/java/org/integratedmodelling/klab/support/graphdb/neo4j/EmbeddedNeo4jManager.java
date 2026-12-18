@@ -92,16 +92,9 @@ public class EmbeddedNeo4jManager {
 
   public void shutdown() {
     exportMaintenance.shutdownNow();
-    var logger = LoggerFactory.getLogger(EmbeddedNeo4jManager.class);
-    try {
-      var db =
-          neo4j.databaseManagementService().database(GraphDatabaseSettings.DEFAULT_DATABASE_NAME);
-      db.executeTransactionally("CALL db.checkpoint()");
-      logger.info("Database checkpoint completed before shutdown");
-    } catch (Exception e) {
-      logger.warn("Failed to checkpoint database before shutdown: {}", e.getMessage());
-    }
+    // Neo4j's shutdown lifecycle checkpoints the store after draining transactions.
     neo4j.close();
+    LoggerFactory.getLogger(EmbeddedNeo4jManager.class).info("Embedded Neo4j shutdown complete");
   }
 
 }

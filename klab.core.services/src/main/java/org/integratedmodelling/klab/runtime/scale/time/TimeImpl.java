@@ -767,6 +767,8 @@ public class TimeImpl extends ExtentImpl<Time> implements Time {
   }
 
   private void setupExtents() {
+    if (start == null || end == null)
+      throw new IllegalArgumentException("Bind an open time grid to a finite observation before creating a scale");
     if (step == null) {
       if (resolution != null) {
         if (resolution.getType().isRegular()) {

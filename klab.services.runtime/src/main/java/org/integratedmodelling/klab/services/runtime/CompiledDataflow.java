@@ -531,6 +531,7 @@ public class CompiledDataflow {
 
   private final Map<Object, CallDescriptors> callInfo = new HashMap<>();
   private final Map<ResourceCall, ResourceMosaic> mosaics = new HashMap<>();
+  private int restoringResource = -1;
 
   private record ResourceCall(List<String> urns) {}
 
@@ -1191,7 +1192,7 @@ public class CompiledDataflow {
   static void validateSupportedPlan(Actuator actuator) {
     if (actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
         && !SampledResource.directQuality(actuator))
-      throw new IllegalArgumentException("Sampled resource plan requires a single numeric resource quality");
+      throw new IllegalArgumentException("Sampled resources must directly supply one quality");
     var requestData =
         actuator
             .getData()
@@ -1478,13 +1479,25 @@ public class CompiledDataflow {
     bindRestoredOccurrence(plan);
     validateSupportedPlan(plan);
     if (event != null && event.hasTime() && event.getType() != Scheduler.Event.Type.INITIALIZATION
-        && plan.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
-        && plan.getData().get(ResourceMosaic.INDEX) instanceof String index) {
-      var request = (ResourceCall) descriptorKey(plan.getComputation().getFirst());
-      mosaics.put(request, ResourceMosaic.restore(index, event.getTime().getStart().getMilliseconds(),
-          request.urns(), urn -> resolveResource(List.of(urn), plan.getObservation(), scope)));
+        && plan.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE) {
+      long instant = event.getTime().getStart().getMilliseconds();
+      int stage = 0;
+      if (SampledResource.planned(plan)) {
+        stage = ResourceExecution.writer(plan, instant, event.getTime().getEnd().getMilliseconds());
+        instant = ResourceExecution.read(plan, stage).selection().at(instant).source();
+      }
+      if (plan.getData().get(ResourceMosaic.indexKey(stage)) instanceof String index) {
+        var request = (ResourceCall) descriptorKey(plan.getComputation().get(stage));
+        mosaics.put(request, ResourceMosaic.restore(index, instant,
+            request.urns(), urn -> resolveResource(List.of(urn), plan.getObservation(), scope)));
+      }
+      restoringResource = stage;
     }
-    compileRestoredOccurrence(plan);
+    try {
+      compileRestoredOccurrence(plan);
+    } finally {
+      restoringResource = -1;
+    }
     return operations.get(plan);
   }
 
@@ -2324,7 +2337,7 @@ public class CompiledDataflow {
         if (operations.containsKey(actuator)) {
           transaction.resolveWith(actuatorObservations.get(actuator), operations.get(actuator));
           if (actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
-              && mosaics.containsKey(descriptorKey(actuator.getComputation().getFirst()))) {
+              && actuator.getComputation().stream().anyMatch(call -> mosaics.containsKey(descriptorKey(call)))) {
             var quality = actuatorObservations.get(actuator);
             var bearer = qualityBearers.get(quality);
             if (bearer == null && quality.getParentId() > 0)
@@ -2712,6 +2725,8 @@ public class CompiledDataflow {
       for (var call : actuator.getComputation()) {
         var lexicalConstraints =
             actuator.getComputationConstraints().getOrDefault(computationIndex++, List.of());
+        if (restoringResource >= 0 && actuator == rootActuator && computationIndex - 1 != restoringResource)
+          continue;
         int firstExecutor = executors.size();
 
         var preset = RuntimeService.CoreFunctor.classify(call);
@@ -2798,12 +2813,15 @@ public class CompiledDataflow {
                 scalarBuilder = null;
               }
               var mosaic = mosaics.isEmpty() ? null : mosaics.get(descriptorKey(call));
+              var temporalPlan = ResourceExecution.read(actuator, computationIndex - 1);
               if (mosaic != null) {
                 if (!SampledResource.directQuality(actuator))
                   throw new IllegalArgumentException("A resource mosaic must directly model one quality");
                 mosaic.requireCoverage(observation.getGeometry());
-                mosaic.bindIndex(actuator.getData());
-                SampledResource.configure(actuator, mosaic.temporal());
+                mosaic.bindIndex(actuator.getData(), computationIndex - 1);
+                SampledResource.configure(actuator, temporalPlan != null || mosaic.temporal());
+              } else if (temporalPlan != null) {
+                SampledResource.configure(actuator, true);
               } else if (preset == RuntimeService.CoreFunctor.URN_RESOLVER) {
                 SampledResource.configure(actuator, callInfo.resource());
               }
@@ -2815,6 +2833,16 @@ public class CompiledDataflow {
                 executor = new LocalAdapterExecutor(callInfo, observation, localReferences, scope, shards);
               } else {
                 executor = new RemoteAdapterExecutor(callInfo, observation, localReferences, scope, shards);
+              }
+              if (temporalPlan != null) {
+                if (temporalPlan.invocation() != null && temporalPlan.declaration().dynamic()
+                    && (callInfo.embeddedAdapter() != null
+                        ? !callInfo.embeddedAdapter().hasContextualizer()
+                        : callInfo.adapterDescriptor() == null || !callInfo.adapterDescriptor().isTemporalAvailability()))
+                  throw new IllegalStateException("Selected adapter no longer supports temporal availability");
+                ((AbstractExecutor) executor).resourceExecution =
+                    new ResourceExecution(temporalPlan, observation.getGeometry(), callInfo.resource(),
+                        actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE);
               }
               if (!executor.validate()) {
                 var cause = executor.getCause();
@@ -3195,7 +3223,18 @@ public class CompiledDataflow {
       Throwable failure = null;
       boolean ret = true;
       var usage = UsageCollector.current(executionScope);
+      boolean directResource = SampledResource.planned(actuator) && SampledResource.directQuality(actuator);
+      if (directResource) {
+        long writers = executors.stream().filter(e -> e instanceof AbstractExecutor a
+            && a.resourceExecution != null && a.resourceExecution.selected(event) != null).count();
+        if (writers != 1) throw new IllegalStateException("Expected one resource writer for this time step");
+      }
       for (var executor : executors) {
+        if (executor instanceof AbstractExecutor a && a.resourceExecution != null
+            && a.resourceExecution.selected(event) == null) {
+          if (directResource) continue;
+          throw new IllegalStateException("Required resource does not cover this computation interval");
+        }
         int firstOutcome = contextualizationScope.getOutcomes().size();
         if (usage != null)
           contextualizationScope.usage = usage.begin(actuator,executor.getClass().getSimpleName(),geometry,event);

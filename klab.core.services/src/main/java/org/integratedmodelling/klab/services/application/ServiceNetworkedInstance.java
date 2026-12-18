@@ -303,7 +303,8 @@ public abstract class ServiceNetworkedInstance<T extends BaseService> extends Se
 
   public void shutdown() {
     Logging.INSTANCE.info(klabService().serviceName() + " shutting down in 5 seconds...");
-    try (var executor = Executors.newScheduledThreadPool(1)) {
+    var executor = Executors.newSingleThreadScheduledExecutor();
+    try {
       executor.schedule(
           () -> {
             int exitCode = SpringApplication.exit(applicationContext, () -> 0);
@@ -314,6 +315,10 @@ public abstract class ServiceNetworkedInstance<T extends BaseService> extends Se
     } catch (Throwable t) {
       // just exit
       System.exit(255);
+    } finally {
+      // Retain the delayed task, but release this HTTP request before Tomcat drains requests.
+      // ExecutorService.close() would wait here for the task that shuts down this very server.
+      executor.shutdown();
     }
   }
 

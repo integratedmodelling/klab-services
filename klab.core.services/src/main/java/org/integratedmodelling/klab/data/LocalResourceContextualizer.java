@@ -66,9 +66,8 @@ public class LocalResourceContextualizer extends AbstractResourceContextualizer 
     boolean encoded =
         adapter.encode(
             resource,
-            scanner == null
-                ? invocationGeometry == null ? observation.getGeometry() : invocationGeometry
-                : scanner.shard().getGeometry(),
+            invocationGeometry != null && (scanner == null || event != null) ? invocationGeometry
+                : scanner == null ? observation.getGeometry() : scanner.shard().getGeometry(),
             event,
             builder,
             scanner,

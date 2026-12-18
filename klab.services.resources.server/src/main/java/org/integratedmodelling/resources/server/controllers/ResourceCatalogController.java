@@ -138,9 +138,10 @@ public class ResourceCatalogController {
       var geometry = Geometry.create(request.encoding() == null || request.encoding().isBlank()
           ? "X" : request.encoding());
       if (request.time() != null) geometry = ResourceGeometry.updateTime(geometry, request.time());
+      ResourceGeometry.validate(geometry);
       var footprint = ResourceGeometry.footprint(geometry);
       if (footprint == null) footprint = projectFootprint(geometry);
-      return new ResourceGeometry.Preview(geometry.encode(), ResourceGeometry.timeline(geometry), footprint);
+      return new ResourceGeometry.Preview(geometry, footprint);
     } catch (RuntimeException invalid) {
       throw new KlabIllegalArgumentException("Invalid geometry: " + invalid.getMessage(), invalid);
     }

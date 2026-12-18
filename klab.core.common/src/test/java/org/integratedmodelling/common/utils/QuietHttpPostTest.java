@@ -13,6 +13,28 @@ import org.integratedmodelling.klab.api.scope.Scope;
 import org.junit.jupiter.api.Test;
 
 class QuietHttpPostTest {
+  @Test void revokedCycleStillFailsWithoutNotifyingACancelledContext() throws Exception {
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      exchange.sendResponseHeaders(403, -1);
+      exchange.close();
+    });
+    server.start();
+    var context = mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+    var invoke = org.integratedmodelling.klab.api.ServicesAPI.REASONER.SEMANTIC_CYCLE_INVOKE;
+    try (var client = Utils.Http.getClient("http://127.0.0.1:" + server.getAddress().getPort(), context)) {
+      when(context.isInterrupted()).thenReturn(true);
+      var rejection = assertThrows(KlabServiceAccessException.class,
+          () -> client.postRequired(invoke, Map.of(), Boolean.class));
+      assertTrue(rejection.getMessage().endsWith("HTTP 403"));
+      verify(context, never()).error(any(Object[].class));
+      when(context.isInterrupted()).thenReturn(false);
+      assertThrows(KlabServiceAccessException.class,
+          () -> client.postRequired(invoke, Map.of(), Boolean.class));
+      verify(context).error(any(Object[].class));
+    } finally { server.stop(0); }
+  }
+
   @Test void interruptingAnObsoletePostPreservesInterruptAndDoesNotNotifyScope() throws Exception {
     var started = new java.util.concurrent.CountDownLatch(1);
     var release = new java.util.concurrent.CountDownLatch(1);

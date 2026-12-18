@@ -21,6 +21,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.integratedmodelling.common.services.client.RuntimeClient;
+import org.integratedmodelling.klab.api.ServicesAPI;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.authentication.CustomProperty;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
 import org.integratedmodelling.klab.api.authentication.ResourcePrivileges;
@@ -42,6 +45,30 @@ import org.integratedmodelling.klab.services.application.security.Role;
 import org.junit.jupiter.api.Test;
 
 class ScopeManagerTest {
+
+  @Test
+  void provisionalRelationshipPairsAreRestoredByRemoteConstraintsAndLocallyByRuntime() {
+    var scope = mock(ServiceContextScope.class);
+    var source = mock(Observation.class);
+    var target = mock(Observation.class);
+    var paired = mock(ServiceContextScope.class);
+    when(scope.getObservation(-10L)).thenReturn(source);
+    when(scope.getObservation(10L)).thenReturn(source);
+    when(scope.getObservation(20L)).thenReturn(target);
+    when(scope.between(source, target)).thenReturn(paired);
+    var data = new ContextScope.ScopeData(Scope.Type.CONTEXT, "test.twin", null, Observation.UNASSIGNED_ID);
+    var headers = new java.util.HashMap<String, String>();
+    headers.put(ServicesAPI.SOURCE_OBSERVATION_ID_HEADER, "-10");
+    headers.put(ServicesAPI.TARGET_OBSERVATION_ID_HEADER, "-20");
+    var remote = fixture(true).manager;
+    assertSame(scope, remote.contextualizeScope(scope, data, headers));
+    headers.put(ServicesAPI.TARGET_OBSERVATION_ID_HEADER, "20");
+    assertSame(scope, remote.contextualizeScope(scope, data, headers));
+    verify(scope, never()).getObservation(org.mockito.ArgumentMatchers.anyLong());
+    assertSame(paired, new ScopeManager(mock(RuntimeService.class)).contextualizeScope(scope, data, headers));
+    headers.put(ServicesAPI.SOURCE_OBSERVATION_ID_HEADER, "10");
+    assertSame(paired, remote.contextualizeScope(scope, data, headers));
+  }
 
   @Test
   void assignsReadOnlyPermissionsByDefault() {

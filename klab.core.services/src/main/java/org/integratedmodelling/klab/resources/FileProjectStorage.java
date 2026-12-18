@@ -511,7 +511,6 @@ public class FileProjectStorage implements ProjectStorage {
                   userScope.getUser().getUsername(), userScope.getUser().getEmailAddress());
             }
             commit.call();
-            Logging.INSTANCE.error("Failed to lock new document " + file);
           }
         } catch (Throwable t) {
           Logging.INSTANCE.error(

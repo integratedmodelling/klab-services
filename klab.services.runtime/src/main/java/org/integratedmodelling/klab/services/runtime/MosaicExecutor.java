@@ -57,6 +57,7 @@ final class MosaicExecutor extends AbstractExecutor {
       instant = event.getTime().getStart().getMilliseconds();
     else if (!temporalOutputPorts().isEmpty())
       instant = null; // A changing quality starts from the earliest available state.
+    if (resourceExecution != null) instant = resourceExecution.selected(event).source();
     var tiles = mosaic.select(instant);
     if (tiles.size() == 1)
       return read(tiles.getFirst().resource(), scanners.get(Dataflow.SELF_ID), event, scope, context);

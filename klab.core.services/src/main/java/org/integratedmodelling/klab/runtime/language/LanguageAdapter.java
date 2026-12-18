@@ -552,9 +552,21 @@ public class LanguageAdapter {
       }
     }
 
-    // TODO       ret.setImports(); and the rest
+    // Unnamed resource alternatives inherit the same name from their observable. The catalog
+    // and source receipts address a statement by URN, so preserve the first name and give
+    // subsequent alternatives reproducible identities in declaration order.
+    var modelNames = new HashMap<String, Integer>();
     for (var statement : namespace.getStatements()) {
-      ret.getStatements().add(adaptStatement(statement, ret, namedTables));
+      var adapted = adaptStatement(statement, ret, namedTables);
+      if (adapted instanceof KimModelImpl model) {
+        int ordinal = modelNames.merge(model.getUrn(), 1, Integer::sum);
+        if (ordinal > 1 && !model.getResourceUrns().isEmpty()
+            && !model.getObservables().isEmpty()
+            && model.getObservables().getFirst().getFormalName() == null) {
+          model.setUrn(model.getUrn() + "-" + ordinal);
+        }
+      }
+      ret.getStatements().add(adapted);
     }
 
     return ret;
