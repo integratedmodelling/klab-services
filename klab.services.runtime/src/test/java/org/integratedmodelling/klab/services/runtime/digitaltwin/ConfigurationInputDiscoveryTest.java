@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.util.*;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph.*;
+import org.integratedmodelling.klab.api.data.RuntimeAsset;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -12,6 +14,29 @@ import org.junit.jupiter.api.Test;
 
 /** Native kind discovery only selects IDs; existing strict capture remains input authority. */
 class ConfigurationInputDiscoveryTest {
+ @Test void nativeDiscoveryReadsAllKindsOnceAndHonorsCancellationBeforeCapture() throws Exception {
+  var f = fixture();
+  var scope = f.nativeInputs.scope;
+  var graph = mock(KnowledgeGraphNeo4j.class);
+  when(scope.getDigitalTwin().getKnowledgeGraph()).thenReturn(graph);
+  when(graph.createTransaction(scope)).thenReturn(f.nativeInputs.transaction);
+  var ids = new TreeSet<Long>();
+  for (long id = 1; id <= 125; id++) ids.add(id);
+  f.commit.getAddedObservations().addAll(ids);
+  var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+  when(scope.isInterrupted()).thenAnswer(call -> cancelled.get());
+  when(graph.configurationCandidateTypes(ids, scope)).thenAnswer(call -> {
+    cancelled.set(true);
+    var types = new HashMap<Long, RuntimeAsset.Type>();
+    ids.forEach(id -> types.put(id, RuntimeAsset.Type.OBSERVATION));
+    return types;
+  });
+  assertThrows(InterruptedException.class, () -> f.backend.evaluate(f.cause, f.commit, scope));
+  verify(graph).configurationCandidateTypes(ids, scope);
+  verify(graph, never()).query(eq(RuntimeAsset.class), any());
+  verify(f.nativeInputs.transaction, times(1)).captureConsequenceInputs(anyCollection(), anyCollection());
+  verifyNoInteractions(f.reasoner);
+ }
  static DefaultConfigurationBackendTest.Fixture fixture()throws Exception {
   var f=new DefaultConfigurationBackendTest.Fixture();
   when(f.reasoner.consequenceRules(any())).thenReturn(new ConsequenceRuleResponse(ConsequenceRuleResponse.Status.UNAVAILABLE,null,List.of(),null,"unavailable"));

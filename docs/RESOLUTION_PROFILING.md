@@ -37,6 +37,49 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### VXII stream cleanup and graph reads, 19 December 2026
+
+The CLI can report a failed test even when every assertion passes. Run the test with
+`--output <file>` or use `tools/validation/VxiiSuiteProfile.java` with `stream_relationships`.
+Compare the test's `stacktrace` with its child assertion outcomes. On the December 19 deployment,
+a replay generated 72 junctions and 14 connections. All three assertions passed. The one-off
+context failed during `ConsequenceEngine.close` after the two five-second waits. A simultaneous
+worker sample showed `DefaultConfigurationBackend.nativeObservationCandidates` waiting on
+Neo4j. The original CLI run had 104 junctions and 21 connections. Rechecking its retained
+graph also passed the relationship inspector.
+
+The following windows run from first test context registration through test session release.
+The admission figures sum the queue times that crossed the Runtime logging threshold.
+
+| Sequential run | Contexts | Resolver jobs | Elapsed | Logged admission waits |
+| --- | ---: | ---: | ---: | ---: |
+| December 17 | 30 | 387 | 390.8 s | 32.2 s |
+| December 19, before fix | 30 | 439 | 1,476.5 s | 932.2 s |
+
+Generated populations vary. Both storm tests disabled consequences and each ran 14 Resolver
+jobs on both dates. A sample during modeled storm dispatch found observer provenance recovery
+waiting for a `TRIGGERED` activity query. The original query checked reachability separately
+for potential results across the database. Anchored node queries now traverse from the owning
+context first and retain the visibility checks on all nodes along the requested path.
+
+For an isolated comparison, run the Cypher from `Neo4jQueryCompiler` at `dcd15eb0d` and the
+patched compiler against the same embedded Neo4j store. Recreate both contexts per round.
+Give the first a region, a cohort of 125 observations with geometry, an activity resolving
+the region and members, and a child activity linked by `TRIGGERED`. Give the second 125
+observations and 1,000 activities. Check the same 125 distinct IDs and the same single
+parent activity in both versions. These are query timings in milliseconds, excluding one
+warm-up and reporting the median and range of three rounds.
+
+| Workload | Queries before / after | Before | After |
+| --- | ---: | ---: | ---: |
+| Discover 125 candidate kinds | 125 / 1 | 54.41 (45.83–66.96) | 1.97 (1.03–2.14) |
+| Ten parent activity lookups | 10 / 10 | 4,880.47 (4,880.02–5,064.13) | 226.52 (224.86–253.64) |
+
+`ConfigurationInputDiscoveryTest` checks the single batch and cancellation before capture.
+`Neo4jQueryExecutionTest` checks current, foreign, inherited and duplicate identities.
+`ClassificationPersistenceTest` checks cancellation between locks. Keep the full suite
+comparison separate from these local query measurements.
+
 ### Observer geometry and clock continuation
 
 `ProjectTwinDeploymentTest` compares a local project with a single initial observer and two

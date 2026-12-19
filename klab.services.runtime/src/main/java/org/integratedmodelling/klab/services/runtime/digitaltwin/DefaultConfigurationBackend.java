@@ -14,6 +14,7 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.integratedmodelling.klab.runtime.consequence.*;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
 
@@ -170,6 +171,7 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
     try {
       active(scope);
       var event = capture(commit, cause.triggeringActivityId(), scope);
+      active(scope);
       if (event.changed().isEmpty())
         return result(
             Consequence.Outcome.NO_ACTION, "Only configuration bookkeeping changed", List.of());
@@ -297,7 +299,8 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
   }
 
   private Event capture(
-      KnowledgeGraph.Commit commit, long triggeringActivity, ServiceContextScope scope) {
+      KnowledgeGraph.Commit commit, long triggeringActivity, ServiceContextScope scope)
+      throws InterruptedException {
     var candidates = new TreeSet<Long>(ConfigurationModeledChanges.candidates(commit));
     var graph = scope.getDigitalTwin().getKnowledgeGraph();
     var selections = new ArrayList<KnowledgeGraph.ConsequenceEdgeSelection>();
@@ -336,7 +339,10 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
             declared.add(link.getSecond());
           }
         }
+      // Stop between atomic reads when a one-off context closes during discovery.
+      active(scope);
       candidates.retainAll(nativeObservationCandidates(candidates, declared, graph, scope));
+      active(scope);
       for (var id : candidates) {
         selections.add(
             new KnowledgeGraph.ConsequenceEdgeSelection(
@@ -376,6 +382,7 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
       }
       var focus = scope.getContextObservation();
       if (focus != null) ids.add(focus.getId());
+      active(scope);
       read =
           ConfigurationNativeInputs.detachedCapture(
               scope, ids, selections, List.of(first, activity));
@@ -446,28 +453,17 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
       throw new SecurityException(
           "Committed observation changes require durable candidate identities");
     var observations = new TreeSet<Long>();
+    var kinds = graph instanceof KnowledgeGraphNeo4j neo4j
+        ? neo4j.configurationCandidateTypes(candidates, scope) : null;
     for (var id : candidates) {
-      // Discovery selects IDs only. The subsequent detached native capture remains the
-      // authority for payload, context ownership, locks and source/read-set validation.
-      var rows =
-          graph
-              .query(RuntimeAsset.class, scope)
-              .where(GraphModel.Fields.ID, KnowledgeGraph.Query.Operator.EQUALS, id)
-              .run(scope);
-      if (rows == null
-          || rows.size() != 1
-          || rows.getFirst() == null
-          || rows.getFirst().getId() != id)
+      var kind = kinds == null ? candidateType(graph, scope, id) : kinds.get(id);
+      if (kind == null)
         throw new Deferred("Native configuration candidate kind is missing or ambiguous: " + id);
-      var asset = rows.getFirst();
-      if (asset instanceof Observation) observations.add(id);
+      if (kind == RuntimeAsset.Type.OBSERVATION) observations.add(id);
       else {
         if (declared.contains(id))
           throw new SecurityException(
               "Committed observation change names a non-observation: " + id);
-        // ANY queries materialize only registered native RuntimeAsset kinds. Bookkeeping
-        // writes and provenance children are not scientific observation inputs.
-        RuntimeAsset.Type.forClass(asset.getClass());
         if (Boolean.getBoolean("klab.consequences.trace"))
           try {
             org.integratedmodelling.common.logging.Logging.INSTANCE.info(
@@ -476,13 +472,23 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
                     + " excluded="
                     + id
                     + " type="
-                    + RuntimeAsset.Type.forClass(asset.getClass()));
+                    + kind);
           } catch (RuntimeException ignored) {
             /* Diagnostics cannot alter discovery. */
           }
       }
     }
     return observations;
+  }
+
+  private static RuntimeAsset.Type candidateType(
+      KnowledgeGraph graph, ServiceContextScope scope, long id) {
+    var rows = graph.query(RuntimeAsset.class, scope)
+        .where(GraphModel.Fields.ID, KnowledgeGraph.Query.Operator.EQUALS, id)
+        .run(scope);
+    if (rows == null || rows.size() != 1 || rows.getFirst() == null || rows.getFirst().getId() != id)
+      return null;
+    return RuntimeAsset.Type.forClass(rows.getFirst().getClass());
   }
 
   private Family query(ConsequenceRuleQuery query, ServiceContextScope scope) {

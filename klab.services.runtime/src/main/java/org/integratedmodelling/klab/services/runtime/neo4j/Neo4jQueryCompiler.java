@@ -63,10 +63,21 @@ public final class Neo4jQueryCompiler {
     if (parentId != null) compiler.parentParameter = compiler.parameter(parentId);
     compiler.validate(query, true);
     boolean links = query.getResultType() == KnowledgeGraphQuery.AssetType.LINK;
-    String match =
-        links ? "MATCH (s)-[n]->(t)" : "MATCH (n" + compiler.labelSuffix(query.getResultType()) + ")";
-    String visibility =
-        links ? compiler.visible("s") + " AND " + compiler.visible("t") : compiler.visible("n");
+    String match;
+    String visibility;
+    if (links) {
+      match = "MATCH (s)-[n]->(t)";
+      visibility = compiler.visible("s") + " AND " + compiler.visible("t");
+    } else if (!projection && (query.getSource() != null || query.getTarget() != null)) {
+      // Traverse ownership once instead of testing reachability for every node of this
+      // type in every twin. The predicate still checks every node on the requested path.
+      match = compiler.ownershipMatch("n") + " WITH DISTINCT n";
+      var label = compiler.labelSuffix(query.getResultType());
+      visibility = (label.isEmpty() ? "" : "n" + label + " AND ") + current("n");
+    } else {
+      match = "MATCH (n" + compiler.labelSuffix(query.getResultType()) + ")";
+      visibility = compiler.visible("n");
+    }
     // Geometry records are descriptors, not RuntimeAsset implementations.
     if (query.getResultType() == KnowledgeGraphQuery.AssetType.ANY)
       visibility += " AND NOT n:" + Labels.GEOMETRY;
@@ -95,6 +106,20 @@ public final class Neo4jQueryCompiler {
     if (query.getOffset() > 0) code += " SKIP " + compiler.parameter(query.getOffset());
     if (query.getLimit() >= 0) code += " LIMIT " + compiler.parameter(query.getLimit());
     return new Statement(code, Map.copyOf(compiler.parameters));
+  }
+
+  /** One traversal per commit. Keep node identity until after DISTINCT so duplicate IDs fail closed. */
+  static Statement configurationCandidates(Collection<Long> ids, String contextId, String parentId) {
+    var compiler = new Neo4jQueryCompiler();
+    compiler.contextParameter = compiler.parameter(contextId);
+    if (parentId != null) compiler.parentParameter = compiler.parameter(parentId);
+    var requested = compiler.parameter(List.copyOf(ids));
+    return new Statement(
+        compiler.ownershipMatch("n") + " WITH DISTINCT n WHERE n.id IN " + requested
+            + " AND " + current("n") + " AND NOT n:" + Labels.GEOMETRY
+            + (parentId == null ? "" : " AND NOT (n:TemplateBase OR n:SandboxFocus)")
+            + " RETURN n.id AS id, labels(n) AS labels",
+        Map.copyOf(compiler.parameters));
   }
 
   static Statement classificationActivities(Collection<Long> memberIds, String contextId) {
@@ -412,11 +437,15 @@ public final class Neo4jQueryCompiler {
     if (projection)
       return "((" + variable + ":KlabProjectedObservation|KlabProjectionRoot|KlabProjectionDataflow|KlabProjectionProvenance) AND "
           + variable + ".context = " + contextParameter + ")";
-    return "(NOT "
-        + variable
-        + ":Observation OR coalesce("
-        + variable
-        + ".klabCurrent,true)=true) AND EXISTS { MATCH (root:"
+    return current(variable) + " AND EXISTS { " + ownershipMatch(variable) + " }";
+  }
+
+  private static String current(String variable) {
+    return "(NOT " + variable + ":Observation OR coalesce(" + variable + ".klabCurrent,true)=true)";
+  }
+
+  private String ownershipMatch(String variable) {
+    return "MATCH (root:"
         + Labels.CONTEXT
         + " {"
         + Fields.ID
@@ -429,7 +458,7 @@ public final class Neo4jQueryCompiler {
         + (parentParameter == null ? "" : "|HAS_FOCUS")
         + "*0..64]->("
         + variable
-        + ") }";
+        + ")";
   }
 
   private String parameter(Object value) {

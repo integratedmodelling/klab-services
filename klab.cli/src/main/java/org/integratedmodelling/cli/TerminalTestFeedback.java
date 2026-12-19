@@ -57,8 +57,12 @@ final class TerminalTestFeedback {
       test.getChildren().stream()
           .filter(child -> "assertion".equals(child.type()) && !child.get("outcome", false))
           .findFirst()
-          .ifPresent(assertion -> print("  Assertion", RED, safeText(Objects.toString(
-              assertion.description(), Objects.toString(assertion.urn(), "failed")))));
+          .ifPresentOrElse(
+              assertion -> print("  Assertion", RED, safeText(Objects.toString(
+                  assertion.description(), Objects.toString(assertion.urn(), "failed")))),
+              () -> Objects.toString(test.get("stacktrace"), "").lines()
+                  .filter(line -> !line.isBlank()).findFirst()
+                  .ifPresent(line -> print("  Exception", RED, safeText(line))));
     }
   }
 

@@ -164,6 +164,17 @@ class ActorExecutionTest {
   }
 
   @Test
+  void failedCleanupReportsTheExceptionEvenWhenAllAssertionsPassed() {
+    var feedback = new TerminalTestFeedback(progress::add);
+    var test = DomainObject.create("urn", "verify", "start", 100L, "end", 150L,
+        "outcome", false, "stacktrace", "IllegalStateException: could not close\r\n\tat test",
+        DomainObject.create("type", "assertion", "outcome", true));
+    feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
+    assertEquals(List.of("FAIL  verify  50 ms", "  Exception  IllegalStateException: could not close"),
+        progress.stream().map(Object::toString).toList());
+  }
+
+  @Test
   void successfulTestCaseReportsElapsedTimeAndKeepsPlainTextAvailable() {
     var feedback = new TerminalTestFeedback(progress::add);
     var test = DomainObject.create("urn", "verify", "start", 100L, "end", 150L, "outcome", true);

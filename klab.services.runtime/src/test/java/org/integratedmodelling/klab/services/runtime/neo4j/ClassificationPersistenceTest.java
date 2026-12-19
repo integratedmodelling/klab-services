@@ -47,6 +47,22 @@ class ClassificationPersistenceTest {
     var ret = new ObservationImpl(); ret.setId(id); ret.setObservable(observable); ret.setName("Stale copy name");
     return ret;
   }
+  @Test void closeDuringConsequenceCaptureRollsBackBeforeTakingAnotherLock() throws Exception {
+    var graph = new Fixture("a");
+    var scope = mock(org.integratedmodelling.klab.services.scopes.ServiceContextScope.class);
+    when(scope.getConsequenceCause()).thenReturn(
+        mock(org.integratedmodelling.klab.api.digitaltwin.Consequence.Cause.class));
+    when(scope.isInterrupted()).thenReturn(false, true);
+    try (var tx = graph.createTransaction(scope)) {
+      assertThrows(java.util.concurrent.CancellationException.class,
+          () -> tx.captureConsequenceInputs(List.of(41L, 42L), List.of()));
+    }
+    verify(scope, times(2)).isInterrupted();
+    try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+      tx.lockConsequenceInputs(List.of(41L, 42L));
+    }
+  }
+
   @Test void sharedHeadRequiresCompleteNativeDataLinksInSameTransaction() throws Exception {
     var graph = new Fixture("a");
     rows("MATCH (o:Observation {id:41}) SET o.ownerContextId='a' CREATE (:Data {id:51})", Map.of());

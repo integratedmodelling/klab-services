@@ -13,6 +13,46 @@ import org.neo4j.harness.Neo4jBuilders;
 
 /** Execute the generated query, rather than only checking its syntax. */
 class Neo4jQueryExecutionTest {
+  @Test void configurationCandidatesRetainIdentityAndRespectNativeVisibility() {
+    try (var database = Neo4jBuilders.newInProcessBuilder().withDisabledServer()
+        .withConfig(org.neo4j.configuration.connectors.BoltConnector.enabled, false).build()) {
+      var db = database.defaultDatabaseService();
+      db.executeTransactionally("""
+          CREATE (root:Context {id:'owner'}), (foreign:Context {id:'foreign'}),
+                 (a:Observation {id:1}), (old:Observation {id:2, klabCurrent:false}),
+                 (other:Observation {id:3}), (activity:Activity {id:4}),
+                 (data:Data {id:5}), (geometry:Geometry {id:6}),
+                 (duplicate:Observation {id:1}), (unrequested:Observation {id:7}),
+                 (template:Context:TemplateBase {id:'parent'}), (inherited:Observation {id:8}),
+                 (focus:SandboxFocus {id:9}),
+                 (root)-[:HAS_CHILD]->(a), (root)-[:HAS_CHILD]->(old),
+                 (root)-[:HAS_CHILD]->(duplicate), (root)-[:HAS_CHILD]->(unrequested),
+                 (foreign)-[:HAS_CHILD]->(other), (root)-[:HAS_ACTIVITY]->(activity),
+                 (activity)-[:RESOLVED]->(a), (a)-[:HAS_GEOMETRY]->(geometry),
+                 (a)-[:HAS_DATA]->(data), (root)-[:INHERITS]->(template),
+                 (template)-[:HAS_CHILD]->(inherited), (root)-[:HAS_FOCUS]->(focus)
+          """);
+      for (boolean sandbox : List.of(false, true)) {
+        var statement = Neo4jQueryCompiler.configurationCandidates(
+            List.of(1L, 2L, 3L, 4L, 5L, 6L, 8L, 9L), "owner", sandbox ? "parent" : null);
+        var ids = db.executeTransactionally(statement.cypher(), statement.parameters(),
+            rows -> rows.stream().map(row -> (Long) row.get("id")).sorted().toList());
+        assertEquals(sandbox ? List.of(1L, 1L, 4L, 5L, 8L) : List.of(1L, 1L, 4L, 5L), ids);
+      }
+      var graph = new EmbeddedBindingGraph(db, "owner", "runtime");
+      var scope = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.scope.ContextScope.class);
+      org.mockito.Mockito.when(scope.getId()).thenReturn("owner");
+      assertEquals(java.util.Map.of(4L, RuntimeAsset.Type.ACTIVITY, 5L, RuntimeAsset.Type.DATA,
+              7L, RuntimeAsset.Type.OBSERVATION),
+          graph.configurationCandidateTypes(java.util.Set.of(2L, 3L, 4L, 5L, 6L, 7L, 8L), scope));
+      assertThrows(org.integratedmodelling.klab.api.data.KnowledgeGraph.ConsequenceInputsChangedException.class,
+          () -> graph.configurationCandidateTypes(java.util.Set.of(1L), scope));
+      org.mockito.Mockito.when(scope.getId()).thenReturn("foreign");
+      assertThrows(org.integratedmodelling.klab.api.data.KnowledgeGraph.QueryException.class,
+          () -> graph.configurationCandidateTypes(java.util.Set.of(3L), scope));
+    }
+  }
+
   @Test void classificationActivityBatchIncludesBothEffectsOnceAndHonorsScopeAndCurrentMembers() {
     try (var database = Neo4jBuilders.newInProcessBuilder().withDisabledServer()
         .withConfig(org.neo4j.configuration.connectors.BoltConnector.enabled, false).build()) {
@@ -57,6 +97,7 @@ class Neo4jQueryExecutionTest {
                  (context)-[:HAS_ACTIVITY]->(resolution),
                  (foreign)-[:HAS_ACTIVITY]->(other),
                  (successful)-[:INSTANTIATED]->(producer),
+                 (resolution)-[:TRIGGERED]->(successful),
                  (resolution)-[:RESOLVED]->(producer),
                  (other)-[:INSTANTIATED]->(producer)
           """);
@@ -64,6 +105,7 @@ class Neo4jQueryExecutionTest {
       var query=new KnowledgeGraphQuery<org.integratedmodelling.klab.api.provenance.Activity>(KnowledgeGraphQuery.AssetType.ACTIVITY);
       query.target(producer).along(GraphModel.Relationship.INSTANTIATED);
       var compiled=Neo4jQueryCompiler.compile(query,"completion.context");
+      assertTrue(compiled.cypher().contains("WITH DISTINCT n WHERE n:Activity"));
       var ids=database.defaultDatabaseService().executeTransactionally(compiled.cypher(),compiled.parameters(),result->{
         var found=new ArrayList<Long>();
         while(result.hasNext()) found.add((Long)((org.neo4j.graphdb.Node)result.next().get("n")).getProperty("id"));

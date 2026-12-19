@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -853,11 +854,19 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
     }
 
+    // Let synchronous driver calls finish, but don't start another read for a closing twin.
+    private void checkConsequenceCancellation() {
+      if (contextScope instanceof ServiceContextScope service
+          && service.getConsequenceCause() != null && service.isInterrupted())
+        throw new CancellationException("Consequence capture cancelled");
+    }
+
     @Override
     public void lockConsequenceInputs(Collection<Long> ids) {
       if (closed) throw new KlabStorageException("Closed consequence input lock transaction");
       try {
         for (long id : new TreeSet<>(ids)) {
+          checkConsequenceCancellation();
           if (id <= 0)
             throw new IllegalArgumentException("Only durable consequence inputs have native locks");
           var rows =
@@ -885,6 +894,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         }
       } catch (RuntimeException failure) {
         closed = true;
+        if (failure instanceof CancellationException cancelled) throw cancelled;
         throw storageFailure("locking consequence inputs", failure);
       }
     }
@@ -911,6 +921,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         return readConsequenceInputs(orderedIds, orderedSelections);
       } catch (RuntimeException failure) {
         closed = true;
+        if (failure instanceof CancellationException cancelled) throw cancelled;
         throw storageFailure("capturing consequence inputs", failure);
       }
     }
@@ -936,6 +947,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           + "WHERE c.templateParentId=p.id AND n.ownerContextId=p.id "
           + "AND (c.templateDeadline IS NULL OR c.templateDeadline>timestamp()) })";
       for (long id : ids) {
+        checkConsequenceCancellation();
         var rows =
             transaction
                 .run(
@@ -964,6 +976,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       // relationships also need their own locks so property-only updates cannot race validation.
       var edgeIds = new TreeSet<String>();
       for (var selection : selections) {
+        checkConsequenceCancellation();
         String relation = selection.relationship().name();
         String pattern =
             selection.direction() == GraphModel.Relationship.Direction.OUTGOING
@@ -978,6 +991,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       }
       var edges = new ArrayList<ConsequenceEdgeSnapshot>();
       for (String id : edgeIds) {
+        checkConsequenceCancellation();
         var rows =
             transaction
                 .run(
@@ -1040,7 +1054,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
           diagnoseConsequenceReadSet(expected, actual);
           throw new KnowledgeGraph.ConsequenceInputsChangedException();
         }
-      } catch (KnowledgeGraph.ConsequenceInputsChangedException superseded) {
+      } catch (KnowledgeGraph.ConsequenceInputsChangedException | CancellationException superseded) {
         closed = true;
         throw superseded;
       } catch (RuntimeException failure) {
@@ -5936,6 +5950,49 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     }
     return executeGraphRead(Neo4jQueryCompiler.compile(query, rootContextId, false, templateParentId), resultClass, context);
   }
+
+  /** Discover kinds only. The consequence transaction still captures and validates native inputs. */
+  public Map<Long, RuntimeAsset.Type> configurationCandidateTypes(
+      Set<Long> ids, ContextScope scope) {
+    if (scope == null || !Objects.equals(rootContextId, scope.getId())) {
+      throw new QueryException(
+          QueryException.Code.INVALID_QUERY, "Query requires the owning context scope");
+    }
+    if (ids.isEmpty()) return Map.of();
+    if (!isOnline()) {
+      throw new QueryException(
+          QueryException.Code.BACKEND_UNAVAILABLE, "Knowledge graph is unavailable");
+    }
+    var statement = Neo4jQueryCompiler.configurationCandidates(ids, rootContextId, templateParentId);
+    var kinds = new HashMap<Long, RuntimeAsset.Type>();
+    try (var session = driver.session();
+        var transaction = session.beginTransaction(
+            TransactionConfig.builder().withTimeout(Duration.ofSeconds(30)).build())) {
+      var rows = transaction.run(statement.cypher(), statement.parameters());
+      while (rows.hasNext()) {
+        var row = rows.next();
+        var id = row.get("id").asLong();
+        var labels = row.get("labels").asList(Value::asString);
+        RuntimeAsset.Type kind = null;
+        for (var type : CONFIGURATION_ASSET_TYPES) {
+          if (labels.contains(getLabel(type))) {
+            if (kind != null) throw new ConsequenceInputsChangedException();
+            kind = type;
+          }
+        }
+        if (kind == null || !ids.contains(id) || kinds.put(id, kind) != null)
+          throw new ConsequenceInputsChangedException();
+      }
+      transaction.commit();
+    }
+    return kinds;
+  }
+
+  // Only persisted node kinds with positive numeric IDs can be commit candidates.
+  private static final Set<RuntimeAsset.Type> CONFIGURATION_ASSET_TYPES =
+      EnumSet.of(RuntimeAsset.Type.OBSERVATION, RuntimeAsset.Type.COHORT, RuntimeAsset.Type.ACTIVITY,
+          RuntimeAsset.Type.ACTUATOR, RuntimeAsset.Type.AGENT, RuntimeAsset.Type.PLAN,
+          RuntimeAsset.Type.DATA);
 
   /** Read committed classification provenance for a cohort with the normal query visibility rules. */
   public List<Activity> classificationActivities(Collection<Long> memberIds, ContextScope scope) {
