@@ -234,6 +234,22 @@ class KlabCLITest {
   }
 
   @Test
+  void verboseOptionAcceptsBothSpellingsOnlyForTest() {
+    var stdout = new StringWriter();
+    var stderr = new StringWriter();
+    var out = new PrintWriter(stdout, true);
+    var err = new PrintWriter(stderr, true);
+    assertEquals(0, KlabCLI.run(new String[] {"test", "--help"}, out, err));
+    assertTrue(stdout.toString().contains("--verbose"));
+    for (var option : List.of("--verbose", "-v")) {
+      stderr.getBuffer().setLength(0);
+      assertEquals(2, KlabCLI.run(new String[] {"test", option, "--file", "--urn", "example"}, out, err));
+      assertTrue(stderr.toString().contains("Choose either --file or --urn"));
+      assertEquals(2, KlabCLI.run(new String[] {"run", option, "example"}, out, err));
+    }
+  }
+
+  @Test
   void testOutputOptionRequiresAPathAndIsAvailableOnlyForTest() {
     var stdout = new StringWriter();
     var stderr = new StringWriter();

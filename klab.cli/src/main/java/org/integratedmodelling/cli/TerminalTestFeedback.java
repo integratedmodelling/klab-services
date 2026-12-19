@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -23,13 +24,15 @@ final class TerminalTestFeedback {
   private record TestProgress(String name, boolean finished) {}
 
   private final Consumer<AttributedString> output;
+  private final boolean verbose;
   private final Map<TestKey, TestProgress> tests = new LinkedHashMap<>();
   private final long started = System.nanoTime();
   private DomainObject report;
   private boolean closed;
 
-  TerminalTestFeedback(Consumer<AttributedString> output) {
+  TerminalTestFeedback(Consumer<AttributedString> output, boolean verbose) {
     this.output = output;
+    this.verbose = verbose;
   }
 
   synchronized void accept(String type, DomainObject payload) {
@@ -51,18 +54,29 @@ final class TerminalTestFeedback {
     var previous = tests.put(key(test), new TestProgress(name, true));
     if (previous != null && previous.finished()) return;
     boolean passed = test.get("outcome", false);
+    if (verbose && previous == null) print("RUN", CYAN, name);
+    DomainObject firstFailure = null;
+    if (verbose || !passed) {
+      for (var child : test.getChildren()) {
+        if (!"assertion".equals(child.type())) continue;
+        boolean success = child.get("outcome", false);
+        if (!success && firstFailure == null) firstFailure = child;
+        if (verbose) {
+          print(success ? "  PASS" : "  FAIL", success ? GREEN : RED, assertionText(child));
+        } else if (!success) {
+          break;
+        }
+      }
+    }
     print(passed ? "PASS" : "FAIL", passed ? GREEN : RED,
         name + "  " + duration(test));
-    if (!passed) {
-      test.getChildren().stream()
-          .filter(child -> "assertion".equals(child.type()) && !child.get("outcome", false))
-          .findFirst()
-          .ifPresentOrElse(
-              assertion -> print("  Assertion", RED, safeText(Objects.toString(
-                  assertion.description(), Objects.toString(assertion.urn(), "failed")))),
-              () -> Objects.toString(test.get("stacktrace"), "").lines()
-                  .filter(line -> !line.isBlank()).findFirst()
-                  .ifPresent(line -> print("  Exception", RED, safeText(line))));
+    if (passed) return;
+    if (firstFailure != null) {
+      if (!verbose) print("  Assertion", RED, assertionText(firstFailure));
+    } else {
+      Objects.toString(test.get("stacktrace"), "").lines()
+          .filter(line -> !line.isBlank()).findFirst()
+          .ifPresent(line -> print("  Exception", RED, safeText(line)));
     }
   }
 
@@ -111,8 +125,8 @@ final class TerminalTestFeedback {
     printIncompleteTests();
     long complete = tests.values().stream().filter(TestProgress::finished).count();
     var elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-    print("INCOMPLETE", YELLOW, "%d/%d reported tests completed | %d ms"
-        .formatted(complete, tests.size(), elapsed));
+    print("INCOMPLETE", YELLOW, "%d/%d reported tests completed | %s"
+        .formatted(complete, tests.size(), duration(elapsed)));
   }
 
   private void printIncompleteTests() {
@@ -126,7 +140,17 @@ final class TerminalTestFeedback {
   }
 
   private static String name(DomainObject test) {
-    return safeText(Objects.toString(test.name(), Objects.toString(test.urn(), "Unnamed test")));
+    return label(test.urn(), test.name(), "Unnamed test");
+  }
+
+  private static String assertionText(DomainObject assertion) {
+    return label(assertion.urn(), assertion.description(), "Assertion");
+  }
+
+  private static String label(String source, String description, String fallback) {
+    if (source == null || source.isBlank()) return safeText(Objects.toString(description, fallback));
+    return safeText(description == null || description.isBlank() || source.equals(description)
+        ? source : source + " (" + description + ")");
   }
 
   private static String safeText(String text) {
@@ -140,7 +164,12 @@ final class TerminalTestFeedback {
   private static String duration(DomainObject object) {
     long start = count(object, "start");
     long end = count(object, "end");
-    return start > 0 && end >= start ? (end - start) + " ms" : "duration unavailable";
+    return start > 0 && end >= start ? duration(end - start) : "duration unavailable";
+  }
+
+  private static String duration(long millis) {
+    return String.format(Locale.ROOT, "%dm %02d.%03ds", millis / 60_000, millis / 1000 % 60,
+        millis % 1000);
   }
 
   private void print(String status, int color, String detail) {

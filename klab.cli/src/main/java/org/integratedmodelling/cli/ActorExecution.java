@@ -81,7 +81,8 @@ final class ActorExecution {
     }
 
     var finished = new CompletableFuture<Void>();
-    var feedback = testCase ? new TerminalTestFeedback(progress) : null;
+    var feedback = testCase
+        ? new TerminalTestFeedback(progress, line.getOptions().containsKey("verbose")) : null;
     boolean completed = false;
     try {
       if (errors || !agent.isViable()) throw new IllegalStateException("Agent compilation failed");

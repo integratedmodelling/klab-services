@@ -81,9 +81,9 @@ class ActorExecutionTest {
       @Override
       void sendProgress() {
         send(RuntimeAgent.TestMessageType.TEST_STARTED.constant(), running);
-        assertEquals("RUN  Verify region", progress.getFirst().toString());
+        assertEquals("RUN  verify (Verify region)", progress.getFirst().toString());
         send(RuntimeAgent.TestMessageType.TEST_FINISHED.constant(), done);
-        assertEquals("FAIL  Verify region  15 ms", progress.get(1).toString());
+        assertEquals("FAIL  verify (Verify region)  0m 00.015s", progress.get(1).toString());
         assertTrue(progress.get(1).toAnsi().contains("\u001b["));
       }
     };
@@ -103,17 +103,56 @@ class ActorExecutionTest {
     assertEquals("Expected two regions",
         saved.getChildren().getFirst().getChildren().getFirst().description());
     assertEquals(List.of(
-        "RUN  Verify region",
-        "FAIL  Verify region  15 ms",
+        "RUN  verify (Verify region)",
+        "FAIL  verify (Verify region)  0m 00.015s",
         "  Assertion  Expected two regions",
-        "PASS  Count cells  15 ms",
-        "FAIL  2/2 tests completed, 1 passed, 1 failed, 0 incomplete | 1/2 assertions passed, 1 failed | 30 ms"),
+        "PASS  count (Count cells)  0m 00.015s",
+        "FAIL  2/2 tests completed, 1 passed, 1 failed, 0 incomplete | 1/2 assertions passed, 1 failed | 0m 00.030s"),
         progress.stream().map(AttributedString::toString).toList());
     verify(resources).retrieve(urn, KActorsBehavior.class, user);
     verify(runtime).createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user);
     verifyNoMoreInteractions(resources, runtime);
     verifyNoInteractions(user);
     assertTrue(agent.disconnected);
+  }
+
+  @Test
+  void verboseShowsAssertionsOnceInReportOrderBeforeEachOutcome() {
+    var line = line("project.tests");
+    line.getOptions().put("verbose", true);
+    var test = DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000L,
+        "end", 63456L, "outcome", false,
+        DomainObject.create("type", "assertion", "urn", "inspector.viable(region)", "outcome", true),
+        DomainObject.create("type", "console", "text", "already printed"),
+        DomainObject.create("type", "assertion", "urn", "count == 2",
+            "description", "Expected\ntwo regions", "outcome", false));
+    var recovered = DomainObject.create("urn", "second", "name", "second", "start", 64000L,
+        "end", 124000L, "outcome", true,
+        DomainObject.create("type", "assertion", "description", "Complete", "outcome", true));
+    var report = DomainObject.create("start", 1000L, "end", 391000L, "tests", 2,
+        "testsFinished", 2, "testsFailed", 1, "assertions", 3, "assertionsFailed", 1, test, recovered);
+    var agent = new FiniteAgent(report) {
+      @Override void sendProgress() {
+        send(RuntimeAgent.TestMessageType.TEST_STARTED.constant(), test);
+        send(RuntimeAgent.TestMessageType.TEST_FINISHED.constant(), test);
+        send(RuntimeAgent.TestMessageType.TEST_FINISHED.constant(), test);
+      }
+    };
+    when(behavior.getBehaviorType()).thenReturn(KActorsBehavior.Type.UNITTEST);
+    when(resources.retrieve("project.tests", KActorsBehavior.class, user)).thenReturn(behavior);
+    when(runtime.createAgent(behavior, null, List.of(RuntimeAgent.CompilationOptions.DO_NOT_START), user))
+        .thenReturn(agent);
+    assertThrows(IllegalStateException.class, () -> execution.run(line, true, () -> localServices));
+    assertEquals(List.of(
+        "RUN  verify (Verify region)",
+        "  PASS  inspector.viable(region)",
+        "  FAIL  count == 2 (Expected two regions)",
+        "FAIL  verify (Verify region)  1m 02.456s",
+        "RUN  second",
+        "  PASS  Complete",
+        "PASS  second  1m 00.000s",
+        "FAIL  2/2 tests completed, 1 passed, 1 failed, 0 incomplete | 2/3 assertions passed, 1 failed | 6m 30.000s"),
+        progress.stream().map(AttributedString::toString).toList());
   }
 
   @Test
@@ -165,18 +204,18 @@ class ActorExecutionTest {
 
   @Test
   void failedCleanupReportsTheExceptionEvenWhenAllAssertionsPassed() {
-    var feedback = new TerminalTestFeedback(progress::add);
+    var feedback = new TerminalTestFeedback(progress::add, false);
     var test = DomainObject.create("urn", "verify", "start", 100L, "end", 150L,
         "outcome", false, "stacktrace", "IllegalStateException: could not close\r\n\tat test",
         DomainObject.create("type", "assertion", "outcome", true));
     feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
-    assertEquals(List.of("FAIL  verify  50 ms", "  Exception  IllegalStateException: could not close"),
+    assertEquals(List.of("FAIL  verify  0m 00.050s", "  Exception  IllegalStateException: could not close"),
         progress.stream().map(Object::toString).toList());
   }
 
   @Test
   void successfulTestCaseReportsElapsedTimeAndKeepsPlainTextAvailable() {
-    var feedback = new TerminalTestFeedback(progress::add);
+    var feedback = new TerminalTestFeedback(progress::add, false);
     var test = DomainObject.create("urn", "verify", "start", 100L, "end", 150L, "outcome", true);
     feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
     feedback.accept(RuntimeAgent.TestMessageType.TEST_FINISHED.messageClass(), test);
@@ -185,22 +224,23 @@ class ActorExecutionTest {
     feedback.accept(RuntimeAgent.TestMessageType.TESTCASE_FINISHED.messageClass(), report);
     assertDoesNotThrow(() -> feedback.complete(null));
     assertEquals(2, progress.size());
-    assertEquals("PASS  verify  50 ms", progress.getFirst().toString());
+    assertEquals("PASS  verify  0m 00.050s", progress.getFirst().toString());
     assertEquals("PASS  1/1 tests completed, 1 passed, 0 failed, 0 incomplete | "
-        + "1/1 assertions passed, 0 failed | 70 ms", progress.getLast().toString());
+        + "1/1 assertions passed, 0 failed | 0m 00.070s", progress.getLast().toString());
   }
 
   @Test
   void missingFinalReportMarksTheRunningTestIncomplete() {
-    var feedback = new TerminalTestFeedback(progress::add);
+    var feedback = new TerminalTestFeedback(progress::add, false);
     feedback.accept(RuntimeAgent.TestMessageType.TEST_STARTED.messageClass(),
         DomainObject.create("urn", "verify", "name", "Verify region", "start", 1000));
     var reportPath = temp.resolve("missing.json");
     var error = assertThrows(IllegalStateException.class, () -> feedback.complete(reportPath));
     assertEquals("The runtime did not return a test report", error.getMessage());
     assertFalse(Files.exists(reportPath));
-    assertEquals("INCOMPLETE  Verify region", progress.get(1).toString());
-    assertTrue(progress.getLast().toString().contains("0/1 reported tests completed"));
+    assertEquals("INCOMPLETE  verify (Verify region)", progress.get(1).toString());
+    assertTrue(progress.getLast().toString().matches(
+        "INCOMPLETE  0/1 reported tests completed \\| [0-9]+m [0-9]{2}\\.[0-9]{3}s"));
   }
 
   private CommandLine line(String source) {

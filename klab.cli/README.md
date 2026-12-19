@@ -14,11 +14,22 @@ The k.LAB Modeler installer ships the console launcher as **klab**. Run it with 
 | `klab auth use USERNAME` | Select an installed certificate for subsequent invocations. |
 | `klab run --file "my script.kactors"` | Run a local k.Actors script and print its console output. |
 | `klab test --urn my.project.tests` | Run a k.Actors test case synchronized with the local Resources service. |
+| `klab test -v --urn my.project.tests` | Show the outcome of every assertion under its test action. |
 | `klab test --urn my.project.tests --output "test report.json"` | Run the tests and save the final JSON report. |
 
 Both `run` and `test` use local Resources and Runtime services. They reuse a running stack and start the installed distribution if any primary local service needs to come up. `--startup-timeout` controls the wait for services and `--timeout` controls the wait for execution. The startup wait defaults to 120 seconds. Scripts and tests have no execution timeout unless you supply one. A source containing a path separator or ending in `.kactors` is treated as a file unless `--urn` is given. Use `--file` to select a file explicitly.
 
-During a test run, the CLI reports when each test starts and prints its outcome and duration on completion. The final report totals completed, passed, failed and incomplete tests, assertions, and the elapsed test-case time. ANSI colors follow terminal support and the `NO_COLOR` setting.
+The CLI shows each action name alongside its test title. Use `--verbose` or `-v` to print each assertion and its outcome when the action finishes. By default, the CLI shows only the first failed assertion or an exception summary.
+
+```text
+RUN  stream_relationships (Directed stream relationship invariants)
+  PASS  inspector.viable(region)
+  PASS  inspector.present(connections)
+  PASS  inspector.relationshipscheck(network, connections, {{earth:StreamConnection}})
+PASS  stream_relationships (Directed stream relationship invariants)  0m 12.200s
+```
+
+Individual and total durations use minutes and seconds with three decimal places. The final summary includes test and assertion counts. ANSI colors follow terminal support and the `NO_COLOR` setting.
 
 Use `--output PATH` or `-o PATH` to save the Runtime's final test report as UTF-8 JSON alongside the usual console output. The report includes suite totals and individual test and assertion results, including failures. Relative paths are resolved from the current working directory. The parent directory must exist, and an existing report file is overwritten. A write error exits with status **1**. If the run ends before the CLI receives a final report, no file is written.
 

@@ -517,7 +517,8 @@ final class TerminalSession implements AutoCloseable {
           "Execute a local .kactors file, or retrieve a synchronized behavior by URN");
       if (testCase) {
         command.option("output", "o", "Write the final JSON test report to PATH",
-            "Report path", String.class, null);
+            "Report path", String.class, null)
+            .option("verbose", "v", "Show each assertion and its outcome", "Verbose");
       }
       command.option("file", "f", "Treat SOURCE as a local file", "Local file")
           .option("urn", "u", "Treat SOURCE as a synchronized behavior URN", "Behavior URN")
@@ -526,7 +527,7 @@ final class TerminalSession implements AutoCloseable {
           .option("startup-timeout", null, "Maximum local service startup wait in seconds",
               "Startup timeout", Integer.class, 120)
           .handler(line -> {
-            arguments(line, 1, name + (testCase ? " [--output PATH]" : "")
+            arguments(line, 1, name + (testCase ? " [--verbose | -v] [--output PATH]" : "")
                 + " [--file | --urn] SOURCE");
             int startupTimeout = positiveTime(line, "startup-timeout");
             return new ActorExecution(out, err, this::print).run(line, testCase,
