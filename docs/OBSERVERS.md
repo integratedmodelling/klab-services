@@ -176,7 +176,9 @@ explicitly submitted again.
 
 `getGeometry()` continues to mean occupied geometry, persisted through `HAS_GEOMETRY`.
 `geometry(PERCEIVES)` returns a separate nullable snapshot transported as `perceivedGeometry`.
-Builders can supply it for agents; non-agent perceived geometries are rejected. `OVERSEES` and
+In a [k.IM observer definition](KIM_DEFINE_CLASSES.md#observer), `space` and `time` supply
+this perceived snapshot. Use `occupied` to specify the agent's own geometry.
+Builders accept perceived geometry only for agents. `OVERSEES` and
 `AFFECTS` are still future geometry relationships.
 
 A successful root observation transaction unions its target geometry into the active observer's

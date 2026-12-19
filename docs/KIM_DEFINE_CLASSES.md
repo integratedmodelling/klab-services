@@ -78,22 +78,55 @@ and `id`. [WCS observation][dependencies] · [STAC observations][stac] · [Resol
 
 ## observer
 
-Use the observation map with semantics for a concrete, singular agent. The staging
-`testobserver` represents a human stakeholder. Its coordinates are rounded here.
+Use a concrete, singular agent. In an `observer`, `space` and `time` describe **what the agent
+observes**. The optional `occupied` map describes **where and when the agent itself is present**.
+For example, a stakeholder at one site can observe a whole region.
 
 ```kim
+@init
 define observer testobserver as {
   semantics: valuation:Stakeholder society:HumanIndividual
   space: { shape: "EPSG:4326 POLYGON((43.29 -13.30, 26.25 -13.30, 26.25 -0.72, 43.29 -0.72, 43.29 -13.30))" }
-  time: { year: 2012 }
+  time: { start: 2024, step: 1.day, realtime: true }
+  occupied: {
+    space: { shape: "EPSG:4326 POINT (32.6 -5.2)" }
+  }
 };
 ```
 
+| Entry | Meaning |
+| --- | --- |
+| `space`, `time` | Initial perceived geometry. The same formats as [observation](#observation) apply. A nested `geometry` map takes precedence over both top-level entries. |
+| `occupied` | A separate map containing `space`, `time`, or both. Omit it for universal occupancy. Missing dimensions stay unspecified. |
+| `time.realtime` | Optional boolean, default `false`. Set it only on observed time. With `true`, supply a positive temporal `step` and either `year` or `start`. If you supply `start` and omit `end`, Runtime uses the current time. |
+
+In the root namespace of a deployable project, `@init` makes the agent the twin's default
+observer. If observed space is missing, choose it on the map. The choice preserves observed
+time and leaves `occupied` untouched. To migrate a definition that used to place the agent
+through its top-level coordinates, put those coordinates in `occupied.space` as well if the
+agent occupies the same area. Ordinary `observation` definitions keep their original meaning.
+
+The example initializes from midnight UTC on January 1, 2024 through the instant the twin
+launches. The start must precede that instant. With no `end`, **the grid stays anchored to
+`start`**. For a launch at 14:30 UTC, initialization covers the day up to 14:30. The first
+live step covers the remaining 9½ hours and completes at midnight UTC. Subsequent daily
+steps run from midnight to midnight, including after a restart. An epoch-millisecond
+`start` can anchor the grid at a different hour.
+
+To fix the initial interval in advance, use
+`time: { start: 2024, end: 2025, step: 1.day, realtime: true }` or use `year: 2024` in
+place of both bounds.
+
+Once the twin is ready, Runtime catches up from the committed intervals to the actual
+clock and continues as new intervals fall due.
+Models keep their own accepted cadence. A monthly process can run alongside the daily grid.
+An explicit model end still stops that model. For a bounded simulation, omit `realtime`
+and specify a `year` or both `start` and `end`.
+[Clock and restart behavior](OCCURRENCE.md#real-time-observers)
+
 The builder tags the request with `im:observer-tag`. The Modeler submits it with
-`UseAsObserver`. The selected agent supplies the observer for subsequent work in that scope.
-The map describes the agent's **occupied** geometry. Its **perceived** geometry is maintained
-separately. When an `@init` observer starts a project twin, deployment sets both geometries to
-the chosen extent. [Staging observer][basic] · [Modeler submission](MODELER.md#classified-define-statements) · [Observer geometry](OBSERVERS.md#perceived-geometry-and-notifications)
+`UseAsObserver`, selecting the agent for subsequent work in that scope. Interactive selection
+alone does not start a project clock. [Staging observer][basic] · [Modeler submission](MODELER.md#classified-define-statements) · [Observer geometry](OBSERVERS.md#perceived-geometry-and-notifications)
 
 ## resource
 

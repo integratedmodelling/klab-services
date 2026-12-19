@@ -4,12 +4,14 @@ import java.util.*;
 import org.integratedmodelling.klab.api.collections.Identifier;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.digitaltwin.OccurrenceSchedule;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
 import org.integratedmodelling.klab.api.lang.Quantity;
 import org.integratedmodelling.klab.api.lang.Annotation;
@@ -170,6 +172,10 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
   }
 
   private void defineFromMap(Map<?, ?> definition, String urn) {
+    defineFromMap(definition, urn, false);
+  }
+
+  private void defineFromMap(Map<?, ?> definition, String urn, boolean observer) {
 
     if (urn == null) {
       // must have either `urn` or `namespace` + `name`
@@ -210,21 +216,20 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
                 "Invalid semantics in observation definition: " + definition.get("semantics")));
       }
     }
-    if (definition.containsKey("space") || definition.containsKey("time")) {
-      geometries.put(Observation.GeometryRelationship.OCCUPIES, defineGeometry(definition));
+    var extent = declaredGeometry(definition, observer, notifications);
+    if (extent != null) {
+      geometries.put(observer ? Observation.GeometryRelationship.PERCEIVES
+          : Observation.GeometryRelationship.OCCUPIES, extent);
     }
-
-    if (definition.containsKey("geometry") && definition.get("geometry") instanceof Map<?, ?>) {
-      geometries.put(
-          Observation.GeometryRelationship.OCCUPIES,
-          defineGeometry((Map<?, ?>) definition.get("geometry")));
+    if (observer && definition.containsKey("occupied")) {
+      geometries.put(Observation.GeometryRelationship.OCCUPIES, occupied(definition, notifications));
     }
 
     if (definition.containsKey("contextualization")
         && definition.get("contextualization") instanceof Map<?, ?> contextualization) {
       // TODO must be either collective or quality. Geometry is supplied externally and it's
       //  illegal here.
-      if (geometries.get(Observation.GeometryRelationship.OCCUPIES) != null) {
+      if (extent != null || geometries.get(Observation.GeometryRelationship.OCCUPIES) != null) {
         notifications.add(
             Notification.error(
                 "Geometry cannot be supplied when contextualization data are given. Observation: "
@@ -232,10 +237,13 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
       } else {
         contextualizationData = defineContextualization(contextualization, scope);
       }
+    } else if (observer) {
+      geometries.putIfAbsent(Observation.GeometryRelationship.OCCUPIES, Geometry.UNIVERSAL);
     }
 
     for (var key : definition.keySet()) {
-      if (!knownKeys.contains(key.toString())) {
+      if (!knownKeys.contains(key.toString())
+          && !(observer && ("occupied".equals(key) || "geometry".equals(key)))) {
         metadata.put(key.toString(), definition.get(key));
       }
     }
@@ -257,7 +265,7 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
         metadata.put(Metadata.IM_OBSERVER_TAG, true);
       }
       identity = Urn.of(symbol.getNamespace() + ":" + symbol.getName());
-      defineFromMap(definition, symbol.getUrn());
+      defineFromMap(definition, symbol.getUrn(), "observer".equals(symbol.getDefineClass()));
       annotations = AnnotationCollector.merge(annotations, symbol.getAnnotations());
       annotationPriority = ObservationImpl.DEFINITION_ANNOTATIONS;
     }
@@ -386,19 +394,48 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
     return ret;
   }
 
-  private Geometry defineGeometry(Map<?, ?> definition) {
-    return defineGeometry(definition, notifications);
+  private static Geometry occupied(Map<?, ?> definition, List<Notification> notifications) {
+    if (!(definition.get("occupied") instanceof Map<?, ?> occupied)
+        || !(occupied.containsKey("space") || occupied.containsKey("time"))
+        || (occupied.containsKey("space") && !(occupied.get("space") instanceof Map<?, ?>))
+        || (occupied.containsKey("time") && !(occupied.get("time") instanceof Map<?, ?>))) {
+      throw new KlabIllegalArgumentException("Observer occupied requires a space or time map");
+    }
+    return defineGeometry(occupied, notifications, false);
   }
 
-  /** Parse an authored geometry without resolving the observation's semantics. */
+  /** Preview the observed extent of an observer, or the occupied extent of an observation. */
   public static Geometry declaredGeometry(KimSymbolDefinition symbol) {
     if (!(symbol.getValue() instanceof Map<?, ?> definition)) return Geometry.EMPTY;
-    return defineGeometry(
-        definition.get("geometry") instanceof Map<?, ?> geometry ? geometry : definition,
-        new java.util.ArrayList<>());
+    boolean observer = "observer".equals(symbol.getDefineClass());
+    var notifications = new ArrayList<Notification>();
+    if (observer && definition.containsKey("occupied")) occupied(definition, notifications);
+    return Objects.requireNonNullElse(declaredGeometry(definition, observer, notifications), Geometry.EMPTY);
   }
 
-  private static Geometry defineGeometry(Map<?, ?> definition, List<Notification> notifications) {
+  private static Geometry declaredGeometry(
+      Map<?, ?> definition, boolean observer, List<Notification> notifications) {
+    if (definition.get("geometry") instanceof Map<?, ?> nested)
+      return defineGeometry(nested, notifications, observer);
+    return definition.containsKey("space") || definition.containsKey("time")
+        ? defineGeometry(definition, notifications, observer) : null;
+  }
+
+  /** A preview can predate an independent template launch by an arbitrary amount. */
+  public static boolean endsAtDeployment(KimSymbolDefinition symbol) {
+    if (!"observer".equals(symbol.getDefineClass())
+        || !(symbol.getValue() instanceof Map<?, ?> definition)) return false;
+    var extent = definition.get("geometry") instanceof Map<?, ?> nested ? nested : definition;
+    return extent.get("time") instanceof Map<?, ?> time && endsAtCurrentTime(time);
+  }
+
+  private static boolean endsAtCurrentTime(Map<?, ?> time) {
+    return Boolean.TRUE.equals(time.get("realtime"))
+        && time.containsKey("start") && !time.containsKey("end");
+  }
+
+  private static Geometry defineGeometry(
+      Map<?, ?> definition, List<Notification> notifications, boolean perceived) {
     var geometryBuilder = Geometry.builder();
     if (definition.containsKey("space")) {
       var spaceBuilder = geometryBuilder.space();
@@ -429,14 +466,18 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
     if (definition.containsKey("time")) {
       var timeBuilder = geometryBuilder.time();
       if (definition.get("time") instanceof Map<?, ?> timeDefinition) {
-        if (timeDefinition.containsKey("start") && timeDefinition.containsKey("end")) {
+        if (timeDefinition.containsKey("realtime")
+            && (!perceived || !(timeDefinition.get("realtime") instanceof Boolean))) {
+          throw new KlabIllegalArgumentException(
+              "realtime must be a boolean in the observer's observed time");
+        }
+        boolean realtime = Boolean.TRUE.equals(timeDefinition.get("realtime"));
+        boolean bounded = false;
+        boolean implicitEnd = endsAtCurrentTime(timeDefinition);
+        if (implicitEnd || (timeDefinition.containsKey("start") && timeDefinition.containsKey("end"))) {
           var start = timeDefinition.get("start");
-          var end = timeDefinition.get("end");
+          var end = implicitEnd ? System.currentTimeMillis() : timeDefinition.get("end");
           if (start instanceof Number startNumber && end instanceof Number endNumber) {
-
-            if (startNumber.longValue() >= endNumber.longValue()) {
-              throw new KlabIllegalArgumentException("Start time cannot be after end time");
-            }
 
             if (startNumber.longValue() > 0 && startNumber.longValue() < 3000) {
               // assume year
@@ -447,24 +488,45 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
               endNumber = TimeInstant.create(endNumber.intValue()).getMilliseconds();
             }
 
+            if (startNumber.longValue() >= endNumber.longValue()) {
+              throw new KlabIllegalArgumentException("Start time must precede end time");
+            }
             timeBuilder.start(startNumber.longValue()).end(endNumber.longValue());
+            bounded = true;
           }
         } else if (timeDefinition.containsKey("year")) {
           var year = timeDefinition.get("year");
           if (year instanceof Number number) {
             timeBuilder.year(number.intValue());
+            bounded = true;
           } else if (year instanceof Identifier identifier
               && "default".equals(identifier.getValue())) {
             timeBuilder.year(TimeInstant.create().getYear());
+            bounded = true;
           }
         }
 
         if (timeDefinition.containsKey("step")) {
-          var step =
-              timeDefinition.get("step") instanceof Quantity quantity
-                  ? quantity
-                  : Quantity.create(timeDefinition.get("step").toString());
-          timeBuilder.step(step);
+          try {
+            var step = timeDefinition.get("step") instanceof Quantity quantity
+                ? quantity : Quantity.create(timeDefinition.get("step").toString());
+            timeBuilder.step(step);
+            if (perceived) {
+              // An explicit step takes precedence over year()'s default annual resolution.
+              var resolution = Time.Resolution.of(step);
+              timeBuilder.resolution(resolution);
+              if (realtime) {
+                new OccurrenceSchedule.Cadence(resolution.getMultiplier(), resolution.getType());
+                timeBuilder.realtime(implicitEnd);
+              }
+            }
+          } catch (RuntimeException e) {
+            throw new KlabIllegalArgumentException("Invalid time step: " + timeDefinition.get("step"), e);
+          }
+        }
+        if (realtime && (!bounded || !timeDefinition.containsKey("step"))) {
+          throw new KlabIllegalArgumentException(
+              "Real-time observers require a year or start, and a time step");
         }
       }
       geometryBuilder = timeBuilder.build();

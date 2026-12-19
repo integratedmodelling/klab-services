@@ -37,6 +37,41 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Observer geometry and clock continuation
+
+`ProjectTwinDeploymentTest` compares a local project with a single initial observer and two
+observations against the bounded fixture at `f8f036c06`. Adding the occupied year, daily step
+and real-time flag increased the fixture source from 3,094 to 3,159 bytes. Both runs requested
+one full source and one 109-byte revision check. Both made three submissions and repeated
+zero steps on reopen. The separate hierarchical fixture kept two launches, two master and
+two dependency revision reads, and zero repeated initializers.
+
+Replacing `year` with `start` and omitting `end` in the real-time fixture brought the source
+to 3,160 bytes. Runtime refreshes the preview cutoff once per independent launch. The observer
+and both observations used the same millisecond, which survived reopen. Submission and
+revision request counts stayed unchanged. Nine warm configuration reads had a 2.76 ms
+median, compared with 3.63 ms in the preceding fixed-year run.
+
+Keeping the original grid after a partial launch interval adds `,tendatlaunch=true` to the
+saved time dimension. The same fixture still made three submissions, replayed zero steps,
+and transferred 3,160 source bytes and 109 revision bytes. The nine-read warm median was
+2.29 ms. The noon-launch test committed exactly three intervals through the second midnight
+despite three clock restarts. Fixed steps use arithmetic. Calendar schedules reuse the first
+live boundary across queue scans with the same accepted bounds and cadence.
+
+For a matched timing check, alternate the original and updated classes against one saved
+bounded twin, reopening in fresh Java 21 processes with the same deployment fixture. After
+one warm-up per build, the median of three nine-read warm medians was 2.53 ms
+(2.24–2.97 ms) before and 2.43 ms (2.35–5.33 ms) after. A trailing reference read series
+measured 2.44 ms. These timings cover local configuration retrieval before attaching the
+clock. They exclude model execution and network latency.
+
+`TemporalProcessIntegrationTest` records 12 monthly transitions over the initial year. With
+clock continuation enabled, two further completed months cost two additional transactions
+and change all three stored values twice. `OccurrenceRegistrationTest` checks that retry and
+restart preserve one initialization and 14 distinct commits. Runtime uses the next due time
+from the existing dispatch scan. Only opted-in deployments schedule clock wakeups.
+
 ### Resource mosaics, 17 December 2026
 
 The previous Runtime rejected multi-URN calls. Checking compatibility now requires one

@@ -10,8 +10,12 @@ import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.resource.impl.ResourceImpl;
 import org.eclipse.xtext.parser.IParser;
 import org.integratedmodelling.common.utils.Utils;
+import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
+import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationBuilderImpl;
 import org.integratedmodelling.klab.api.knowledge.organization.impl.ProjectImpl;
 import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
+import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
 import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization;
 import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization.Kind;
 import org.integratedmodelling.klab.api.settings.DigitalTwinInitialization.Step;
@@ -62,6 +66,37 @@ class DigitalTwinInitializationTest {
     assertEquals(List.of(12, -9, -2, 2, 2, 4), plan.steps().stream().map(Step::order).toList());
     assertEquals(List.of(6, 5, 4, 2, 3, 7), plan.steps().stream().map(Step::declaration).toList());
     assertTrue(plan.steps().stream().allMatch(step -> step.offset() >= 0 && step.length() > 0));
+  }
+
+  @Test void observerPreviewRetainsTheAuthoredGridAcrossSourceTransport() {
+    var namespace = parse(PROJECT, """
+        namespace water.basin;
+        @init
+        define observer analyst as {
+          semantics: society:HumanIndividual
+          time: { start: 2024, end: 2025, step: 1.day, realtime: true }
+          occupied: { space: { shape: "EPSG:4326 POINT (32.6 -5.2)" } }
+        };
+        define observer live as {
+          semantics: society:HumanIndividual
+          time: { start: 2024, step: 1.day, realtime: true }
+        };
+        """);
+    var symbol = (KimSymbolDefinition) namespace.getStatements().getFirst();
+    var geometry = ObservationBuilderImpl.declaredGeometry(symbol);
+    assertNull(geometry.dimension(Geometry.Dimension.Type.SPACE));
+    var parameters = geometry.dimension(Geometry.Dimension.Type.TIME).getParameters();
+    assertEquals(true, parameters.get(GeometryImpl.PARAMETER_TIME_REALTIME));
+    assertEquals("day", parameters.get(GeometryImpl.PARAMETER_TIME_SCOPE_UNIT));
+    var copy = Utils.Json.parseObject(Utils.Json.asString(project(PROJECT, namespace)), ProjectImpl.class);
+    var transported = (KimSymbolDefinition) copy.getNamespaces().getFirst().getStatements().getFirst();
+    assertEquals(geometry.encode(), ObservationBuilderImpl.declaredGeometry(transported).encode());
+    var live = (KimSymbolDefinition) copy.getNamespaces().getFirst().getStatements().getLast();
+    assertTrue(ObservationBuilderImpl.endsAtDeployment(live));
+    var liveTime = ObservationBuilderImpl.declaredGeometry(live).dimension(Geometry.Dimension.Type.TIME);
+    assertEquals(parameters.get(GeometryImpl.PARAMETER_TIME_START),
+        liveTime.getParameters().get(GeometryImpl.PARAMETER_TIME_START));
+    assertTrue(liveTime.getParameters().get(GeometryImpl.PARAMETER_TIME_END, Long.class) <= System.currentTimeMillis());
   }
 
   @Test void rejectsUnsupportedAnnotationsAndDuplicateGridAndObserverDeclarations() {

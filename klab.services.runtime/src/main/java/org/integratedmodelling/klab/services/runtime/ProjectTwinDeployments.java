@@ -274,6 +274,18 @@ public final class ProjectTwinDeployments {
 
   private static Geometry geometry(Prepared prepared, double[] bounds) {
     var geometry = prepared.geometry();
+    var previewTime = geometry.dimension(Geometry.Dimension.Type.TIME);
+    if (previewTime != null && previewTime.getParameters().containsKey(GeometryImpl.PARAMETER_TIME_REALTIME)) {
+      // Bind the initial interval at launch, independently for each reuse of a saved preview.
+      for (var step : prepared.preview().initialization().steps()) {
+        if (step.kind() == DigitalTwinInitialization.Kind.OBSERVER) {
+          var observer = (KimSymbolDefinition) prepared.declarations().get(step.declaration() - 1);
+          if (ObservationBuilderImpl.endsAtDeployment(observer))
+            geometry = ObservationBuilderImpl.declaredGeometry(observer);
+          break;
+        }
+      }
+    }
     if (!prepared.preview().needsExtent()) {
       if (bounds != null) throw new IllegalArgumentException("The observer already defines its spatial extent.");
       return geometry;
@@ -708,7 +720,6 @@ public final class ProjectTwinDeployments {
       var semantics = observation.getObservable().getSemantics();
       if (!semantics.is(SemanticType.AGENT) || semantics.is(SemanticType.ABSTRACT) || semantics.isCollective())
         throw new IllegalArgumentException("The initial observer must be a concrete singular agent.");
-      observation.setGeometry(geometry);
       observation.setPerceivedGeometry(geometry);
       scope = scope.withResolutionConstraints(ResolutionConstraint.of(ResolutionConstraint.Type.UseAsObserver));
     } else if (!hasExtent(observation.getGeometry())) {

@@ -115,7 +115,15 @@ define observation initial_1 as {
 
 Use semantics from the project's worldview. A grid uses a point `anchor`, a positive `span` in CRS units or as a length or angular quantity, and an optional `projection` that defaults to `EPSG:4326`. The optional booleans `strict` and `snap` both default to true. False `strict` allows normalization of grid spacing. `snap` controls snapping the anchor for a global grid. Optional `resolutions` lists supported spans, including the base span, with equal scale factors on both axes. With no list, the lattice has power-of-two resolution levels.
 
-The observer uses a concrete singular agent and sets the default observed geometry and temporal settings. If it has no space or the root has no observer, choose a spatial extent on the Runtime map. The Runtime applies that extent while preserving authored time settings. Use a bounded start, end and step for simulated time. Real-time execution depends on the Runtime scheduler.
+The observer uses a concrete singular agent and sets the default observed geometry and temporal settings. If it has no observed space or the root has no observer, choose a spatial extent on the Runtime map. This preserves authored time settings. Use a separate `occupied` map for the agent's own space or time. It defaults to universal occupancy.
+
+For a twin that keeps running after initialization, use an observer time such as
+`time: { start: 2024, step: 1.day, realtime: true }`. With no `end`, the preview shows
+the current time. Each independent launch captures a fresh cutoff for the observer and
+observations that inherit its time. The daily grid in this example stays aligned to midnight
+UTC even when deployment happens during the day. A hierarchical child inherits its parent's extent.
+The clock starts after publication and resumes when the twin is reopened.
+[Observer example](KIM_DEFINE_CLASSES.md#observer) · [Scheduling and limits](OCCURRENCE.md#real-time-observers)
 
 Put `space` and `time` directly in the observer or under a `geometry` object. In `space`, use a WKT `shape`, a `projection` or `crs`, and an optional `grid` resolution such as `"100 m"`. In `time`, use numeric `start` and `end` as years or epoch milliseconds, or specify a single numeric `year` such as `2026`. Set the optional `step` to a time quantity.
 

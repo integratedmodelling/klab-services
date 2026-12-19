@@ -13,9 +13,11 @@ import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.ObservedEvent;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
+import org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -38,7 +40,7 @@ import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
-/** INIT registration and synchronous bounded temporal dispatch with durable per-plan progress. */
+/** INIT registration and finite temporal advances with durable per-plan progress. */
 public class SchedulerImpl implements Scheduler, AutoCloseable {
 
   private final ServiceContextScope rootScope;
@@ -46,7 +48,10 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
   private long epochEnd = 0L;
   private Time.Resolution resolution = null;
   private KnowledgeGraph knowledgeGraph;
-  private TimeEmitter timeEmitter;
+  private volatile Thread clock;
+  private RealtimeGrid realtimeGrid;
+  private volatile long wallThrough = Long.MIN_VALUE;
+  private volatile long nextDue = Long.MAX_VALUE;
   private Event initializationEvent;
   private final reactor.core.Disposable.Composite subscriptions = Disposables.composite();
   private boolean hasTimeBounds;
@@ -110,7 +115,6 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
     this.rootScope = scope;
     this.digitalTwin = digitalTwin;
     this.knowledgeGraph = digitalTwin.getKnowledgeGraph();
-    this.timeEmitter = new TimeEmitter(/*this*/ );
     this.processor = Sinks.many().replay().all();
     initializeScheduler();
   }
@@ -404,10 +408,78 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
     return executor == null ? restoreExecutor(observation, scope) : executor;
   }
 
+  /** Called after publication and on reconnect. Pending deployments cannot run user code here. */
+  public void startObserverClock() {
+    if (clock != null || stopped) return;
+    var time = observerTime();
+    if (time != null) startClock(time, -1);
+  }
+
+  private Geometry.Dimension observerTime() {
+    if (!(digitalTwin.getOptions() instanceof ConfigurationImpl options)) return null;
+    var source = options.deploymentSource();
+    if (source == null || source.pending() || source.observer() == null || source.geometry() == null
+        || !source.geometry().contains(GeometryImpl.PARAMETER_TIME_REALTIME)) return null;
+    var time = Geometry.create(source.geometry()).dimension(Geometry.Dimension.Type.TIME);
+    return time != null && Boolean.parseBoolean(
+        String.valueOf(time.getParameters().get(GeometryImpl.PARAMETER_TIME_REALTIME))) ? time : null;
+  }
+
   @Override
   public boolean switchToRealTime(long until) {
-    throw new UnsupportedOperationException(
-        "Only bounded simulated temporal dispatch is supported");
+    if (stopped) return false;
+    if (clock != null) return true;
+    var time = observerTime();
+    if (time == null)
+      throw new UnsupportedOperationException("A ready deployment with a real-time observer is required");
+    return startClock(time, until);
+  }
+
+  private synchronized boolean startClock(Geometry.Dimension time, long until) {
+    if (stopped) return false;
+    if (clock != null) return true;
+    if (until >= 0 && until < wallTime()) return false;
+    realtimeGrid = new RealtimeGrid(time);
+    clock = Thread.ofVirtual().name("observer-clock-" + rootScope.getId())
+        .unstarted(() -> followClock(realtimeGrid, until < 0 ? Long.MAX_VALUE : until));
+    clock.start();
+    return true;
+  }
+
+  protected long wallTime() {
+    return System.currentTimeMillis();
+  }
+
+  private void followClock(RealtimeGrid grid, long stopAt) {
+    try {
+      long tick = grid.origin;
+      while (!stopped) {
+        long now = Math.min(wallTime(), stopAt);
+        wallThrough = now;
+        // Admission can wait for an active resolution. Never hold the scheduler monitor here.
+        if (!advanceTo(Math.min(stopAt, Math.max(grid.initialEnd, now)))) {
+          if (!stopped) rootScope.error("Observer clock stopped after failed temporal dispatch");
+          return;
+        }
+        if (now >= stopAt) return;
+        tick = grid.nextTick(tick, now);
+        // The last queue scan already knows the first pending model or event deadline.
+        // A newly committed schedule can wake us early without polling the graph.
+        while (!stopped) {
+          long deadline = Math.min(stopAt, Math.min(tick, nextDue));
+          if (deadline <= wallTime()) break;
+          java.util.concurrent.locks.LockSupport.parkUntil(deadline);
+        }
+      }
+    } catch (RuntimeException failure) {
+      if (!stopped) rootScope.error(failure);
+    } finally {
+      synchronized (this) {
+        wallThrough = Long.MIN_VALUE;
+        realtimeGrid = null;
+        clock = null;
+      }
+    }
   }
 
   /** Explicit bounded clock driver. Restart and newly introduced cadences use their own cursors. */
@@ -438,6 +510,7 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
   }
 
   private synchronized boolean advanceFrozen(long until) {
+    if (stopped) return false;
     if (until == Long.MAX_VALUE)
       throw new IllegalArgumentException("A finite simulation horizon is required");
     until = requestedThrough.accumulateAndGet(until, Math::max);
@@ -451,7 +524,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         if (!drainThrough(requestedThrough.get())) return false;
       } while (advancePending);
       digitalTwin.publishModeledAdvance(previous, requestedThrough.get());
-      if (digitalTwin.hasContextClock()) committedModeledInstant = Math.max(committedModeledInstant,requestedThrough.get());
+      if (digitalTwin.hasContextClock() || clock != null)
+        committedModeledInstant = Math.max(committedModeledInstant, requestedThrough.get());
       return true;
     } finally {
       draining = false;
@@ -467,6 +541,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         OccurrenceRegistration registration,
         TransitionEvent event) {}
     while (true) {
+      if (stopped) return false;
+      long pendingDeadline = Long.MAX_VALUE;
       var queue =
           new PriorityQueue<Due>(
               Comparator.comparingLong(Due::instant)
@@ -484,31 +560,36 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
           occurrenceObservations.remove(entry.getKey());
           continue;
         }
-        var period = TimeEmitter.nextPeriod(schedule, completedThrough(observation, registration));
+        long completed = completedThrough(observation, registration);
+        var period = registration.nextPeriod(completed, realtimeGrid);
         if (period == null) continue;
         boolean instantiator =
             registration.role()
                 == org.integratedmodelling.klab.api.services.runtime.Actuator.ExecutionRole
                     .EVENT_INSTANTIATOR;
         long instant = instantiator ? period.start() : period.end();
-        if (instant <= until)
-          queue.add(
-              new Due(
-                  instant,
-                  instantiator ? 0 : 2,
-                  observation,
-                  registration,
-                  new TransitionEvent(
-                      registration.id()
-                          + "/"
-                          + registration.planRevision()
-                          + "/"
-                          + period.start()
-                          + "/"
-                          + period.end(),
-                      period.start(),
-                      period.end(),
-                      null)));
+        long limit = completed >= schedule.end() ? Math.min(until, wallThrough) : until;
+        if (instant > limit) {
+          pendingDeadline = Math.min(pendingDeadline, instant);
+          continue;
+        }
+        queue.add(
+            new Due(
+                instant,
+                instantiator ? 0 : 2,
+                observation,
+                registration,
+                new TransitionEvent(
+                    registration.id()
+                        + "/"
+                        + registration.planRevision()
+                        + "/"
+                        + period.start()
+                        + "/"
+                        + period.end(),
+                    period.start(),
+                    period.end(),
+                    null)));
       }
       for (var observation : individualEvents.values()) {
         if (!knowledgeGraph.isObservationCurrent(observation, rootScope)) {
@@ -525,21 +606,28 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         if (boundary == Event.Boundary.NONE) continue;
         long instant =
             (boundary == Event.Boundary.START ? time.getStart() : time.getEnd()).getMilliseconds();
-        if (instant <= until)
-          queue.add(
-              new Due(
-                  instant,
-                  1,
-                  observation,
-                  null,
-                  new TransitionEvent(
-                      "observed:" + observation.getId() + ":" + boundary,
-                      instant,
-                      instant,
-                      observation,
-                      boundary)));
+        if (instant > until) {
+          pendingDeadline = Math.min(pendingDeadline, instant);
+          continue;
+        }
+        queue.add(
+            new Due(
+                instant,
+                1,
+                observation,
+                null,
+                new TransitionEvent(
+                    "observed:" + observation.getId() + ":" + boundary,
+                    instant,
+                    instant,
+                    observation,
+                    boundary)));
       }
       if (queue.isEmpty()) {
+        if (clock != null) {
+          nextDue = pendingDeadline;
+          if (Thread.currentThread() != clock) java.util.concurrent.locks.LockSupport.unpark(clock);
+        }
         digitalTwin.releaseContextAlarms(until);
         return true;
       }
@@ -1311,7 +1399,7 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
   public void close() {
     stopped=true;
     parentWork.set(null);
-    timeEmitter.close();
+    java.util.concurrent.locks.LockSupport.unpark(clock);
     subscriptions.dispose();
     processor.tryEmitComplete();
     executors.invalidateAll();
@@ -1545,6 +1633,7 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
               .getTime();
       if (time != null && time.getEnd() != null) horizon = time.getEnd().getMilliseconds();
     }
+    if (clock != null) horizon = Math.max(horizon, wallThrough);
     if (horizon == Long.MIN_VALUE) return;
     try {
       if (advanceTo(horizon, source)) return;
@@ -1621,14 +1710,6 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
       this.epochEnd = tEnd;
     }
     hasTimeBounds = true;
-    /* ensure that all events are there */
-    //    if (timeEmitter.updateEvents(tStart, tEnd, time.getResolution())) {
-    //      // if anything has changed, notify the scope listeners
-    //      rootScope.send(
-    //          Message.MessageClass.DigitalTwin,
-    //          Message.MessageType.ScheduleModified,
-    //          TimeEmitter.getSchedule());
-    //    }
     return Triple.of(tStart, tEnd, time.getResolution());
   }
 

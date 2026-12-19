@@ -84,6 +84,17 @@ public class GeometryBuilder {
       return this;
     }
 
+    public TimeBuilder realtime() {
+      return realtime(false);
+    }
+
+    public TimeBuilder realtime(boolean endAtLaunch) {
+      time.getParameters().put(GeometryImpl.PARAMETER_TIME_REALTIME, true);
+      if (endAtLaunch) time.getParameters().put(GeometryImpl.PARAMETER_TIME_END_AT_LAUNCH, true);
+      else time.getParameters().remove(GeometryImpl.PARAMETER_TIME_END_AT_LAUNCH);
+      return this;
+    }
+
     public TimeBuilder between(TimeInstant start, TimeInstant end) {
       start(start);
       end(end);

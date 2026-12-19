@@ -10,6 +10,7 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 class SchedulerCurrentValidityTest {
  @BeforeAll static void setup(){org.integratedmodelling.klab.configuration.ServiceConfiguration.injectInstantiators();}
@@ -53,8 +54,9 @@ class SchedulerCurrentValidityTest {
   } finally {scheduler.close();}
  }
 
- @Test void realStagedTransactionAdmitsOnlyItsOwnedNegativeBirthAndOwnedReadView() {
+ @Test void realStagedTransactionAdmitsOnlyItsOwnedNegativeBirthAndOwnedReadView() throws Exception {
   var scope=mock(ServiceContextScope.class);var twin=mock(DigitalTwinImpl.class);
+  OccurrenceRegistrationTest.field(twin, "knowledgeGraph", mock(KnowledgeGraphNeo4j.class));
   var concept=new org.integratedmodelling.common.knowledge.ConceptImpl();concept.setUrn("test:Subject");
   concept.setType(java.util.EnumSet.of(org.integratedmodelling.klab.api.knowledge.SemanticType.SUBJECT));
   var born=new ObservationImpl();born.setId(-7);born.setObservable(org.integratedmodelling.common.knowledge.ObservableImpl.promote(concept,null));
@@ -85,7 +87,8 @@ class SchedulerCurrentValidityTest {
           mock(org.integratedmodelling.klab.api.services.RuntimeService.class))),
       DigitalTwin.Configuration.builder().id("context").name("Planning test").build(),user);
   scope.setId("context");
-  var twin=mock(DigitalTwinImpl.class);var graph=mock(KnowledgeGraph.class);
+  var twin=mock(DigitalTwinImpl.class);var graph=mock(KnowledgeGraphNeo4j.class);
+  OccurrenceRegistrationTest.field(twin, "knowledgeGraph", graph);
   when(twin.getKnowledgeGraph()).thenReturn(graph);
   var field=ServiceContextScope.class.getDeclaredField("digitalTwin");
   field.setAccessible(true);field.set(scope,twin);

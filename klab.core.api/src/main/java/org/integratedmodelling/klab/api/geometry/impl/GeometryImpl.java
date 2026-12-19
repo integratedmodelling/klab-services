@@ -81,6 +81,12 @@ public class GeometryImpl implements Geometry {
   /** Time representation: one of generic, specific, grid or real. */
   public static final String PARAMETER_TIME_REPRESENTATION = "ttype";
 
+  /** Continue a deployed observer's bounded grid on the wall clock after initialization. */
+  public static final String PARAMETER_TIME_REALTIME = "trealtime";
+
+  /** The stored end is a launch cutoff inside the original grid, not a new grid origin. */
+  public static final String PARAMETER_TIME_END_AT_LAUNCH = "tendatlaunch";
+
   /** Irregular grid transition points, start to end. */
   public static final String PARAMETER_TIME_TRANSITIONS = "transitions";
 

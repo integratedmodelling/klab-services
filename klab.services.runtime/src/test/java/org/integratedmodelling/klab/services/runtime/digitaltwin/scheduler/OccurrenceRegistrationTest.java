@@ -14,6 +14,8 @@ import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.klab.api.data.*;
 import org.integratedmodelling.klab.api.data.impl.LinkImpl;
 import org.integratedmodelling.klab.api.digitaltwin.*;
+import org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl;
+import org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
@@ -214,14 +216,76 @@ class OccurrenceRegistrationTest {
   }
 
   @Test void temporalDispatchUsesFreshTransactionsAndAtomicRetryableCursors() throws Exception {
-    verifyDispatchAttempts(false);
+    verifyDispatchAttempts(false, false);
   }
 
   @Test void scheduledEventGenerationRecordsInstantiation() throws Exception {
-    verifyDispatchAttempts(true);
+    verifyDispatchAttempts(true, false);
   }
 
-  private void verifyDispatchAttempts(boolean eventInstantiator) throws Exception {
+  @Test void readyObserverResumesMonthlyProcessThroughWallTimeOnlyOnce() throws Exception {
+    verifyDispatchAttempts(false, true);
+  }
+
+  private static RealtimeGrid grid(long start, long end, String unit, boolean implicitEnd) {
+    var time = Geometry.create("T1{ttype=GRID,tstart=" + start + ",tend=" + end
+        + ",tscope=1,tunit=" + unit + ",trealtime=true" + (implicitEnd ? ",tendatlaunch=true" : "") + "}");
+    return new RealtimeGrid(time.dimension(Geometry.Dimension.Type.TIME));
+  }
+
+  @Test void clockKeepsItsGridAndModelPhaseAcrossAPartialFirstDay() {
+    long day = 86_400_000L;
+    long start = SimulatedDispatchTest.START;
+    long noon = start + 10 * day + day / 2;
+    var grid = grid(start, noon, "day", true);
+    long midnight = start + 11 * day;
+    assertEquals(midnight, grid.nextTick(grid.origin, noon));
+    assertEquals(midnight, grid.nextTick(midnight, midnight - 1));
+    assertEquals(midnight + day, grid.nextTick(midnight, midnight));
+    assertEquals(midnight + 2 * day, grid.nextTick(grid.origin, noon + 2 * day));
+    var offset = new OccurrenceSchedule.Bound(start, noon, start - 3_600_000L, 6, Time.Resolution.Type.HOUR);
+    assertEquals(noon + 5 * 3_600_000L, grid.nextModelEnd(offset, noon));
+    var explicit = grid(start, noon, "day", false);
+    assertEquals(noon + day, explicit.nextTick(explicit.origin, noon));
+    assertEquals(noon + 6 * 3_600_000L, explicit.nextModelEnd(offset, noon));
+  }
+
+  @Test void nativeCalendarStepsResumeOnTheOriginalBoundary() {
+    long start = SimulatedDispatchTest.date("2024-01-31");
+    long cutoff = SimulatedDispatchTest.date("2024-03-15");
+    var grid = grid(start, cutoff, "month", true);
+    var bound = new OccurrenceSchedule.Bound(start, cutoff, start, 1, Time.Resolution.Type.MONTH);
+    // The existing recurrence passes through February 29 and continues on the 29th.
+    long next = SimulatedDispatchTest.date("2024-03-29");
+    assertEquals(next, grid.nextTick(grid.origin, cutoff));
+    assertEquals(next, grid.nextModelEnd(bound, cutoff));
+    assertEquals(SimulatedDispatchTest.date("2024-04-29"), grid.nextModelEnd(bound, next));
+  }
+
+  @Test void realTimeRespectsExplicitEndsAndSampledCoverage() {
+    long end = SimulatedDispatchTest.END;
+    var grid = grid(SimulatedDispatchTest.START, end, "month", true);
+    var month = Time.Resolution.Type.MONTH;
+    var bound = new OccurrenceSchedule.Bound(SimulatedDispatchTest.START, end,
+        SimulatedDispatchTest.START, 1, month);
+    for (var source : List.of(OccurrenceSchedule.Source.MODEL,
+        OccurrenceSchedule.Source.CONTEXT_GEOMETRY, OccurrenceSchedule.Source.OBSERVER_GEOMETRY)) {
+      var schedule = new OccurrenceSchedule(2, "", java.time.Instant.ofEpochMilli(end).toString(),
+          1, month, true, source);
+      var entries = List.of(new OccurrenceRegistration.Schedule(0, schedule, bound));
+      var registration = new OccurrenceRegistration(1, "id", "rev", Actuator.ExecutionRole.PROCESS,
+          1, entries, "plan");
+      assertNull(registration.nextPeriod(end, null));
+      if (source == OccurrenceSchedule.Source.MODEL) assertNull(registration.nextPeriod(end, grid));
+      else assertEquals(new TimeEmitter.Period(end, SimulatedDispatchTest.date("2015-02-01")),
+          registration.nextPeriod(end, grid));
+      var sampled = new OccurrenceRegistration(1, "id", "rev", Actuator.ExecutionRole.SAMPLED_RESOURCE,
+          1, entries, "plan");
+      assertNull(sampled.nextPeriod(end, grid));
+    }
+  }
+
+  private void verifyDispatchAttempts(boolean eventInstantiator, boolean realtime) throws Exception {
     try (var f = new Fixture()) {
       if (eventInstantiator) {
         var concept = (ConceptImpl) f.process.getObservable().getSemantics();
@@ -288,6 +352,36 @@ class OccurrenceRegistrationTest {
       try (var restarted = new SchedulerImpl(f.scope, f.twin)) {
         assertTrue(restarted.advanceTo(firstDue));
         assertEquals(2, attempts.size(), "Restart must use durable completion, not cache/timestamps");
+      }
+      if (realtime) {
+        var options = (ConfigurationImpl) DigitalTwin.Configuration.builder().build();
+        var source = new TwinDeployment.Source("project", "rev", "resources", "ns",
+            "T1(12){ttype=GRID,tstart=1388534400000,tend=1420070400000,tscope=1,tunit=month,trealtime=true}",
+            null, true);
+        options.deploymentSource(source);
+        when(f.twin.getOptions()).thenReturn(options);
+        scheduler.startObserverClock();
+        verify(scheduler, never()).wallTime();
+        assertTrue(scheduler.advanceTo(SimulatedDispatchTest.END));
+        assertEquals(12, completed.size());
+        options.deploymentSource(source.ready(10L));
+        long now = SimulatedDispatchTest.date("2015-03-15");
+        doReturn(now).when(scheduler).wallTime();
+        assertFalse(scheduler.switchToRealTime(now - 1));
+        assertTrue(scheduler.switchToRealTime(now));
+        verify(f.twin, timeout(5000)).publishModeledAdvance(anyLong(), eq(now));
+        assertEquals(now, scheduler.currentModeledInstant().orElseThrow());
+        assertEquals(14, completed.size());
+        assertEquals(14, new HashSet<>(completed).size());
+        assertEquals(1, f.qualityInit.get());
+        try (var resumed = spy(new SchedulerImpl(f.scope, f.twin))) {
+          doReturn(now).when(resumed).wallTime();
+          assertTrue(resumed.switchToRealTime(now));
+          verify(f.twin, timeout(5000).times(2)).publishModeledAdvance(anyLong(), eq(now));
+          assertEquals(now, resumed.currentModeledInstant().orElseThrow());
+          assertEquals(15, attempts.size(), "one failed transaction, no replay after restart");
+        }
+        return;
       }
       var eventA = observation("eventA", SemanticType.EVENT, 700);
       var eventB = observation("eventB", SemanticType.EVENT, 701);

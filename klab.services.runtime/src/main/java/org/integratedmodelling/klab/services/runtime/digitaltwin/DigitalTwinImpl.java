@@ -4857,7 +4857,11 @@ public class DigitalTwinImpl implements DigitalTwin {
   public synchronized void connectObservationBehaviors(ServiceContextScope requester, boolean newTwin) {
     if (!newTwin && requester.getConfiguration().getTemplateParentId()!=null)
       ((SchedulerImpl)scheduler).parentCommitted(requester.getConfiguration().getTemplateParentId(),requester);
-    if (observationBehaviors == null) return;
+    if (observationBehaviors != null) connectBehaviors(requester, newTwin);
+    ((SchedulerImpl) scheduler).startObserverClock();
+  }
+
+  private void connectBehaviors(ServiceContextScope requester, boolean newTwin) {
     if (newContextBehavior != null) {
       var prepared = newContextBehavior;
       newContextBehavior = null;

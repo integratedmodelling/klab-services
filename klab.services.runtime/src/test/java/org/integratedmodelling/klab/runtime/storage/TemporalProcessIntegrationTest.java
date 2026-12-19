@@ -757,6 +757,82 @@ class TemporalProcessIntegrationTest {
     }
   }
 
+  @Test void middayLaunchCompletesTheDayAtMidnightAndRestartsWithoutReplayingIt() throws Exception {
+    try (var f = new Fixture("elevation - 10")) {
+      long noon = START + 43_200_000L;
+      long midnight = date("2014-01-02");
+      long following = date("2014-01-03");
+      var time = "T1(1){ttype=GRID,tstart=" + START + ",tend=" + noon
+          + ",tscope=1,tunit=day,trealtime=true,tendatlaunch=true}";
+      var options = (org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+          DigitalTwin.Configuration.builder().build();
+      options.deploymentSource(new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source(
+          "project", "rev", "resources", "ns", time, 10L, false));
+      when(f.twin.getOptions()).thenReturn(options);
+      var previous = f.scheduler.getOccurrenceRegistrations().get(f.process.getId());
+      var daily = new OccurrenceSchedule(1, "", "", 1, Time.Resolution.Type.DAY, true,
+          OccurrenceSchedule.Source.MODEL);
+      var bound = daily.bind(GeometryRepository.INSTANCE.scale(Geometry.create(time)).getTime());
+      var plan = Utils.Json.parseObject(previous.plan(), Actuator.class);
+      plan.getOccurrenceSchedules().put(0, daily);
+      f.process.getMetadata().put(OccurrenceRegistration.METADATA_KEY, Utils.Json.asString(
+          new OccurrenceRegistration(1, previous.id(), previous.planRevision(), previous.role(),
+              previous.bearerId(), List.of(new OccurrenceRegistration.Schedule(0, daily, bound)),
+              Utils.Json.asString(plan))));
+      f.restart();
+      assertTrue(f.scheduler.advanceTo(noon), f::failureDescription);
+      assertEquals(1, f.journals.size());
+      for (long now : List.of(midnight - 1, midnight, following)) {
+        f.scheduler.close();
+        f.scheduler = new SchedulerImpl(f.root, f.twin) {
+          @Override protected long wallTime() { return now; }
+        };
+        assertTrue(f.scheduler.switchToRealTime(now));
+        verify(f.twin, timeout(10000)).publishModeledAdvance(anyLong(), eq(now));
+        assertEquals(now, f.scheduler.currentModeledInstant().orElseThrow(), f::failureDescription);
+        assertEquals(now < midnight ? 1 : now == midnight ? 2 : 3, f.journals.size());
+      }
+      assertEquals(List.of(START, noon, midnight), f.journals.stream().map(SchedulerJournal::start).toList());
+      assertEquals(List.of(noon, midnight, following), f.journals.stream().map(SchedulerJournal::end).toList());
+      assertArrayEquals(new double[]{70,170,320}, f.values(following));
+    }
+  }
+
+  @Test void observerClockContinuesStoredMonthlyValuesBeyondTheInitialYear() throws Exception {
+    try (var f = new Fixture("elevation - 10")) {
+      assertTrue(f.scheduler.advanceTo(END), f::failureDescription);
+      assertEquals(12, f.journals.size());
+      var options = (org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+          DigitalTwin.Configuration.builder().build();
+      options.deploymentSource(new org.integratedmodelling.klab.api.services.runtime.objects.TwinDeployment.Source(
+          "project", "rev", "resources", "ns",
+          "T1(12){ttype=GRID,tstart=" + START + ",tend=" + END + ",tscope=1,tunit=month,trealtime=true}",
+          10L, false));
+      when(f.twin.getOptions()).thenReturn(options);
+      long first = date("2015-02-15");
+      long now = date("2015-03-15");
+      var clock = new AtomicLong(first);
+      doAnswer(call -> {
+        clock.set(now);
+        return null;
+      }).when(f.twin).publishModeledAdvance(anyLong(), eq(first));
+      f.scheduler.close();
+      f.scheduler = new SchedulerImpl(f.root, f.twin) {
+        @Override protected long wallTime() { return clock.get(); }
+      };
+      assertTrue(f.scheduler.switchToRealTime(now));
+      verify(f.twin, timeout(10000)).publishModeledAdvance(anyLong(), eq(now));
+      verify(f.twin).publishModeledAdvance(END, first);
+      assertEquals(now, f.scheduler.currentModeledInstant().orElseThrow(), f::failureDescription);
+      assertEquals(14, f.journals.size());
+      assertArrayEquals(new double[]{-30,70,220}, f.values(first));
+      assertArrayEquals(new double[]{-40,60,210}, f.values(now));
+      assertArrayEquals(new double[]{-20,80,230}, f.values(END));
+      f.restart();
+      assertArrayEquals(new double[]{-40,60,210}, f.values(now));
+    }
+  }
+
   @Test void registrationCommitAutomaticallyRunsMonthlyScalarTransitions() throws Exception {
     try (var f = new Fixture("elevation - 10")) {
       var registration = Utils.Json.parseObject(f.process.getMetadata()

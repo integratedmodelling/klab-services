@@ -236,17 +236,14 @@ public interface Scheduler {
       Observation observation, TriFunction<Geometry, Event, ContextScope, Boolean> executor);
 
   /**
-   * Emit any events that intercept the registered observation between the latest time registered
-   * and the current time, then and schedule them. After that, start the real-time clock and emit
-   * relevant events when the current time is reached.
-   *
-   * <p>Registering an observation with real time extent will call this, or it can be called
-   * explicitly when desired.
+   * Resume committed schedules through the current time, then follow wall time. Runtime starts
+   * this automatically for a ready project deployment with an opted-in observer. Repeated calls
+   * while running leave the active clock and its stop time unchanged.
    *
    * @param until the time instant at which to stop the real-time clock, or negative to run until
    *     the end of the DT's lifetime.
-   * @return true if the real-time clock was started or was already running; false when the epoch
-   *     end is less recent than the current real time.
+   * @return true if started or already running, false if closed or the stop time has passed
+   * @throws UnsupportedOperationException when the twin has no ready real-time observer
    */
   boolean switchToRealTime(long until);
 

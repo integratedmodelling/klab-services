@@ -29,6 +29,10 @@ import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimNamespaceImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimSymbolDefinitionImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationBuilderImpl;
+import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
+import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
@@ -54,6 +58,88 @@ import org.neo4j.graphdb.GraphDatabaseService;
 
 class ProjectTwinDeploymentTest {
   @TempDir Path temp;
+
+  @Test
+  void observerMapSeparatesFootprintsAndKeepsTheBoundedCadence() {
+    ServiceConfiguration.injectInstantiators();
+    var scope = mock(ContextScope.class);
+    var reasoner = reasoner();
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    var extent = Map.of("space", Map.of("shape", "EPSG:4326 POINT (4 5)"),
+        "time", Map.of("year", 2024, "step", "1.day", "realtime", true));
+    var symbol = definition("observer", "station", 1, Map.of(
+        "semantics", "binding:Person", "geometry", extent,
+        "occupied", Map.of("space", Map.of("shape", "EPSG:4326 POINT (1 2)"))));
+    var station = new Observation.NaiveBuilder(symbol, scope).make();
+    assertFalse(station.isEmpty(), () -> station.getNotifications().toString());
+    assertTrue(station.getGeometry().encode().contains("POINT (1 2)"));
+    assertNull(station.getGeometry().dimension(Geometry.Dimension.Type.TIME));
+    assertFalse(station.getMetadata().containsKey("occupied"));
+    var perceived = station.geometry(Observation.GeometryRelationship.PERCEIVES);
+    assertTrue(perceived.encode().contains("POINT (4 5)"));
+    assertEquals(ObservationBuilderImpl.declaredGeometry(symbol).encode(), perceived.encode());
+    var parameters = Geometry.create(perceived.encode()).dimension(Geometry.Dimension.Type.TIME).getParameters();
+    assertEquals("true", parameters.get(GeometryImpl.PARAMETER_TIME_REALTIME).toString());
+    assertEquals("day", parameters.get(GeometryImpl.PARAMETER_TIME_SCOPE_UNIT));
+
+    var values = Map.of("semantics", "binding:Person", "time", Map.of("year", 2024));
+    var unlocated = new Observation.NaiveBuilder(definition("observer", "station", 1, values), scope).make();
+    assertSame(Geometry.UNIVERSAL, unlocated.getGeometry());
+    var ordinary = new Observation.NaiveBuilder(definition("observation", "person", 1, values), scope).make();
+    assertEquals(unlocated.geometry(Observation.GeometryRelationship.PERCEIVES).encode(),
+        ordinary.getGeometry().encode());
+    assertNull(ordinary.geometry(Observation.GeometryRelationship.PERCEIVES));
+    verify(reasoner, times(3)).resolveObservable("binding:Person");
+  }
+
+  @Test
+  void implicitEndUsesCurrentTimeOnlyForObservedRealtime() {
+    ServiceConfiguration.injectInstantiators();
+    var scope = mock(ContextScope.class);
+    var reasoner = reasoner();
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    long before = System.currentTimeMillis();
+    var time = Map.of("start", before - 86400000L, "step", "1.hour", "realtime", true);
+    var symbol = definition("observer", "station", 1, Map.of(
+        "semantics", "binding:Person", "geometry", Map.of("time", time)));
+    assertTrue(ObservationBuilderImpl.endsAtDeployment(symbol));
+    var station = new Observation.NaiveBuilder(symbol, scope).make();
+    var perceived = station.geometry(Observation.GeometryRelationship.PERCEIVES);
+    long end = endOf(perceived);
+    assertTrue(perceived.dimension(Geometry.Dimension.Type.TIME).getParameters()
+        .containsKey(GeometryImpl.PARAMETER_TIME_END_AT_LAUNCH));
+    assertTrue(end >= before && end <= System.currentTimeMillis());
+    assertFalse(time.containsKey("end"));
+    var bounded = definition("observer", "station", 1, Map.of("time",
+        Map.of("start", before - 86400000L, "end", before - 1, "step", "1.hour", "realtime", true)));
+    assertFalse(ObservationBuilderImpl.endsAtDeployment(bounded));
+    assertFalse(ObservationBuilderImpl.declaredGeometry(bounded).dimension(Geometry.Dimension.Type.TIME)
+        .getParameters().containsKey(GeometryImpl.PARAMETER_TIME_END_AT_LAUNCH));
+    assertEquals(before - 1, endOf(ObservationBuilderImpl.declaredGeometry(bounded)));
+  }
+
+  private static long endOf(Geometry geometry) {
+    return geometry.dimension(Geometry.Dimension.Type.TIME).getParameters()
+        .get(GeometryImpl.PARAMETER_TIME_END, Long.class);
+  }
+
+  @Test
+  void previewRejectsInvalidObserverClockAndOccupancy() {
+    ServiceConfiguration.injectInstantiators();
+    for (var values : List.of(Map.of("occupied", "here"), Map.of("occupied", Map.of()),
+        Map.of("time", Map.of("year", 2024, "realtime", true)),
+        Map.of("time", Map.of("step", "1.day", "realtime", true)),
+        Map.of("time", Map.of("start", 2024, "realtime", true)),
+        Map.of("time", Map.of("start", System.currentTimeMillis() + 86400000L,
+            "step", "1.day", "realtime", true)),
+        Map.of("time", Map.of("start", 2024, "end", "now", "step", "1.day", "realtime", true)),
+        Map.of("time", Map.of("step", "0.day", "year", 2024, "realtime", true)),
+        Map.of("time", Map.of("year", 2024, "realtime", "true")),
+        Map.of("occupied", Map.of("time", Map.of("year", 2024, "realtime", true))))) {
+      assertThrows(KlabIllegalArgumentException.class,
+          () -> ObservationBuilderImpl.declaredGeometry(definition("observer", "station", 1, values)));
+    }
+  }
 
   @Test
   void dependencyPreviewResolvesTheOrderedClosureAndRejectsChangedRevisionsAndCycles() {
@@ -164,22 +250,30 @@ class ProjectTwinDeploymentTest {
     System.exit(0);
   }
 
-  private record Receipt(TwinDeployment.Status status, TwinDeployment.Confirm confirmation) {}
+  private record Receipt(TwinDeployment.Status status, TwinDeployment.Confirm confirmation, long initialEnd) {}
 
   private record Sandbox(String template, String first, String second, String parent, long observer,
                          long privateId, long laterId, TwinDeployment.Launch launch) {}
 
-  private void exercise(Path plugin, String phase) throws Exception {
-    var folder = Files.createDirectories(temp.resolve("example.water.basin")).toString();
+  private static KimNamespaceImpl namespace(boolean realtime) {
     var namespace = new KimNamespaceImpl();
     namespace.setUrn("water.basin");
     namespace.setProjectName("example.water.basin");
+    var observer = realtime
+        ? Map.of("semantics", "binding:Person", "occupied", Map.of("time", Map.of("year", 1999)),
+            "time", Map.of("start", 2024, "step", "1.day", "realtime", true))
+        : Map.of("semantics", "binding:Person", "time", Map.of("year", 2024));
     namespace.setStatements(List.of(
         definition("observation", "later", 3, Map.of("semantics", "binding:Reading")),
-        definition("observer", "observer", -20, Map.of("semantics", "binding:Person",
-            "time", Map.of("year", 2024))),
+        definition("observer", "observer", -20, observer),
         definition("observation", "earlier", 1, Map.of("semantics", "binding:Reading")),
         definition("grid", "grid", 99, Map.of("anchor", "POINT (1 2)", "span", "50.m"))));
+    return namespace;
+  }
+
+  private void exercise(Path plugin, String phase) throws Exception {
+    var folder = Files.createDirectories(temp.resolve("example.water.basin")).toString();
+    var namespace = namespace("seed".equals(phase));
     var source = new TwinDeployment.LocalSource("example.water.basin", "fixture-revision",
         new DigitalTwinDefinition("Basin", null, null, null, null, null), namespace);
     var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
@@ -247,6 +341,10 @@ class ProjectTwinDeploymentTest {
       assertTrue(preview.needsExtent());
       var confirmation = new TwinDeployment.Confirm(preview.id(), "retry-key", new double[] {1, 2, 3, 4});
       FixtureGraph.failNextLayer = true;
+      long previewEnd = endOf(Geometry.create(preview.geometry()));
+      assertTrue(previewEnd <= System.currentTimeMillis());
+      Thread.sleep(20); // Simulate the pause for choosing map bounds.
+      long confirmed = System.currentTimeMillis();
       var submitted = deployments.confirm(confirmation, user);
       assertEquals(submitted.id(), deployments.confirm(confirmation, user).id());
       var ready = await(deployments, submitted.id(), user);
@@ -255,16 +353,20 @@ class ProjectTwinDeploymentTest {
       assertEquals(List.of("water.basin:grid", "water.basin:observer",
           "water.basin:earlier", "water.basin:later"), ready.completed());
       assertEquals(List.of("water.basin:observer", "water.basin:earlier", "water.basin:later"), runtime.submitted);
+      long initialEnd = runtime.initialEnds.getFirst();
+      assertTrue(initialEnd > previewEnd && initialEnd >= confirmed && initialEnd <= System.currentTimeMillis());
+      assertEquals(List.of(initialEnd, initialEnd, initialEnd), runtime.initialEnds);
       verify(supplier).localTwinSource(eq(folder), eq(false), any());
       verify(supplier).localTwinSource(eq(folder), eq(true), any());
       verify(supplier, times(2)).twinSource(argThat(request -> request.dependency()), any());
       var id = ready.url().substring(ready.url().lastIndexOf('/') + 1);
       var twin = runtime.getScopeManager().getScope(id, ServiceContextScope.class);
+      assertClockStarted(twin);
       assertEquals("water.basin:grid", twin.getConfiguration().getGridAlignment().definitionUrn());
       assertEquals(List.of(source.project(), dependency.project()), twin.forRequest(user).getConstraints(
           ResolutionConstraint.Type.DeploymentProject, String.class));
       ((DigitalTwinImpl) twin.getDigitalTwin()).shutdown();
-      mapper.writeValue(receiptFile, new Receipt(ready, confirmation));
+      mapper.writeValue(receiptFile, new Receipt(ready, confirmation, initialEnd));
       var journal = org.integratedmodelling.klab.services.base.BaseService
           .getConfigurationSubdirectory(startup, "twin-deployments").toPath().resolve(ready.id() + ".json");
       var published = mapper.readValue(journal.toFile(), ProjectTwinDeployments.Journal.class);
@@ -447,7 +549,7 @@ class ProjectTwinDeploymentTest {
     var definition = new DigitalTwinDefinition("Shared basin", null, null, null, null,
         new DigitalTwinDefinition.Template(60, List.of("bob"), List.of(), true), null,
         List.of(dependency.project()));
-    var source = new TwinDeployment.LocalSource(original.project(), original.revision(), definition, original.root());
+    var source = new TwinDeployment.LocalSource(original.project(), original.revision(), definition, namespace(false));
     when(supplier.localTwinSource(any(), eq(false), any())).thenReturn(source);
     var preview = deployments.prepare(new TwinDeployment.Prepare(folder), publisher);
     assertTrue(preview.hierarchical() && preview.extentAtDeployment());
@@ -739,7 +841,7 @@ class ProjectTwinDeploymentTest {
   }
 
   private static void reopen(GraphDatabaseService database, FixtureRuntime runtime, ResourcesService supplier,
-      org.integratedmodelling.klab.services.scopes.ServiceUserScope user, Receipt receipt) {
+      org.integratedmodelling.klab.services.scopes.ServiceUserScope user, Receipt receipt) throws InterruptedException {
       var ready = receipt.status();
       var id = ready.url().substring(ready.url().lastIndexOf('/') + 1);
       assertEquals(ready, runtime.projectTwinDeployments().confirm(receipt.confirmation(), user));
@@ -761,6 +863,19 @@ class ProjectTwinDeploymentTest {
       assertEquals(3L, observations);
       var connected = (ServiceContextScope) runtime.connectContext(configuration, user);
       assertNotNull(connected);
+      assertClockStarted(connected);
+      var observer = connected.getObserver();
+      assertNotNull(observer);
+      assertNull(observer.getGeometry().dimension(Geometry.Dimension.Type.SPACE));
+      var perceived = observer.geometry(Observation.GeometryRelationship.PERCEIVES);
+      assertNotNull(perceived.dimension(Geometry.Dimension.Type.SPACE));
+      assertEquals(receipt.initialEnd(), endOf(perceived));
+      var source = ((org.integratedmodelling.klab.api.digitaltwin.impl.ConfigurationImpl)
+          connected.getConfiguration()).deploymentSource();
+      assertEquals("true", Geometry.create(source.geometry()).dimension(Geometry.Dimension.Type.TIME)
+          .getParameters().get(GeometryImpl.PARAMETER_TIME_END_AT_LAUNCH).toString());
+      assertNotEquals(observer.getGeometry().dimension(Geometry.Dimension.Type.TIME).encode(),
+          perceived.dimension(Geometry.Dimension.Type.TIME).encode());
       assertEquals(ready.url(), connected.getConfiguration().getUrl().toString());
       assertEquals("water.basin", connected.getConstraint(ResolutionConstraint.Type.ResolutionNamespace, String.class));
       assertEquals(List.of("example.water.basin", "example.shared"),
@@ -776,6 +891,13 @@ class ProjectTwinDeploymentTest {
         .setConfig(GraphDatabaseSettings.plugin_dir, plugin)
         .setConfig(GraphDatabaseSettings.procedure_unrestricted, List.of("spatial.*"))
         .setConfig(BoltConnector.enabled, false).build();
+  }
+
+  private static void assertClockStarted(ServiceContextScope context) throws InterruptedException {
+    var scheduler = context.getDigitalTwin().getScheduler();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (scheduler.currentModeledInstant().isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
+    assertTrue(scheduler.currentModeledInstant().orElseThrow() >= System.currentTimeMillis() - 60000);
   }
 
   private static TwinDeployment.Status await(ProjectTwinDeployments deployments, String id,
@@ -833,6 +955,7 @@ class ProjectTwinDeploymentTest {
 
   private static class FixtureRuntime extends RuntimeService {
     final List<String> submitted = java.util.Collections.synchronizedList(new ArrayList<>());
+    final List<Long> initialEnds = java.util.Collections.synchronizedList(new ArrayList<>());
     String failAt;
 
     FixtureRuntime(ServiceStartupOptions options, GraphDatabaseService database) throws Exception {
@@ -850,8 +973,11 @@ class ProjectTwinDeploymentTest {
       assertEquals("example.water.basin", scope.getConstraint(ResolutionConstraint.Type.ResolutionProject, String.class));
       assertEquals("water.basin", scope.getConstraint(ResolutionConstraint.Type.ResolutionNamespace, String.class));
       assertEquals("water.basin:grid", scope.getConfiguration().getGridAlignment().definitionUrn());
-      assertNotNull(submitted.getGeometry().dimension(org.integratedmodelling.klab.api.geometry.Geometry.Dimension.Type.TIME));
       var step = submitted.getMetadata().get(ProjectTwinDeployments.STEP_ID).toString();
+      var extent = step.equals("water.basin:observer")
+          ? submitted.geometry(Observation.GeometryRelationship.PERCEIVES) : submitted.getGeometry();
+      assertNotNull(extent.dimension(Geometry.Dimension.Type.TIME));
+      initialEnds.add(endOf(extent));
       if (step.equals(failAt)) throw new IllegalStateException("Injected initialization failure.");
       this.submitted.add(step);
       var observation = (org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl) submitted;

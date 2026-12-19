@@ -54,7 +54,7 @@ When all explicit sources are absent:
 
 - A process inherits cadence from the original context observation geometry, before coverage collapse or temporal localization.
 - An event instantiator inherits cadence from the observer's PERCEIVES geometry, not its occupied geometry.
-- The source must provide a bounded scheduled temporal extent. A missing time dimension, bare interval without cadence, unavailable perceived geometry, invalid step, or real-time extent is rejected; no arbitrary cadence is invented.
+- The source must provide a bounded scheduled temporal extent. A missing time dimension, bare interval without cadence, unavailable perceived geometry, invalid step, or open-ended time extent is rejected. A real-time observer supplies a bounded initial grid.
 - Preserve the original step multiplier, native calendar unit, phase and bounds. Months and years are never converted to indicative fixed durations. Geometry decoding preserves multipliers such as `2.month`.
 - Geometry is a fallback, not a constraint on explicit schedules. An explicit monthly schedule can run over a daily context. Existing downstream compatibility validation still runs during candidate resolution.
 - Persist the accepted fallback with CONTEXT_GEOMETRY or OBSERVER_GEOMETRY provenance and the source observation identity. Negotiation version 2 supports these defaults and dependency-only requests; existing version-1 explicit negotiation remains readable.
@@ -62,7 +62,7 @@ When all explicit sources are absent:
 
 A successful root registration commit activates all its occurrences before requesting advancement to the latest accepted bounded end. Each transition uses a fresh root transaction. Reentrant activation queues another drain instead of recursively executing an unfinished tick. Rollback never activates a registration. A failed transition stops the drain and reports an error while preserving the committed registration and earlier states.
 
-Scheduler construction restores registrations without running models. An explicit advancement or later registration commit resumes unfinished work from durable receipts. Accepted bounds retain automatic-run intent even when the first transition fails. Native calendar recurrence and per-registration cursors support newly introduced historical cadences; equal-time occurrences retain distinct identities. Real-time execution remains explicitly unsupported.
+Scheduler construction restores registrations without running models. An explicit advancement, later registration commit or [observer clock](#real-time-observers) resumes unfinished work from durable receipts. Accepted bounds retain automatic-run intent even when the first transition fails. Native calendar recurrence and per-registration cursors support newly introduced historical cadences. Equal-time occurrences retain distinct identities.
 
 The due queue merges process intervals, event-instantiator intervals and individual boundaries.
 It is rebuilt after each commit so newly produced events can enter before the next regular tick.
@@ -168,11 +168,39 @@ parts of the contract. The remaining public-path checks include failed batches, 
 rollback and restart, and client projection.
 [Random event lifecycle testcase](../tools/validation/random-event-lifecycle/README.md)
 
+## Real-time observers
+
+An [initial observer](KIM_DEFINE_CLASSES.md#observer) can opt into wall-clock execution with
+`time.realtime: true`. With a `start` and no `end`, Runtime captures the current epoch
+millisecond at launch. It persists that cutoff with the observed grid so schedule
+negotiation and restart use the same bounds. Initialization runs the accepted finite
+intervals, including any clipped last period. When the deployed twin is ready, one clock
+per active twin advances the same scheduler through the observed end and catches up to now.
+If the initial simulation ends in the future, further steps wait for the clock to reach them.
+
+The clock wakes at the next observer step, model deadline or pending event boundary,
+whichever comes first. Processes run at period end and event instantiators at period start.
+When the observer omits `end`, Runtime saves that choice with the launch cutoff. Observer
+ticks stay on the grid anchored at `start`. A process or event schedule clipped at launch
+resumes at the cutoff and completes the remainder of its own grid interval. For example,
+a daily process starting at midnight UTC and initialized through noon runs the remaining
+12 hours at the next midnight. Launch exactly on a boundary leaves a full step ahead.
+Monthly and yearly steps follow the original calendar recurrence. Each model retains its
+accepted start and cadence, which may differ from the observer's.
+
+Explicit observer ends and older deployments without a saved indication of an omitted end
+keep their existing continuation from the initial end. Explicit model ends remain limits.
+Sampled resource plans retain their bounded coverage. The clock does not turn a static
+observation into a recurring computation.
+
+Closing the twin stops its clock. Reopening a published deployment restores committed cursors
+and catches up missed work without repeating initialization. A dispatch failure stops the
+driver and reports the error. Reconnect after correcting the cause to retry from the last
+successful commit. A long gap with a short step can require many transactions.
+
 ## Open execution contracts
 
-Real-time driving is rejected until clock switching, outage/catch-up, concurrency and operational
-stop/resume policies are defined. General distributed writeback and behavior-driven recursive
-production require separate contracts.
+General distributed writeback and behavior-driven recursive production require separate contracts.
 
 Behavior-driven create/move/retire operations need versioned mutation envelopes with stable
 identities, causal/action provenance, temporal support and base/result revisions. Occupied

@@ -247,12 +247,12 @@ concurrent execution lock, a causal history, or an exactly-once guarantee.
 timers, stopping, and schedule serialization/reconstruction. Subclasses receive emitted
 intervals through `emitEvent`. Its tests exercise those mechanics independently.
 
-The enclosing scheduler is explicitly described as a stub in its source. It creates an ordinary
-`TimeEmitter` with an empty callback, does not register the observed temporal extents with it,
-and leaves schedule reconstruction commented out. Its subscription filters out initialization;
-`handleEvent` handles only initialization. Consequently this subscription performs no temporal
-contextualization. `checkApplies` also returns true unconditionally. Successful initialization
-must not be advertised as a working time-driven twin.
+Runtime uses `TimeEmitter.nextPeriod` to compute the next bounded interval from each durable
+registration. `SchedulerImpl.advanceTo` merges due intervals and individual event boundaries.
+A [real-time project observer](OCCURRENCE.md#real-time-observers) drives the same queue after
+publication and on reconnect. Each transition runs in a fresh transaction with event-local
+geometry and advances its cursor on commit. The older Reactor subscription does not drive
+these transitions.
 
 ### Problems found and required regression cases
 
@@ -261,22 +261,15 @@ These are source-review findings unless an executed reproduction is explicitly i
 | Priority | Finding and consequence | Repair and regression case |
 |---|---|---|
 | High; fixed in this change | Neo4j incoming `getLinks` reversed endpoints; recursive `AFFECTS` traversal could visit its own target indefinitely. | Corrected graph direction; added incoming/outgoing result-adaptation regression tests. Full persisted execution still needs integration coverage. |
-| High | No temporal integration, as described above. | Wire emitter registrations and callbacks to event-local execution scopes/transactions; assert a later interval changes values and commits provenance. |
 | High | The executor cache is capped at 200; execution calls `getIfPresent`, so eviction silently skips work and returns success. Its unused loader also returns a success-only placeholder. | Reconstruct executors or fail explicitly; submit more than 200 executable observations and revisit the first. |
 | High | No visiting set or per-event shared future protects dependency recursion. Cycles can recurse indefinitely; a diamond may execute a shared dependency concurrently. | Validate dependency cycles and deduplicate each observation/version/event run; test cycle and diamond graphs. |
 | High; fixed in this change | Sequence was read from the first outgoing `AFFECTS` edge of the prerequisite rather than the specific incoming edge being traversed. | Now uses the current link's sequence; a multi-edge scheduler integration regression remains desirable. |
 | High | `TimeEmitter.register` reuses an overlapping in-phase registration without extending its range. | Merge ranges or retain separate logical registrations. An executed Java 21 probe registering `[0,4000]` then `[2000,6000]` at 1 second returned one ID and emitted only through 4000. |
 | Medium | Coalesced registrations have one ID with no reference count; `unregister` removes the shared cadence. | Separate subscriber lifetime from physical event coalescing; remove one of two subscribers. |
-| Medium | `switchToRealTime(until)` passes `until` to an emitter method whose argument is a logical starting epoch, not a termination boundary. | Define the boundary contract and translate explicitly; test a finite real-time run. |
 | Medium | Scheduler resolution is never assigned; epoch zero doubles as an unset marker. `notifyTime` assumes non-null endpoints. | Model unset/open time explicitly and update resolution; test absent, open, zero, and pre-epoch times. |
 | Medium | Replay retains all events; successful subscriptions are not retained for disposal. | Bound replay and persist a cursor; cancel subscriptions and close the emitter with the twin. |
 | Medium | Replaying non-initial events occurs when subscribing, before explicit initialization. Currently inert, this becomes an ordering hazard when handling is implemented. | Initialize or restore state before admitting replayed events; test a late subscriber. |
 | Medium | Failed dependency futures return false without preserving their causes in the first failure check. | Propagate concrete failures into the activity and scope; test a throwing prerequisite. |
-
-After wiring events, create a fresh execution transaction for each accepted event. The scope
-captured at submission may belong to a completed transaction and must not be reused as the
-mutable execution context for future callbacks. Use event-local geometry, retain source
-revisions, and define when successful execution becomes visible before advancing the cursor.
 
 ## Transactions and observation lifecycle
 

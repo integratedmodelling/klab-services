@@ -41,6 +41,8 @@ class SchedulerHistogramTest {
     var scope = mock(ServiceContextScope.class, RETURNS_DEEP_STUBS);
     when(scope.getConsequenceCause()).thenReturn(null);
     var twin = mock(DigitalTwinImpl.class);
+    OccurrenceRegistrationTest.field(twin, "knowledgeGraph",
+        mock(org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j.class));
     var transaction = twin.new TransactionImpl(Activity.of(Activity.Type.SUBMISSION), scope,
         RuntimeAsset.PROVENANCE_ASSET, canonical);
     when(scope.getCurrentTransaction()).thenReturn(transaction);

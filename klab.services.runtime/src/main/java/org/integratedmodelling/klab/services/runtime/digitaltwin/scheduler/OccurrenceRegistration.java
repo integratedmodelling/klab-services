@@ -12,6 +12,26 @@ public record OccurrenceRegistration(int version, String id, String planRevision
   public static final String METADATA_KEY = "klab.scheduler.occurrence";
   public record Schedule(int computation, OccurrenceSchedule declaration, OccurrenceSchedule.Bound bound)
       implements Serializable {}
+
+  /** Keep the accepted, possibly clipped, initial periods intact. Only inherited ends roll on. */
+  TimeEmitter.Period nextPeriod(long completed, RealtimeGrid grid) {
+    var bound = schedules.getFirst().bound();
+    if (completed < bound.end()) return TimeEmitter.nextPeriod(bound, completed);
+    if (grid == null || role == Actuator.ExecutionRole.SAMPLED_RESOURCE) return null;
+    long end = Long.MAX_VALUE;
+    for (var entry : schedules) {
+      var declaration = entry.declaration();
+      if (declaration.source() != OccurrenceSchedule.Source.CONTEXT_GEOMETRY
+          && declaration.source() != OccurrenceSchedule.Source.OBSERVER_GEOMETRY
+          && !declaration.end().isEmpty()) {
+        end = Math.min(end, java.time.Instant.parse(declaration.end()).toEpochMilli());
+      }
+    }
+    if (completed >= end) return null;
+    long next = grid.nextModelEnd(bound, completed);
+    if (next <= completed) throw new IllegalArgumentException("Non-advancing temporal cadence");
+    return new TimeEmitter.Period(completed, Math.min(next, end));
+  }
   /** Version-one registrations remain executable after an upgrade. */
   public OccurrenceRegistration(int version, String id, String planRevision,
       Actuator.ExecutionRole role, long bearerId, List<Schedule> schedules, String plan) {

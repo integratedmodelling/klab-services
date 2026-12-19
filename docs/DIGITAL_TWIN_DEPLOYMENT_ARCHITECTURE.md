@@ -68,7 +68,7 @@ The CLI opens the Runtime's standalone extent picker when the observer needs a s
 
 Runtime retains the root plan in memory for 15 minutes. Prepare requests the admitted root and its project revision. Confirm checks the revision again using a response that omits the root. The journal records ordered progress and reconciles a published graph with the confirmation after a restart. An interrupted, unpublished twin is removed and a fresh deployment can be prepared. Use the same confirmation key to recover the result of an uncertain confirmation.
 
-This local path uses the explorer and the existing Runtime context behavior admission. Observer time bounds and steps use the existing bounded simulation scheduler. Wall-clock dispatch requires Runtime scheduler support.
+This local path uses the explorer and the existing Runtime context behavior admission. Observer time bounds and steps use the bounded simulation scheduler. A [real-time observer](KIM_DEFINE_CLASSES.md#observer) also drives that scheduler from the wall clock after publication.
 
 The local restart fixture runs a grid, an observer with temporal bounds and two observations. It uses two Runtime JVMs with the same on-disk Neo4j store and fixture Resources and semantic inputs. The first JVM made two project-source requests and scanned the root once. The full fixture source response was 3,078 bytes and the confirmation response was 93 bytes. The second JVM loaded the same URL with three persisted observations and zero project-source requests or initialization submissions. Nine warm configuration reads after restart had a median of 4.33 ms. The reconnect counters for existing twins start at zero and the deployment path preserves that baseline.
 
