@@ -3,8 +3,9 @@ import StartWorkflowDialog from "../StartWorkflowDialog.vue";
 import SubmittedTextField from "../SubmittedTextField.vue";
 import { submittedTextHistory } from "../submitted-text-history";
 import { defaultStage, openFlow, type Flow } from "../workflow-model";
+import { useWorkflowRefresh } from "../use-workflow-refresh";
 import "@klab-dashboard/styles/theme.css";
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, triggerRef, useId, watch } from "vue";
 import type { DashboardContext } from "@klab-dashboard/types";
 import ResourceAttributeList from "../ResourceAttributeList.vue";
 import ResourceGeometryFields from "../ResourceGeometryFields.vue";
@@ -129,6 +130,20 @@ const descriptorDirty = computed(() => {
 });
 const dirty = computed(() => accessDirty.value || descriptorDirty.value);
 const locked = computed(() => saving.value || addingLicense.value || validating.value || !!loadingUrn.value || stale.value);
+useWorkflowRefresh(props.context.api, () => canStartWorkflow.value && resource.value
+  ? "api/v1/resource-catalog/resource/workflow-events?" + new URLSearchParams({ urn: resource.value.urn })
+  : undefined, async signal => {
+  const current = resource.value;
+  if (!current) return;
+  const { stage, reviewTier } = await api.review(current.urn, signal);
+  if (signal.aborted || current !== resource.value) return;
+  if (stage !== current.stage || reviewTier !== current.reviewTier) {
+    // Keep the descriptor identity used by in-flight validation and save operations.
+    Object.assign(current, { stage, reviewTier });
+    triggerRef(resource);
+    matches.value = matches.value.map(hit => hit.urn === current.urn ? { ...hit, stage } : hit);
+  }
+});
 const validationSections: Record<string, string> = {
   OVERVIEW: "overview", METADATA: "metadata", LICENSE: "metadata", GEOMETRY: "geometry",
   PARAMETERS: "parameters", INTERFACE: "interface", FILES: "history",
@@ -1009,7 +1024,7 @@ onBeforeUnmount(() => {
       </q-card>
     </q-dialog>
     <StartWorkflowDialog v-if="workflowAsset" :context="context" :asset="workflowAsset"
-      :endpoint="workflowEndpoint"
+      :endpoint="workflowEndpoint" :workflow-active="resource?.stage === 'REVIEWING'"
       @close="workflowAsset = ''" @created="workflowCreated" />
   </div>
 </template>

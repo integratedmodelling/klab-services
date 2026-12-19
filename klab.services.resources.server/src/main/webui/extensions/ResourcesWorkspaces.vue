@@ -13,6 +13,7 @@ import ProjectReviewPane from "../ProjectReviewPane.vue";
 import CommentPane from "../CommentPane.vue";
 import StartWorkflowDialog from "../StartWorkflowDialog.vue";
 import { defaultStage, openFlow, type Flow } from "../workflow-model";
+import { useWorkflowRefresh } from "../use-workflow-refresh";
 import type { AppliedComparison, ReviewAnchor, ReviewInput } from "@klab-dashboard/workspaces/project-review";
 import { maxCandidateBytes, type CandidateComparison } from "@klab-dashboard/workspaces/proposal-candidate";
 import {
@@ -205,16 +206,20 @@ const commentEndpoint = computed(() => project.value && url("/comments",
   source.value ? { document: source.value.document.id } : {}));
 const hasWorkflowAction = computed(() => Boolean(splitAccess.value?.canStartWorkflow || splitAccess.value?.workflows?.length));
 let accessRequest = 0;
-async function refreshSplitAccess() {
+async function refreshSplitAccess(signal?: AbortSignal) {
   const request = ++accessRequest;
   if (!commentEndpoint.value) return;
   try {
-    const access = await props.context.api.get<SplitAccess>(commentEndpoint.value.replace("/comments?", "/comments/access?"));
-    if (active && request === accessRequest) splitAccess.value = access;
-  } catch {
+    const access = await props.context.api.get<SplitAccess>(commentEndpoint.value.replace("/comments?", "/comments/access?"),
+      true, { signal, cache: "no-store" });
+    if (active && !signal?.aborted && request === accessRequest) splitAccess.value = access;
+  } catch (error) {
+    if (signal) throw error;
     if (request === accessRequest) splitAccess.value = undefined;
   }
 }
+useWorkflowRefresh(props.context.api, () => (splitMenuOpen.value || workflowStart.value) && splitAccess.value?.canStartWorkflow
+  ? url("/workflow-events", source.value ? { document: source.value.document.id } : {}) : undefined, refreshSplitAccess);
 watch(commentEndpoint, () => {
   splitAccess.value = undefined;
   commentsOpen.value = false;
@@ -1091,6 +1096,7 @@ onActivated(() => {
   void refreshSplitAccess();
 });
 onDeactivated(() => {
+  closeSplitMenu();
   clearGitChoices();
   visible.value = false;
   window.clearTimeout(expiryTimer);
@@ -1432,7 +1438,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <StartWorkflowDialog v-if="workflowStart" :context="context" :endpoint="workflowStart.endpoint"
-      :asset="workflowStart.asset" @close="workflowStart = undefined" @created="workflowCreated" />
+      :asset="workflowStart.asset" :workflow-active="splitAccess?.workflowActive"
+      @close="workflowStart = undefined" @created="workflowCreated" />
   </section>
 </template>
 

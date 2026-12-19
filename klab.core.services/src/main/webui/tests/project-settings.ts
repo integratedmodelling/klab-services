@@ -12,6 +12,7 @@ document.documentElement.dataset.theme = params.get("theme") ?? "light";
 const context = {
   auth: { authenticated: params.has("signed-in") },
   api: { ...serviceApi, get: <T>(path: string) => serviceApi.get<T>("/" + path, false),
+    events: (path: string, signal: AbortSignal) => serviceApi.events!("/" + path, signal),
     request: <T>(path: string, init?: RequestInit) => serviceApi.request<T>("/" + path, init) },
 } as DashboardContext;
 const metadata = Object.freeze({ status: "Draft", hidden: { internal: true }, custom: ["A", "B"] });

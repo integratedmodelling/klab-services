@@ -39,6 +39,7 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.multipart.MultipartFile;
 
 @RestController
@@ -70,6 +71,13 @@ public class ResourceCatalogController {
     var resource = server.klabService().catalogResource(urn, user(principal));
     if (resource == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource unavailable");
     return resource;
+  }
+
+  @GetMapping("/resource/review")
+  public ResponseEntity<ResourceCatalog.Review> review(@RequestParam String urn, Principal principal) {
+    var review = server.klabService().catalogReview(urn, user(principal));
+    if (review == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource unavailable");
+    return ResponseEntity.ok().header("Cache-Control", "private, no-store").body(review);
   }
 
   @GetMapping("/licenses")
@@ -104,6 +112,14 @@ public class ResourceCatalogController {
   public CatalogPublication.Accepted publish(
       @RequestParam String urn, @RequestBody CatalogPublication.Request request, Principal principal) {
     return publication.publish(urn, request, user(principal));
+  }
+
+  @GetMapping(value = "/resource/workflow-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+  public ResponseEntity<SseEmitter> workflowEvents(@RequestParam String urn, Principal principal) {
+    var service = server.klabService();
+    if (!service.canStartResourceWorkflow(urn, user(principal))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    return WorkflowEventStream.open(service.subscribeWorkflowChanges(
+        urn, org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE));
   }
 
   @GetMapping("/resource/workflows")

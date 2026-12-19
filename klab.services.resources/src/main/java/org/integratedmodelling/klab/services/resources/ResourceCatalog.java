@@ -38,6 +38,8 @@ public final class ResourceCatalog {
 
   private ResourceCatalog() {}
 
+  public record Review(ResourceInfo.Stage stage, int reviewTier) {}
+
   public record Hit(String urn, String label, String description, ResourceInfo.Stage stage, boolean valid) {
     static Hit from(ResourceInfo info) {
       var metadata = info.getMetadata();

@@ -101,6 +101,7 @@ import org.integratedmodelling.klab.services.resources.persistence.ModelReferenc
 import org.integratedmodelling.klab.services.resources.storage.ResourceManager;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
 import org.integratedmodelling.klab.services.resources.workflow.WorkflowManager;
+import org.integratedmodelling.klab.services.resources.workflow.WorkflowChanges;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.languages.validation.LanguageValidationScope;
 import org.jgrapht.Graph;
@@ -523,6 +524,10 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   public List<WorkflowManager.StartOption> workflowStartOptions(
       String assetUrn, KlabAsset.KnowledgeClass type, UserScope scope) {
     return workflowManager.startOptions(assetUrn, type, scope);
+  }
+
+  public WorkflowChanges.Subscription subscribeWorkflowChanges(String urn, KnowledgeClass type) {
+    return workflowManager.subscribe(urn, type);
   }
 
   public boolean canStartResourceWorkflow(String urn, UserScope scope) {
@@ -3049,6 +3054,12 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         .stream().map(ResourceCatalog.Hit::from).toList();
   }
 
+  public ResourceCatalog.Review catalogReview(String urn, UserScope scope) {
+    var status = resourcesKbox.getStatus(urn, null);
+    if (!catalogPermissions(status, scope).contains(CRUDOperation.READ)) return null;
+    return new ResourceCatalog.Review(status.getStage(), status.getReviewStatus());
+  }
+
   public synchronized ResourceCatalog.Detail catalogResource(String urn, UserScope scope) {
     var status = resourcesKbox.getStatus(urn, null);
     var permissions = catalogPermissions(status, scope);
@@ -4189,6 +4200,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
           initial.setPermissionsOwnerUrn(authoritativeUrn);
           workflowManager.createFlow(workflowId, initial, scope);
         } catch (RuntimeException workflowFailure) {
+          workflowManager.resourcePublished(authoritativeUrn);
           result
               .getNotifications()
               .add(
@@ -4198,6 +4210,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
                           + " could not be started: "
                           + workflowFailure.getMessage()));
         }
+      } else {
+        // Publication itself sets REVIEWING even when it does not create a flow.
+        workflowManager.resourcePublished(authoritativeUrn);
       }
     }
     return result;

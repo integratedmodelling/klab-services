@@ -79,6 +79,21 @@ class ResourceCatalogTest {
     when(store.getResource(URN, Version.ANY_VERSION)).thenReturn(descriptor);
   }
 
+  @Test void catalogReviewUsesOnlyTheAuthorizedHeader() throws Exception {
+    var reader = user("reader", CRUDOperation.READ);
+    status.setStage(ResourceInfo.Stage.REVIEWING);
+    status.setReviewStatus(1);
+    var review = provider.catalogReview(URN, reader);
+    assertEquals(new ResourceCatalog.Review(ResourceInfo.Stage.REVIEWING, 1), review);
+    assertEquals(2, JSON.valueToTree(review).size());
+    verify(store).getStatus(URN, null);
+    status.setStage(ResourceInfo.Stage.REVIEWED);
+    status.setReviewStatus(2);
+    assertEquals(new ResourceCatalog.Review(ResourceInfo.Stage.REVIEWED, 2), provider.catalogReview(URN, reader));
+    assertNull(provider.catalogReview(URN, user("outsider", CRUDOperation.READ)));
+    verify(store, never()).getResource(anyString(), any());
+  }
+
   @Test void catalogSearchUsesOnlyTheSavedValidityFlag() {
     var administrator = user("administrator", CRUDOperation.ADMINISTER);
     var incomplete = new ResourceInfo();
@@ -298,7 +313,8 @@ class ResourceCatalogTest {
       assertEquals(authoritativeUrn, initial.getValue().getAssetUrn());
       assertEquals("editing", initial.getValue().getSchemaId());
     } else {
-      verifyNoInteractions(workflowManager);
+      verify(workflowManager).resourcePublished(authoritativeUrn);
+      verifyNoMoreInteractions(workflowManager);
     }
   }
 

@@ -35,17 +35,30 @@ lookup. Stage edits and transitions still make zero asset-flow lookups.
 
 In Workspaces, **Split view** disables **Start workflow** while the selected project or document
 has an active flow. A project review leaves its documents available for separate review. Closed
-flows and other visible reviews remain accessible through **Workflows**. Use **Reload from
-service** to refresh the selection after a review changes elsewhere. This refresh makes one
-access request. Each access check still uses one lookup for the project and selected document
-together.
+flows and other visible reviews remain accessible through **Workflows**.
+
+While **Start workflow** is visible, including in the chooser, the dashboard subscribes to
+server-sent events for the selected asset. The service checks editor access and matches
+subscriptions by asset URN and knowledge class. The stream sends only a refresh signal on
+connection and when a review starts, closes, reopens or is deleted. Publication also signals
+when it marks a resource as **Reviewing** without starting a flow.
+
+Each signal triggers a fresh authorized read. Workspaces uses the existing access check.
+Resource Catalog reads the stage and review tier from the catalog header. This leaves drafts
+and validation results intact. An idle minute after connection now takes zero review status
+requests, down from six. Keepalive comments require no catalog or workflow lookups.
+
+Hidden pages disconnect. Returning to the page or reconnecting after a network interruption
+refreshes the current state without replaying missed events. The server limits connections to
+15 minutes so that reconnecting clients renew authorization. Subscriptions are local to the
+Resources service process. A reverse proxy must pass streaming responses without buffering.
 
 Removing a resource from the catalog also removes its active flows and their attachments. Closed
 flows remain in history and cannot be reopened while the resource is absent. The service checks
 delete permission and the supplied resource revision before looking up flows. Deletion adds one
 indexed lookup per resource (previously zero), even when several reviews exist. This finds
 reviews missing from the catalog summary without scanning unrelated flows. The editor uses the
-stage already present in the catalog response, so the button adds no requests.
+stage already present in the catalog response for the initial button state.
 
 Deleting a project also removes its active reviews and the active reviews of its documents,
 including their attachments. A project deletion adds one streaming pass over the workflows

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { installWorkflowEvents, workflowEvent } from "./workflow-events";
 
 const metadata = {
   "citation": "Original",
@@ -199,6 +200,7 @@ test("shows review activity on the right of each associated workspace tree item"
 
 
 async function discussionFixture(page: Page, mode: "community" | "none" | "workflow" = "community", anchored = false) {
+  if (mode === "workflow") await installWorkflowEvents(page);
   const reviews = { project: false, document: false };
   const document = { id: "ONTOLOGY:habitat", label: "Habitat", path: "src/habitat.kwv", urn: "demo.habitat",
     type: "ONTOLOGY", language: "kwv", extension: "kwv", errors: 0, warnings: 0 };
@@ -302,6 +304,38 @@ test("opens an empty community discussion and keeps resolved replies in history"
   await expect(page.getByText(/Resolved by alice/)).toBeVisible();
 });
 
+test("tracks external review changes while the workspace workflow menu is visible", async ({ page }) => {
+  await page.clock.install();
+  const reviews = await discussionFixture(page, "workflow");
+  const split = page.getByRole("button", { name: "Split view", exact: true });
+  const start = page.getByRole("button", { name: "Start workflow", exact: true });
+  let checks = 0;
+  page.on("request", request => { if (request.url().includes("/comments/access?")) checks++; });
+  reviews.document = true;
+  await split.click();
+  await expect(start).toBeDisabled();
+  reviews.document = false;
+  await workflowEvent(page, ":keepalive\n\n");
+  await page.clock.fastForward(60_000);
+  expect(checks).toBe(1);
+  await workflowEvent(page, "data:ref");
+  await workflowEvent(page, "resh\r\n\r\n");
+  await expect(start).toBeEnabled();
+  await split.click();
+  await workflowEvent(page);
+  await page.clock.fastForward(30_000);
+  expect(checks).toBe(2);
+
+  await page.getByRole("button", { name: "sample.project", exact: true }).click();
+  await expect(split).toBeEnabled();
+  reviews.project = true;
+  await split.click();
+  await expect(start).toBeDisabled();
+  reviews.project = false;
+  await workflowEvent(page);
+  await expect(start).toBeEnabled();
+});
+
 test("disables Start workflow only for the project or document under review", async ({ page }) => {
   const reviews = await discussionFixture(page, "workflow");
   const split = page.getByRole("button", { name: "Split view", exact: true });
@@ -334,7 +368,7 @@ test("authorizes workflow creation from the selected workspace document", async 
   await discussionFixture(page, "none");
   await expect(page.getByRole("button", { name: "Split view", exact: true })).toHaveCount(0);
   await page.unroute("**/api/v1/workspaces**");
-  await discussionFixture(page, "workflow");
+  const reviews = await discussionFixture(page, "workflow");
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   await expect(page.getByRole("button", { name: "Comment", exact: true })).toHaveCount(0);
   await page.route("**/ui/workflows?**", route => route.fulfill({ body: "Workflow destination" }));
@@ -342,7 +376,15 @@ test("authorizes workflow creation from the selected workspace document", async 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue("workflow:ontology-review-pilot");
   await dialog.getByLabel("Stage title").fill("Habitat review");
-  await dialog.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const submit = dialog.getByRole("button", { name: "Start workflow", exact: true });
+  reviews.document = true;
+  await workflowEvent(page);
+  await expect(submit).toBeDisabled();
+  reviews.document = false;
+  await workflowEvent(page);
+  await expect(submit).toBeEnabled();
+  await expect(dialog.getByLabel("Stage title")).toHaveValue("Habitat review");
+  await submit.click();
   await expect(page).toHaveURL(/ui\/workflows\?flow=created-flow&stage=bootstrap-stage/);
 });
 

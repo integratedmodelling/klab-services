@@ -55,6 +55,20 @@ public class WorkflowManager {
 
   private static final String WORKFLOW_INDEX = "workflows/index.txt";
   private final WorkflowStore kbox;
+  private final WorkflowChanges changes = new WorkflowChanges();
+
+  public WorkflowChanges.Subscription subscribe(String urn, KlabAsset.KnowledgeClass type) {
+    return changes.subscribe(urn, type);
+  }
+
+  public void resourcePublished(String urn) {
+    changes.changed(urn, KlabAsset.KnowledgeClass.RESOURCE);
+  }
+
+  private void workflowChanged(Flow flow) {
+    changes.changed(flow.getAssetUrn(), flow.getAssetType());
+  }
+
   private WorkflowBehaviorBridge behaviorBridge = new WorkflowBehaviorBridge();
 
   public void setBehaviorBridge(WorkflowBehaviorBridge bridge) { this.behaviorBridge = Objects.requireNonNull(bridge); }
@@ -347,6 +361,7 @@ public class WorkflowManager {
         throw new KlabIllegalStateException("Cannot persist flow " + flow.getId());
       behaviorAttachments.committed();
       synchronizeResourceInfo(flow, workflow);
+      workflowChanged(flow);
       notifyStageCreated(
           flow,
           initial,
@@ -417,6 +432,7 @@ public class WorkflowManager {
       }
 
       behaviorAttachments.committed();
+      workflowChanged(flow);
       notifyStageCreated(flow, initial, workflow, initialSchema, scope);
       if (request.getTransition() != null) {
         var targetId = request.getTransition().getTargetState().getId();
@@ -555,6 +571,7 @@ public class WorkflowManager {
     flow.getCurrentStateIds().add(stateId);
     flow.setStatus(Flow.Status.ACTIVE);
     persistMutation(flow, workflow);
+    workflowChanged(flow);
     return project(flow, workflow, participant);
   }
 
@@ -684,6 +701,7 @@ public class WorkflowManager {
     deleteAggregate(flow);
     boolean payloadCleanup = deletePayloads(flow);
     boolean catalogCleanup = kbox.removeResourceInfoForFlow(flow);
+    workflowChanged(flow);
     if (!payloadCleanup || !catalogCleanup)
       throw new KlabIllegalStateException(
           "Flow was deleted, but attachment or resource catalog cleanup did not complete");
@@ -774,6 +792,7 @@ public class WorkflowManager {
     for (var flow : removed) {
       cleaned &= deletePayloads(flow);
       if (!removesStatus) cleaned &= kbox.removeResourceInfoForFlow(flow);
+      workflowChanged(flow);
     }
     if (!cleaned)
       throw new KlabIllegalStateException("Asset and reviews were deleted, but cleanup did not complete");
@@ -1699,6 +1718,7 @@ public class WorkflowManager {
       throw new KlabIllegalStateException("Workflow revision conflict or conditional persistence failed");
     if (attachments != null) attachments.committed();
     synchronizeResourceInfo(flow, workflow);
+    if (flow.getStatus() == Flow.Status.CLOSED) workflowChanged(flow);
   }
 
   private void synchronizeResourceInfo(Flow flow, Workflow workflow) {

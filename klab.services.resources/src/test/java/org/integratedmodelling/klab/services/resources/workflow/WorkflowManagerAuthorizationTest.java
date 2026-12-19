@@ -480,6 +480,42 @@ class WorkflowManagerAuthorizationTest {
   }
 
   @Test
+  void notifiesOnlySubscribersOfCommittedWorkflowChanges() throws Exception {
+    var store = new MemoryStore();
+    var manager = new WorkflowManager(store);
+    var editor = scope("editor", "EDITOR", "*");
+    var admin = scope("admin", "ADMIN");
+    var asset = initial();
+    var now = java.util.concurrent.TimeUnit.MILLISECONDS;
+    var detached = manager.subscribe(asset.getAssetUrn(), asset.getAssetType());
+    detached.close();
+    try (var events = manager.subscribe(asset.getAssetUrn(), asset.getAssetType());
+         var other = manager.subscribe("other", asset.getAssetType());
+         var project = manager.subscribe(asset.getAssetUrn(), KlabAsset.KnowledgeClass.PROJECT)) {
+      var flow = manager.createFlow("resource-review", asset, editor);
+      assertTrue(events.awaitChange(0, now));
+      assertThrows(WorkflowManager.ActiveWorkflowException.class,
+          () -> manager.createFlow("resource-review", initial(), editor));
+      assertFalse(events.awaitChange(0, now));
+      var request = new FlowImpl.TransitionRequestImpl();
+      request.setSourceStateId(flow.getCurrentStateIds().iterator().next());
+      request.setExpectedRevision(flow.getRevision());
+      request.setTransitionId("fast-track-accept");
+      request.setMetadata(Map.of("comment", "Accepted"));
+      manager.transition(flow.getId(), request, editor);
+      assertTrue(events.awaitChange(0, now));
+      manager.reopenFlow(flow.getId(), admin);
+      assertTrue(events.awaitChange(0, now));
+      manager.deleteFlow(flow.getId(), admin);
+      assertTrue(events.awaitChange(0, now));
+      assertFalse(detached.awaitChange(0, now));
+      assertFalse(other.awaitChange(0, now));
+      assertFalse(project.awaitChange(0, now));
+      assertEquals(3, store.assetFlowLookups);
+    }
+  }
+
+  @Test
   void resourceReviewRecordsEditorialDecisionsAndExcludesOtherActiveWorkflows() {
     var store = new MemoryStore();
     var manager = new WorkflowManager(store);

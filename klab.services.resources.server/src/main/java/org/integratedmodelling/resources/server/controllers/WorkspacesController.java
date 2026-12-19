@@ -51,6 +51,9 @@ import org.integratedmodelling.klab.modeler.model.NavigableWorkspace;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.integratedmodelling.klab.services.resources.storage.ReviewSubmission;
 import org.integratedmodelling.klab.services.resources.storage.WorkspaceManager;
 import org.integratedmodelling.resources.server.ResourcesServer;
@@ -545,6 +548,13 @@ public class WorkspacesController {
             || authorization.isAuthenticated() && authorization.isLocal()
                 && authorization.getRoles().contains(Role.ROLE_ADMINISTRATOR))) return scope;
     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+  }
+
+  @GetMapping(value = "/workflow-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+  public ResponseEntity<SseEmitter> workflowEvents(@RequestParam String workspace, @RequestParam String project,
+      @RequestParam(required = false) String document, Principal principal) {
+    var asset = workflowAsset(workspace, project, document, user(principal));
+    return WorkflowEventStream.open(service().subscribeWorkflowChanges(asset.getUrn(), KlabAsset.classify(asset)));
   }
 
   @GetMapping("/workflows")

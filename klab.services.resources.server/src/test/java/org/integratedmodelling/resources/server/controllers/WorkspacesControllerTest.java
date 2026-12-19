@@ -164,6 +164,27 @@ class WorkspacesControllerTest {
   }
 
   @Test
+  void streamsOnlyRefreshSignalsForTheAuthorizedDocument() throws Exception {
+    var visible = workspace();
+    var document = visible.getProjects().iterator().next().getOntologies().getFirst();
+    when(service.retrieveWorkspace("work", scope)).thenReturn(visible);
+    var request = get("/api/v1/workspaces/workflow-events").param("workspace", "work")
+        .param("project", "project").param("document", WorkspacesController.id(document))
+        .principal(principal).accept(MediaType.TEXT_EVENT_STREAM);
+    mvc.perform(request).andExpect(status().isForbidden());
+    verify(service, never()).subscribeWorkflowChanges(any(), any());
+    when(service.canEditProject("project", scope)).thenReturn(true);
+    var events = mock(org.integratedmodelling.klab.services.resources.workflow.WorkflowChanges.Subscription.class);
+    when(service.subscribeWorkflowChanges(document.getUrn(), KnowledgeClass.ONTOLOGY)).thenReturn(events);
+    when(events.awaitChange(anyLong(), any())).thenReturn(true).thenThrow(new InterruptedException());
+    var result = mvc.perform(request).andExpect(status().isOk()).andReturn();
+    verify(events, timeout(2000)).close();
+    org.junit.jupiter.api.Assertions.assertEquals("data:refresh\n\ndata:refresh\n\n",
+        result.getResponse().getContentAsString());
+    result.getRequest().getAsyncContext().complete();
+  }
+
+  @Test
   void startsAWorkflowOnlyForTheAuthorizedWorkspaceDocument() throws Exception {
     var visible = workspace();
     var ontology = visible.getProjects().iterator().next().getOntologies().getFirst();

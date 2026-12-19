@@ -9,6 +9,7 @@ export interface ServiceApi {
   get<T = Record<string, unknown>>(path: string, authenticated?: boolean, init?: RequestInit): Promise<T>;
   request<T = unknown>(path: string, init?: ServiceRequestInit): Promise<T>;
   text?(path: string, init?: RequestInit): Promise<string>;
+  events?(path: string, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
 }
 
 async function send(path: string, init: ServiceRequestInit = {},
@@ -47,6 +48,15 @@ async function request<T>(path: string, init: ServiceRequestInit = {}, authentic
 }
 
 export const serviceApi: ServiceApi = {
+  // Native EventSource cannot send the dashboard's bearer header.
+  events: async (path, signal) => {
+    const response = await send(path, { headers: { Accept: "text/event-stream" }, signal, cache: "no-store" });
+    if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      await response.body?.cancel();
+      throw new Error("Expected an event stream");
+    }
+    return response.body;
+  },
   get: (path, authenticated, init) => request(path, init, authenticated),
   request,
   text: async (path, init = {}) => {

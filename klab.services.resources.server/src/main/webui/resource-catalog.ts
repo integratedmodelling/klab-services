@@ -88,6 +88,9 @@ export const catalogApi = (api: ServiceApi) => ({
     api.get<CatalogHit[]>(`${root}?${new URLSearchParams({ q })}`, true, { signal }),
   open: (urn: string, signal?: AbortSignal) =>
     api.get<CatalogResource>(`${root}/resource?${urnQuery(urn)}`, true, { signal }),
+  review: (urn: string, signal: AbortSignal) =>
+    api.get<Pick<CatalogResource, "stage" | "reviewTier">>(`${root}/resource/review?${urnQuery(urn)}`,
+      true, { signal, cache: "no-store" }),
   licenses: (signal: AbortSignal) =>
     api.get<LicenseCatalog>(`${root}/licenses`, true, { signal }),
   addLicense: (preset: LicensePreset) =>

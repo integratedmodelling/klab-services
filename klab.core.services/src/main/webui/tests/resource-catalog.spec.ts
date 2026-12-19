@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { installWorkflowEvents, workflowEvent } from "./workflow-events";
 import { readFileSync } from "node:fs";
 
 const builtInLicenses: Array<{ value: string }> = JSON.parse(readFileSync(new URL(
@@ -10,6 +11,7 @@ const second = "resources:water:monitoring:river-level";
 
 async function dashboard(page: Page, permissions: string[], resourceReviewEnabled = false, canPublish = false,
     defaultEditor: string | null = null, username = "fixture", sourceUrn = urn) {
+  if (resourceReviewEnabled) await installWorkflowEvents(page);
   const requests: string[] = [];
   const writes: unknown[] = [];
   const presets = [...builtInLicenses];
@@ -58,6 +60,10 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
     const url = new URL(request.url());
     const operation = request.method();
     requests.push(operation + " " + url.pathname);
+    if (url.pathname.endsWith("/resource/review")) {
+      const selected = url.searchParams.get("urn") === sourceUrn;
+      return route.fulfill({ json: { stage: selected ? resource.stage : "STAGING", reviewTier: selected ? resource.reviewTier : 0 } });
+    }
     if (url.pathname.endsWith("/licenses")) {
       const canAdd = permissions.includes("CREATE") || permissions.includes("ADMINISTER");
       if (operation === "GET") return route.fulfill({ json: { presets, canAdd } });
@@ -546,6 +552,73 @@ async function findRiver(page: Page) {
   await expect(otherResult.getByText(second, { exact: true })).toHaveCSS("font-weight", "400");
   return search;
 }
+
+test("tracks remote reviews without reloading or validating the resource draft", async ({ page }) => {
+  await page.clock.install();
+  const { requests, resource } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA"], true);
+  await (await findRiver(page)).press("Enter");
+  const start = page.getByRole("button", { name: "Start workflow", exact: true });
+  await expect(start).toBeEnabled();
+  await page.getByRole("tab", { name: "Metadata & license", exact: true }).click();
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  await description.fill("Unsaved measurements");
+  await expect.poll(() => requests.filter(path => path.endsWith("/review")).length).toBe(1);
+  const before = requests.length;
+  resource.stage = "REVIEWING";
+  resource.reviewTier = 1;
+  await page.clock.fastForward(60_000);
+  expect(requests.slice(before)).toEqual([]);
+  await workflowEvent(page);
+  await expect(start).toBeDisabled();
+  await expect(page.getByText("Reviewing", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.fastForward(30_000);
+  expect(requests.slice(before)).toEqual(["GET /api/v1/resource-catalog/resource/review"]);
+  resource.stage = "REVIEWED";
+  resource.reviewTier = 2;
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(start).toBeEnabled();
+  await expect(page.getByText("Reviewed", { exact: true })).toBeVisible();
+  await expect(description).toHaveValue("Unsaved measurements");
+  expect(requests.slice(before)).toEqual(Array(2).fill("GET /api/v1/resource-catalog/resource/review"));
+  resource.stage = "REVIEWING";
+  await workflowEvent(page, "disconnect");
+  await page.clock.fastForward(1500);
+  await expect(start).toBeDisabled();
+  expect(requests.slice(before)).toEqual(Array(3).fill("GET /api/v1/resource-catalog/resource/review"));
+});
+
+test("ignores an outstanding review check after switching resources", async ({ page }) => {
+  await page.clock.install();
+  await dashboard(page, ["READ", "UPDATE"], true);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let checks = 0;
+  await page.route("**/resource-catalog/resource/review?*", async route => {
+    if (new URL(route.request().url()).searchParams.get("urn") === second) return route.fallback();
+    checks++;
+    await delayed;
+    await route.fulfill({ json: { stage: "REVIEWING", reviewTier: 1 } });
+  });
+  await (await findRiver(page)).press("Enter");
+  const start = page.getByRole("button", { name: "Start workflow", exact: true });
+  await expect(start).toBeEnabled();
+  await expect.poll(() => checks).toBe(1);
+  await workflowEvent(page);
+  await page.clock.fastForward(20_000);
+  await findRiver(page);
+  await page.getByRole("option", { name: /River level/ }).click();
+  await expect(page.getByText(second, { exact: true }).first()).toBeVisible();
+  release();
+  expect(checks).toBe(1);
+  await expect(start).toBeEnabled();
+});
 
 test("disables workflow creation while reviewing and enables it for the next staged resource", async ({ page }) => {
   const { requests, resource } = await dashboard(page, ["READ", "UPDATE", "ADMINISTER"], true);

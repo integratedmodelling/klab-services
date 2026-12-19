@@ -9,7 +9,7 @@ import FlowChartViewer from "@klab-dashboard/components/FlowChartViewer.vue";
 import type { FlowChart } from "@klab-dashboard/flowchart/model";
 import { label, type Flow, type StartOption } from "./workflow-model";
 
-const props = defineProps<{ context: DashboardContext; endpoint: string; asset: string }>();
+const props = defineProps<{ context: DashboardContext; endpoint: string; asset: string; workflowActive?: boolean }>();
 const emit = defineEmits<{ close: []; created: [Flow] }>();
 const options = ref<StartOption[]>([]);
 const workflow = ref(""), stage = ref(""), title = ref(""), description = ref("");
@@ -49,7 +49,7 @@ async function load() {
   finally { loading.value = false; }
 }
 async function start() {
-  if (!workflow.value || !stage.value || !title.value.trim() || writing.value || uncertain.value || active.value) return;
+  if (!workflow.value || !stage.value || !title.value.trim() || writing.value || uncertain.value || active.value || props.workflowActive) return;
   const history = submittedTextHistory(props.context.auth);
   const details = { workflow: workflow.value, stage: stage.value, title: title.value.trim(), description: description.value.trim() };
   writing.value = true;
@@ -71,6 +71,13 @@ async function start() {
     handleError(cause);
   } finally { writing.value = false; }
 }
+watch(() => props.workflowActive, reviewing => {
+  if (reviewing === false && active.value) {
+    active.value = false;
+    error.value = "";
+    if (!options.value.length) void load();
+  }
+});
 onMounted(load);
 </script>
 
@@ -85,6 +92,7 @@ onMounted(load);
             <p class="asset">{{ asset }}</p>
           </div>
           <p v-if="error" class="workflow-error" role="alert">{{ error }}</p>
+          <p v-else-if="workflowActive && !writing" role="status">This asset already has an active workflow.</p>
           <p v-if="uncertain" role="status">Creation could not be confirmed. Check Workflows for the saved stage before starting another.</p>
           <p v-if="loading" role="status">Checking workflow availability…</p>
           <p v-else-if="!options.length && !error">No workflows are available for this asset.</p>
@@ -115,7 +123,7 @@ onMounted(load);
           <q-btn v-if="error && !options.length && !active" flat no-caps label="Refresh workflows" :loading="loading" @click="load" />
           <q-btn v-if="uncertain || active" flat no-caps label="Open Workflows" :href="workbenchUrl" />
           <q-btn v-else-if="options.length" unelevated no-caps color="primary" label="Start workflow" type="submit"
-            :disable="!selected || !stage || !title.trim()" :loading="writing" />
+            :disable="workflowActive || !selected || !stage || !title.trim()" :loading="writing" />
         </q-card-actions>
       </form>
     </q-card>
