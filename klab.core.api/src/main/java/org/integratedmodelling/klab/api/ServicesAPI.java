@@ -548,6 +548,8 @@ public interface ServicesAPI {
      */
     String INSTANTIATE_AGENT = API_BASE + "/instantiate/agent";
     String GET_CONTEXT_AGENT = API_BASE + "/context/agent";
+    String EXPORT_DATAFLOW = API_BASE + "/context/dataflow.obs";
+    String EXPORT_DATAFLOW_SNAPSHOT = API_BASE + "/context/dataflow";
     String GET_OBSERVATION_AGENT = API_BASE + "/observation/{id}/agent";
 
     /**

@@ -70,6 +70,19 @@ public class RuntimeServerController {
 
   @Autowired private RuntimeServer runtimeService;
 
+  @GetMapping(value = ServicesAPI.RUNTIME.EXPORT_DATAFLOW, produces = "text/plain;charset=UTF-8")
+  @Operation(summary = "Export the committed digital twin as an executable observation document")
+  public String exportDataflow(Principal principal) {
+    return runtimeService.klabService().exportDataflow(bindingScope(principal));
+  }
+
+  @GetMapping(ServicesAPI.RUNTIME.EXPORT_DATAFLOW_SNAPSHOT)
+  @Operation(summary = "Export a committed dataflow and its original catalog attribution")
+  public org.integratedmodelling.klab.api.services.runtime.DataflowExport exportDataflowSnapshot(
+      Principal principal) {
+    return runtimeService.klabService().exportDataflowSnapshot(bindingScope(principal));
+  }
+
   @GetMapping(ServicesAPI.RUNTIME.GET_CONTEXT_AGENT)
   @Operation(summary = "Retrieve the live behavior handle of the digital twin")
   public Agent getContextAgent(Principal principal) {

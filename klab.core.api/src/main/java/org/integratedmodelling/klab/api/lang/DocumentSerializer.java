@@ -6,9 +6,7 @@ package org.integratedmodelling.klab.api.lang;
  * reject unsupported required fields or node kinds rather than omit them. The returned string is
  * source, not a Resource registration or an assurance that dependencies are available.
  *
- * <p>No dataflow implementation is registered yet. Source round-trip tests against the deployed
- * grammar are required before exposing an implementation as an export capability. Comment/trivia
- * preservation is a separate concern from this semantic, canonical serializer.
+ * <p>Comment/trivia preservation is a separate concern from this semantic, canonical serializer.
  */
 @FunctionalInterface
 public interface DocumentSerializer<T> {

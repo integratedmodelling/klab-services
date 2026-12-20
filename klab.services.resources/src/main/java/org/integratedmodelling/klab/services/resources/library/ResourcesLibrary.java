@@ -1,6 +1,8 @@
 package org.integratedmodelling.klab.services.resources.library;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -12,11 +14,15 @@ import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.Urn;
+import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.adapters.Importer;
+import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.extension.Library;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 import org.integratedmodelling.klab.services.resources.ResourceCatalogValidator;
 import org.integratedmodelling.klab.services.resources.ResourcesProvider;
 
@@ -25,6 +31,25 @@ import org.integratedmodelling.klab.services.resources.ResourcesProvider;
     description = "Import and export of k.LAB resources",
     version = Version.CURRENT)
 public class ResourcesLibrary {
+
+  @Importer(
+      schema = "dataflow",
+      knowledgeClass = KlabAsset.KnowledgeClass.RESOURCE,
+      description = "Import an observation-language replay dataflow as a resource",
+      mediaType = "text/plain",
+      fileExtensions = "obs")
+  public static ResourceSet importDataflow(
+      File file, ServiceCall call, ResourcesProvider service, UserScope scope) {
+    try {
+      var urn = call.getParameters().get("URN", String.class);
+      var resource = DataflowAdapter.fromSource(
+          urn == null ? Urn.UNDEFINED_URN : urn, Files.readString(file.toPath()));
+      ((ResourceImpl) resource).setServiceId(service.serviceId());
+      return service.ingestResource(resource, scope);
+    } catch (IOException | IllegalArgumentException invalid) {
+      return ResourceSet.empty(Notification.error("Cannot import dataflow: " + invalid.getMessage()));
+    }
+  }
 
   @Importer(
       schema = "legacy.files",

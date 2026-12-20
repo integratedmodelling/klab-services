@@ -330,6 +330,17 @@ public interface RuntimeService extends KlabService {
     }
   }
 
+  /** Canonical observation-language source for the complete committed twin, or fail on gaps. */
+  default String exportDataflow(ContextScope scope) {
+    throw new UnsupportedOperationException("This Runtime does not support dataflow export");
+  }
+
+  /** Export one committed reconstruction with the provenance needed for a local resource. */
+  default org.integratedmodelling.klab.api.services.runtime.DataflowExport exportDataflowSnapshot(
+      ContextScope scope) {
+    throw new UnsupportedOperationException("This Runtime does not support dataflow snapshots");
+  }
+
   /** Current handle of the configured twin behavior for its original principal, or null. */
   default Agent getContextAgent(ContextScope scope) { return null; }
 

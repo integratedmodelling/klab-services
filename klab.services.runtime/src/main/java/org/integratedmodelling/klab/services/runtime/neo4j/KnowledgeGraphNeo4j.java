@@ -98,6 +98,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   private static final Set<String> OBSERVATION_PROPERTIES =
       Set.of(
           Queries.OWNER_CONTEXT,
+          SUPPLIED_VALUE,
           "templateOrigin",
           "inputRevision",
           "inputInstant",
@@ -3319,86 +3320,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         instance.setParentTransientId(node.get("parentTransientId").asLong(0));
         ret.add((T) instance);
       } else if (Actuator.class.isAssignableFrom(cls)) {
-        var instance =
-            node.get("operationPlan").isNull()
-                ? new ActuatorImpl()
-                : (ActuatorImpl)
-                    Utils.Json.parseObject(node.get("operationPlan").asString(), Actuator.class);
-        if (!node.get(GraphModel.Fields.OPERATION_OBSERVABLE).isNull()) {
-          instance.setOperationObservable(
-              restoreObservable(node.get(GraphModel.Fields.OPERATION_OBSERVABLE).asString(), scope));
-        }
-        instance.setId(node.get(GraphModel.Fields.ID).asLong());
-        instance.setParentId(node.get(GraphModel.Fields.PARENT_ID).asLong(-1));
-        instance.setName(node.get(GraphModel.Fields.NAME).asString(null));
-        instance.setStrategyUrn(node.get(GraphModel.Fields.STRATEGY).asString(null));
-        instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt(0));
-        if (!node.get(GraphModel.Fields.TYPE).isNull()) {
-          instance.setType(
-              org.integratedmodelling.klab.api.knowledge.Artifact.Type.valueOf(
-                  node.get(GraphModel.Fields.TYPE).asString()));
-        }
-        if (!node.get(GraphModel.Fields.ACTUATOR_TYPE).isNull()) {
-          instance.setActuatorType(
-              Actuator.Type.valueOf(node.get(GraphModel.Fields.ACTUATOR_TYPE).asString()));
-        }
-        if (!node.get(GraphModel.Fields.COVERAGE).isNull()) {
-          instance.setCoverage(Geometry.create(node.get(GraphModel.Fields.COVERAGE).asString()));
-        }
-        if (!node.get(GraphModel.Fields.RESOLVED_GEOMETRY).isNull()) {
-          instance.setResolvedGeometry(
-              Geometry.create(node.get(GraphModel.Fields.RESOLVED_GEOMETRY).asString()));
-        }
-        instance.setResolvedCoverage(node.get(GraphModel.Fields.RESOLVED_COVERAGE).asDouble(0));
-        // Legacy textual computations are not a lossless executable representation. Leave them
-        // unavailable rather than fabricating runnable calls from incomplete historical nodes.
-        if (node.get(GraphModel.Fields.ACTUATOR_SCHEMA_VERSION).asInt(0) == 1) {
-          if (!node.get(GraphModel.Fields.EXECUTION_ROLE).isNull()) {
-            instance.setExecutionRole(
-                Actuator.ExecutionRole.valueOf(
-                    node.get(GraphModel.Fields.EXECUTION_ROLE).asString()));
-          }
-          if (!node.get(GraphModel.Fields.OCCURRENCE_SCHEDULES_JSON).isNull()) {
-            for (var json :
-                node.get(GraphModel.Fields.OCCURRENCE_SCHEDULES_JSON)
-                    .asList(value -> value.asString())) {
-              var entry =
-                  Utils.Json.parseObject(
-                      json,
-                      org.integratedmodelling.klab.api.digitaltwin.OccurrenceSchedule.Computation
-                          .class);
-              instance.getOccurrenceSchedules().put(entry.index(), entry.schedule());
-            }
-          }
-          if (!node.get(GraphModel.Fields.DATA_JSON).isNull()) {
-            instance.setData(
-                Utils.Json.parseObject(
-                    node.get(GraphModel.Fields.DATA_JSON).asString(), Parameters.class));
-          }
-          instance.setComputation(
-              node.get(GraphModel.Fields.COMPUTATION_JSON)
-                  .asList(
-                      value ->
-                          Utils.Json.parseObject(
-                              value.asString(),
-                              org.integratedmodelling.klab.api.lang.ServiceCall.class)));
-          if (!node.get(GraphModel.Fields.ANNOTATIONS_JSON).isNull()) {
-            instance.setAnnotations(
-                node.get(GraphModel.Fields.ANNOTATIONS_JSON)
-                    .asList(
-                        value ->
-                            Utils.Json.parseObject(
-                                value.asString(),
-                                org.integratedmodelling.klab.api.lang.Annotation.class)));
-          }
-          if (!node.get(GraphModel.Fields.SHARDING_STRATEGY_JSON).isNull()) {
-            instance.setShardingStrategy(
-                Utils.Json.parseObject(
-                    node.get(GraphModel.Fields.SHARDING_STRATEGY_JSON).asString(),
-                    Data.ShardingStrategy.class));
-          }
-        }
-        ret.add((T) instance);
+        ret.add((T) restoreActuatorProperties(node, scope));
       } else if (Plan.class.isAssignableFrom(cls)) {
         var instance = new PlanImpl();
         instance.setId(node.get(GraphModel.Fields.ID).asLong());
@@ -3509,14 +3431,123 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     return node.get("templateOrigin").asString(null); // Legacy frozen bases.
   }
 
+  @SuppressWarnings("unchecked")
+  ActuatorImpl restoreActuatorProperties(Value node, Scope scope) {
+    return restoreActuatorProperties(node, scope, null);
+  }
+
+  ActuatorImpl restoreActuatorProperties(Value node, Scope scope,
+      Map<String, org.integratedmodelling.klab.api.knowledge.Observable> exportMeanings) {
+    var instance =
+        node.get("operationPlan").isNull()
+            ? new ActuatorImpl()
+            : (ActuatorImpl)
+                Utils.Json.parseObject(node.get("operationPlan").asString(), Actuator.class);
+    if (!node.get(GraphModel.Fields.OPERATION_OBSERVABLE).isNull()) {
+      var source = node.get(GraphModel.Fields.OPERATION_OBSERVABLE).asString();
+      instance.setOperationObservable(exportMeanings == null ? restoreObservable(source, scope)
+          : exportMeanings.computeIfAbsent(source, key -> restoreObservable(key, scope)));
+    }
+    instance.setId(node.get(GraphModel.Fields.ID).asLong());
+    instance.setParentId(node.get(GraphModel.Fields.PARENT_ID).asLong(-1));
+    instance.setName(node.get(GraphModel.Fields.NAME).asString(null));
+    instance.setStrategyUrn(node.get(GraphModel.Fields.STRATEGY).asString(null));
+    instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt(0));
+    if (!node.get(GraphModel.Fields.TYPE).isNull()) {
+      instance.setType(
+          org.integratedmodelling.klab.api.knowledge.Artifact.Type.valueOf(
+              node.get(GraphModel.Fields.TYPE).asString()));
+    }
+    if (!node.get(GraphModel.Fields.ACTUATOR_TYPE).isNull()) {
+      instance.setActuatorType(
+          Actuator.Type.valueOf(node.get(GraphModel.Fields.ACTUATOR_TYPE).asString()));
+    }
+    if (!node.get(GraphModel.Fields.COVERAGE).isNull()) {
+      instance.setCoverage(Geometry.create(node.get(GraphModel.Fields.COVERAGE).asString()));
+    }
+    if (!node.get(GraphModel.Fields.RESOLVED_GEOMETRY).isNull()) {
+      instance.setResolvedGeometry(
+          Geometry.create(node.get(GraphModel.Fields.RESOLVED_GEOMETRY).asString()));
+    }
+    instance.setResolvedCoverage(node.get(GraphModel.Fields.RESOLVED_COVERAGE).asDouble(0));
+    // Legacy textual computations are not a lossless executable representation. Leave them
+    // unavailable rather than fabricating runnable calls from incomplete historical nodes.
+    if (node.get(GraphModel.Fields.ACTUATOR_SCHEMA_VERSION).asInt(0) == 1) {
+      if (!node.get(GraphModel.Fields.EXECUTION_ROLE).isNull()) {
+        instance.setExecutionRole(
+            Actuator.ExecutionRole.valueOf(
+                node.get(GraphModel.Fields.EXECUTION_ROLE).asString()));
+      }
+      if (!node.get(GraphModel.Fields.OCCURRENCE_SCHEDULES_JSON).isNull()) {
+        for (var json :
+            node.get(GraphModel.Fields.OCCURRENCE_SCHEDULES_JSON)
+                .asList(value -> value.asString())) {
+          var entry =
+              Utils.Json.parseObject(
+                  json,
+                  org.integratedmodelling.klab.api.digitaltwin.OccurrenceSchedule.Computation
+                      .class);
+          instance.getOccurrenceSchedules().put(entry.index(), entry.schedule());
+        }
+      }
+      if (!node.get(GraphModel.Fields.DATA_JSON).isNull()) {
+        instance.setData(
+            Utils.Json.parseObject(
+                node.get(GraphModel.Fields.DATA_JSON).asString(), Parameters.class));
+      }
+      instance.setComputation(
+          node.get(GraphModel.Fields.COMPUTATION_JSON)
+              .asList(
+                  value ->
+                      Utils.Json.parseObject(
+                          value.asString(),
+                          org.integratedmodelling.klab.api.lang.ServiceCall.class)));
+      if (!node.get(GraphModel.Fields.ANNOTATIONS_JSON).isNull()) {
+        instance.setAnnotations(
+            node.get(GraphModel.Fields.ANNOTATIONS_JSON)
+                .asList(
+                    value ->
+                        Utils.Json.parseObject(
+                            value.asString(),
+                            org.integratedmodelling.klab.api.lang.Annotation.class)));
+      }
+      if (!node.get(GraphModel.Fields.SHARDING_STRATEGY_JSON).isNull()) {
+        instance.setShardingStrategy(
+            Utils.Json.parseObject(
+                node.get(GraphModel.Fields.SHARDING_STRATEGY_JSON).asString(),
+                Data.ShardingStrategy.class));
+      }
+    }
+    return instance;
+  }
+
+  /** One materialized committed view. Never combine this with an in-progress transaction. */
+  public ReconstructionSnapshot reconstructionSnapshot(ContextScope scope) {
+    if (rootContextId == null || scope == null || !rootContextId.equals(scope.getId())
+        || scope.getDigitalTwin() == null || scope.getDigitalTwin().getKnowledgeGraph() != this)
+      throw new SecurityException("An authorized scope for this graph is required");
+    if (scope.getCurrentTransaction() != null)
+      throw new IllegalStateException("snapshot_incomplete: export outside the active transaction");
+    if (templateParentId != null)
+      throw new IllegalStateException("unsupported_document_field: inherited observations");
+    return ReconstructionSnapshot.read(this, scope);
+  }
+
   private ObservationImpl restoreObservationProperties(Value node, Scope scope) {
+    return restoreObservationProperties(node, scope, null);
+  }
+
+  ObservationImpl restoreObservationProperties(Value node, Scope scope,
+      Map<String, org.integratedmodelling.klab.api.knowledge.Observable> exportMeanings) {
     var instance = new ObservationImpl();
     instance.setInherited(inheritedOrigin(node) != null);
     if (instance.isInherited())
       instance.inheritedInputRevision(node.get("inputRevision").asLong(0));
 
     instance.setName(node.get(GraphModel.Fields.NAME).asString());
-    instance.setObservable(restoreObservable(node.get(GraphModel.Fields.OBSERVABLE).asString(), scope));
+    var source = node.get(GraphModel.Fields.OBSERVABLE).asString();
+    instance.setObservable(exportMeanings == null ? restoreObservable(source, scope)
+        : exportMeanings.computeIfAbsent(source, key -> restoreObservable(key, scope)));
     instance.setUrn(node.get(GraphModel.Fields.URN).asString());
     instance.setId(node.get(GraphModel.Fields.ID).asLong());
     instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt());
@@ -3529,6 +3560,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     instance.setResolvedCoverage(node.get(GraphModel.Fields.RESOLVED_COVERAGE).asDouble(0));
     restoreObservationMetadata(node, instance);
     restoreObservationAnnotations(node, instance);
+    // Export has no use for computed histograms, local storage state or service coordinates.
+    if (exportMeanings != null) return instance;
     if (!node.get(GraphModel.Fields.HISTOGRAMS).isNull()) {
       instance.setHistograms(
           Utils.Data.deserializeHistogramMap(node.get(GraphModel.Fields.HISTOGRAMS).asString()));
@@ -4038,6 +4071,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var type = getLabel(asset);
 
     var props = asParameters(asset, additionalProperties);
+    if (asset instanceof Observation input) captureSuppliedValue(props, input.getValue());
     props.remove("templateOrigin");
     if (rootContextId != null && !(asset instanceof Agent)) {
       props.put(Queries.OWNER_CONTEXT, rootContextId);
@@ -4092,6 +4126,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var type = getLabel(asset);
 
     var props = asParameters(asset, additionalProperties);
+    if (asset instanceof Observation input) captureSuppliedValue(props, input.getValue());
     props.remove("templateOrigin");
     var perceived = asset instanceof Observation observation && observation.getObservable().is(SemanticType.AGENT)
         ? observation.geometry(Observation.GeometryRelationship.PERCEIVES) : null;
@@ -4768,6 +4803,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       Scope scope,
       Object... parameters) {
     var props = asParameters(runtimeAsset, parameters);
+    props.remove(SUPPLIED_VALUE);
     props.remove(GraphModel.Fields.ID);
     props.remove("templateOrigin");
     props.remove(Queries.OWNER_CONTEXT);
@@ -4807,6 +4843,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       return;
     }
     var props = asParameters(runtimeAsset, parameters);
+    props.remove(SUPPLIED_VALUE);
     props.remove(GraphModel.Fields.ID);
     props.remove("templateOrigin");
     props.remove(Queries.OWNER_CONTEXT);

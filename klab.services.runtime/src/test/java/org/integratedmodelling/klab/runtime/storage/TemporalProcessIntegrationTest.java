@@ -45,12 +45,14 @@ import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.runtime.computation.ScalarComputationGroovy;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 import org.integratedmodelling.klab.services.resolver.RasterModelFixture;
 import org.integratedmodelling.klab.services.runtime.*;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.CycleFixtureSupport;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.*;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
+import org.integratedmodelling.klab.services.runtime.neo4j.ReconstructionSnapshot;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.ojalgo.array.BufferArray;
@@ -552,6 +554,54 @@ class TemporalProcessIntegrationTest {
             return true;
           });
     }
+  }
+
+  @Test void portableReplayReadsCurrentRasterOncePerDestination() throws Exception {
+    var maps = new RasterSeries();
+    var urn = RasterSeries.urn(2015);
+    String source;
+    try (var f = new Fixture(null, maps)) {
+      var scope = f.root.executingFresh(Activity.of(Activity.Type.SUBMISSION), f.quality);
+      var producer = new ActuatorImpl();
+      producer.setId(f.quality.getId());
+      producer.setName("height");
+      producer.setActuatorType(Actuator.Type.RESOLVE);
+      producer.setObservation(f.quality);
+      producer.setType(f.quality.getObservable().getArtifactType());
+      producer.setCoverage(f.quality.getGeometry());
+      producer.getComputation().add(new ServiceCallImpl("klab.core.urn.resolver", "urns", List.of(Urn.of(urn))));
+      assertTrue(new CompiledDataflow(f.runtime, f.quality, scope).compile(producer));
+      assertEquals(Version.CURRENT, producer.getData().get("replayVersion.0"));
+      assertEquals(List.of(urn), maps.lookups);
+      var snapshot = new ReconstructionSnapshot("committed", List.of(
+          new ReconstructionSnapshot.Entry(f.quality, producer, null, List.of(), "first")));
+      doReturn(snapshot).when(f.graph).reconstructionSnapshot(f.root);
+      doCallRealMethod().when(f.runtime).exportDataflow(f.root);
+      source = f.runtime.exportDataflow(f.root);
+      assertEquals(List.of(urn), maps.lookups);
+      maps.lookups.clear();
+    }
+    var resource = DataflowAdapter.fromSource("local:test:plans:relief", source);
+    var document = DataflowAdapter.document(resource);
+    assertEquals(urn, resource.getMetadata().get("dataflow.requirement.0.identity"));
+    for (int value : List.of(17, 25)) {
+      var file = maps.members.get(urn).getLocalFiles().getFirst();
+      var image = ImageIO.read(file);
+      for (int i = 0; i < 6; i++) image.getRaster().setSample(i % 3, i / 3, 0, value);
+      assertTrue(ImageIO.write(image, "TIFF", file));
+      try (var f = new Fixture(null, maps)) {
+        f.quality.setEventTimestamps(new ArrayList<>());
+        var scope = f.root.executingFresh(Activity.of(Activity.Type.SUBMISSION), f.quality);
+        doReturn(scope).when(scope).within(null);
+        doCallRealMethod().when(f.runtime).replay(any(), any(), any(), any(), any(), anyString(), anyMap());
+        assertTrue(f.runtime.replay(document, scope, f.quality.getGeometry(), f.quality,
+            Scheduler.Event.initialization(), "height", Map.of()), f::failureDescription);
+        assertTrue(scope.commit() > 0, f::failureDescription);
+        assertArrayEquals(new double[]{value, value, value}, f.values(START));
+      }
+    }
+    assertEquals(List.of(urn, urn), maps.lookups);
+    assertEquals(List.of(new RasterRead(0, urn), new RasterRead(0, urn)), maps.reads);
   }
 
   @Test void yearlyMosaicResumesAfterRestart() throws Exception {

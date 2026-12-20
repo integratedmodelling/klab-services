@@ -21,6 +21,10 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
+import org.integratedmodelling.klab.api.services.KlabService;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
+import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
@@ -77,6 +81,74 @@ class ResourceCatalogTest {
     descriptor.setTimestamp(10);
     when(store.getStatus(URN, null)).thenReturn(status);
     when(store.getResource(URN, Version.ANY_VERSION)).thenReturn(descriptor);
+  }
+
+  @Test void addingADataflowKeepsGraphAttributionSeparateFromCatalogRights(@TempDir Path home)
+      throws Exception {
+    var options = mock(org.integratedmodelling.common.services.ServiceStartupOptions.class);
+    when(options.getDataDir()).thenReturn(home.toFile());
+    when(options.getServiceType()).thenReturn(KlabService.Type.RESOURCES);
+    doReturn(options).when(provider).startupOptions();
+    var curator = user("curator", CRUDOperation.CREATE);
+    doReturn(true).when(provider).isLocal();
+    when(provider.getServiceConfiguration().getPermissions())
+        .thenReturn(Map.of(CRUDOperation.CREATE, ResourcePrivileges.create("curator")));
+    var host = mock(BaseService.class);
+    var capabilities = mock(KlabService.ServiceCapabilities.class);
+    when(host.serviceType()).thenReturn(KlabService.Type.RESOURCES);
+    when(host.serviceId()).thenReturn("resources");
+    when(capabilities.getType()).thenReturn(KlabService.Type.RESOURCES);
+    when(capabilities.getServiceId()).thenReturn("resources");
+    when(host.capabilities(null)).thenReturn(capabilities);
+    var registry = ComponentRegistry.ownedBootstrap(host, null, home.resolve("registry"));
+    try {
+      registry.loadExtensions(DataflowAdapter.class.getPackageName());
+      doReturn(registry).when(provider).getComponentRegistry();
+      var manager = ResourcesProvider.class.getDeclaredField("resourceManager");
+      manager.setAccessible(true);
+      manager.set(provider, new ResourceManager(store, provider));
+      when(store.storeResource(any(), any())).thenReturn(true);
+      String urn = "service:curator:demo:basin_dataflow";
+      descriptor.setUrn(urn);
+      descriptor.setLocalName("basin_dataflow");
+      descriptor.setServiceId("resources");
+      descriptor.setAdapterType("dataflow");
+      descriptor.setGeometry(org.integratedmodelling.klab.api.geometry.Geometry.UNIVERSAL);
+      descriptor.getParameters().put("source", """
+          dataflow demo version 1.0 mode replay;
+          define observation basin {
+            observable {{ geography:Region }};
+            identity "demo:basin";
+          };
+          """);
+      descriptor.getMetadata().put("dc:creator", "graph-owner");
+      descriptor.getMetadata().put("reconstruction.activities", "6");
+      var result = provider.submit(descriptor, ResourcesService.SubmissionMode.ADD, curator).getFirst();
+      assertFalse(result.getResources().isEmpty(), result.getNotifications().toString());
+      assertEquals(urn, result.getResources().getFirst().getResourceUrn());
+      var persisted = org.mockito.ArgumentCaptor.forClass(ResourceInfo.class);
+      verify(store).storeResource(eq(descriptor), persisted.capture());
+      assertEquals("curator", persisted.getValue().getOwner());
+      var metadata = persisted.getValue().getMetadata();
+      assertEquals("graph-owner", metadata.get("dc:creator"));
+      assertEquals("6", metadata.get("reconstruction.activities"));
+      assertEquals("geography:Region", metadata.get("dataflow.output.basin.observable"));
+      assertEquals(1, descriptor.getLocalFiles().size());
+      var file = descriptor.getLocalFiles().getFirst().toPath();
+      assertTrue(file.startsWith(home));
+      assertTrue(file.toString().endsWith(".obs"));
+      assertEquals(descriptor.getParameters().get("source"), Files.readString(file));
+      when(store.getResource(urn, Version.ANY_VERSION)).thenReturn(descriptor);
+      var invocation = urn + "#output=basin";
+      var resolution = provider.resolveResource(invocation, curator);
+      assertTrue(resolution.getResults().stream().anyMatch(r -> invocation.equals(r.getResourceUrn())));
+      assertEquals(urn, descriptor.getUrn());
+      var duplicate = provider.submit(descriptor, ResourcesService.SubmissionMode.ADD, curator);
+      assertTrue(duplicate.getFirst().getResources().isEmpty());
+      verify(store, times(1)).storeResource(any(), any());
+    } finally {
+      registry.closeOwnedBootstrap();
+    }
   }
 
   @Test void catalogReviewUsesOnlyTheAuthorizedHeader() throws Exception {
@@ -585,6 +657,33 @@ class ResourceCatalogTest {
     assertNull(saved.getValue().getHistory().getFirst().getGeometry());
     assertEquals("owner", status.getOwner());
     assertEquals(Boolean.TRUE, status.getEditorValid());
+  }
+
+  @Test void dataflowAttachmentsSurviveEditsAndRollback(@TempDir Path directory) throws Exception {
+    var original = new ResourceImpl();
+    var source = "// río";
+    original.getParameters().put(DataflowAdapter.SOURCE, source);
+    try (var staged = new ResourceCatalogFiles()) {
+      staged.dataflow(original, null, source, directory);
+      staged.commit();
+    }
+    var file = original.getLocalFiles().getFirst();
+    var next = new ResourceImpl();
+    var note = directory.resolve("notes.txt").toFile();
+    next.setLocalFiles(List.of(file, note));
+    try (var staged = new ResourceCatalogFiles()) {
+      staged.dataflow(next, original, source, directory);
+      assertEquals(List.of(note, file), next.getLocalFiles());
+      staged.commit();
+    }
+    Path replacement;
+    try (var staged = new ResourceCatalogFiles()) {
+      staged.dataflow(next, original, source + " edited", directory);
+      replacement = next.getLocalFiles().getLast().toPath();
+      assertEquals(source + " edited", Files.readString(replacement));
+    }
+    assertFalse(Files.exists(replacement));
+    assertEquals(source, Files.readString(file.toPath()));
   }
 
   @Test void attachmentsStayInTheManagedDirectoryAndRollbackOnFailure(@TempDir Path directory) throws Exception {

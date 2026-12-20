@@ -11,12 +11,16 @@ import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdap
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.data.LocalResourceContextualizer;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 
 public class LocalAdapterExecutor extends AbstractExecutor
     implements CompiledDataflow.ContextualExecutor {
 
   private final Adapter adapter;
-  private Resource resource;
+  private final Map<String, String> outputBindings;
+  private final Resource resource;
+  private final boolean replay;
 
   public LocalAdapterExecutor(
       CompiledDataflow.CallDescriptors callInfo,
@@ -24,9 +28,33 @@ public class LocalAdapterExecutor extends AbstractExecutor
       Map<String, Observation> dependencies,
       ContextScope scope,
       ShardExecution shardExecution) {
+    this(callInfo, observation, dependencies, scope, shardExecution, Map.of());
+  }
+
+  LocalAdapterExecutor(
+      CompiledDataflow.CallDescriptors callInfo,
+      Observation observation,
+      Map<String, Observation> dependencies,
+      ContextScope scope,
+      ShardExecution shardExecution,
+      Map<String, String> outputBindings) {
     super(callInfo, observation, scope, dependencies, shardExecution);
+    this.outputBindings = outputBindings;
     this.adapter = callInfo.embeddedAdapter();
     this.resource = callInfo.resource();
+    this.replay = DataflowAdapter.NAME.equals(resource.getAdapterType());
+  }
+
+  @Override
+  public boolean execute(
+      Scheduler.Event event, ServiceContextScope context,
+      RuntimeService.ContextualizationScope contextualization) {
+    if (!replay) return super.execute(event, context, contextualization);
+    // The nested plan owns its partitions and writable scanners. Running it once per outer
+    // shard would duplicate graph mutations and wait for a permit already held by this thread.
+    if (context.isInterrupted() || Thread.currentThread().isInterrupted())
+      throw new java.util.concurrent.CancellationException("Dataflow replay cancelled");
+    return run(event, Map.of(), context, contextualization);
   }
 
   @Override
@@ -72,19 +100,15 @@ public class LocalAdapterExecutor extends AbstractExecutor
       }
     }
 
-    // TODO do something with the deps
-
-    // enqueue data extraction from adapter method TODO needs the scanner
     final var contextualizer =
-        new LocalResourceContextualizer(adapter, res, observation, dependencies);
+        new LocalResourceContextualizer(adapter, res, observation, dependencies, outputBindings);
 
     try {
-      // TODO this cannot be the simple executor, needs the scanner to be passed after
-      var ok = contextualizer.contextualize(
-          scanner,
-          event,
-          scope,
-          contextualizationScope, geometry);
+      // The replay resource is already referenced by URN. Keep the target's own parameters
+      // instead of persisting another complete source file in the observation.
+      var ok = replay
+          ? contextualizer.contextualizeMember(scanner, event, scope, contextualizationScope, geometry)
+          : contextualizer.contextualize(scanner, event, scope, contextualizationScope, geometry);
       if (ok && contextualizationScope instanceof ContextualizationScopeImpl local && local.usage != null)
         local.usage.resource(res);
       return ok;

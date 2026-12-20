@@ -296,6 +296,18 @@ public class RuntimeClient extends BaseServiceClient
   }
 
   @Override
+  public String exportDataflow(ContextScope scope) {
+    return client.withScope(scope).get(ServicesAPI.RUNTIME.EXPORT_DATAFLOW, String.class);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.runtime.DataflowExport exportDataflowSnapshot(
+      ContextScope scope) {
+    return client.withScope(scope).get(ServicesAPI.RUNTIME.EXPORT_DATAFLOW_SNAPSHOT,
+        org.integratedmodelling.klab.api.services.runtime.DataflowExport.class);
+  }
+
+  @Override
   public Agent getContextAgent(ContextScope scope) {
     var current = client.withScope(scope).get(ServicesAPI.RUNTIME.GET_CONTEXT_AGENT, AgentImpl.class);
     return connectBoundAgent(0, current, scope);

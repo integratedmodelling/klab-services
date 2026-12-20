@@ -49,18 +49,29 @@ public final class DataflowDocumentBuilder {
       required(requirement.identity(), "requirement identity");
     }
     Map<String, Set<String>> symbols = new HashMap<>();
+    Set<String> observations = new HashSet<>();
     for (var declaration : declarations) {
       String symbol = required(declaration.name(), "declaration name");
       if (symbols.containsKey(symbol)) {
         throw new IllegalArgumentException("Duplicate dataflow symbol: " + symbol);
       }
       switch (declaration) {
+        case ValueDefinition definition -> {
+          required(definition.type(), "value type");
+          storedValue(definition.value());
+          symbols.put(symbol, Set.of());
+          continue;
+        }
         case ObservationDefinition definition -> {
           required(definition.observable(), "observable");
           required(definition.identity(), "observation identity");
-          context(definition.within(), symbols);
+          context(definition.within(), observations);
+          var endpoints = definition.participants();
+          if (!endpoints.isEmpty() && (endpoints.size() != 2 || endpoints.getFirst().equals(endpoints.getLast())
+              || !observations.containsAll(endpoints)))
+            throw new IllegalArgumentException("Expected two distinct earlier participants on " + symbol);
           if (definition.value() != null) {
-            value(definition.value(), symbols);
+            storedValue(definition.value());
           }
           symbols.put(symbol, new HashSet<>());
         }
@@ -71,7 +82,7 @@ public final class DataflowDocumentBuilder {
         }
         case ObservationStep observation -> {
           required(observation.observable(), "observable");
-          context(observation.within(), symbols);
+          context(observation.within(), observations);
           // A computation may consume a prior output in this same observation, but not itself
           // as a whole before it has been produced.
           Set<String> outputs = new HashSet<>();
@@ -99,12 +110,20 @@ public final class DataflowDocumentBuilder {
           symbols.put(symbol, outputs);
         }
       }
+      observations.add(symbol);
     }
     return new DataflowDocument(name, version, mode, requirements, declarations);
   }
 
-  private static void context(String context, Map<String, Set<String>> symbols) {
-    if (context != null && !symbols.containsKey(context)) {
+  private static void storedValue(Value value) {
+    if (value instanceof PortReference) {
+      throw new IllegalArgumentException("Definitions must contain a literal or payload");
+    }
+    value(value, Map.of());
+  }
+
+  private static void context(String context, Set<String> observations) {
+    if (context != null && !observations.contains(context)) {
       throw new IllegalArgumentException("Unknown or forward context: " + context);
     }
   }

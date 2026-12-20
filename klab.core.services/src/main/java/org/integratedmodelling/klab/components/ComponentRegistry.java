@@ -1878,6 +1878,14 @@ public class ComponentRegistry {
   The part of the function descriptor that can't serialize to JSON
    */
   public static class ServiceImplementation {
+    // Bound once during registration. The selected Java method and its owning version
+    // must come from the same publication, even if a component is replaced concurrently.
+    private String componentVersion;
+
+    public String componentVersion() {
+      return componentVersion;
+    }
+
     public Class<?> implementation;
     // Receiver reused by calls to a registered instance method.
     public Object mainClassInstance;
@@ -2295,6 +2303,8 @@ public class ComponentRegistry {
     // update catalog
     for (var library : componentDescriptor.libraries()) {
       for (var service : library.services()) {
+        var implementation = functionImplementations.get(service.getSecond());
+        if (implementation != null) implementation.componentVersion = componentDescriptor.version().toString();
         serviceFinder.put(service.getFirst().getName(), componentDescriptor);
         componentDescriptor
             .services()
@@ -3990,6 +4000,8 @@ public class ComponentRegistry {
     // update catalog
     for (var library : localComponentDescriptor.libraries()) {
       for (var service : library.services()) {
+        var implementation = functionImplementations.get(service.getSecond());
+        if (implementation != null) implementation.componentVersion = localComponentDescriptor.version().toString();
         serviceFinder.put(service.getFirst().getName(), localComponentDescriptor);
         localComponentDescriptor
             .services()

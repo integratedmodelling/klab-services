@@ -6,7 +6,7 @@ import org.integratedmodelling.klab.api.lang.dataflow.DataflowDocument;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 
 /**
- * Planned service-side provenance extraction boundary. No implementation is registered yet.
+ * Service-side provenance extraction boundary for portable observation-language documents.
  * Implementations must read a consistent committed context snapshot beginning at provenance(),
  * order root activities by their recorded start time and descend TRIGGERED to HAS_PLAN fragments.
  * Causal dependencies must be honored; ambiguous timestamp ties require additional ordering

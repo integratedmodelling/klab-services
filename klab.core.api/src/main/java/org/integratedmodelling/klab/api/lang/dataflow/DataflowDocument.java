@@ -3,6 +3,7 @@ package org.integratedmodelling.klab.api.lang.dataflow;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Initial portable semantic model for the observation language's dataflow persuasion. This is a
@@ -10,8 +11,7 @@ import java.util.List;
  * reconstruction may combine multiple resolutions to reproduce graph contents from scratch; a
  * Resolver Dataflow instead specifies work within an existing graph. Immutable value records
  * contain no graph handles, database IDs, parser objects or live scopes. Only the finite
- * define/observe/reference subset is represented so far; see docs/DATAFLOW.md. JSON polymorphic
- * transport and parser adaptation are not yet registered for this model.
+ * define/observe/reference subset is represented so far. See docs/DATAFLOW.md.
  */
 public record DataflowDocument(
     String name,
@@ -44,14 +44,34 @@ public record DataflowDocument(
       implements Serializable {}
 
   public sealed interface Declaration extends Serializable
-      permits ObservationDefinition, ObservationStep, ReferenceStep {
+      permits ObservationDefinition, ObservationStep, ReferenceStep, ValueDefinition {
     String name();
   }
 
+  /** A named constant available to apply arguments through a portless reference. */
+  public record ValueDefinition(String name, String type, Value value) implements Declaration {}
+
   /** A submitted input. Observable is the full closed observable source, including units. */
   public record ObservationDefinition(
-      String name, String observable, String identity, String within, String geometry, Value value)
-      implements Declaration {}
+      String name, String observable, String identity, String within, String geometry, Value value,
+      Map<String, String> metadata, List<String> participants)
+      implements Declaration {
+    public ObservationDefinition {
+      metadata = Map.copyOf(metadata);
+      participants = List.copyOf(participants);
+    }
+
+    public ObservationDefinition(
+        String name, String observable, String identity, String within, String geometry, Value value,
+        Map<String, String> metadata) {
+      this(name, observable, identity, within, geometry, value, metadata, List.of());
+    }
+
+    public ObservationDefinition(
+        String name, String observable, String identity, String within, String geometry, Value value) {
+      this(name, observable, identity, within, geometry, value, Map.of());
+    }
+  }
 
   /**
    * Chosen computations, in execution order. Strategy is provenance only, never a search request.
@@ -62,10 +82,18 @@ public record DataflowDocument(
       String within,
       String strategy,
       String geometry,
-      List<Apply> computation)
+      List<Apply> computation,
+      Map<String, String> metadata)
       implements Declaration {
     public ObservationStep {
       computation = List.copyOf(computation);
+      metadata = Map.copyOf(metadata);
+    }
+
+    public ObservationStep(
+        String name, String observable, String within, String strategy, String geometry,
+        List<Apply> computation) {
+      this(name, observable, within, strategy, geometry, computation, Map.of());
     }
   }
 

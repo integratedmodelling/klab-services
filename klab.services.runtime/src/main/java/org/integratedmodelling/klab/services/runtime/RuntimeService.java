@@ -49,6 +49,11 @@ import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.lang.ServiceInfo;
+import org.integratedmodelling.klab.api.lang.dataflow.DataflowDocument;
+import org.integratedmodelling.klab.api.services.runtime.DataflowExtractor;
+import org.integratedmodelling.klab.api.services.runtime.DataflowExport;
+import org.integratedmodelling.klab.runtime.language.DataflowSource;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 import org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior;
 import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
 import org.integratedmodelling.klab.api.provenance.Activity;
@@ -98,6 +103,7 @@ import org.ojalgo.concurrent.Parallelism;
 
 public class RuntimeService extends BaseService
     implements org.integratedmodelling.klab.api.services.RuntimeService,
+        DataflowAdapter.Replayer,
         org.integratedmodelling.klab.api.services.RuntimeService.Admin,
         org.integratedmodelling.klab.api.services.RuntimeService.Testing {
 
@@ -1192,6 +1198,69 @@ public class RuntimeService extends BaseService
     return submitInternal(submitted, scope, null);
   }
 
+  Observation submitRecorded(Observation observation, ServiceContextScope scope, DataflowReplay.Recorded plan) {
+    return submitInternal(observation, scope, plan).join();
+  }
+
+  @Override
+  public String exportDataflow(ContextScope scope) {
+    return committedDataflow(scope).source();
+  }
+
+  @Override
+  public DataflowExport exportDataflowSnapshot(ContextScope scope) {
+    return committedDataflow(scope);
+  }
+
+  private DataflowExport committedDataflow(ContextScope scope) {
+    if (scope instanceof ServiceContextScope local && local.isProjected())
+      throw new SecurityException("Cannot export a projected graph");
+    if (!(scope.getDigitalTwin().getKnowledgeGraph() instanceof KnowledgeGraphNeo4j graph))
+      throw new IllegalStateException("Dataflow export requires a native committed graph");
+    var request = new DataflowExtractor.Request("reconstruction", "1.0.0", DataflowDocument.Mode.REPLAY,
+        List.of(), null, DataflowExtractor.ExternalReferences.INCLUDE_PRODUCERS);
+    var snapshot = graph.reconstructionSnapshot(scope);
+    var document = PortableDataflowExtractor.document(snapshot, request);
+    return new DataflowExport(new DataflowSource().serialize(document), snapshot.submission(), snapshot.metadata());
+  }
+
+  /** Execute trusted .obs source locally under one submission transaction. */
+  public Map<String, Observation> replayDataflow(String source, Geometry geometry, ServiceContextScope scope) {
+    if (scope.getCurrentTransaction() != null || scope.isProjected())
+      throw new IllegalArgumentException("Replay requires a writable destination outside a transaction");
+    var document = DataflowSource.parse(source);
+    var activity = Activity.of(Activity.Type.SUBMISSION, this, scope, "Replay " + document.name());
+    var execution = scope.executing(activity);
+    try {
+      var outputs = new DataflowReplay(this, execution).run(document, geometry, null, null, null, Map.of());
+      if (execution.commit() < 0) throw new IllegalStateException("Dataflow commit failed");
+      return outputs;
+    } catch (RuntimeException failure) {
+      if (execution.getCurrentTransaction() != null) execution.fail(failure);
+      throw failure;
+    }
+  }
+
+  @Override
+  public boolean replay(DataflowDocument document, ContextScope context, Geometry geometry,
+      Observation target, Scheduler.Event event,
+      String output, Map<String, String> aliases) {
+    if (!(context instanceof ServiceContextScope scope) || scope.getCurrentTransaction() == null
+        || event == null || event.getType() != Scheduler.Event.Type.INITIALIZATION)
+      throw new IllegalStateException("Dataflow resources require a local initialization transaction");
+    for (var tx = scope.getCurrentTransaction(); tx != null; tx = tx.getParent())
+      if (tx.getActivity() != null && tx.getActivity().getMetadata().containsKey("klab.dataflow.replay"))
+        throw new IllegalStateException("Nested dataflow resources are not supported");
+    var metadata = scope.getCurrentTransaction().getActivity().getMetadata();
+    metadata.put("klab.dataflow.replay", document.name());
+    try {
+      new DataflowReplay(this, scope).run(document, geometry, target, event, output, aliases);
+      return true;
+    } finally {
+      metadata.remove("klab.dataflow.replay");
+    }
+  }
+
   CompletableFuture<Observation> submitInstantiated(Observation child, ContextScope scope,
       InstantiationPlanning.Planner planner) {
     return withinResolutionCycle(child, scope, admitted -> {
@@ -1223,7 +1292,7 @@ public class RuntimeService extends BaseService
      * Doing this before register() also prevents its semantic identity checks from hiding partial
      * quality coverage.
      */
-    var existing = queryForSubmission(submitted, scope);
+    var existing = planner instanceof DataflowReplay.Recorded ? null : queryForSubmission(submitted, scope);
     if (existing != null && !existing.isEmpty()) {
       var requested =
           submitted.getGeometry() == null && scope.getContextObservation() != null
@@ -1473,7 +1542,7 @@ public class RuntimeService extends BaseService
         }
       }
       org.integratedmodelling.klab.runtime.ObserverSemanticUse.start(submissionScope);
-      var resolver = scope.getService(Resolver.class);
+      var resolver = planner == null ? scope.getService(Resolver.class) : null;
       var resolution =
           Activity.of(
               "Resolution of " + observation,
@@ -1559,7 +1628,9 @@ public class RuntimeService extends BaseService
       resolution
           .getMetadata()
           .put("constraints", Utils.Json.asString(resolutionScope.getResolutionConstraints()));
-      if (planner != null) {
+      if (planner instanceof DataflowReplay.Recorded) {
+        resolution.setDescription("Replay of " + observation);
+      } else if (planner != null) {
         resolution.getMetadata().put("instantiationResolution", planner.mode().name());
         resolution.setDescription((planner.mode() == org.integratedmodelling.klab.api.knowledge.InstantiationResolution.Mode.NONE
             ? "Acknowledgment of " : planner instanceof InstantiatedPredicates

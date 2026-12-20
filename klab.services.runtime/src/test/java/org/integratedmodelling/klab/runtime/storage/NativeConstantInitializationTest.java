@@ -20,6 +20,9 @@ import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.runtime.language.InitializationOutputs;
+import org.integratedmodelling.klab.runtime.language.DataflowSource;
+import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.lang.dataflow.DataflowDocument;
 import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
 import org.integratedmodelling.klab.services.runtime.CompiledDataflow;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -193,6 +196,33 @@ class NativeConstantInitializationTest {
       }
     };
   }
+  @Test void portableResourceExecutesOnNativeTargetStorageWithoutOriginalWorldview() throws Exception {
+    TemporalProcessIntegrationTest.configure();
+    semantics();
+    var owner = new TemporalProcessIntegrationTest();
+    owner.directory = directory;
+    try (var f = new Fixture(owner)) {
+      f.quality.setEventTimestamps(new ArrayList<>());
+      ((ObservableImpl) f.quality.getObservable()).setDescriptionType(Contextualization.QUANTIFICATION);
+      var scope = f.root.executingFresh(Activity.of(Activity.Type.SUBMISSION), f.bearer);
+      var source = """
+          dataflow demo version 1.0.0 mode replay;
+          define value amount type "integer" as literal 42;
+          observe height as {{ elsewhere:Altitude }} {
+            apply "klab.core.constant.resolver" version "%s" (value = ref amount) output result;
+          };
+          """.formatted(Version.CURRENT);
+      doReturn(scope).when(scope).within(null);
+      doCallRealMethod().when(f.runtime).replay(any(DataflowDocument.class), any(), any(),
+          any(), any(), anyString(), anyMap());
+      assertTrue(f.runtime.replay(DataflowSource.parse(source), scope, f.quality.getGeometry(),
+          f.quality, Scheduler.Event.initialization(), "height", Map.of()), f::failureDescription);
+      assertTrue(scope.commit() > 0, f::failureDescription);
+      assertArrayEquals(new double[]{42, 42, 42}, f.values(TemporalProcessIntegrationTest.START));
+      verify(reasoner, never()).resolveObservable("elsewhere:Altitude");
+    }
+  }
+
   @Test void nativeZeroAndNonzeroExecuteScalarInitializationAndIssueOriginalAccounting()throws Exception {
     TemporalProcessIntegrationTest.configure();semantics();
     for(int value:new int[]{0,7}) {

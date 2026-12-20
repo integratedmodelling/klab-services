@@ -4,15 +4,46 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.util.Map;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.junit.jupiter.api.Test;
 
 class LocalAdapterExecutorTest {
+  @Test void dataflowRunsOnceWithoutAnOuterWriterOrDuplicatedSource() {
+    var adapter = mock(Adapter.class);
+    var resource = Resource.builder("test:local:resource:data")
+        .withAdapterType("dataflow").withParameter("source", "recorded program").build();
+    var target = new ObservationImpl();
+    var geometry = Geometry.create("S2(3,5)");
+    target.setGeometry(geometry);
+    var observable = mock(Observable.class);
+    when(observable.is(SemanticType.QUALITY)).thenReturn(true);
+    target.setObservable(observable);
+    target.setContextualizationData(new ObservationImpl.ContextualizationDataImpl());
+    target.getContextualizationData().getParameters().put("existing", true);
+    var scope = mock(ServiceContextScope.class);
+    var event = mock(Scheduler.Event.class);
+    when(event.getType()).thenReturn(Scheduler.Event.Type.INITIALIZATION);
+    when(adapter.encode(eq(resource), same(geometry), same(event), any(), isNull(),
+        same(target), same(observable), any(), any(), same(scope))).thenReturn(true);
+    try (var shards = new ShardExecution(() -> fail("Replay must not hold an outer shard permit"))) {
+      var executor = new LocalAdapterExecutor(
+          new CompiledDataflow.CallDescriptors(null, null, resource, adapter), target, Map.of(), scope, shards);
+      assertTrue(executor.execute(event, scope, new ContextualizationScopeImpl(target, event)));
+    }
+    verify(adapter).encode(eq(resource), same(geometry), same(event), any(), isNull(),
+        same(target), same(observable), any(), any(), same(scope));
+    verify(scope, never()).getDigitalTwin();
+    assertEquals(Map.of("existing", true), target.getContextualizationData().getParameters());
+  }
+
   private Adapter successfulAdapter() {
     var adapter = mock(Adapter.class);
     when(adapter.encode(any(), any(), isNull(), any(), nullable(org.integratedmodelling.klab.api.data.Storage.Scanner.class),

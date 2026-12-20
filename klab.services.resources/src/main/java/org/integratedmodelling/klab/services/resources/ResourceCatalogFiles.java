@@ -1,7 +1,9 @@
 package org.integratedmodelling.klab.services.resources;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -10,7 +12,9 @@ import java.util.List;
 import java.util.regex.Pattern;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
+import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 
 /** Stage ancillary files with the descriptor edit and retain paths referenced by older versions. */
 final class ResourceCatalogFiles implements AutoCloseable {
@@ -19,6 +23,28 @@ final class ResourceCatalogFiles implements AutoCloseable {
       Pattern.compile("(?i)(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?");
   private final List<Path> created = new ArrayList<>();
   private boolean committed;
+
+  /** Reserve one managed file per version. Never overwrite an earlier version's program. */
+  void dataflow(ResourceImpl descriptor, Resource previous, String source, Path directory)
+      throws IOException {
+    String filename = "reconstruction.obs";
+    var retained = new ArrayList<Integer>();
+    var files = descriptor.getLocalFiles();
+    for (int i = 0; i < files.size(); i++) {
+      if (!filename.equalsIgnoreCase(files.get(i).getName())) retained.add(i);
+    }
+    if (previous != null && source.equals(previous.getParameters().get(DataflowAdapter.SOURCE))) {
+      for (var file : previous.getLocalFiles()) {
+        if (filename.equals(file.getName()) && file.toPath().startsWith(directory) && file.isFile()) {
+          apply(descriptor, retained, List.of(), directory);
+          descriptor.getLocalFiles().add(file);
+          return;
+        }
+      }
+    }
+    apply(descriptor, retained, List.of(new ResourceCatalog.Upload(filename,
+        () -> new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)))), directory);
+  }
 
   void apply(ResourceImpl resource, List<Integer> retained, List<ResourceCatalog.Upload> uploads, Path directory)
       throws IOException {

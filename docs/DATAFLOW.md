@@ -1,9 +1,158 @@
 # Reconstructing executable dataflows from provenance
 
-The document model and its structural builder exist; live graph extraction, observation-language source generation, import and replay
-do not yet exist through these entry points. This document develops the implementation plan in
-[the provenance-to-dataflow contract](OBSERVATION.md#provenance-to-dataflow-builder), rather than defining
-a second dataflow language. See also [RESOLUTION.md](RESOLUTION.md) for resolution and compilation.
+Runtime can export a committed, finite context as an observation-language program. See
+[the provenance contract](OBSERVATION.md#provenance-to-dataflow-builder) and
+[RESOLUTION.md](RESOLUTION.md) for the corresponding resolution and compilation contracts.
+
+## Using portable reconstruction
+
+1. Call `runtime.exportDataflow(scope)` on Runtime or its client. The context-scoped
+   `GET /api/v1/context/dataflow.obs` returns the complete source. Save it as UTF-8.
+   Export rejects projected contexts and reports incomplete provenance before returning source.
+2. To reconstruct directly, call the local Runtime's
+   `replayDataflow(source, geometry, destination)` in a fresh writable context. Pass null for
+   geometry to use the recorded geometries. An override applies to the whole program. The result
+   maps local names to destination observations. All submissions share one commit. A one-word
+   input identity is qualified with the document name to form a valid `namespace:id`.
+3. To expose the program as a resource, import the file with `resources.dataflow` or construct
+   a descriptor with `DataflowAdapter.fromSource(urn, source)`. The descriptor carries the
+   source in its `source` parameter. Treat it as executable code and use trusted sources.
+   The embeddable `dataflow` adapter runs once during initialization in the invoking transaction.
+
+For example, this small resource takes its geometry from the invoking context. The constant
+is defined once and both `basin` and `height` are available as local outputs.
+
+```obs
+dataflow topography version 1.0.0 mode replay;
+
+define observation basin {
+  observable {{ geography:Region }};
+  identity "demo:basin";
+};
+
+define value amount type "integer" as literal 42;
+
+@model("demo.original_height")
+observe height as {{ geography:Elevation in m }} within basin {
+  metadata {
+    "artifactType": "NUMBER",
+    "model": "demo.original_height",
+    "unit": "m"
+  };
+  apply "klab.core.constant.resolver" version "1.0.0-alpha1" (
+    value = ref amount
+  ) output result;
+};
+```
+
+An invoking k.IM model can supply new meanings by matching these local output names.
+
+```kim
+model local:test:demo:topography as different:Altitude in m named height,
+    different:Site named basin;
+```
+
+The adapter binds the selected output to the model target and can reuse its current context
+for the enclosing definition. Use `#output=height` for explicit selection. An unnamed invocation
+defaults to the last observation when no name matches. Unbound outputs use their recorded meanings.
+To switch worldviews, bind every unavailable meaning. Artifact types must be compatible and
+units must match. Replay performs no automatic unit conversion.
+
+The resource exposes definitions and computed observations as output attributes. Inspect
+`dataflow.output.<name>.observable`, `.within`, `.geometry`, `.strategy`, `.apply.<port>.*`
+and `.metadata.*` for original semantics, types, unit, worldview, identity, names, model URNs,
+properties and call bindings where present. The observation grammar accepts one or more
+`@model("…")` annotations on `define observation` and `observe`. These annotations remain in
+the observation syntax model for provenance analysis. Replay uses the recorded computation
+without looking up the original models. Earlier files with commented annotations retain
+their provenance through the metadata. When both forms are present their URNs must agree.
+
+### Optional numeric inputs
+
+The example exposes `amount` as an optional numeric resource input with default `42`.
+Each referenced numeric literal definition contributes one input shared by all its uses.
+Inline numeric arguments use the step and argument names, with a suffix for collisions.
+Ranges, unused definitions and observation values stay fixed. The resource lists the
+recorded type and default under `dataflow.input.<name>.type` and `.default`.
+
+For example, invoke `local:test:demo:topography#output=height&amount=45` to change the value
+for one replay. A named scalar observation supplied by the calling model takes precedence
+over a URN parameter, followed by a resource parameter and finally the recorded literal.
+Integral inputs must be exact and fit the recorded type. Overrides leave the stored program
+and subsequent invocations unchanged.
+
+The supported subset covers submitted objects, binary relationship definitions, scalar values,
+ordered initialization calls for constants, expressions, current resources, directly supplied
+adapters with simple parameters, and versioned Java implementations with portable arguments.
+Direct adapters receive the destination service identity. Resource URNs are read afresh, so
+different inputs or geometry can yield different values. Only implementation versions are pinned. The original
+worldview is recorded for interpretation. The destination resolves its own observable names.
+
+A submitted object whose plan only groups children is defined before those children. Its
+qualities can then refer to it with `within` without creating a circular call dependency.
+An optional change observation with a recorded `NO_MODEL` result and no coverage is retained
+as a definition with that result. Numeric range parameters retain both endpoints and their
+inclusivity, for example `define value slope_range type "range" as literal "[0.0,80.0)";`.
+
+An `each` instantiation replays the original call on the destination geometry. A member is
+regenerated when the instantiation activity triggered its submission and the member belongs to
+that activity's collective. Its identity, shape and values are absent from the source. The
+destination acknowledges the newly emitted objects. Independently submitted members remain
+explicit. The resource records the original observation count and `reconstruction.generatedMembers`
+for provenance. Neither count constrains the number of members at replay.
+
+The scanner requires sufficient structured capture, including actual implementation versions.
+Legacy text-only plans, missing bindings, multiple producers for one observation, semantic
+updates, partial coverage, scheduled processes, fixed references to generated members,
+member-specific computations, computed relationships
+and supplied storage requiring payloads are outside this subset. An unsupported graph needs additional capture or
+execution support before it can be reconstructed. This is a whole-context operation by default.
+
+### Preview and publish in k.LAB IDE
+
+Open the **Dataflow** tab beside the knowledge graph in the Digital Twin editor. The first
+selection loads the committed source in read-only Monaco. A temporary UTF-8 `.obs` file
+gives the observation language server a stable document URI for highlighting and diagnostics.
+Closing the editor closes the language session and removes the file. A commit refreshes a visible preview
+and invalidates a hidden one for the next selection. Only one request runs at a time. If the
+twin changes during extraction, the editor discards the obsolete reply. A failed extraction
+offers **Retry** and disables publication.
+
+With an operational local Resources service, choose **Publish**. For a first user submission
+named `demo:basin`, the dialog suggests namespace `demo` and resource ID `basin_dataflow`.
+When the identity is missing, it uses `dataflows` and a name derived from the twin. Confirming
+creates a new local `dataflow` resource. Resources stores the submitted `source` parameter
+as an attached `reconstruction.obs` file in the same catalog operation. The service reuses
+the file on unchanged edits and keeps earlier versions intact when the source changes.
+Existing resources are never overwritten by the preview. Follow the
+returned URN to curate the result and publish it separately from the Resources editor.
+
+Runtime's context-scoped `GET /api/v1/context/dataflow` returns the source, submission identity
+and metadata in one JSON response from a single committed snapshot. The resource records the
+original graph owner as creator and originator, the twin ID as source and the local submitter
+as contributor. The local catalog assigns access rights to the submitter. Alongside the adapter's
+`dataflow.output.*` metadata, `reconstruction.*` records available context settings, worldview,
+snapshot token, original submission, services, activity counts by kind, observations and calls.
+Per-root activity URNs and timestamps identify the contributing executions. The recorded duration
+sums completed root intervals in milliseconds and excludes nested activities to avoid double counting.
+
+### Regression measurements for optional inputs
+
+The region fixture captures 19 observations including 12 generated members. Export still
+resolves seven meanings and produces seven outputs. Two optional inputs, `slope_detail`
+and `slope_roughness`, are available without expanding the range or the generated members.
+The IDE still makes one extraction request per visible revision and none for hidden commits.
+Local submission still makes one catalog write. It now writes one UTF-8 companion file on
+the server using the source already present in the submission.
+
+On the development host, a 411-byte program with two numeric definitions and one range
+produced a 2,607-byte JSON descriptor, up from 2,102 bytes with no input attributes.
+The extra 505 bytes carry the input schema and defaults. A batch of 200
+`DataflowAdapter.fromSource` calls took a warm median of 19.36 ms (17.99–19.72 ms)
+against 20.79 ms (18.34–29.65 ms) with the preceding adapter and serializer. Both used
+the same grammar and Java 21 at tier 1. The comparison used the final batch after five
+warm-up batches in each of three fresh JVMs per version, excluding one initial trial.
+It measures descriptor construction only and excludes file I/O and network time.
 
 ## Two distinct dataflow contracts
 
@@ -50,11 +199,9 @@ complete reproduction plan requires collecting relevant work across resolutions,
 serializing the latest Resolver response. Shared execution concepts or syntax do not erase this
 scope difference. Partial exports must state their selected contents and close their prerequisites.
 
-Strict reproduction retains recorded computational choices and does not silently rerun strategy
-selection. Any later adaptive mode is a separate, explicit contract. Reproducibility still depends
-on the supplied inputs and pinned resources/components; packaging requirements must make these
-conditions visible. The runtime Dataflow retains its interface-based transport contract. Transport
-registration for the reconstruction document has its own implementation boundary below.
+Strict reproduction retains recorded computational choices without rerunning strategy selection.
+Any later adaptive mode is a separate, explicit contract. The runtime Dataflow retains its
+interface-based transport contract. Reconstruction travels as observation-language source.
 
 ## 1. Intended result
 
@@ -67,8 +214,8 @@ another digital twin and run the recorded plan without selecting models again.
 The first target is strict replay of finite, successfully completed work. A persisted plan is
 not a value snapshot: supplied inputs may need packaged values, while computed outputs are normally
 recomputed. An adaptive plan with explicit future resolution is a later capability and must be
-declared as such. Reproducibility remains subject to pinned dependencies, supplied inputs and the
-recorded spatial/temporal validity envelope.
+declared as such. Reproducibility depends on implementation availability, supplied inputs,
+current resource content and the spatial/temporal validity of each computation.
 
 ```text
 authorized contextual graph + consistent committed snapshot
@@ -91,7 +238,7 @@ An incomplete scan can produce a diagnostic draft, but cannot be labeled an exec
 | Runtime plan | `api.services.runtime.Dataflow` has ordered root actuators, requirements and coverage. `Actuator` has ordered child/call lists, observation, data, strategy, annotations and sharding. Reuse these execution contracts when compiling an imported document; do not serialize their live graph identity directly. |
 | Root selection | `KnowledgeGraph.provenance()` supplies the contextual provenance root. `DigitalTwinImpl.TransactionImpl` attaches untriggered activities with `PROVENANCE -HAS_CHILD-> Activity`; nested/triggered activities use `Activity -TRIGGERED-> Activity`. |
 | Plans | `CompiledDataflow` records `Activity -HAS_PLAN-> root Actuator`, `DATAFLOW -HAS_CHILD-> root Actuator`, and `Activity -RESOLVED-> Observation`. Thus root activities may need descent through `TRIGGERED` before finding plans. |
-| Dependencies | `CompiledDataflow` records consumer actuator `-HAS_CHILD->` dependency actuator. Observation `AFFECTS` edges carry scheduling rank. The actuator edge write does not currently preserve child-list position or explicit named ports. |
+| Dependencies | `CompiledDataflow` records consumer actuator `-HAS_CHILD->` dependency actuator with its position. Observation `AFFECTS` edges carry scheduling rank, position and port. Ordered scheduler bindings can recover missing reference edges. |
 | Observation binding | `CONTEXTUALIZED_BY` is a passive relationship: logical observation-to-actuator linkage is stored in the graph's reversed direction. Use the graph direction contract, not an assumed arrow based on the relationship's name. |
 | Structured computation | `KnowledgeGraphNeo4j` restores version-1 actuator `computationJson`, `dataJson`, annotations and sharding. `ActuatorPersistenceTest` verifies structured call parameters, including internal parameters that text encoding omits. These records are a starting point, not proof that every runtime binding is captured. |
 | Legacy computation | Old textual computation is deliberately not reconstructed into service calls. Its empty hydrated call list must not be mistaken for a valid no-op actuator. Extraction needs access to schema/completeness evidence as well as hydrated assets. |
@@ -166,15 +313,15 @@ are blocking diagnostics. Support for feedback/time transitions is a separate st
 - Local dependencies use symbols. External dependencies either bring their producers into the closure
   or become declared observation prerequisites, depending on the request policy. Never satisfy an
   unresolved reference by semantic search during replay. Verify context closure in both policies.
-- Gather versioned worldview/resource/component/namespace/capability requirements. Do not derive a
-  pinned implementation version solely from a service-call URN or from whatever is installed today.
+- Record original worldview and live resource requests. Capture implementation versions at
+  compilation. Do not derive a pin solely from a service-call URN or a later installation.
 - Preserve effective execution geometry, partial coverage, mediation, missing-data behavior,
   annotations and sharding when they influence execution. Distinguish coverage of resolution from
   actual execution support. Missing partial-coverage policy prevents certifying those exports.
 - Export large supplied inputs as immutable payloads with checksums, media/representation and
   dependency entries. Never use arbitrary Java serialization as the portable value format.
 
-## 4. Initial semantic API and entry points
+## 4. Semantic API and entry points
 
 The initial model is [DataflowDocument](../klab.core.api/src/main/java/org/integratedmodelling/klab/api/lang/dataflow/DataflowDocument.java).
 It uses immutable serializable value records rather than live runtime assets or parser nodes:
@@ -183,7 +330,7 @@ It uses immutable serializable value records rather than live runtime assets or 
 |---|---|
 | Header | name, version, replay/adaptive mode, ordered requirements and declarations |
 | Requirements | kind, identity, optional version and checksum |
-| Definition | named observation, full observable source, portable identity, optional context, geometry and value |
+| Definition | named observation, full observable source, portable identity, optional context, geometry, value, metadata and endpoints, or a separately named typed value |
 | Executable observation | named observable, context, strategy provenance, geometry, ordered apply calls |
 | Apply | implementation, required version, named arguments, explicit output port |
 | Reference | external identity and observable; local references are symbol/port values |
@@ -194,36 +341,28 @@ preserves insertion order and checks duplicate symbols, forward/missing referenc
 output ports, argument names, mandatory implementation versions and payload descriptors. A later call
 within an observation may reference an earlier output of that observation. Documents and nested lists
 are detached from subsequent builder/list mutation. Direct record construction remains possible;
-all import/export boundaries will therefore need validation, not trust in how a document was created.
+the source boundary validates directly constructed documents too.
 
 This is **structural validation only**. It does not parse observable strings, validate source identifiers,
 resolve versions, check geometry, verify payloads or decide whether a computation can execute. Mode
 ADAPTIVE is reserved in the header, but no continuation node is supported in this subset.
 
-Missing model surfaces include metadata, object links, structured/list/map values, standalone value
-definitions, merges, typed continuations, coverage manifest, complete source lineage and payload packaging.
-These must be added before extracting graphs that need them. A scanner must report an unsupported
-field instead of projecting such a graph into the smaller model and losing information. The records
-are not yet registered for polymorphic JSON/YAML transport or adapted from the generated parser.
-
 [DataflowExtractor](../klab.core.api/src/main/java/org/integratedmodelling/klab/api/services/runtime/DataflowExtractor.java)
-defines the planned server-side entry point with graph, authorized scope, requested roots, mode,
-snapshot and external-reference policy. Its result is explicitly a diagnostic **Draft**, optionally
-without a document, plus the snapshot actually read. There is no provider, service endpoint or new
-`DataflowGraph.adapt()` behavior yet. A future validated export result should be separate from Draft.
+is implemented by [PortableDataflowExtractor](../klab.services.runtime/src/main/java/org/integratedmodelling/klab/services/runtime/PortableDataflowExtractor.java).
+The lower-level API returns a diagnostic **Draft** with the snapshot token when available.
+Selecting particular root activities can include their producers. The scanner still checks
+the whole context. It takes the root commit lock, reads four context-bounded result sets
+in one Neo4j transaction and releases the lock before resolving distinct observable sources.
+Ordinary submissions pay for additional properties on existing writes, with zero export reads.
 
 ## 5. Serialization shared with other document types
 
 [DocumentSerializer<T>](../klab.core.api/src/main/java/org/integratedmodelling/klab/api/lang/DocumentSerializer.java)
-is the initial canonical-source contract. No serializer implementation is registered in this stage.
-It produces a complete string after validation, so callers can persist only a successful result.
-It does not write files, register Resources, or certify runtime readiness.
-
-Build the first implementation for the finite dataflow subset against the generated observation parser.
-Share a small source writer for indentation, escaping, identifiers, typed values and observable source.
-Keep document-specific visitors and validators: serializing bean getters reflectively cannot choose
-correct k.IM or observation-language syntax. The second implementation can target `KimNamespace` and
-its model declarations. Expand by explicit supported node kinds with useful unsupported-kind diagnostics.
+is implemented by [DataflowSource](../klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/language/DataflowSource.java).
+It emits named `define value` constants and `define observation` inputs before their uses.
+Serialization reparses the entire result with the generated Xtext observation parser and
+checks semantic equality. The same parser handles resource import. Structured constants use
+plain JSON without Java type tags. Runtime verifies call versions and bindings during replay.
 
 Canonical source may normalize whitespace/comments; preserving original editing trivia is a separate
 source-aware concern. Require semantic parse/serialize round trips and stable re-encoding. Unknown
@@ -234,7 +373,7 @@ should be atomic as a package. Resource registration follows source validation a
 
 | Capability | Work | Completion evidence |
 |---|---|---|
-| Structural model | Document design; initial immutable semantic model, structural builder, extractor and serializer contracts | Focused builder tests; no claim of live extraction or source replay |
+| Structural model | Immutable semantic model, structural builder, extractor and serializer contracts | Focused builder tests for ordering, bindings and immutability |
 | Capture | Verify start-timestamp ordering; supplement ambiguous cases if needed; capture execution occurrence identity, ordered dependencies, actual ports/versions, schema/completeness markers and snapshot contract | Neo4j contract tests including equal timestamps, concurrency, restart, repeated resolution and legacy records |
 | Scanner | Context-bound PROVENANCE traversal, root filtering, nested activities, plans and dependency closure | Real graph fixtures: ordered roots, nested submissions, failed/in-flight roots, repeated references, cycles and missing records |
 | Reconstruction | Definitions, portable identity/context bindings, requirements/payload closure and complete supported semantic nodes | No unresolved symbols or runtime IDs; precise gaps for unsupported captures; deterministic document per snapshot |
@@ -247,6 +386,58 @@ single success flag that means only that a text file was written. Suggested stab
 include `submission_order_unavailable`, `snapshot_incomplete`, `legacy_computation`,
 `missing_binding`, `missing_implementation_version`, `unresolved_reference`, `unsupported_cycle`
 and `unsupported_document_field`.
+
+### Local verification on 20 December 2026
+
+`PortableRegionTest` reproduces the 19-observation `staging.vxii.basic:cotechino` twin in
+embedded Neo4j with synthetic member identities. It tests the enclosing region, automatic
+observer, freshwater instantiation, elevation, slope and two optional change requests.
+The exported program has seven observation declarations and three constants. With controlled
+adapter output, the compiled instantiator ran once in each destination. It submitted two and
+four new members respectively, with zero Resolver selections. The test also checks an
+independently submitted member and rejects a fixed input bound to a generated individual.
+
+A separate read-only harness used the same live graph before and after the change, with
+controlled observable resolution and four read statements, omitting the production lock.
+After one warm-up, the three baseline exports all failed at the region cycle after five
+meaning lookups (median 27.05 ms, range 26.32–28.20 ms). All three corrected exports parsed
+and produced 7,896 UTF-8 bytes of source (median 28.60 ms, range 25.99–37.44 ms for export).
+The completed traversal resolved seven distinct meanings, once each, including the two
+change requests. No member required a lookup. In a separate replay step with controlled
+registration and scheduling, the actual polygon generator produced 13 members on a new
+grid. The original twin contained 12. Random counts are not regression assertions.
+
+The five-observation Neo4j fixture in `ReconstructionSnapshotTest` executes five statements
+per explicit export, including the lock. Reopening the graph preserves the snapshot token.
+For the same graph, the source-only and IDE endpoints each need one request and five statements.
+The UTF-8 source was 1,613 bytes. The JSON snapshot was 2,771 bytes including provenance and
+statistics. In-process export and encoding took a warm median of 24.34 ms for source
+(15.65–40.96 ms) and 16.62 ms for JSON (14.86–33.30 ms) over three paired trials after one
+warm-up, with source first. The timings exclude HTTP and rendering. The tab adds zero requests
+on graph opening, hidden commits and unchanged reselection. The JavaFX test counted one request
+on first selection, one after two hidden commits and one on the next visible commit.
+
+The portable submission tests exercise the normal scheduler path with zero Resolver selections
+and check rollback when a destination meaning is missing.
+
+The local raster comparison used the same fixture and dependencies, swapping only
+`CompiledDataflow` from `17e9cbc49` for the working copy. Each timing excludes one warm-up
+and covers three fresh-context trials. These are module measurements with controlled service
+boundaries.
+
+| One raster call | Previous compiler | With version capture |
+|---|---:|---:|
+| Resource lookups per compilation | 1 | 1 |
+| Actuator `dataJson`, UTF-8 bytes | 108 | 140 |
+| Warm median compile time, ms | 1.49 | 1.35 |
+| Range, ms | 1.17–2.96 | 1.22–1.40 |
+
+The extra 32 bytes record the selected implementation version for replay. In
+`TemporalProcessIntegrationTest.portableReplayReadsCurrentRasterOncePerDestination`,
+export adds zero resource lookups. Each destination performs one lookup and one raster read.
+Overwriting the TIFF changes all three output cells from 17 to 25. The warm median for the
+whole fixture, including file creation, compilation, export of a supplied snapshot, import
+and both replays, was 52.18 ms (46.03–70.43 ms).
 
 ## 7. Full-stack tests and open decisions
 
@@ -262,7 +453,7 @@ tolerance. Check that replay does not select models again. Add sequential indepe
 shared dependencies, external inputs and negative cases for missing versions, failed work and legacy
 provenance. Run against the fully deployed local Resources/Reasoner/Resolver/Runtime configuration.
 Java tests remain useful for graph contracts, ordering and serializer edge cases; they do not
-substitute for this deployed-service test. No such full-stack test is run or claimed in stage 0.
+substitute for this deployed-service test.
 
 Decisions to settle before the corresponding implementation stage:
 
@@ -279,5 +470,4 @@ Decisions to settle before the corresponding implementation stage:
 6. Which generated/deployed observation grammar version will be the first supported serialization
    target? Freeze that together with the AST adapter and round-trip fixtures.
 
-These questions do not block the current structural skeleton. They do block promises of a complete,
-portable executable export from arbitrary existing contexts.
+These questions concern extensions beyond the supported finite subset.

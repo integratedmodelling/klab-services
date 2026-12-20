@@ -40,6 +40,7 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.runtime.language.InitializationOutputs;
 import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 import org.integratedmodelling.klab.runtime.storage.StorageManagerImpl;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -530,6 +531,7 @@ public class CompiledDataflow {
   }
 
   private final Map<Object, CallDescriptors> callInfo = new HashMap<>();
+  private final Map<String, String> implementationVersions = new HashMap<>();
   private final Map<ResourceCall, ResourceMosaic> mosaics = new HashMap<>();
   private int restoringResource = -1;
 
@@ -890,7 +892,9 @@ public class CompiledDataflow {
   }
 
   private Extensions.FunctionDescriptor choosePrototype(ServiceCall call, Observation observation) {
-    List<Pair<Extensions.FunctionDescriptor, Integer>> candidates = new ArrayList<>();
+    Extensions.FunctionDescriptor selected = null;
+    String version = null;
+    int best = Integer.MAX_VALUE;
     for (var prototype : componentRegistry.getFunctionDescriptor(call, scope)) {
       // match parameters, types, fill curve w.r.t. observation geometry; choose best fit
       var implementation = componentRegistry.implementation(prototype);
@@ -898,18 +902,15 @@ public class CompiledDataflow {
         var score =
             runtimeService.matchImplementation(
                 prototype.serviceInfo, implementation, call, observation, scope);
-        if (score >= 0) {
-          candidates.add(Pair.of(prototype, score));
+        if (score >= 0 && (selected == null || score < best)) {
+          selected = prototype;
+          best = score;
+          version = implementation.componentVersion();
         }
       }
     }
-    return candidates.isEmpty()
-        ? null
-        : candidates.stream()
-            .sorted(Comparator.comparingInt(Pair::getSecond))
-            .toList()
-            .getFirst()
-            .getFirst();
+    if (version != null) implementationVersions.put(call.getUrn(), version);
+    return selected;
   }
 
   /**
@@ -2390,6 +2391,10 @@ public class CompiledDataflow {
             source,
             target,
             GraphModel.Relationship.AFFECTS,
+            "position",
+            edge.position,
+            "port",
+            edge.port,
             "rank",
             edge.order,
             ProcessPlan.EDGE_ROLE,
@@ -2405,7 +2410,7 @@ public class CompiledDataflow {
                 storageBinding(aSource, source, edge.order)));
       }
       if (aSource.getActuatorType()!=Actuator.Type.REFERENCE)
-        transaction.link(aTarget, aSource, GraphModel.Relationship.HAS_CHILD);
+        transaction.link(aTarget, aSource, GraphModel.Relationship.HAS_CHILD, "position", edge.position);
     }
 
     recordSelectionInputs(transaction);
@@ -2777,6 +2782,9 @@ public class CompiledDataflow {
         }
 
         var callInfo = getCallInfo(call, observation);
+        var version = preset == null ? implementationVersions.get(call.getUrn()) : Version.CURRENT;
+        if (version != null)
+          actuator.getData().put("replayVersion." + (computationIndex - 1), version);
         Expression expression = null;
         LookupTable lookupTable = null;
 
@@ -2830,7 +2838,17 @@ public class CompiledDataflow {
               if (mosaic != null) {
                 executor = new MosaicExecutor(callInfo, observation, localReferences, scope, shards, mosaic);
               } else if (callInfo.embeddedAdapter() != null) {
-                executor = new LocalAdapterExecutor(callInfo, observation, localReferences, scope, shards);
+                Map<String, String> outputBindings = Map.of();
+                if (DataflowAdapter.NAME.equals(callInfo.embeddedAdapter().getName())
+                    && actuator.getData().get(Actuator.PRODUCING_MODELS_KEY) instanceof List<?> models
+                    && !models.isEmpty()) {
+                  if (models.size() != 1 || !(models.getFirst() instanceof String producer))
+                    throw new IllegalArgumentException("Ambiguous dataflow resource producer");
+                  if (!producer.isBlank())
+                    outputBindings = DataflowAdapter.outputBindings(producingSnapshot(actuator, producer));
+                }
+                executor = new LocalAdapterExecutor(
+                    callInfo, observation, localReferences, scope, shards, outputBindings);
               } else {
                 executor = new RemoteAdapterExecutor(callInfo, observation, localReferences, scope, shards);
               }
@@ -3908,6 +3926,8 @@ public class CompiledDataflow {
 
   private static class DependencyEdge extends DefaultEdge {
     public int order;
+    int position;
+    String port;
   }
 
   private Graph<Actuator, DependencyEdge> computeActuatorOrder(Actuator rootActuator) {
@@ -3927,11 +3947,14 @@ public class CompiledDataflow {
     if (rootActuator.getActuatorType() != Actuator.Type.UPDATE)
       cache.put(rootActuator.getId(), rootActuator);
     dependencyGraph.addVertex(rootActuator);
+    int position = -1;
     for (Actuator child : rootActuator.getChildren()) {
+      position++;
+      DependencyEdge edge = null;
       if (child.getActuatorType() == Actuator.Type.REFERENCE) {
         // may be satisfied by a previous resolution
         if (cache.containsKey(child.getId())) {
-          dependencyGraph.addEdge(cache.get(child.getId()), rootActuator);
+          edge = dependencyGraph.addEdge(cache.get(child.getId()), rootActuator);
         } else if (liveSandbox && child.getObservation()!=null && child.getObservation().getId()>0
             && child.getObservation().getObservable().is(SemanticType.QUALITY)
             && rootActuator.getExecutionRole()==Actuator.ExecutionRole.INITIALIZATION
@@ -3939,11 +3962,15 @@ public class CompiledDataflow {
           // A committed prerequisite has no executable producer in this resolution. Keep its
           // AFFECTS edge and named port without registering the publisher's actuator here.
           dependencyGraph.addVertex(child);
-          dependencyGraph.addEdge(child,rootActuator);
+          edge = dependencyGraph.addEdge(child,rootActuator);
         }
       } else {
         loadGraph(child, dependencyGraph, cache /*, childContextualization*/);
-        dependencyGraph.addEdge(child, rootActuator);
+        edge = dependencyGraph.addEdge(child, rootActuator);
+      }
+      if (edge != null) {
+        edge.position = position;
+        edge.port = child.getName();
       }
     }
   }

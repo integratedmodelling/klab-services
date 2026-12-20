@@ -91,6 +91,7 @@ import org.integratedmodelling.klab.resources.FileProjectStorage;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
 import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.resources.lang.ConceptCodelistBuilder;
 import org.integratedmodelling.klab.services.resources.library.ResourceLicensePresets;
@@ -1135,7 +1136,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     var adapterId = urn.getCatalog();
     var adapterVersion = urn.getVersion();
     if (!urn.isUniversal()) {
-      resource = resourcesKbox.getResource(urnId, urn.getVersion());
+      resource = resourcesKbox.getResource(Urn.removeParameters(urnId), urn.getVersion());
       if (resource == null) {
         return ResourceSet.empty(Notification.error("No resource found for URN " + urnId));
       }
@@ -1192,7 +1193,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     // TODO figure out what kind of dependencies may be needed by a resource - possibly
     //  other resources, e.g. for codelists
 
-    var descriptor = new ResourceSet.Resource(serviceId(), resource.getUrn(), null,
+    var resolvedUrn = urn.getParameters().isEmpty() ? resource.getUrn() : urnId;
+    var descriptor = new ResourceSet.Resource(serviceId(), resolvedUrn, null,
         resource.getVersion(), KnowledgeClass.RESOURCE, info.getTimestamp(), false);
     org.integratedmodelling.common.knowledge.ResourceTime.describe(
         resource, adapter.hasContextualizer() && info.isTemporalAvailability(), descriptor.getMetadata());
@@ -4173,13 +4175,28 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     } catch (RuntimeException invalid) {
       return ResourceSet.empty(Notification.error(invalid.getMessage()));
     }
-    var result =
-        resourceManager.ingestResource(
-            resource,
-            adapter,
-            scope,
-            submissionMode == SubmissionMode.PUBLISH ? submittedUrn : null,
-            existingPrev);
+    ResourceSet result;
+    if (!publishing && DataflowAdapter.NAME.equals(adapterType.getFirst())
+        && resource instanceof ResourceImpl descriptor
+        && descriptor.getParameters().get(DataflowAdapter.SOURCE) instanceof String source) {
+      // The IDE sends the program once. Keep the executable descriptor and its downloadable
+      // source together in the same catalog write, independently of the editor's temp file.
+      var previousFiles = descriptor.getLocalFiles();
+      try (var staged = new ResourceCatalogFiles()) {
+        staged.dataflow(descriptor, existingPrev, source,
+            getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath());
+        result = resourceManager.ingestResource(descriptor, adapter, scope, null, existingPrev);
+        if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications()))
+          staged.commit();
+        else descriptor.setLocalFiles(previousFiles);
+      } catch (java.io.IOException failure) {
+        descriptor.setLocalFiles(previousFiles);
+        throw new org.integratedmodelling.klab.api.exceptions.KlabIOException(
+            "Could not attach the dataflow source", failure);
+      }
+    } else {
+      result = resourceManager.ingestResource(resource, adapter, scope, publishing ? submittedUrn : null, existingPrev);
+    }
     if (submissionMode == SubmissionMode.PUBLISH
         && !Utils.Notifications.hasErrors(result.getNotifications())) {
       String authoritativeUrn =

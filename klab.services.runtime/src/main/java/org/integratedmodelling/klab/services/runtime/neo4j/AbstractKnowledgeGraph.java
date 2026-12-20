@@ -23,6 +23,29 @@ import org.integratedmodelling.klab.utilities.Utils;
 
 public abstract class AbstractKnowledgeGraph implements KnowledgeGraph {
 
+  static final String SUPPLIED_VALUE = "klab.reconstruction.suppliedValue";
+  static final String PAYLOAD_REQUIRED = "payload";
+
+  /** Capture the submitted scalar, never an arbitrary Java object's string representation. */
+  static void captureSuppliedValue(Map<String, Object> properties, Object value) {
+    properties.remove(SUPPLIED_VALUE);
+    if (value == null) return;
+    String literal = switch (value) {
+      case String text -> Utils.Json.asString(text);
+      case Boolean bool -> bool.toString();
+      case Byte n -> n.toString();
+      case Short n -> n.toString();
+      case Integer n -> n.toString();
+      case Long n -> n.toString();
+      case java.math.BigInteger n -> n.toString();
+      case java.math.BigDecimal n -> n.toString();
+      case Float n when Float.isFinite(n) -> n.toString();
+      case Double n when Double.isFinite(n) -> n.toString();
+      default -> PAYLOAD_REQUIRED;
+    };
+    properties.put(SUPPLIED_VALUE, literal);
+  }
+
   protected UserScope userScope;
 
   public abstract long nextKey();

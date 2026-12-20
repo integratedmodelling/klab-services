@@ -22,11 +22,17 @@ class ObservationCurrentnessControllerTest {
     field.set(controller, server);
 
     var auth = mock(EngineAuthorization.class);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.exportDataflowSnapshot(null));
+    assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.exportDataflowSnapshot(auth));
     assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.getObservationAgent(42L, auth));
     assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.getContextAgent(null));
     assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.getContextAgent(auth));
     var scope = mock(ContextScope.class);
     when(auth.getScope(ContextScope.class)).thenReturn(scope);
+    var export = new org.integratedmodelling.klab.api.services.runtime.DataflowExport(
+        "dataflow demo version 1.0 mode replay;", "demo:site", java.util.Map.of());
+    when(runtime.exportDataflowSnapshot(scope)).thenReturn(export);
+    assertSame(export, controller.exportDataflowSnapshot(auth));
     var agent = new org.integratedmodelling.common.runtime.actors.AgentImpl();
     agent.setUrn("active");
     when(runtime.getObservationAgent(42L, scope)).thenReturn(agent, null);

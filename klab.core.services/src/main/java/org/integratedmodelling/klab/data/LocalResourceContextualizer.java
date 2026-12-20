@@ -8,6 +8,7 @@ import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
+import org.integratedmodelling.klab.runtime.libraries.DataflowAdapter;
 
 /**
  * Service-side contextualization helper, used when an embeddable adapter is available locally in
@@ -18,6 +19,26 @@ import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 public class LocalResourceContextualizer extends AbstractResourceContextualizer {
 
   private final Adapter adapter;
+  private final Map<String, String> outputBindings;
+
+  /** Model output declarations and scalar dependencies for this invocation only. */
+  public static final class BoundBuilder extends DirectDataBuilder {
+    private final Map<String, String> outputBindings;
+    private final Map<String, Observation> dependencies;
+
+    private BoundBuilder(String name, Data input, Observation target, ContextScope scope,
+        Map<String, String> outputBindings, Map<String, Observation> dependencies) {
+      super(name, input, target, scope, null);
+      this.outputBindings = outputBindings;
+      this.dependencies = java.util.Collections.unmodifiableMap(dependencies);
+    }
+
+    public Map<String, Observation> dependencies() { return dependencies; }
+
+    public Map<String, String> outputBindings() {
+      return outputBindings;
+    }
+  }
 
   /**
    * Pass a previously contextualized resource
@@ -30,8 +51,15 @@ public class LocalResourceContextualizer extends AbstractResourceContextualizer 
       Resource resource,
       Observation observation,
       Map<String, Observation> dependencies) {
+    this(adapter, resource, observation, dependencies, Map.of());
+  }
+
+  public LocalResourceContextualizer(
+      Adapter adapter, Resource resource, Observation observation,
+      Map<String, Observation> dependencies, Map<String, String> outputBindings) {
     super(resource, observation, dependencies);
     this.adapter = adapter;
+    this.outputBindings = Map.copyOf(outputBindings);
   }
 
   @Override
@@ -55,7 +83,10 @@ public class LocalResourceContextualizer extends AbstractResourceContextualizer 
     // FIXME needs a server-side builder that uses the DT's buffers
     // FIXME doesn't need a builder unless the function requires one
     // FIXME the input data should be injected by name
-    var builder = new DirectDataBuilder(name, getInputData(scope), observation, scope, null);
+    var builder = outputBindings.isEmpty() && (dependencies.isEmpty()
+        || !DataflowAdapter.NAME.equals(resource.getAdapterType()))
+        ? new DirectDataBuilder(name, getInputData(scope), observation, scope, null)
+        : new BoundBuilder(name, getInputData(scope), observation, scope, outputBindings, dependencies);
 
     // The executor supplies the writable output shard. Dependency scanners are prepared
     // separately upstream; rescanning here would replace the output with a read-only input
