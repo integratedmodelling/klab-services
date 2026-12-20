@@ -97,7 +97,7 @@ public final class DataflowAdapter {
       throw new IllegalArgumentException("Only finite replay dataflows can be resources");
     }
     boolean hasOutput = false;
-    for (var declaration : document.declarations()) {
+    for (var declaration : document.allDeclarations()) {
       switch (declaration) {
         case ReferenceStep reference -> throw new IllegalArgumentException(
             "Unbound external observation " + reference.name());
@@ -107,7 +107,7 @@ public final class DataflowAdapter {
           hasOutput = true;
         }
         case ObservationStep step -> {
-          if (step.computation().isEmpty())
+          if (step.computation().isEmpty() && step.children().isEmpty())
             throw new IllegalArgumentException("Missing computation on " + step.name());
           for (var call : step.computation()) {
             for (var argument : call.arguments()) checkInline(argument.value());
@@ -151,7 +151,7 @@ public final class DataflowAdapter {
     }
 
     var outputs = new ArrayList<Resource.Attribute>();
-    for (var declaration : document.declarations()) {
+    for (var declaration : document.allDeclarations()) {
       var name = declaration.name();
       var key = PREFIX + "output." + name + ".";
       switch (declaration) {
@@ -167,6 +167,11 @@ public final class DataflowAdapter {
               definition.within(), definition.metadata(), Artifact.Type.OBJECT));
         }
         case ObservationStep step -> {
+          for (int i = 0; i < step.children().size(); i++) {
+            var childKey = PREFIX + "output." + step.children().get(i).name() + ".";
+            metadata.put(childKey + "actuatorParent", name);
+            metadata.put(childKey + "position", Integer.toString(i));
+          }
           put(metadata, key + "strategy", step.strategy());
           outputs.add(output(name, metadata, step.observable(), step.geometry(),
               step.within(), step.metadata(), Artifact.Type.VALUE));

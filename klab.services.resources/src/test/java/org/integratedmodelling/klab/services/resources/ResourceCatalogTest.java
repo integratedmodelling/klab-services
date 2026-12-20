@@ -114,7 +114,9 @@ class ResourceCatalogTest {
       descriptor.setLocalName("basin_dataflow");
       descriptor.setServiceId("resources");
       descriptor.setAdapterType("dataflow");
-      descriptor.setGeometry(org.integratedmodelling.klab.api.geometry.Geometry.UNIVERSAL);
+      var creation = org.integratedmodelling.klab.api.geometry.Geometry.create(
+          "S2(3,2){bbox=[0 3 0 2],proj=EPSG:4326}");
+      descriptor.setGeometry(creation);
       descriptor.getParameters().put("source", """
           dataflow demo version 1.0 mode replay;
           define observation basin {
@@ -134,6 +136,7 @@ class ResourceCatalogTest {
       assertEquals("graph-owner", metadata.get("dc:creator"));
       assertEquals("6", metadata.get("reconstruction.activities"));
       assertEquals("geography:Region", metadata.get("dataflow.output.basin.observable"));
+      assertEquals(creation.encode(), descriptor.getGeometry().encode());
       assertEquals(1, descriptor.getLocalFiles().size());
       var file = descriptor.getLocalFiles().getFirst().toPath();
       assertTrue(file.startsWith(home));
@@ -171,6 +174,7 @@ class ResourceCatalogTest {
       assertEquals(urn, updated.getResources().getFirst().getResourceUrn());
       verify(store).storeResource(same(replacement), any());
       assertEquals(descriptor.getVersion(), replacement.getVersion());
+      assertEquals(creation.encode(), replacement.getGeometry().encode());
       assertTrue(replacement.getHistory().isEmpty());
       assertEquals(1, replacement.getLocalFiles().size());
       assertEquals(edited, Files.readString(replacement.getLocalFiles().getFirst().toPath()));

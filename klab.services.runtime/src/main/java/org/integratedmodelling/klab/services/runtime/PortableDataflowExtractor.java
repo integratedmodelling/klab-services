@@ -53,26 +53,59 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
     if (snapshot.worldview() != null && !snapshot.worldview().isBlank())
       requirements.add(new Requirement(RequirementKind.WORLDVIEW, snapshot.worldview(), null, null));
 
-    // The scan is already topologically sorted. A reverse pass closes a partial selection.
-    var selected = new HashSet<Long>();
-    var missing = new HashSet<>(request.rootActivityUrns());
-    var roots = Set.copyOf(missing);
-    for (var entry : snapshot.entries().reversed()) {
+    var entries = new LinkedHashMap<Long, ReconstructionSnapshot.Entry>();
+    record Owner(long parent, String port) {}
+    var owners = new HashMap<Long, Owner>();
+    var targets = new HashSet<Long>();
+    var roots = new HashSet<>(request.rootActivityUrns());
+    var missing = new HashSet<>(roots);
+    for (var entry : snapshot.entries()) {
       long id = entry.observation().getId();
-      boolean explicit = roots.isEmpty() || roots.contains(entry.rootUrn());
-      if (explicit) missing.remove(entry.rootUrn());
-      if (!explicit && !selected.contains(id)) continue;
-      if (!explicit && request.externalReferences() != ExternalReferences.INCLUDE_PRODUCERS)
-        throw new IllegalArgumentException("unresolved_reference: partial export needs an external binding");
-      selected.add(id);
-      if (entry.contextId() != null) selected.add(entry.contextId());
-      for (var endpoint : entry.observation().getParticipants()) selected.add(endpoint.getId());
-      for (var input : entry.dependencies()) selected.add(input.observationId());
+      if (entries.put(id, entry) != null)
+        throw new IllegalStateException("unsupported_document_field: repeated execution");
+      if (roots.isEmpty() || roots.contains(entry.rootUrn())) {
+        targets.add(id);
+        missing.remove(entry.rootUrn());
+      }
+      for (var child : entry.children())
+        if (owners.putIfAbsent(child.observationId(), new Owner(id, child.name())) != null)
+          throw new IllegalStateException("missing_binding: multiple actuator parents for " + child.name());
     }
     if (!missing.isEmpty()) throw new IllegalArgumentException("missing_binding: unknown submission");
-    for (var entry : snapshot.entries()) {
+    // Bearers precede their children while call arguments can point into a nested plan.
+    // Close partial requests in both directions without revisiting shared producers.
+    if (!roots.isEmpty()) {
+      var pending = new ArrayDeque<>(targets);
+      while (!pending.isEmpty()) {
+        var entry = entries.get(pending.remove());
+        if (entry == null) throw new IllegalArgumentException("unresolved_reference: missing prerequisite");
+        var owner = owners.get(entry.observation().getId());
+        if (owner != null && targets.add(owner.parent())) pending.add(owner.parent());
+        if (!roots.contains(entry.rootUrn()) && request.externalReferences() != ExternalReferences.INCLUDE_PRODUCERS)
+          throw new IllegalArgumentException("unresolved_reference: partial export needs an external binding");
+        if (entry.contextId() != null && targets.add(entry.contextId())) pending.add(entry.contextId());
+        for (var endpoint : entry.observation().getParticipants())
+          if (targets.add(endpoint.getId())) pending.add(endpoint.getId());
+        for (var input : entry.dependencies())
+          if (targets.add(input.observationId())) pending.add(input.observationId());
+      }
+    }
+    // Allocate all local names before lowering parent calls that reference their children.
+    for (var entry : entries.values()) {
       var observation = entry.observation();
-      if (!selected.contains(observation.getId())) continue;
+      if (!targets.contains(observation.getId())) continue;
+      var plan = entry.actuator();
+      var identity = identity(observation);
+      var suggested = (plan == null || plan.getComputation().isEmpty()) && identity != null
+          ? ObservationImpl.nameFromIdentity(identity)
+          : plan != null && plan.getName() != null ? plan.getName() : observation.getObservable().getName();
+      symbols.put(observation.getId(), unique(names, suggested == null ? "item" : suggested));
+    }
+    var declarations = new LinkedHashMap<Long, Declaration>();
+    for (var entry : entries.values()) {
+      var observation = entry.observation();
+      if (!targets.contains(observation.getId())) continue;
+      var name = symbols.get(observation.getId());
       var plan = entry.actuator();
       var observable = observation.getObservable();
       if (observable == null || observable.getUrn() == null || observation.getGeometry() == null)
@@ -82,17 +115,7 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
         throw new IllegalStateException("unsupported_document_field: partial execution coverage");
       var geometry = Geometry.forTransport(observation.getGeometry()).encode();
       var within = entry.contextId() == null ? null : symbol(symbols, entry.contextId());
-      boolean defined = plan == null || plan.getComputation().isEmpty();
-      String identity = ObservationImpl.logicalUrn(observation.getUrn());
-      // An individual may have a one-word logical identity. Only discard an anonymous
-      // context.<id> binding, including when the context ID itself contains a colon.
-      if (identity != null && (identity.isBlank() || identity.equals(observation.getUrn())
-          && identity.endsWith("." + observation.getId()))) identity = null;
-      var suggested = defined && identity != null ? ObservationImpl.nameFromIdentity(identity)
-          : plan != null && plan.getName() != null ? plan.getName() : observable.getName();
-      var name = unique(names, suggested == null ? "item" : suggested);
-      if (symbols.put(observation.getId(), name) != null)
-        throw new IllegalStateException("unsupported_document_field: repeated execution");
+      var identity = identity(observation);
       var metadata = new TreeMap<String, String>();
       if (observation instanceof ObservationImpl impl && impl.getPerceivedGeometry() != null)
         metadata.put("perceives", Geometry.forTransport(impl.getPerceivedGeometry()).encode());
@@ -125,7 +148,9 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
             metadata.put(++i == 1 ? "model" : "model." + i, urn);
         }
       }
-      if (defined) {
+      var owner = owners.get(observation.getId());
+      if (owner != null && !name.equals(owner.port())) metadata.put("port", owner.port());
+      if (plan == null || plan.getComputation().isEmpty() && entry.children().isEmpty()) {
         // A successful optional change request can register an observation with no writer.
         // Keep its existence without turning absence of a model into full coverage on replay.
         if (entry.noModel() && observation.getResolvedCoverage() == 0)
@@ -134,7 +159,7 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
           throw new IllegalStateException("missing_binding: missing supplied value for " + name);
         if (!entry.dependencies().isEmpty())
           throw new IllegalStateException("missing_binding: no computation for dependent " + name);
-        builder.add(new ObservationDefinition(name, observable.getUrn(),
+        declarations.put(observation.getId(), new ObservationDefinition(name, observable.getUrn(),
             identity == null ? request.name() + ":" + name : identity, within, geometry,
             observation.getValue() == null ? null : literal(observation.getValue()), metadata,
             observation.getParticipants().stream().map(p -> symbol(symbols, p.getId())).toList()));
@@ -145,6 +170,8 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
       if (observable.getSemantics() != null && observable.getSemantics().isCollective()
           && observable.getContextualization() != Contextualization.INSTANTIATION)
         throw new IllegalStateException("unsupported_document_field: unsupported collective computation");
+      if (plan.getComputation().isEmpty() && !entry.children().equals(entry.dependencies()))
+        throw new IllegalStateException("missing_binding: group has unbound reference inputs " + name);
       var calls = new ArrayList<Apply>();
       for (var call : plan.getComputation()) {
         int index = calls.size();
@@ -185,11 +212,38 @@ public final class PortableDataflowExtractor implements DataflowExtractor {
         }
         calls.add(new Apply(call.getUrn(), pin, arguments, "result_" + (index + 1)));
       }
-      builder.add(new ObservationStep(name, observable.getUrn(), within, plan.getStrategyUrn(),
+      declarations.put(observation.getId(), new ObservationStep(name, observable.getUrn(), within, plan.getStrategyUrn(),
           geometry, calls, metadata));
     }
     requirements.forEach(builder::require);
+    for (var entry : declarations.entrySet()) {
+      if (!owners.containsKey(entry.getKey()))
+        builder.add(nest(entry.getKey(), entries, declarations));
+    }
     return builder.build();
+  }
+
+  private static String identity(org.integratedmodelling.klab.api.knowledge.observation.Observation observation) {
+    var identity = ObservationImpl.logicalUrn(observation.getUrn());
+    if (identity != null && (identity.isBlank() || identity.equals(observation.getUrn())
+        && identity.endsWith("." + observation.getId()))) return null;
+    return identity;
+  }
+
+  private static Declaration nest(long id, Map<Long, ReconstructionSnapshot.Entry> entries,
+      Map<Long, Declaration> declarations) {
+    var declaration = declarations.get(id);
+    var children = entries.get(id).children();
+    if (children.isEmpty()) return declaration;
+    var step = (ObservationStep) declaration;
+    var nested = new ArrayList<ObservationStep>();
+    for (var child : children) {
+      if (!(nest(child.observationId(), entries, declarations) instanceof ObservationStep producer))
+        throw new IllegalStateException("missing_binding: child has no computation " + child.name());
+      nested.add(producer);
+    }
+    return new ObservationStep(step.name(), step.observable(), step.within(), step.strategy(),
+        step.geometry(), step.computation(), step.metadata(), nested);
   }
 
   private static boolean partial(double coverage) {

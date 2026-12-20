@@ -27,7 +27,8 @@ class DataflowExportTransportTest {
           observable {{ geography:Region }};
           identity "demo:basin";
         };
-        """, "demo:basin", Map.of("dc:creator", "René", "reconstruction.activities", "6"));
+        """, "demo:basin", Map.of("dc:creator", "René", "reconstruction.activities", "6",
+            "reconstruction.geometry", "S2(3,2){bbox=[0 3 0 2],proj=EPSG:4326}"));
     var bytes = JacksonConfiguration.newObjectMapper().writeValueAsBytes(snapshot);
     assertTrue(bytes.length < snapshot.source().getBytes(StandardCharsets.UTF_8).length + 512);
     server.createContext(ServicesAPI.RUNTIME.EXPORT_DATAFLOW_SNAPSHOT, exchange -> {
@@ -46,9 +47,9 @@ class DataflowExportTransportTest {
       var scope = mock(ContextScope.class);
       when(scope.getId()).thenReturn("session.twin");
       when(scope.getHostServiceId()).thenReturn("local-runtime");
-      when(scope.getObserverId()).thenReturn(null);
+      when(scope.getObserverId()).thenReturn(11L);
       assertEquals(snapshot, runtime.exportDataflowSnapshot(scope));
-      assertEquals("session.twin", header.get());
+      assertEquals("session.twin#11", header.get());
       assertEquals(1, requests.get());
     } finally { server.stop(0); }
   }

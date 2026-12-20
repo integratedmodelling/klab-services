@@ -42,7 +42,7 @@ final class DataflowReplay {
 
   /** Delay binding until registration has assigned the destination identity and native parent. */
   record Recorded(String name, ObservationStep step, List<ServiceCallImpl> calls,
-                  Map<String, Observation> inputs, boolean unresolved) implements InstantiationPlanning.Planner {
+                  Map<String, Observation> inputs, boolean unresolved, List<Node> children) implements InstantiationPlanning.Planner {
     @Override public InstantiationResolution.Mode mode() { return InstantiationResolution.Mode.NONE; }
 
     @Override
@@ -53,8 +53,28 @@ final class DataflowReplay {
         acknowledgment.setResolutionOutcome(Dataflow.ResolutionOutcome.NO_MODEL);
       }
       var root = (ActuatorImpl) flow.getComputation().getFirst();
+      // Reserve all producer identities before resolving references to sibling actuators.
+      allocate(execution);
+      configure(root, child);
+      return CompletableFuture.completedFuture(flow);
+    }
+
+    private void allocate(ServiceContextScope execution) {
+      for (var node : children) {
+        var observation = (ObservationImpl) node.observation();
+        if (!node.attached()) {
+          observation.setId(execution.getNextObservationId());
+          observation.setParentId(node.bearer() == null ? 0 : node.bearer().getId());
+          execution.registerProvisionalObservation(observation);
+        }
+        node.recorded().allocate(execution);
+      }
+    }
+
+    private void configure(ActuatorImpl root, Observation child) {
       root.setName(name);
-      if (step != null || !calls.isEmpty()) {
+      if (calls.isEmpty()) root.getData().put(InstantiationPlanning.ACKNOWLEDGMENT, true);
+      if (!calls.isEmpty()) {
         root.getData().remove(InstantiationPlanning.ACKNOWLEDGMENT);
         root.getComputation().addAll(calls);
       }
@@ -74,7 +94,31 @@ final class DataflowReplay {
         step.metadata().forEach((key, value) -> {
           if (key.startsWith(Actuator.OPTIONAL_INPUTS_KEY)) root.getData().put(key, PortableValues.parse(value));
         });
+        var producers = new LinkedHashMap<String, ActuatorImpl>();
+        var aliases = new IdentityHashMap<Observation, String>();
+        inputs.forEach((alias, input) -> aliases.putIfAbsent(input, alias));
+        for (var node : children) {
+          var observation = node.observation();
+          var plan = new ActuatorImpl();
+          plan.setId(observation.getId());
+          plan.setObservation(observation);
+          plan.setActuatorType(Actuator.Type.OBSERVE);
+          plan.setType(observation.getObservable().getArtifactType());
+          plan.setCoverage(Geometry.forTransport(observation.getGeometry()));
+          node.recorded().configure(plan, observation);
+          var port = node.recorded().step().metadata().getOrDefault("port", aliases.getOrDefault(observation, node.name()));
+          plan.setName(port);
+          if (producers.put(port, plan) != null)
+            throw new IllegalArgumentException("Duplicate actuator port " + port);
+        }
         inputs.forEach((alias, input) -> {
+          var producer = producers.remove(alias);
+          if (producer != null) {
+            if (producer.getObservation() != input)
+              throw new IllegalArgumentException("Conflicting child binding " + alias);
+            root.getChildren().add(producer);
+            return;
+          }
           var ref = new ActuatorImpl();
           ref.setActuatorType(Actuator.Type.REFERENCE);
           ref.setName(alias);
@@ -84,12 +128,14 @@ final class DataflowReplay {
           ref.setCoverage(input.getGeometry());
           root.getChildren().add(ref);
         });
+        root.getChildren().addAll(producers.values());
+        root.setChildrenCount(root.getChildren().size());
       }
-      return CompletableFuture.completedFuture(flow);
     }
   }
 
-  private record Node(String name, String within, Observation observation, Recorded recorded) {}
+  private record Node(String name, Observation bearer, Observation observation, Recorded recorded,
+                      boolean attached) {}
 
   Map<String, Observation> run(DataflowDocument document, Geometry override, Observation target,
       Scheduler.Event event, String requested, Map<String, String> aliases) {
@@ -101,8 +147,8 @@ final class DataflowReplay {
     }
     var selected = target == null ? null : select(document, target, requested, aliases);
     String parent = selected instanceof ObservationStep step ? step.within() : null;
-    var nodes = new ArrayList<Node>();
-    for (var declaration : document.declarations()) {
+    var declarations = document.allDeclarations();
+    for (var declaration : declarations) {
       var name = declaration.name();
       if (declaration instanceof ValueDefinition constant) {
         constants.put(name, PortableValues.read(constant.type(), constant.value()));
@@ -112,7 +158,7 @@ final class DataflowReplay {
       Map<String, String> metadata;
       var step = declaration instanceof ObservationStep s ? s : null;
       if (step != null) {
-        if (step.computation().isEmpty()) throw new IllegalArgumentException("Missing computation on " + name);
+        if (step.computation().isEmpty() && step.children().isEmpty()) throw new IllegalArgumentException("Missing computation on " + name);
         within = step.within();
         semantics = step.observable();
         support = step.geometry();
@@ -125,7 +171,8 @@ final class DataflowReplay {
       } else throw new IllegalArgumentException("Unbound external input " + name);
 
       Observation bound = declaration == selected ? target : null;
-      if (name.equals(parent) && declaration instanceof ObservationDefinition && scope.getContextObservation() != null)
+      if (name.equals(parent) && (declaration instanceof ObservationDefinition
+          || step != null && step.computation().isEmpty()) && scope.getContextObservation() != null)
         bound = scope.getContextObservation();
       var observable = bound == null ? meaning(aliases.getOrDefault(name, semantics)) : bound.getObservable();
       compatible(name, observable, metadata);
@@ -153,36 +200,27 @@ final class DataflowReplay {
         if (bound.isEmpty()) throw new IllegalArgumentException("Invalid observation " + name + " " + bound.getNotifications());
         if (bound instanceof ObservationImpl impl) impl.setName(metadata.getOrDefault("name", name));
       }
-      Recorded recorded;
-      if (step != null) {
-        recorded = lower(step);
-      } else if (observable.is(SemanticType.QUALITY)) {
-        var value = ((ObservationDefinition) declaration).value();
-        if (value == null) throw new IllegalArgumentException("Missing supplied quality value for " + name);
-        var call = new ServiceCallImpl(CoreFunctor.CONSTANT_RESOLVER.getServiceCallName(),
-            "value", PortableValues.read("", value));
-        recorded = new Recorded(name, null, List.of(call), Map.of(), false);
-      } else {
-        recorded = new Recorded(name, null, List.of(), Map.of(),
-            "NO_MODEL".equals(metadata.get("resolutionOutcome")));
-      }
       outputs.put(name, bound);
-      if (step != null) ports.put(name, step.computation().getLast().output());
-      if (bound == target || bound != scope.getContextObservation()) nodes.add(new Node(name, within, bound, recorded));
+      if (step != null && !step.computation().isEmpty())
+        ports.put(name, step.computation().getLast().output());
+    }
+    var nodes = new ArrayList<Node>();
+    for (var declaration : document.declarations()) {
+      if (!(declaration instanceof ValueDefinition)) nodes.add(assemble(declaration, target, nodes));
     }
     if (outputs.isEmpty()) throw new IllegalArgumentException("No outputs");
     for (var alias : aliases.keySet())
       if (!outputs.containsKey(alias)) throw new IllegalArgumentException("Unknown model output " + alias);
     // All symbols, versions, meanings and physical output types are checked before staging work.
     for (var node : nodes) {
-      var execution = node.within() == null ? scope.within(null) : scope.within(outputs.get(node.within()));
-      if (node.observation() == target) {
-        if (node.recorded().calls().isEmpty()) continue;
-        var flow = node.recorded().plan(target, execution).join();
-        // The outer adapter already owns the target and its storage. Do not schedule it twice.
-        var compiled = new CompiledDataflow(runtime, target, execution, flow);
-        if (!compiled.compile(flow.getComputation().getFirst())
-            || !compiled.executeRoot(target.getGeometry(), event, execution))
+      var execution = node.attached() ? scope : scope.within(node.bearer());
+      if (node.attached()) {
+        var recorded = node.recorded();
+        if (recorded.calls().isEmpty() && recorded.children().isEmpty()) continue;
+        var flow = recorded.plan(node.observation(), execution).join();
+        var compiled = new CompiledDataflow(runtime, node.observation(), execution, flow);
+        var root = flow.getComputation().getFirst();
+        if (!compiled.executeEmbedded(root, target, event, execution))
           throw new IllegalStateException("Dataflow target failed: " + node.name());
       } else {
         var result = runtime.submitRecorded(node.observation(), execution, node.recorded());
@@ -191,6 +229,40 @@ final class DataflowReplay {
       }
     }
     return Collections.unmodifiableMap(outputs);
+  }
+
+  /** Build one plan per submission. An outer adapter already owns its bound target and context. */
+  private Node assemble(Declaration declaration, Observation target, List<Node> submissions) {
+    var name = declaration.name();
+    var bound = outputs.get(name);
+    var attached = bound == target || bound == scope.getContextObservation();
+    String within;
+    Recorded recorded;
+    if (declaration instanceof ObservationStep step) {
+      within = step.within();
+      var children = new ArrayList<Node>();
+      for (var child : step.children()) {
+        var node = assemble(child, target, submissions);
+        // An existing target cannot become a new dependent of a freshly allocated parent.
+        // Execute only that bound branch inline, leaving its siblings with their own plan.
+        if (node.attached() && !attached) submissions.add(node);
+        else children.add(node);
+      }
+      recorded = lower(step, children);
+    } else {
+      var definition = (ObservationDefinition) declaration;
+      within = definition.within();
+      if (bound.getObservable().is(SemanticType.QUALITY)) {
+        if (definition.value() == null) throw new IllegalArgumentException("Missing supplied quality value for " + name);
+        var call = new ServiceCallImpl(CoreFunctor.CONSTANT_RESOLVER.getServiceCallName(),
+            "value", PortableValues.read("", definition.value()));
+        recorded = new Recorded(name, null, List.of(call), Map.of(), false, List.of());
+      } else {
+        recorded = new Recorded(name, null, List.of(), Map.of(),
+            "NO_MODEL".equals(definition.metadata().get("resolutionOutcome")), List.of());
+      }
+    }
+    return new Node(name, within == null ? null : outputs.get(within), bound, recorded, attached);
   }
 
   private static Urn identity(DataflowDocument document, String original) {
@@ -208,7 +280,7 @@ final class DataflowReplay {
       }
     if (name == null) name = target.getObservable().getStatedName();
     Declaration last = null;
-    for (var declaration : document.declarations()) {
+    for (var declaration : document.allDeclarations()) {
       if (declaration instanceof ValueDefinition) continue;
       if (declaration.name().equals(name)) return declaration;
       if (name == null && declaration.name().equals(target.getObservable().getName())) return declaration;
@@ -244,7 +316,7 @@ final class DataflowReplay {
         || implementation == CoreFunctor.URN_RESOLVER;
   }
 
-  private Recorded lower(ObservationStep step) {
+  private Recorded lower(ObservationStep step, List<Node> children) {
     var inputs = new LinkedHashMap<String, Observation>();
     var calls = new ArrayList<ServiceCallImpl>();
     for (var apply : step.computation()) {
@@ -292,6 +364,6 @@ final class DataflowReplay {
       }
       calls.add(call);
     }
-    return new Recorded(step.name(), step, calls, inputs, false);
+    return new Recorded(step.name(), step, calls, inputs, false, children);
   }
 }

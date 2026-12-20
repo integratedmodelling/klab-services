@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import org.integratedmodelling.klab.api.lang.dataflow.DataflowDocument;
 import org.integratedmodelling.klab.api.lang.dataflow.DataflowDocument.*;
@@ -41,9 +42,10 @@ final class DataflowInputs {
   }
 
   static List<Input> discover(DataflowDocument document) {
+    var declarations = document.allDeclarations();
     var used = new HashSet<String>();
     var references = new HashSet<String>();
-    for (var declaration : document.declarations()) {
+    for (var declaration : declarations) {
       used.add(declaration.name());
       if (declaration instanceof ObservationStep step)
         for (var call : step.computation())
@@ -51,7 +53,7 @@ final class DataflowInputs {
             if (argument.value() instanceof PortReference ref) references.add(ref.node());
     }
     var inputs = new ArrayList<Input>();
-    for (var declaration : document.declarations()) {
+    for (var declaration : declarations) {
       if (declaration instanceof ValueDefinition constant && references.contains(constant.name())
           && constant.value() instanceof NumberValue number) {
         var name = constant.name();
@@ -88,17 +90,22 @@ final class DataflowInputs {
       if (declaration instanceof ValueDefinition d && changes.containsKey(d.value())) {
         declarations.add(new ValueDefinition(d.name(), d.type(), changes.get(d.value())));
       } else if (declaration instanceof ObservationStep step) {
-        var calls = new ArrayList<Apply>();
-        for (var call : step.computation()) {
-          var args = call.arguments().stream().map(arg -> changes.containsKey(arg.value())
-              ? new Argument(arg.name(), changes.get(arg.value())) : arg).toList();
-          calls.add(new Apply(call.implementation(), call.version(), args, call.output()));
-        }
-        declarations.add(new ObservationStep(step.name(), step.observable(), step.within(),
-            step.strategy(), step.geometry(), calls, step.metadata()));
+        declarations.add(bindStep(step, changes));
       } else declarations.add(declaration);
     }
     return new DataflowDocument(document.name(), document.version(), document.mode(),
         document.requirements(), declarations);
+  }
+
+  private static ObservationStep bindStep(ObservationStep step, Map<Value, NumberValue> changes) {
+    var calls = new ArrayList<Apply>();
+    for (var call : step.computation()) {
+      var args = call.arguments().stream().map(arg -> changes.containsKey(arg.value())
+          ? new Argument(arg.name(), changes.get(arg.value())) : arg).toList();
+      calls.add(new Apply(call.implementation(), call.version(), args, call.output()));
+    }
+    return new ObservationStep(step.name(), step.observable(), step.within(),
+        step.strategy(), step.geometry(), calls, step.metadata(),
+        step.children().stream().map(child -> bindStep(child, changes)).toList());
   }
 }

@@ -1187,6 +1187,43 @@ public class CompiledDataflow {
   }
 
   /**
+   * A dataflow adapter is already running inside the caller's INIT. Its selected output can
+   * be the whole plan or a child of the caller's existing context. Keep that executor and
+   * its storage intact while binding the other producers in the same transaction.
+   */
+  boolean executeEmbedded(
+      Actuator root, Observation target, Scheduler.Event event, ServiceContextScope execution) {
+    if (root.getChildren().isEmpty())
+      return compile(root) && executeRoot(target.getGeometry(), event, execution);
+    if (!(execution.getCurrentTransaction() instanceof DigitalTwinImpl.TransactionImpl transaction))
+      throw new IllegalStateException("Embedded replay requires the native initialization transaction");
+    Actuator inline = rootObservation == target ? root : null;
+    for (var child : root.getChildren()) {
+      if (child.getActuatorType() != Actuator.Type.REFERENCE && child.getObservation() == target) {
+        inline = child;
+        actuatorObservations.put(child, target);
+      }
+    }
+    if (!compile(root) || !store(transaction, inline == null ? root : inline)) return false;
+    var scheduler = execution.getDigitalTwin().getScheduler();
+    for (var child : root.getChildren()) {
+      if (child == inline || child.getActuatorType() == Actuator.Type.REFERENCE) continue;
+      var input = actuatorObservations.get(child);
+      if (!scheduler.executeDependency(input, input.getGeometry(), event, execution)) return false;
+    }
+    if (inline == null) return true;
+    if (inline != root) {
+      for (var child : inline.getChildren()) {
+        if (child.getActuatorType() == Actuator.Type.REFERENCE) continue;
+        var input = actuatorObservations.get(child);
+        if (!scheduler.executeDependency(input, input.getGeometry(), event, execution)) return false;
+      }
+    }
+    return inline.getComputation().isEmpty()
+        || operations.get(inline).run(target.getGeometry(), event, execution);
+  }
+
+  /**
    * Reject unsupported update kinds throughout the tree before observation allocation or storage
    * preparation. Classification dispatch uses the explicit operation contract.
    */
@@ -2055,6 +2092,10 @@ public class CompiledDataflow {
   }
 
   public boolean store(DigitalTwinImpl.TransactionImpl transaction) {
+    return store(transaction, null);
+  }
+
+  private boolean store(DigitalTwinImpl.TransactionImpl transaction, Actuator inline) {
     // Validate the complete bound subtree before staging any observations or ownership links.
     for (var actuator : operations.keySet()) {
       if (actuator.getContextBinding() != null) validateBoundContexts(actuator, scope);
@@ -2281,6 +2322,14 @@ public class CompiledDataflow {
 
     var snapshots = new ArrayList<Runnable>();
     for (var actuator : dependencyGraph.vertexSet()) {
+      if (inline != null && (actuator == rootActuator || actuator == inline)) {
+        // Record the inner plan for provenance without replacing the caller's input
+        // plan, executor, or durable scheduler snapshot.
+        transaction.add(actuator);
+        transaction.link(actuatorObservations.get(actuator), actuator,
+            GraphModel.Relationship.CONTEXTUALIZED_BY, "embedded", true);
+        continue;
+      }
       if (actuator instanceof ActuatorImpl implementation
           && actuatorObservations.containsKey(actuator)) {
         var bound = actuatorObservations.get(actuator);
@@ -2355,10 +2404,14 @@ public class CompiledDataflow {
       var plan = Utils.Json.parseObject(json, TableObservation.Plan.class);
       snapshots.add(bindTable(transaction, ownershipObservation, plan));
     }
-    transaction.link(transaction.getActivity(), rootActuator, GraphModel.Relationship.HAS_PLAN);
+    if (inline == null)
+      transaction.link(transaction.getActivity(), rootActuator, GraphModel.Relationship.HAS_PLAN);
+    else
+      transaction.link(transaction.getActivity(), rootActuator, GraphModel.Relationship.HAS_PLAN,
+          "embedded", true);
     transaction.link(knowledgeGraph.dataflow(), rootActuator, GraphModel.Relationship.HAS_CHILD);
     // Effect-only UPDATE roots have plans and real members, but no resolved result observation.
-    if (!operationRoot)
+    if (!operationRoot && inline == null)
       transaction.link(
           transaction.getActivity(), ownershipObservation, GraphModel.Relationship.RESOLVED);
 
@@ -2378,6 +2431,7 @@ public class CompiledDataflow {
         source = org.integratedmodelling.klab.runtime.storage.StorageReads.source(source, scope);
       if (source != null
           && target != null
+          && (inline == null || aTarget != rootActuator && aTarget != inline)
           && (tablePlan == null || aTarget != rootActuator)
           && source.getId() != Observation.QUERY_ID
           && target.getId() != Observation.QUERY_ID

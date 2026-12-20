@@ -31,9 +31,10 @@ class DataflowSourceTest {
     var parsed = parser.parse(new StringReader("""
         dataflow demo version 1.0 mode replay;
         @model("demo.region")
-        define observation area { observable {{ geography:Region }}; identity "demo:area"; };
-        @model("demo.height") @model("demo.correct")
-        observe height as {{ geography:Elevation in m }} within area {};
+        observe area as {{ geography:Region }} {
+          @model("demo.height") @model("demo.correct")
+          observe height as {{ geography:Elevation in m }} within area {};
+        };
         """));
     assertFalse(parsed.hasSyntaxErrors());
     var root = (org.integratedmodelling.languages.observation.ObservationDocument) parsed.getRootASTElement();
@@ -52,7 +53,8 @@ class DataflowSourceTest {
     var annotation = syntax.getDeclarations().getFirst().getAnnotations().getFirst();
     assertEquals("model", annotation.getName());
     assertTrue(annotation.getArguments().containsKey("value"));
-    assertEquals(2, syntax.getDeclarations().getLast().getAnnotations().size());
+    var parent = (ObservationSyntax.ExecutionObservation) syntax.getDeclarations().getFirst();
+    assertEquals(2, parent.getChildren().getFirst().getAnnotations().size());
   }
 
   @Test

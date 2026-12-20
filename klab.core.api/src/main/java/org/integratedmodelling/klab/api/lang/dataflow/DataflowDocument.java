@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.api.lang.dataflow;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -24,6 +25,19 @@ public record DataflowDocument(
   public DataflowDocument {
     requirements = List.copyOf(requirements);
     declarations = List.copyOf(declarations);
+  }
+
+  /** Document order including named outputs inside each submitted plan. */
+  public List<Declaration> allDeclarations() {
+    var result = new ArrayList<Declaration>();
+    for (var declaration : declarations) append(declaration, result);
+    return List.copyOf(result);
+  }
+
+  private static void append(Declaration declaration, List<Declaration> result) {
+    result.add(declaration);
+    if (declaration instanceof ObservationStep step)
+      for (var child : step.children()) append(child, result);
   }
 
   public enum Mode {
@@ -83,11 +97,18 @@ public record DataflowDocument(
       String strategy,
       String geometry,
       List<Apply> computation,
-      Map<String, String> metadata)
+      Map<String, String> metadata,
+      List<ObservationStep> children)
       implements Declaration {
     public ObservationStep {
+      children = List.copyOf(children);
       computation = List.copyOf(computation);
       metadata = Map.copyOf(metadata);
+    }
+
+    public ObservationStep(String name, String observable, String within, String strategy,
+        String geometry, List<Apply> computation, Map<String, String> metadata) {
+      this(name, observable, within, strategy, geometry, computation, metadata, List.of());
     }
 
     public ObservationStep(

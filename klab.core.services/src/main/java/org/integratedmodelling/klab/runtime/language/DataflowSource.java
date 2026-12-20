@@ -105,15 +105,19 @@ public final class DataflowSource implements DocumentSerializer<DataflowDocument
             reference(d, "context"), d.getGeometry(), value(d.getValue()), metadata(d.getMetadata(), d.getAnnotations()),
             java.util.List.copyOf(links.values()));
       }
-      case ExecutionObservation d ->
-          new ObservationStep(name, observable(d.getObservable()), reference(d, "context"),
-              d.getStrategy(), d.getGeometry(),
-              d.getComputations().stream().map(DataflowSource::apply).toList(),
-              metadata(d.getMetadata(), d.getAnnotations()));
+      case ExecutionObservation d -> observation(d);
       case ExecutionReference d ->
           new ReferenceStep(name, d.getIdentity(), observable(d.getObservable()));
       default -> throw new IllegalArgumentException("Unsupported " + declaration.eClass().getName());
     };
+  }
+
+  private static ObservationStep observation(ExecutionObservation d) {
+    return new ObservationStep(local(d.getName()), observable(d.getObservable()), reference(d, "context"),
+        d.getStrategy(), d.getGeometry(),
+        d.getComputations().stream().map(DataflowSource::apply).toList(),
+        metadata(d.getMetadata(), d.getAnnotations()),
+        d.getChildren().stream().map(DataflowSource::observation).toList());
   }
 
   private static Apply apply(ExecutionApply apply) {
@@ -261,30 +265,7 @@ public final class DataflowSource implements DocumentSerializer<DataflowDocument
           }
           out.append('}');
         }
-        case ObservationStep d -> {
-          models(out, d.metadata());
-          out.append("observe ").append(d.name()).append(" as ").append(closed(d.observable()));
-          if (d.within() != null) {
-            out.append(" within ").append(d.within());
-          }
-          optional(out, " using ", d.strategy());
-          out.append(" {\n");
-          attributes(out, d.geometry(), d.metadata());
-          for (var call : d.computation()) {
-            out.append("  apply ").append(quote(call.implementation()))
-                .append(" version ").append(quote(call.version())).append(" (");
-            for (int i = 0; i < call.arguments().size(); i++) {
-              var arg = call.arguments().get(i);
-              out.append(i == 0 ? "\n    " : ",\n    ").append(arg.name())
-                  .append(" = ").append(argument(arg.value()));
-            }
-            if (!call.arguments().isEmpty()) {
-              out.append("\n  ");
-            }
-            out.append(") output ").append(call.output()).append(";\n");
-          }
-          out.append('}');
-        }
+        case ObservationStep d -> observation(out, d);
       }
       out.append(";\n");
     }
@@ -294,6 +275,36 @@ public final class DataflowSource implements DocumentSerializer<DataflowDocument
       throw new IllegalArgumentException("Cannot represent dataflow losslessly");
     }
     return source;
+  }
+
+  private static void observation(StringBuilder out, ObservationStep d) {
+    models(out, d.metadata());
+    out.append("observe ").append(d.name()).append(" as ").append(closed(d.observable()));
+    if (d.within() != null) {
+      out.append(" within ").append(d.within());
+    }
+    optional(out, " using ", d.strategy());
+    out.append(" {\n");
+    attributes(out, d.geometry(), d.metadata());
+    for (var child : d.children()) {
+      var nested = new StringBuilder();
+      observation(nested, child);
+      out.append('\n').append(nested.append(';').toString().indent(2));
+    }
+    for (var call : d.computation()) {
+      out.append("  apply ").append(quote(call.implementation()))
+          .append(" version ").append(quote(call.version())).append(" (");
+      for (int i = 0; i < call.arguments().size(); i++) {
+        var arg = call.arguments().get(i);
+        out.append(i == 0 ? "\n    " : ",\n    ").append(arg.name())
+            .append(" = ").append(argument(arg.value()));
+      }
+      if (!call.arguments().isEmpty()) {
+        out.append("\n  ");
+      }
+      out.append(") output ").append(call.output()).append(";\n");
+    }
+    out.append('}');
   }
 
   private static void models(StringBuilder out, Map<String, String> metadata) {

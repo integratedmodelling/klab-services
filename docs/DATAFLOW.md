@@ -25,23 +25,21 @@ is defined once and both `basin` and `height` are available as local outputs.
 ```obs
 dataflow topography version 1.0.0 mode replay;
 
-define observation basin {
-  observable {{ geography:Region }};
-  identity "demo:basin";
-};
-
 define value amount type "integer" as literal 42;
 
-@model("demo.original_height")
-observe height as {{ geography:Elevation in m }} within basin {
-  metadata {
-    "artifactType": "NUMBER",
-    "model": "demo.original_height",
-    "unit": "m"
+observe basin as {{ geography:Region }} {
+  metadata { "identity": "demo:basin" };
+
+  @model("demo.original_height")
+  observe height as {{ geography:Elevation in m }} within basin {
+    metadata {
+      "artifactType": "NUMBER",
+      "unit": "m"
+    };
+    apply "klab.core.constant.resolver" version "1.0.0-alpha1" (
+      value = ref amount
+    ) output result;
   };
-  apply "klab.core.constant.resolver" version "1.0.0-alpha1" (
-    value = ref amount
-  ) output result;
 };
 ```
 
@@ -88,8 +86,20 @@ Direct adapters receive the destination service identity. Resource URNs are read
 different inputs or geometry can yield different values. Only implementation versions are pinned. The original
 worldview is recorded for interpretation. The destination resolves its own observable names.
 
-A submitted object whose plan only groups children is defined before those children. Its
-qualities can then refer to it with `within` without creating a circular call dependency.
+Each top-level observation starts a submission during direct replay. Nested `observe`
+blocks encode the ordered child actuators of that submission. A grouping actuator can
+have children without an `apply` of its own. The enclosing observation is available as
+a bearer before its children execute, and its own calls can consume their results by
+local name. All outputs remain available for model bindings and calibration.
+
+The scanner follows actuator `HAS_CHILD` links and recorded port positions. The `within`
+clause names the native observation context independently. A later submission in the
+same region stays at the top level, and an input supplied by an earlier submission uses
+`ref`. Resource metadata records each nested output's `actuatorParent` and zero-based
+`position`. When the caller already owns an output, the adapter executes that output
+inline and keeps its caller's executor. Embedded plans are marked on the activity to
+avoid extracting the adapter's internal work a second time.
+
 An optional change observation with a recorded `NO_MODEL` result and no coverage is retained
 as a definition with that result. Numeric range parameters retain both endpoints and their
 inclusivity, for example `define value slope_range type "range" as literal "[0.0,80.0)";`.
@@ -124,6 +134,14 @@ When the identity is missing, it uses `dataflows` and a name derived from the tw
 creates a new local `dataflow` resource. Resources stores the submitted `source` parameter
 as an attached `reconstruction.obs` file in the same catalog operation. The service reuses
 the file on unchanged edits and keeps earlier versions intact when the source changes.
+
+The initial resource geometry comes from the selected observer's perceived extent at
+extraction time. With no observer selected, Runtime takes the union of the current
+cohort geometries in the twin. The snapshot carries this extent as `reconstruction.geometry`.
+The IDE uses `*` when no concrete extent is available, including exports from older runtimes.
+Curators can edit the resource geometry. **Update** preserves that choice even when the
+next extraction reports a different extent.
+
 **Publish** only creates a new resource. After it succeeds, the editor becomes editable
 and shows **Open** and **Update**. **Open** takes you to the local Resources editor for
 curation and remote publication. The Dataflow tab remembers the returned URN and local
@@ -146,11 +164,27 @@ snapshot token, original submission, services, activity counts by kind, observat
 Per-root activity URNs and timestamps identify the contributing executions. The recorded duration
 sums completed root intervals in milliseconds and excludes nested activities to avoid double counting.
 
-### Regression measurements for optional inputs
+### Regression measurements for extraction and publication
+
+The five-observation Neo4j fixture still uses five graph operations per snapshot and
+one scoped HTTP request. With the observer selected, the serialized snapshot grew from
+2,807 to 2,882 bytes. With no observer, two adjacent cohort bounds produced a merged
+polygon and a 3,151-byte snapshot. Cohort definitions travel in the existing header
+query only for the latter case. Runtime merges distinct extents after releasing the lock.
+On Java 21 at tier 1, three warm batches of eight exports after one warm-up gave
+10.76 ms per export with the observer (9.84–18.64 ms, previously 11.49 ms)
+and 11.23 ms without one (8.19–15.82 ms, previously 14.00 ms). The measurements
+include extraction and JSON serialization and exclude HTTP transport.
 
 The region fixture captures 19 observations including 12 generated members. Export still
 resolves seven meanings and produces seven outputs. Two optional inputs, `slope_detail`
 and `slope_roughness`, are available without expanding the range or the generated members.
+Nesting the three child actuators reduced direct replay from seven to four calls to
+`submitRecorded`. The scanner still uses five graph operations. The serialized export
+grew from 4,977 to 4,986 UTF-8 bytes including metadata. With the same Java 21 tier 1
+workload of three batches of eight exports after one warm-up batch, the warm median
+was 19.38 ms per export (18.53–22.11 ms), previously 19.39 ms (17.74–23.54 ms).
+
 The IDE still makes one extraction request per visible revision and none for hidden commits.
 Local submission still makes one catalog write. It now writes one UTF-8 companion file on
 the server using the source already present in the submission.
@@ -350,7 +384,7 @@ It uses immutable serializable value records rather than live runtime assets or 
 | Header | name, version, replay/adaptive mode, ordered requirements and declarations |
 | Requirements | kind, identity, optional version and checksum |
 | Definition | named observation, full observable source, portable identity, optional context, geometry, value, metadata and endpoints, or a separately named typed value |
-| Executable observation | named observable, context, strategy provenance, geometry, ordered apply calls |
+| Executable observation | named observable, context, strategy provenance, geometry, ordered child observations and apply calls |
 | Apply | implementation, required version, named arguments, explicit output port |
 | Reference | external identity and observable; local references are symbol/port values |
 | Values | text, decimal number, boolean, closed observable source, local port, external payload |
@@ -411,7 +445,9 @@ and `unsupported_document_field`.
 `PortableRegionTest` reproduces the 19-observation `staging.vxii.basic:cotechino` twin in
 embedded Neo4j with synthetic member identities. It tests the enclosing region, automatic
 observer, freshwater instantiation, elevation, slope and two optional change requests.
-The exported program has seven observation declarations and three constants. With controlled
+The exported program has four top-level observations and three constants. Freshwater,
+elevation and slope are children of the region. All seven outputs remain addressable.
+With controlled
 adapter output, the compiled instantiator ran once in each destination. It submitted two and
 four new members respectively, with zero Resolver selections. The test also checks an
 independently submitted member and rejects a fixed input bound to a generated individual.

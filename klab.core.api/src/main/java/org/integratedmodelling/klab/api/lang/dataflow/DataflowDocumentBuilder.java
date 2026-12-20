@@ -81,38 +81,49 @@ public final class DataflowDocumentBuilder {
           symbols.put(symbol, new HashSet<>());
         }
         case ObservationStep observation -> {
-          required(observation.observable(), "observable");
-          context(observation.within(), observations);
-          // A computation may consume a prior output in this same observation, but not itself
-          // as a whole before it has been produced.
-          Set<String> outputs = new HashSet<>();
-          for (var call : observation.computation()) {
-            required(call.implementation(), "implementation");
-            required(call.version(), "implementation version");
-            String output = required(call.output(), "output port");
-            Set<String> arguments = new HashSet<>();
-            for (var argument : call.arguments()) {
-              if (!arguments.add(required(argument.name(), "argument name"))) {
-                throw new IllegalArgumentException("Duplicate argument: " + argument.name());
-              }
-              if (argument.value() instanceof PortReference ref && symbol.equals(ref.node())) {
-                if (ref.output() == null || !outputs.contains(ref.output())) {
-                  throw new IllegalArgumentException("Unavailable local output: " + ref);
-                }
-              } else {
-                value(argument.value(), symbols);
-              }
-            }
-            if (!outputs.add(output)) {
-              throw new IllegalArgumentException("Duplicate output port: " + symbol + "." + output);
-            }
-          }
-          symbols.put(symbol, outputs);
+          observation(observation, symbols, observations);
+          continue;
         }
       }
       observations.add(symbol);
     }
     return new DataflowDocument(name, version, mode, requirements, declarations);
+  }
+
+  private static void observation(ObservationStep observation, Map<String, Set<String>> symbols,
+      Set<String> observations) {
+    String symbol = required(observation.name(), "declaration name");
+    required(observation.observable(), "observable");
+    context(observation.within(), observations);
+    // Children may use the enclosing bearer before its own calls have completed.
+    if (symbols.containsKey(symbol) || !observations.add(symbol))
+      throw new IllegalArgumentException("Duplicate dataflow symbol: " + symbol);
+    for (var child : observation.children()) observation(child, symbols, observations);
+    // A computation may consume a prior output in this same observation, but not itself
+    // as a whole before it has been produced.
+    Set<String> outputs = new HashSet<>();
+    for (var call : observation.computation()) {
+      required(call.implementation(), "implementation");
+      required(call.version(), "implementation version");
+      String output = required(call.output(), "output port");
+      Set<String> arguments = new HashSet<>();
+      for (var argument : call.arguments()) {
+        if (!arguments.add(required(argument.name(), "argument name"))) {
+          throw new IllegalArgumentException("Duplicate argument: " + argument.name());
+        }
+        if (argument.value() instanceof PortReference ref && symbol.equals(ref.node())) {
+          if (ref.output() == null || !outputs.contains(ref.output())) {
+            throw new IllegalArgumentException("Unavailable local output: " + ref);
+          }
+        } else {
+          value(argument.value(), symbols);
+        }
+      }
+      if (!outputs.add(output)) {
+        throw new IllegalArgumentException("Duplicate output port: " + symbol + "." + output);
+      }
+    }
+    symbols.put(symbol, outputs);
   }
 
   private static void storedValue(Value value) {

@@ -10,6 +10,8 @@ import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -150,6 +152,71 @@ class PortableDataflowTest {
     }).when(f.runtime).submitRecorded(any(), any(), any());
     new DataflowReplay(f.runtime, f.scope).run(DataflowSource.parse(source), null, null, null, null, Map.of());
     verify(f.runtime).submitRecorded(any(), any(), any());
+  }
+
+  @Test void nestedReplayStoresOneResolutionWithItsNativeChild() throws Exception {
+    replayWithChild(false);
+  }
+
+  @Test void adapterKeepsTheCallersExecutorAndDispatchesItsChildAsADependency() throws Exception {
+    replayWithChild(true);
+  }
+
+  private void replayWithChild(boolean adapter) throws Exception {
+    var f = new InstantiationSubmissionPolicyTest().fixture();
+    var region = InstantiationPolicyTest.observation(10, "oldgraph:individuals:demo:area", false,
+        InstantiationPolicyTest.FULL);
+    var height = quality(12, "original:Elevation");
+    when(f.runtime.getDefaultShardingStrategy(any(), any()))
+        .thenReturn(org.integratedmodelling.klab.api.data.Data.ShardingStrategy.neutral());
+    when(f.runtime.shardExecution()).thenReturn(mock(ShardExecution.class));
+    var builder = mock(ScalarComputation.Builder.class);
+    when(builder.build()).thenReturn(mock(ScalarComputation.class));
+    when(f.runtime.getComputationBuilder(any(), any(), any(), any())).thenReturn(builder);
+    var children = List.of(new Input(12L, "height"));
+    var snapshot = new ReconstructionSnapshot("snapshot", List.of(
+        new Entry(region, new ActuatorImpl(), null, children, "first", false, children),
+        new Entry(height, plan("height", CoreFunctor.CONSTANT_RESOLVER, "value", 42),
+            10L, List.of(), "first")));
+    var code = new DataflowSource().serialize(PortableDataflowExtractor.document(snapshot, REQUEST));
+    when(f.reasoner.resolveObservable("test:Road")).thenReturn(region.getObservable());
+    when(f.reasoner.resolveObservable("original:Elevation")).thenReturn(height.getObservable());
+    when(f.runtime.register(any(), any())).thenAnswer(call -> {
+      var item = call.getArgument(0, ObservationImpl.class);
+      item.setId(f.scope.getNextObservationId());
+      return item;
+    });
+    doCallRealMethod().when(f.runtime).submitRecorded(any(), any(), any());
+    if (adapter) {
+      region.setId(f.scope.getNextObservationId());
+      f.scope.registerProvisionalObservation(region);
+      var event = Scheduler.Event.initialization();
+      when(f.scheduler.executeDependency(any(), any(), same(event), any())).thenReturn(true);
+      var outputs = new DataflowReplay(f.runtime, f.scope).run(DataflowSource.parse(code),
+          region.getGeometry(), region, event, "area", Map.of());
+      assertSame(region, outputs.get("area"));
+      verify(f.scheduler).executeDependency(same(outputs.get("height")), any(), same(event), any());
+      verify(f.rootTransaction, never()).resolveWith(same(region), any());
+      verify(f.rootTransaction).registerInputPlan(same(outputs.get("height")), any());
+      verify(f.runtime, never()).submitRecorded(any(), any(), any());
+      verify(f.scheduler, never()).submit(any(), any());
+      return;
+    }
+    var result = new DataflowReplay(f.runtime, f.scope).run(DataflowSource.parse(code),
+        null, null, null, null, Map.of());
+    var area = result.get("area");
+    var elevation = result.get("height");
+    assertEquals(area.getId(), elevation.getParentId());
+    assertNotEquals(area.getId(), elevation.getId());
+    verify(f.scheduler).submit(same(area), any());
+    verify(f.scheduler, times(1)).submit(any(), any());
+    var plans = org.mockito.ArgumentCaptor.forClass(Actuator.class);
+    verify(f.resolutionTransaction).registerInputPlan(same(area), plans.capture());
+    var child = plans.getValue().getChildren().getFirst();
+    assertSame(elevation, child.getObservation());
+    verify(f.resolutionTransaction).link(same(plans.getValue()), same(child),
+        eq(GraphModel.Relationship.HAS_CHILD), eq("position"), eq(0));
+    verify(f.resolver, never()).resolve(any(), any());
   }
 
   @Test void replayDefinitionUsesRealSubmissionWithoutModelSearch() throws Exception {

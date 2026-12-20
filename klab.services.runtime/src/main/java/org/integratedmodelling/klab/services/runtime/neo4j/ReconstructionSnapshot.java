@@ -38,14 +38,20 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
 
   public record Entry(
       Observation observation, Actuator actuator, Long contextId, List<Input> dependencies,
-      String rootUrn, boolean noModel) {
+      String rootUrn, boolean noModel, List<Input> children) {
     public Entry(Observation observation, Actuator actuator, Long contextId,
         List<Input> dependencies, String rootUrn) {
-      this(observation, actuator, contextId, dependencies, rootUrn, false);
+      this(observation, actuator, contextId, dependencies, rootUrn, false, List.of());
+    }
+
+    public Entry(Observation observation, Actuator actuator, Long contextId,
+        List<Input> dependencies, String rootUrn, boolean noModel) {
+      this(observation, actuator, contextId, dependencies, rootUrn, noModel, List.of());
     }
 
     public Entry {
       dependencies = List.copyOf(dependencies);
+      children = List.copyOf(children);
     }
   }
 
@@ -68,14 +74,19 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
       MATCH (c:Context {id:$id})-[:HAS_PROVENANCE]->(p:Provenance)
       RETURN c.worldviewCommitment AS worldview, c.user AS owner, c.name AS name,
              c.created AS created, c.persistence AS persistence, c.behaviorUrn AS behavior,
-             [(p)-[:HAS_CHILD]->(a:Activity) | a.id] AS roots
+             [(p)-[:HAS_CHILD]->(a:Activity) | a.id] AS roots, $observer AS observer
+      """;
+  private static final String HEADER_WITH_COHORTS = HEADER + """
+      , [(c)-[:HAS_CHILD]->(cohort:Cohort)
+         WHERE cohort.geometry IS NOT NULL AND coalesce(cohort.klabCurrent,true)
+         | cohort.geometry] AS cohortGeometries
       """;
   private static final String ACTIVITIES = """
       MATCH (a:Activity {ownerContextId:$id})
       RETURN a.id AS id, a.type AS kind, a.urn AS urn, a.start AS start, a.outcome AS outcome,
              a.end AS finished, a.serviceId AS service, a.resolutionOutcome AS resolutionOutcome,
              [(a)-[:TRIGGERED]->(b:Activity) | b.id] AS triggers,
-             [(a)-[:HAS_PLAN]->(p:Actuator) | p.id] AS plans,
+             [(a)-[link:HAS_PLAN]->(p:Actuator) WHERE NOT coalesce(link.embedded,false) | p.id] AS plans,
              [(a)-[:CREATED]->(o:Observation) | o.id] AS created,
              [(a)-[:RESOLVED]->(o:Observation) | o.id] AS resolved,
              [(a)-[:INSTANTIATED]->(o:Observation) | o.id] AS instantiated,
@@ -108,11 +119,14 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
     Record header;
     List<Record> activities, actuators, observations;
     var params = Map.<String, Object>of("id", scope.getId());
+    var selected = scope.getObserverId();
+    long observer = selected == null || selected <= 0 ? Observation.UNASSIGNED_ID : selected;
     try (var session = graph.driver.session(); var tx = session.beginTransaction()) {
       // The same native lock serializes DigitalTwinImpl root commits. Release it before
       // any semantic hydration, including service calls. The no-op lock write rolls back.
       KnowledgeGraphNeo4j.lockContext(tx, scope.getId());
-      header = tx.run(HEADER, params).single();
+      header = tx.run(observer == Observation.UNASSIGNED_ID ? HEADER_WITH_COHORTS : HEADER,
+          Map.of("id", scope.getId(), "observer", observer)).single();
       activities = tx.run(ACTIVITIES, params).list();
       actuators = tx.run(ACTUATORS, params).list();
       observations = tx.run(OBSERVATIONS, params).list();
@@ -202,12 +216,32 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
       this.scope = scope;
     }
 
+    // Read the selected agent's perception from the same commit as the program.
+    // Cohorts already store their merged extents. Combine them after releasing the graph lock.
+    private Geometry creationGeometry(Record header) {
+      long observer = header.get("observer").asLong();
+      if (observer != Observation.UNASSIGNED_ID) {
+        var row = observations.get(observer);
+        if (row == null || row.get("perceived").isEmpty()) return null;
+        return Geometry.create(row.get("perceived").get(0).asString());
+      }
+      Geometry merged = null;
+      for (var definition : header.get("cohortGeometries").asList(Value::asString).stream()
+          .distinct().sorted().toList()) {
+        merged = KnowledgeGraphNeo4j.mergePerceivedGeometry(merged, Geometry.create(definition));
+      }
+      return merged;
+    }
+
     // Attribute the source graph independently of the identity creating the new resource.
     // Never copy raw ACLs, credentials, activity payloads or embedded model admissions.
     ReconstructionSnapshot snapshot(Record header, String token, String worldview) {
       var metadata = new TreeMap<String, String>();
       metadata.put(Metadata.DC_SOURCE, scope.getId());
       metadata.put("reconstruction.snapshot", token);
+      var geometry = creationGeometry(header);
+      if (geometry != null && !geometry.isEmpty() && !geometry.isUniversal())
+        metadata.put("reconstruction.geometry", geometry.encode());
       if (worldview != null) metadata.put("reconstruction.worldview", worldview);
       for (var field : List.of("owner", "name", "created", "persistence", "behavior")) {
         var value = header.get(field).asObject();
@@ -434,13 +468,19 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
         var node = require(plans, plan);
         actuator = graph.restoreActuatorProperties(node.get("fields"), scope, meanings);
         actuator.setObservation(observation);
-        // A submitted object may have an explanation consisting solely of children.
-        // Those plans need the object as their context. There is no call consuming them.
-        if (actuator.getComputation().isEmpty() && submissions.containsKey(id))
-          children = dependencies(node, row, observation);
-        else
-          inputs = dependencies(node, row, observation);
-        for (var input : inputs) emit(input.observationId(), root);
+        // Only HAS_CHILD owns an actuator. AFFECTS may also describe an earlier
+        // submission reused as a reference. Context ownership is independent of both.
+        var owned = new HashSet<Long>();
+        for (var edge : node.get("children").values()) {
+          long target = bindings.get(edge.get(0).asLong());
+          if (!submissions.containsKey(target) && !planTargets.contains(target)) owned.add(target);
+        }
+        inputs = dependencies(node, row, observation);
+        children = inputs.stream().filter(input -> owned.remove(input.observationId())).toList();
+        var nested = new HashSet<Long>();
+        for (var child : children) nested.add(child.observationId());
+        for (var input : inputs)
+          if (!nested.contains(input.observationId())) emit(input.observationId(), root);
       }
       if (actuator == null || actuator.getComputation().isEmpty()) {
         if (row.get("stored").asBoolean())
@@ -451,7 +491,7 @@ public record ReconstructionSnapshot(String token, List<Entry> entries, String w
       if (actuator == null && (observation.getMetadata().containsKey(Scheduler.PLAN_METADATA_KEY)
           || Boolean.TRUE.equals(observation.getMetadata().get(Scheduler.EXECUTION_METADATA_KEY))))
         throw new IllegalStateException("missing_binding: absent producer for executable observation");
-      ordered.put(id, new Entry(observation, actuator, context, inputs, root.urn(), noModel.contains(id)));
+      ordered.put(id, new Entry(observation, actuator, context, inputs, root.urn(), noModel.contains(id), children));
       visiting.remove(id);
       for (var child : children) emit(child.observationId(), root);
     }

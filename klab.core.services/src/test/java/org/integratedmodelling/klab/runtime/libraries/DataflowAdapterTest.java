@@ -102,10 +102,12 @@ class DataflowAdapterTest {
         define value slope_detail type "integer" as literal 9;
         define value slope_range type "range" as literal "[0.0,80.0)";
         define value unused type "integer" as literal 9;
-        @model("demo.slope")
-        observe slope as {{ geography:Slope }} {
-          apply "terrain" version "1.0" (detail = ref slope_detail, limits = ref slope_range,
-              roughness = literal 0.9, other = literal 0.9) output resultport;
+        observe terrain_plan as {{ geography:Region }} {
+          @model("demo.slope")
+          observe slope as {{ geography:Slope }} within terrain_plan {
+            apply "terrain" version "1.0" (detail = ref slope_detail, limits = ref slope_range,
+                roughness = literal 0.9, other = literal 0.9) output resultport;
+          };
         };
         """;
     var resource = DataflowAdapter.fromSource(URN, source);
@@ -115,6 +117,7 @@ class DataflowAdapterTest {
     assertTrue(restored.getInputs().stream().allMatch(a -> a.isOptional() && a.getType() == Artifact.Type.NUMBER));
     assertEquals("integer", restored.getMetadata().get("dataflow.input.slope_detail.type"));
     assertEquals("9", restored.getMetadata().get("dataflow.input.slope_detail.default"));
+    assertEquals("terrain_plan", restored.getMetadata().get("dataflow.output.slope.actuatorParent"));
     assertEquals("demo.slope", restored.getMetadata().get("dataflow.output.slope.metadata.model"));
     var scope = mock(ContextScope.class);
     var target = mock(Observation.class);
@@ -127,7 +130,8 @@ class DataflowAdapterTest {
     assertTrue(DataflowAdapter.encode(restored, Geometry.UNIVERSAL, target, null, scope, null, request));
     var changed = invocations.getFirst();
     assertEquals("4", ((NumberValue) ((ValueDefinition) changed.declarations().getFirst()).value()).value().toString());
-    var args = ((ObservationStep) changed.declarations().getLast()).computation().getFirst().arguments();
+    var args = ((ObservationStep) changed.declarations().getLast())
+        .children().getFirst().computation().getFirst().arguments();
     assertEquals(0.25, ((NumberValue) args.get(2).value()).value().doubleValue());
     assertEquals(0.9, ((NumberValue) args.get(3).value()).value().doubleValue());
     assertThrows(IllegalArgumentException.class, () -> DataflowAdapter.encode(restored,

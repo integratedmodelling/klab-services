@@ -109,7 +109,7 @@ class PortableRegionTest {
     return observable;
   }
 
-  @Test void regionIsDefinedBeforeChildrenAndGeneratedMembersAreNotConstants() throws Exception {
+  @Test void regionOwnsItsChildActuatorsAndGeneratedMembersAreNotConstants() throws Exception {
     ServiceConfiguration.injectInstantiators();
     var f = new SubmissionCancellationTest.Fixture();
     f.scope.setId("test");
@@ -144,8 +144,16 @@ class PortableRegionTest {
           .collect(java.util.stream.Collectors.toSet()));
       assertEquals(2, resource.getInputs().size());
       assertEquals(POLYGONS, doc.requirements().getFirst().identity());
-      assertEquals(List.of("water","elevation","slope"), doc.declarations().stream()
-          .filter(DataflowDocument.ObservationStep.class::isInstance).map(DataflowDocument.Declaration::name).toList());
+      var roots = doc.declarations().stream().filter(DataflowDocument.ObservationStep.class::isInstance)
+          .map(DataflowDocument.ObservationStep.class::cast).toList();
+      assertEquals(1, roots.size());
+      assertEquals("cotechino", roots.getFirst().name());
+      assertEquals(List.of("water", "elevation", "slope"), roots.getFirst().children().stream()
+          .map(DataflowDocument.ObservationStep::name).toList());
+      assertEquals("cotechino", resource.getMetadata().get("dataflow.output.slope.actuatorParent"));
+      assertTrue(exported.source().contains("\n  observe slope as "), exported.source());
+      assertTrue(exported.source().contains("\n  observe elevation as "));
+      assertTrue(exported.source().contains("\nobserve cotechino as "));
       assertTrue(exported.source().contains("within cotechino"));
       replay(doc, 2);
       replay(doc, 4);
@@ -189,12 +197,21 @@ class PortableRegionTest {
     assertEquals(7, outputs.size());
     assertEquals(2, plans.values().stream().filter(plan ->
         plan.getResolutionOutcome() == Dataflow.ResolutionOutcome.NO_MODEL && plan.getResolvedCoverage() == 0).count());
-    var slope = plans.get("slope").getComputation().getFirst().getComputation().getFirst();
+    assertEquals(4, plans.size()); // observer, region and the two separate consequence submissions
+    var root = plans.get("cotechino").getComputation().getFirst();
+    assertEquals(List.of("water", "elevation", "slope"), root.getChildren().stream().map(Actuator::getName).toList());
+    assertEquals(3, root.getChildren().stream().map(Actuator::getId).distinct().count());
+    for (var child : root.getChildren()) {
+      assertEquals(Actuator.Type.OBSERVE, child.getActuatorType());
+      assertSame(outputs.get(child.getName()), child.getObservation());
+      if (!child.getName().equals("water")) assertEquals(root.getId(), child.getObservation().getParentId());
+    }
+    var slope = root.getChildren().getLast().getComputation().getFirst();
     var range = assertInstanceOf(NumericRange.class, slope.getParameters().get("range"));
     assertTrue(range.contains(0));
     assertFalse(range.contains(80));
     assertEquals(80, range.getUpperBound());
-    var plan = plans.get("water").getComputation().getFirst();
+    var plan = root.getChildren().getFirst();
     assertEquals(1, plan.getComputation().size());
     assertEquals(List.of(POLYGONS), plan.getComputation().getFirst().getParameters().get("urns"));
     var target = outputs.get("water");
@@ -220,10 +237,29 @@ class PortableRegionTest {
         });
     try (var shards = new ShardExecution(() -> 1)) {
       when(f.runtime.shardExecution()).thenReturn(shards);
-      var compiled = new CompiledDataflow(f.runtime, target, f.scope);
-      assertTrue(compiled.compile(plan), () -> target.getNotifications().toString());
-      assertTrue(compiled.executeRoot(support, Scheduler.Event.initialization(),
-          f.scope), () -> target.getNotifications().toString());
+      if (count == 2) {
+        var compiled = new CompiledDataflow(f.runtime, target, f.scope);
+        assertTrue(compiled.compile(plan), () -> target.getNotifications().toString());
+        assertTrue(compiled.executeRoot(support, Scheduler.Event.initialization(),
+            f.scope), () -> target.getNotifications().toString());
+      } else {
+        // Bind a nested resource output to the caller's existing observation and bearer.
+        var area = outputs.get("cotechino");
+        var water = doc.allDeclarations().stream().filter(d -> d.name().equals("water"))
+            .map(DataflowDocument.ObservationStep.class::cast).findFirst().orElseThrow();
+        var child = new DataflowDocument.ObservationStep(water.name(), water.observable(), "area",
+            water.strategy(), water.geometry(), water.computation(), water.metadata());
+        var group = new DataflowDocument.ObservationStep("area", area.getObservable().getUrn(),
+            null, null, null, List.of(), Map.of(), List.of(child));
+        var request = new DataflowDocument(doc.name(), doc.version(), doc.mode(),
+            doc.requirements(), List.of(group));
+        var rebound = new DataflowReplay(f.runtime, f.scope.within(area)).run(request, support,
+            target, Scheduler.Event.initialization(), "water", Map.of());
+        assertSame(target, rebound.get("water"));
+        assertSame(area, rebound.get("area"));
+        verify(f.rootTransaction, never()).resolveWith(same(target), any());
+        verify(f.runtime, times(4)).submitRecorded(any(), any(), any());
+      }
     }
     verify(adapter).encode(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     verify(f.scheduler, times(count)).submit(any(), any());

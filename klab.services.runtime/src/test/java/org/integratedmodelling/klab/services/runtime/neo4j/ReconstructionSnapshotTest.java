@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import java.util.List;
 import java.util.Map;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
@@ -142,15 +143,17 @@ class ReconstructionSnapshotTest {
       var exported = runtime.exportDataflowSnapshot(scope);
       verify(graph.lastRead, times(5)).run(anyString(), anyMap());
       assertEquals(result.token(), exported.metadata().get("reconstruction.snapshot"));
+      assertFalse(exported.metadata().containsKey("reconstruction.geometry"));
       assertEquals("catalog:region", exported.submission());
       assertEquals(exported, Utils.Json.parseObject(Utils.Json.asString(exported), exported.getClass()));
       assertTrue(exported.source().contains("define observation region"));
-      assertEquals(List.of(11L, 9L, 7L, 1L, 2L),
+      assertEquals(List.of(11L, 9L, 2L, 7L, 1L),
           result.entries().stream().map(entry -> entry.observation().getId()).toList());
       assertNotNull(((ObservationImpl) result.entries().getFirst().observation()).getPerceivedGeometry());
       assertNull(result.entries().get(1).actuator());
       assertEquals("region", result.entries().get(1).rootUrn());
-      var target = result.entries().getLast();
+      var target = result.entries().get(2);
+      assertEquals(target.dependencies(), target.children());
       assertEquals("normalized", target.rootUrn());
       assertEquals(9L, target.contextId());
       assertEquals(List.of(new ReconstructionSnapshot.Input(7, "input"),
@@ -169,12 +172,16 @@ class ReconstructionSnapshotTest {
       String source = new DataflowSource().serialize(draft.document());
       assertTrue(source.contains("define observation region"), source);
       assertTrue(source.contains("input = ref elevation"), source);
-      assertTrue(source.contains("\n@model(\"test.source\")"), source);
+      assertTrue(source.contains("\n  @model(\"test.source\")"), source);
+      var submitted = (DataflowDocument.ObservationStep) draft.document().declarations().getLast();
+      assertEquals(2, submitted.children().size());
+      assertEquals("input", submitted.children().getFirst().metadata().get("port"));
       assertEquals(draft.document(), DataflowSource.parse(source));
       database.executeTransactionally("MATCH (a:Activity {id:111}) SET a.start=11");
       var tied = reopened.reconstructionSnapshot(scope);
       assertNotEquals(result.token(), tied.token());
       assertEquals(9L, tied.entries().get(1).observation().getId());
+      checkCreationGeometry(database, runtime, reopened, scope);
       database.executeTransactionally("MATCH (a:Activity {id:111}) REMOVE a.outcome");
       failure(reopened, scope, "snapshot_incomplete");
       database.executeTransactionally("""
@@ -185,6 +192,34 @@ class ReconstructionSnapshotTest {
       database.executeTransactionally("MATCH (p:Actuator {id:41}) REMOVE p.actuatorSchemaVersion");
       failure(reopened, scope, "legacy_computation");
     }
+  }
+
+  private static void checkCreationGeometry(GraphDatabaseService database,
+      org.integratedmodelling.klab.services.runtime.RuntimeService runtime, Fixture graph, ContextScope scope) {
+    org.integratedmodelling.klab.configuration.ServiceConfiguration.injectInstantiators();
+    String perceived = "S2(3,2){bbox=[0 3 0 2],proj=EPSG:4326}";
+    database.executeTransactionally("""
+        MATCH (c:Context {id:'test'}), (a:Observation {id:11})-[r:PERCEIVES_GEOMETRY]->()
+        DELETE r
+        CREATE (a)-[:PERCEIVES_GEOMETRY]->(:Geometry {definition:$perceived}),
+          (c)-[:HAS_CHILD]->(:Cohort {geometry:'S2(1,1){proj=EPSG:3857,bbox=[0 10 0 10]}'}),
+          (c)-[:HAS_CHILD]->(:Cohort {geometry:'S2(1,1){proj=EPSG:3857,bbox=[10 20 0 10]}'}),
+          (c)-[:HAS_CHILD]->(:Cohort {geometry:'*'}),
+          (c)-[:HAS_CHILD]->(:Cohort),
+          (:Context {id:'other'})-[:HAS_CHILD]->(:Cohort {geometry:'S2(1,1){proj=EPSG:3857,bbox=[20 30 0 10]}'})
+        """, Map.of("perceived", perceived));
+    when(scope.getObserverId()).thenReturn(11L);
+    var selected = runtime.exportDataflowSnapshot(scope);
+    verify(graph.lastRead, times(5)).run(anyString(), anyMap());
+    assertEquals(Geometry.create(perceived).encode(), selected.metadata().get("reconstruction.geometry"));
+    when(scope.getObserverId()).thenReturn(null);
+    var neutral = runtime.exportDataflowSnapshot(scope);
+    verify(graph.lastRead, times(5)).run(anyString(), anyMap());
+    var union = Geometry.create(neutral.metadata().get("reconstruction.geometry"));
+    assertArrayEquals(new double[] {0, 20, 0, 10},
+        ResourceGeometry.encodedBounds(union.dimension(Geometry.Dimension.Type.SPACE)));
+    assertEquals(selected.source(), neutral.source());
+    assertNotEquals(selected.metadata().get("reconstruction.snapshot"), neutral.metadata().get("reconstruction.snapshot"));
   }
 
   private static void failure(Fixture graph, ContextScope scope, String code) {
