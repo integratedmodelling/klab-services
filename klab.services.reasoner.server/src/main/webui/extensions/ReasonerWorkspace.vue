@@ -29,5 +29,5 @@ function explore(response: SemanticResponse) {
 </template>
 
 <style scoped>
-.reasoner-workspace { display: grid; gap: 12px; min-width: 0; }
+.reasoner-workspace { display: grid; align-content: start; gap: 12px; min-width: 0; }
 </style>

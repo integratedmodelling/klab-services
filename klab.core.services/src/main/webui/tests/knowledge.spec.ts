@@ -61,7 +61,11 @@ test("Worldview explorer retains graph, filter and composer input across shell h
   let revision = 1;
   page.on("pageerror", error => failures.push(error.message));
   const requests: string[] = [];
-  page.on("request", request => { if (request.url().includes("/api/v1/")) requests.push(request.url()); });
+  const authorityQueries: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/v1/")) requests.push(request.url());
+    if (request.url().endsWith("/authority/search")) authorityQueries.push(request.postDataJSON().query);
+  });
   await page.route("**/public/ui/config", route => route.fulfill({ json: {
     serviceType: "REASONER", title: "k.LAB Reasoner service", logoUrl: "klab-logo.svg",
     authentication: { enabled: false }, panels: [], links: [], modules: {},
@@ -81,8 +85,13 @@ test("Worldview explorer retains graph, filter and composer input across shell h
   await page.route("**/ui/knowledge-explorer", route => route.fulfill({
     path: "tests/theme.html", contentType: "text/html",
   }));
+  // A tall dashboard gives the workspace more height than its two rows need.
+  await page.setViewportSize({ width: 1440, height: 1800 });
   await page.goto("/ui/knowledge-explorer");
   await expect(page.locator(".worldview-canvas .sprotty-node")).toHaveCount(2);
+  const field = (await page.locator(".semantic-field").boundingBox())!;
+  const viewer = (await page.locator(".worldview-browser").boundingBox())!;
+  expect(viewer.y - (field.y + field.height)).toBeCloseTo(12, 0);
   await page.getByLabel("Depth", { exact: true }).selectOption("2");
   await page.getByLabel("Filter declarations").fill("Forest");
   const composer = page.getByRole("combobox", { name: "Compose a concept" });
@@ -97,8 +106,10 @@ test("Worldview explorer retains graph, filter and composer input across shell h
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("Oak", { exact: true })).toBeVisible();
   expect(requests.slice(before).map(url => new URL(url).pathname)).toEqual([
-    "/api/v1/authority/codelists", "/api/v1/authority/search",
+    "/api/v1/authority/codelists", "/api/v1/authority/search", "/api/v1/authority/search",
   ]);
+  // Opening Search loads the available scopes before the user submits a query.
+  expect(authorityQueries).toEqual(["", "oak"]);
   const afterAuthoritySearch = requests.length;
   await page.goBack();
   await expect(page.getByLabel("Depth", { exact: true })).toHaveValue("2");
