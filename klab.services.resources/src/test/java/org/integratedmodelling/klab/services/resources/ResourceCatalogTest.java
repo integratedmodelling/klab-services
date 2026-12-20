@@ -89,10 +89,11 @@ class ResourceCatalogTest {
     when(options.getDataDir()).thenReturn(home.toFile());
     when(options.getServiceType()).thenReturn(KlabService.Type.RESOURCES);
     doReturn(options).when(provider).startupOptions();
-    var curator = user("curator", CRUDOperation.CREATE);
+    var curator = user("curator", CRUDOperation.CREATE, CRUDOperation.READ);
     doReturn(true).when(provider).isLocal();
     when(provider.getServiceConfiguration().getPermissions())
-        .thenReturn(Map.of(CRUDOperation.CREATE, ResourcePrivileges.create("curator")));
+        .thenReturn(Map.of(CRUDOperation.CREATE, ResourcePrivileges.create("curator"),
+            CRUDOperation.READ, ResourcePrivileges.create("curator")));
     var host = mock(BaseService.class);
     var capabilities = mock(KlabService.ServiceCapabilities.class);
     when(host.serviceType()).thenReturn(KlabService.Type.RESOURCES);
@@ -146,6 +147,35 @@ class ResourceCatalogTest {
       var duplicate = provider.submit(descriptor, ResourcesService.SubmissionMode.ADD, curator);
       assertTrue(duplicate.getFirst().getResources().isEmpty());
       verify(store, times(1)).storeResource(any(), any());
+
+      when(store.getStatus(urn, null)).thenReturn(persisted.getValue());
+      when(store.getResource(urn, descriptor.getVersion())).thenReturn(descriptor);
+      var replacement = new ResourceImpl();
+      replacement.setUrn(urn);
+      replacement.setLocalName(descriptor.getLocalName());
+      replacement.setServiceId(descriptor.getServiceId());
+      replacement.setAdapterType(descriptor.getAdapterType());
+      replacement.setVersion(descriptor.getVersion());
+      replacement.setGeometry(descriptor.getGeometry());
+      replacement.setLocalFiles(descriptor.getLocalFiles());
+      replacement.getParameters().put("source", "invalid source");
+      var failed = provider.submit(replacement, ResourcesService.SubmissionMode.REPLACE, curator).getFirst();
+      assertTrue(failed.getResources().isEmpty());
+      verify(store, times(1)).storeResource(any(), any());
+      assertEquals(descriptor.getParameters().get("source"), Files.readString(file));
+
+      String edited = descriptor.getParameters().get("source").toString().replace("basin", "watershed");
+      replacement.getParameters().put("source", edited);
+      var updated = provider.submit(replacement, ResourcesService.SubmissionMode.REPLACE, curator).getFirst();
+      assertFalse(updated.getResources().isEmpty(), updated.getNotifications().toString());
+      assertEquals(urn, updated.getResources().getFirst().getResourceUrn());
+      verify(store).storeResource(same(replacement), any());
+      assertEquals(descriptor.getVersion(), replacement.getVersion());
+      assertTrue(replacement.getHistory().isEmpty());
+      assertEquals(1, replacement.getLocalFiles().size());
+      assertEquals(edited, Files.readString(replacement.getLocalFiles().getFirst().toPath()));
+      assertEquals("watershed", replacement.getOutputs().getFirst().getName());
+      assertFalse(replacement.getMetadata().containsKey("dataflow.output.basin.observable"));
     } finally {
       registry.closeOwnedBootstrap();
     }

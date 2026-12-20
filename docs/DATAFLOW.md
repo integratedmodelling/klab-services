@@ -124,8 +124,18 @@ When the identity is missing, it uses `dataflows` and a name derived from the tw
 creates a new local `dataflow` resource. Resources stores the submitted `source` parameter
 as an attached `reconstruction.obs` file in the same catalog operation. The service reuses
 the file on unchanged edits and keeps earlier versions intact when the source changes.
-Existing resources are never overwritten by the preview. Follow the
-returned URN to curate the result and publish it separately from the Resources editor.
+**Publish** only creates a new resource. After it succeeds, the editor becomes editable
+and shows **Open** and **Update**. **Open** takes you to the local Resources editor for
+curation and remote publication. The Dataflow tab remembers the returned URN and local
+service for the lifetime of the twin editor.
+
+**Update** or Ctrl/Cmd+S submits the current Monaco text to that same resource. Resources
+validates the new program and replaces the current version in place, including the attached
+`.obs` file and derived input and output metadata. The URN, version number, other parameters,
+curated fields and older history are preserved. A failed submission leaves the previous
+resource available and the edits in Monaco. If a twin commit arrives during editing, the
+editor keeps the draft paired with its original provenance. Choose **Load latest** to
+discard it and switch to the new extraction.
 
 Runtime's context-scoped `GET /api/v1/context/dataflow` returns the source, submission identity
 and metadata in one JSON response from a single committed snapshot. The resource records the
@@ -144,6 +154,15 @@ and `slope_roughness`, are available without expanding the range or the generate
 The IDE still makes one extraction request per visible revision and none for hidden commits.
 Local submission still makes one catalog write. It now writes one UTF-8 companion file on
 the server using the source already present in the submission.
+
+In the IDE publication fixture, initial publication still submits once with no descriptor
+read. Updating reads the current resource once to preserve curation and submits one
+replacement. Neither keystrokes nor twin commits read the catalog. For a one-observation
+fixture the serialized submission stayed at 1,324 bytes. Updating read a 1,378-byte
+descriptor and submitted 1,324 bytes. With a mock local service, 100 initial submissions
+took a warm median of 8.19 ms (7.31–10.29 ms), previously 9.48 ms (6.43–9.85 ms).
+The new update path took 8.44 ms (6.73–8.67 ms). Each measurement used three batches
+after one warm-up on Java 21 at tier 1 and excludes network and server costs.
 
 On the development host, a 411-byte program with two numeric definitions and one range
 produced a 2,607-byte JSON descriptor, up from 2,102 bytes with no input attributes.
