@@ -33,6 +33,7 @@ import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -434,6 +435,17 @@ public interface ResourcesService extends KlabService {
    * @return
    */
   Resource contextualizeResource(Resource resource, Geometry geometry, Scope scope);
+
+  /** Return ordered mapping rows, or reauthorize an existing revision without resending rows. */
+  default org.integratedmodelling.klab.api.services.resources.MappingProjection readMapping(
+      org.integratedmodelling.klab.api.services.resources.MappingProjection.Request request, Scope scope) {
+    throw new UnsupportedOperationException("This service does not support mapping reads");
+  }
+
+  /** Read an authorized object projection without creating observations. */
+  default FeatureProjection readFeatures(FeatureProjection.Request request, Scope scope) {
+    throw new UnsupportedOperationException("This service does not support feature reads");
+  }
 
   /**
    * Provided as a shortcut for parseAsset

@@ -128,6 +128,8 @@ public class ScalarComputationGroovy implements ScalarComputation {
           .getServiceCallName()
           .equals(contextualizable.getUrn())) {
         unsupportedSemanticStep = true; // Value mappings need their own finite execution footprint.
+        if (contextualizable.getParameters().containsKey("mappingUrn"))
+          org.integratedmodelling.klab.runtime.language.MappingActions.verify(contextualizable,scope);
         var step = new Step();
         var classification =
             contextualizable.getParameters().get("classification", KimClassification.class);
@@ -140,11 +142,16 @@ public class ScalarComputationGroovy implements ScalarComputation {
         } else if (lookup != null) {
           step.valueMapping = CompiledValueMapping.compile(lookup, scope);
         } else if (codelist != null) {
-          step.valueMapping =
-              CompiledValueMapping.compile(
-                  codelist,
-                  contextualizable.getParameters().get("accordingTo", String.class),
-                  scope);
+          String name = contextualizable.getParameters().get("mappingInput",String.class);
+          step.valueMapping = CompiledValueMapping.compile(codelist,
+              contextualizable.getParameters().get("accordingTo", String.class),
+              name == null ? Dataflow.SELF_ID : name, scope);
+          if (name != null) {
+            var palette = contextualizable.getParameters().get("mappingPalette",String.class);
+            var key = org.integratedmodelling.klab.api.services.resources.MappingProjection.PALETTE;
+            if (palette == null) target.getMetadata().remove(key);
+            else target.getMetadata().put(key,palette);
+          }
         } else if (contextualizable.getParameters().contains("accordingTo")) {
           throw new IllegalArgumentException(
               "according to must be expanded by the Resolver before Runtime compilation");

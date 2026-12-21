@@ -56,13 +56,18 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
   @Override
   public List<Data.Builder> getObjects() {
     var ret = new ArrayList<Data.Builder>();
+    var children = data.children();
+    if (children.isEmpty()) return ret;
     var reasoner = scope.getService(Reasoner.class);
-    for (var child : data.children()) {
-      var observable = reasoner.resolveObservable(child.semantics());
+    // All children of a single response use the same caller and Reasoner generation.
+    var meanings = new java.util.HashMap<String, org.integratedmodelling.klab.api.knowledge.Observable>();
+    for (var child : children) {
+      var observable = meanings.computeIfAbsent(child.semantics(), reasoner::resolveObservable);
       var predicates = child.objectPredicates();
       var observationBuilder = predicates.isEmpty() ? scope.observation(observable)
           : new Observation.NaiveBuilder(observable, scope);
       observationBuilder.geometry(child.geometry()).identity(child.identity()).metadata(child.metadata());
+      observationBuilder.displayName(child.name());
       var sourceId = child.metadata().get("im:relationship-source-id");
       var targetId = child.metadata().get("im:relationship-target-id");
       if (sourceId != null || targetId != null) {
@@ -146,8 +151,9 @@ public class WrappingDataBuilder extends ScannerAdapter implements Data.Builder 
 
   public Data.Builder fillShards() {
     if (notifications.stream().noneMatch(n -> n.getLevel().severity >= Notification.Level.Error.severity)) {
-      if (scanner != null) NumericResourceBuffer.copyTo(data, scanner);
-      else if (data.hasStates()) throw new IllegalStateException("Numeric resource has no writable destination");
+      if (scanner != null) NumericResourceBuffer.copyTo(data, scanner,
+          data instanceof org.integratedmodelling.common.data.QualityData ? observation.getObservable() : null, scope);
+      else if (data.hasStates()) throw new IllegalStateException("Resource has no writable destination");
     }
     return this;
   }

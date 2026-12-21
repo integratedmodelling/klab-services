@@ -73,6 +73,7 @@ public class ResolutionCompiler {
           .resolveContextualizables(model.getComputation(), scope);
       if (requirements == null || requirements.isEmpty())
         throw new KlabIllegalStateException("Selected resource unavailable");
+      checkResourceProfiles(requirements, target.getObservable());
       producer.resourcePlans = new ResourceTimePlanner(target.getGeometry())
           .stages(model.getComputation(), requirements, scope, false);
     }
@@ -92,6 +93,14 @@ public class ResolutionCompiler {
     root.merge(selected);
     return new DataflowCompiler(target,root,scope).compile();
   }
+  static void checkResourceProfiles(ResourceSet requirements, Observable target) {
+    for (var result : requirements.getResults()) {
+      if (result.getKnowledgeClass() == org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass.RESOURCE)
+        org.integratedmodelling.klab.api.services.resources.adapters.Adapter.Binding.requireCompatible(
+            result.getMetadata(), target);
+    }
+  }
+
   static boolean supportsTransformer(Model model, String base, ResolutionGraph graph) {
     var ports = new java.util.HashSet<String>();
     for (var dependency : model.getDependencies()) ports.add(ProcessModelBindings.name(dependency));
@@ -1125,6 +1134,7 @@ public class ResolutionCompiler {
             }
 
             try {
+              checkResourceProfiles(requirements, operation.getObservable());
               var plans = new ResourceTimePlanner(scaleToCover, temporalSelections).stages(
                   operation.getContextualizables(), requirements, scope, false);
               if (!plans.isEmpty()) {
@@ -1294,10 +1304,12 @@ public class ResolutionCompiler {
     }
 
     try {
+      if (!model.getObservables().isEmpty())
+        checkResourceProfiles(requirements, model.getObservables().getFirst());
       ret.resourcePlans = (planner == null ? new ResourceTimePlanner(scaleToCover) : planner)
           .stages(model.getComputation(), requirements, scope, planner != null);
     } catch (RuntimeException unavailable) {
-      scope.warn("Cannot establish temporal coverage for " + model.getUrn() + ": " + unavailable.getMessage());
+      scope.warn("Cannot bind resource for " + model.getUrn() + ": " + unavailable.getMessage());
       return ResolutionGraph.empty();
     }
 

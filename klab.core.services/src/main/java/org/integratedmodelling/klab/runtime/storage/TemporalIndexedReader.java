@@ -71,6 +71,10 @@ final class TemporalIndexedReader implements IndexedStorageReader {
           throw new IllegalStateException("Unknown keyed code");
         yield code != 0;
       }
+      case BOOLEAN -> {
+        var value = change(index);
+        yield value == null ? baseline.isValid(index) : value != StorageImpl.BooleanState.MISSING;
+      }
       case DOUBLE -> !Double.isNaN(readDouble(index));
       case FLOAT -> !Float.isNaN(readFloat(index));
       default -> {
@@ -102,7 +106,7 @@ final class TemporalIndexedReader implements IndexedStorageReader {
 
   public boolean readBoolean(long index) {
     var value = change(index);
-    return value == null ? baseline.readBoolean(index) : (Boolean) value;
+    return value == null ? baseline.readBoolean(index) : Boolean.TRUE.equals(value);
   }
 
   public void close() {

@@ -165,6 +165,12 @@ public final class ResourceCatalog {
           throw new IllegalArgumentException("The original resource URN is assigned by the service");
         }
         if (originalUrn != null) metadata.put(Metadata.IM_ORIGINAL_URN, originalUrn);
+        // Profile metadata is derived on import. An ordinary metadata edit must neither discard
+        // the profile marker (and its access checks) nor inject it into a static adapter.
+        metadata.keySet().removeIf(name -> name.startsWith("im:resourceProfile"));
+        resource.getMetadata().forEach((name, entry) -> {
+          if (name.startsWith("im:resourceProfile")) metadata.put(name, entry);
+        });
         resource.setMetadata(Metadata.create(metadata));
       }
       case "parameters" -> resource.setParameters(Parameters.create(object(value)));

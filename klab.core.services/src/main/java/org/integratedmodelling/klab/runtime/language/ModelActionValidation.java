@@ -41,6 +41,23 @@ public final class ModelActionValidation {
   }
 
   public static String problem(KimModel model, Contextualizable action, KimObservable target) {
+    if (action.getMappingReference() != null) {
+      var reference = action.getMappingReference();
+      if (reference.role() == org.integratedmodelling.klab.api.services.resources.MappingProjection.Role.CODES) {
+        if (target == null || target.getSemantics() == null || !is(target, SemanticType.CLASS))
+          return "classified according to a mapping requires a type of X output";
+        if (model.getResourceUrns().isEmpty() && model.getContextualization().indexOf(action) <= 0
+            && model.getDependencies().size() != 1)
+          return "Classification needs a prior result or a single numeric input";
+      } else {
+        for (String name : reference.arguments()) {
+          if (name.equals("?") || name.equals("*")) continue;
+          if (model.getDependencies().stream().filter(input -> name.equals(
+              input.getFormalName() == null ? input.getCodeName() : input.getFormalName())).count() != 1)
+            return "Missing or ambiguous lookup dependency " + name;
+        }
+      }
+    }
     var kind = action.getAction();
     if (kind == null && action.getExpression() != null) kind = Contextualizable.Action.SET;
     if ((kind != Contextualizable.Action.SET && kind != Contextualizable.Action.INTEGRATE)
@@ -80,7 +97,8 @@ public final class ModelActionValidation {
       if (step.getAction() == Contextualizable.Action.DO
           || step.getAction() == Contextualizable.Action.INTEGRATE) continue;
       if ((!step.getResourceUrns().isEmpty() || step.getExpression() != null || step.getLiteral() != null || step.getServiceCall() != null
-          || step.getClassification() != null || step.getLookupTable() != null || step.getAccordingTo() != null)
+          || step.getClassification() != null || step.getLookupTable() != null || step.getAccordingTo() != null
+          || step.getMappingReference() != null)
           && (step.getTargetId() == null || target(model, step) == primary)) return false;
     }
     return true;

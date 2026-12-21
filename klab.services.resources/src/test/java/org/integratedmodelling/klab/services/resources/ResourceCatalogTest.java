@@ -20,6 +20,9 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
+import org.integratedmodelling.klab.api.knowledge.Artifact;
+import org.integratedmodelling.klab.api.knowledge.Resource;
+import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.knowledge.KlabAsset.KnowledgeClass;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
@@ -651,6 +654,55 @@ class ResourceCatalogTest {
     assertEquals("test", descriptor.getAnnotations().getFirst().getName());
     assertThrows(KlabIllegalArgumentException.class,
         () -> ResourceCatalog.apply(descriptor, (ObjectNode) JSON.readTree("{\"urn\":\"elsewhere\"}")));
+  }
+
+  @Test void invocationTypeUsesConfiguredDescriptorAndLeavesDefaultIntact() {
+    var caller = user("reader", CRUDOperation.READ);
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    doReturn(registry).when(provider).getComponentRegistry();
+    when(registry.getAdapter("table", Version.ANY_VERSION, caller)).thenReturn(adapter);
+    when(adapter.hasInvocationType()).thenReturn(true);
+    when(store.getResource(URN, Version.ANY_VERSION)).thenAnswer(call ->
+        Resource.builder(URN).withAdapterType("table").withType(Artifact.Type.NUMBER)
+            .withParameter("schema", "stations").build());
+    when(adapter.resourceType(any(Resource.class), same(caller))).thenAnswer(call -> {
+      Resource resource = call.getArgument(0);
+      assertEquals("stations", resource.getParameters().get("schema"));
+      assertEquals("stations", Urn.of(resource.getUrn()).getParameters().get("profile"));
+      return Artifact.Type.OBJECT;
+    });
+    var invocation = URN + "#profile=stations";
+    var selected = provider.retrieve(invocation, Resource.class, caller);
+    assertEquals(invocation, selected.getUrn());
+    assertEquals(Artifact.Type.OBJECT, selected.getType());
+    assertEquals(Artifact.Type.NUMBER, provider.retrieve(URN, Resource.class, caller).getType());
+    verify(adapter, times(1)).resourceType(any(Resource.class), same(caller));
+    verify(store, times(2)).getResource(URN, Version.ANY_VERSION);
+    verify(registry, times(1)).getAdapter("table", Version.ANY_VERSION, caller);
+  }
+
+  @Test void parameterMapsUseTheRequestedAdapterVersionAndNeverGuessOnFailure() {
+    var caller = user("reader", CRUDOperation.READ);
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    doReturn(registry).when(provider).getComponentRegistry();
+    when(registry.getAdapter("table", Version.create("1.2.3"), caller)).thenReturn(adapter);
+    when(store.getResource(URN, Version.ANY_VERSION)).thenAnswer(call ->
+        Resource.builder(URN).withAdapterType("table@1.2.3").withType(Artifact.Type.NUMBER).build());
+    var urn = Urn.of(URN);
+    urn.getParameters().put("profile", "station & sample");
+    var invocation = urn.toInvocationString();
+    assertEquals(Artifact.Type.NUMBER, provider.retrieve(invocation, Resource.class, caller).getType());
+    verify(adapter, never()).resourceType(any(Resource.class), any());
+    when(adapter.hasInvocationType()).thenReturn(true);
+    when(adapter.resourceType(any(Resource.class), same(caller))).thenAnswer(call -> {
+      Resource resource = call.getArgument(0);
+      assertEquals("station & sample", Urn.of(resource.getUrn()).getParameters().get("profile"));
+      throw new IllegalArgumentException("Invalid profile");
+    });
+    assertThrows(IllegalArgumentException.class, () -> provider.retrieve(invocation, Resource.class, caller));
+    verify(store, never()).storeResource(any(), any());
   }
 
   @Test void administratorSaveRunsTheAdapterAdmissionOnceAndKeepsThePreviousVersion() throws Exception {

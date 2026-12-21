@@ -336,6 +336,23 @@ public class ResourcesProviderController {
   //                : null);
   //  }
 
+  @PostMapping(ServicesAPI.RESOURCES.READ_MAPPING)
+  public @ResponseBody org.integratedmodelling.klab.api.services.resources.MappingProjection readMapping(
+      @RequestBody org.integratedmodelling.klab.api.services.resources.MappingProjection.Request request, Principal principal) {
+    if (principal instanceof EngineAuthorization authorization)
+      return resourcesServer.klabService().readMapping(request, authorization.getScope());
+    throw new KlabInternalErrorException("Resources service: unexpected authorization");
+  }
+
+  @PostMapping(ServicesAPI.RESOURCES.READ_FEATURES)
+  public @ResponseBody org.integratedmodelling.klab.api.services.resources.FeatureProjection readFeatures(
+      @RequestBody org.integratedmodelling.klab.api.services.resources.FeatureProjection.Request request,
+      Principal principal) {
+    if (principal instanceof EngineAuthorization authorization)
+      return resourcesServer.klabService().readFeatures(request, authorization.getScope());
+    throw new KlabInternalErrorException("Resources service: unexpected authorization");
+  }
+
   @Operation(
       summary = "Contextualize resource",
       description = "Contextualize a k.LAB resource given a contextualization request")
@@ -679,6 +696,15 @@ public class ResourcesProviderController {
                       request.getResourceUrns().stream().map(CharSequence::toString).toList(),
                       scope);
           var binding = requestBody.getHeader(org.integratedmodelling.common.knowledge.ResourceTime.HEADER);
+          var region = requestBody.getHeader(org.integratedmodelling.klab.api.services.resources.FeatureProjection.HEADER);
+          if (region != null && Boolean.TRUE.equals(resource.getMetadata().get(org.integratedmodelling.klab.api.services.resources.FeatureProjection.LINKED))) {
+            if (region.length() > 4000) throw new IllegalArgumentException("Invalid feature region");
+            var original = Geometry.create(new String(java.util.Base64.getUrlDecoder().decode(region),
+                java.nio.charset.StandardCharsets.UTF_8));
+            resource = org.integratedmodelling.common.knowledge.ResourceTime.detached(resource);
+            resource.getMetadata().put(org.integratedmodelling.klab.api.services.resources.FeatureProjection.REGION,
+                original.dimension(Geometry.Dimension.Type.SPACE).encode());
+          }
           if (binding != null) {
             if (!binding.matches("[a-zA-Z0-9._-]{1,256}"))
               throw new IllegalArgumentException("Invalid temporal selection reference");
@@ -691,8 +717,11 @@ public class ResourcesProviderController {
                   .resolveObservable(request.getObservable().toString());
           var event = request.getStartTime() == 0 && request.getEndTime() == 0 ? null
               : Scheduler.event(request.getStartTime(), request.getEndTime());
-          var geometry =
-              resource.getType() == org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER
+          boolean quality = switch (resource.getType()) {
+            case NUMBER, BOOLEAN, CONCEPT -> true;
+            default -> false;
+          };
+          var geometry = quality
                   ? Geometry.create(request.getGeometry().toString())
                   : GeometryRepository.INSTANCE.get(request.getGeometry().toString(), Geometry.class);
 
@@ -701,10 +730,10 @@ public class ResourcesProviderController {
             input = BaseDataImpl.create(request.getInputData(), List.of());
           }
 
-          // A numeric encoding describes the caller's shard. Registering here would create
+          // A quality encoding describes the caller's shard. Registering here would create
           // an additional observation in the twin for every remote partition.
           org.integratedmodelling.klab.api.knowledge.observation.Observation observation;
-          if (resource.getType() == org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER) {
+          if (quality) {
             var target = new org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl();
             target.setObservable(observable);
             target.setGeometry(geometry);

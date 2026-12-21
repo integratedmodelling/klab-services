@@ -11,7 +11,6 @@ import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.exceptions.KlabIOException;
-import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.Urn;
@@ -187,13 +186,15 @@ public class BaseDataImpl implements Data {
 
     int types = (instance.getDoubleData() != null ? 1 : 0) + (instance.getFloatData() != null ? 1 : 0)
         + (instance.getLongData() != null ? 1 : 0) + (instance.getIntData() != null ? 1 : 0);
+    if (instance.getDataKey() != null && instance.getIntData() == null)
+      throw new IllegalArgumentException("Remote dictionary requires integer states");
     if (types > 1) throw new IllegalArgumentException("Remote data contains multiple numeric arrays");
     if (instance.getDoubleData() != null || instance.getFloatData() != null) {
       int count = instance.getDoubleData() == null ? instance.getFloatData().size() : instance.getDoubleData().size();
       return new DoubleDataImpl(instance, notifications, count, 0);
     } else if (instance.getIntData() != null) {
       if (instance.getDataKey() != null) {
-        throw new KlabUnimplementedException("GEEEEH");
+        return new QualityData(instance,notifications);
       }
       return new IntDataImpl(instance, notifications);
     } else if (instance.getLongData() != null) {

@@ -33,6 +33,17 @@ class CredentialVaultTest {
     return c;
   }
 
+  @Test void databaseCredentialsAreScopedToOneHostPortAndDatabase() {
+    var endpoint = "postgresql://warehouse.example:5432/stats";
+    vault().save(endpoint, credential("stats-reader"), admin);
+    assertNotNull(vault().resolveNamed("stats-reader",endpoint,alice));
+    assertThrows(SecurityException.class, () -> vault().resolveNamed("stats-reader",endpoint,bob));
+    for (var other : List.of("postgresql://warehouse.example:5433/stats",
+        "postgresql://warehouse.example:5432/other", "postgresql://warehouse.example:5432/stats/sub",
+        endpoint+"?option=x", "postgresql://warehouse.example/stats", "https://warehouse.example:5432/stats"))
+      assertFalse(CredentialVault.matchesEndpoint(endpoint,other));
+  }
+
   @Test void workspaceCredentialPromptRequiresASafeRepositoryEndpoint() {
     assertEquals("https://example.org/org/repo.git",
         CredentialVault.gitCredentialEndpoint("https://EXAMPLE.org:443/org/repo.git/"));

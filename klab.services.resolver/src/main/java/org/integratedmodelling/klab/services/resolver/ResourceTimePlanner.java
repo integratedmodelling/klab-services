@@ -35,9 +35,15 @@ final class ResourceTimePlanner {
     if (urns == null || urns.isEmpty() || target == null) return null;
     var plans = new ArrayList<Plan>();
     for (var urn : urns) {
+      var invocation = urn.toInvocationString();
       var descriptor = requirements.getResults().stream()
-          .filter(r -> urn.getUrn().equals(r.getResourceUrn()))
+          .filter(r -> invocation.equals(r.getResourceUrn()))
           .findFirst().orElse(null);
+      if (descriptor == null && !urn.getParameters().isEmpty())
+        descriptor = requirements.getResults().stream()
+            .filter(r -> urn.getUrn().equals(r.getResourceUrn()) && !r.getMetadata().containsKey(
+                org.integratedmodelling.klab.api.services.resources.adapters.Adapter.Binding.PROFILE))
+            .findFirst().orElse(null);
       if (descriptor == null || descriptor.getMetadata() == null) continue;
       var encoded = descriptor.getMetadata().get(ResourceTime.DECLARATION);
       if (!(encoded instanceof String json)) continue;
@@ -48,7 +54,6 @@ final class ResourceTimePlanner {
           throw new IllegalArgumentException("A dated resource needs a bounded observation");
       }
       var declaration = Utils.Json.parseObject(json, Declaration.class);
-      var invocation = urn.toInvocationString();
       Support support;
       if (declaration.dynamic()) {
         var key = new Key(descriptor.getServiceId(), invocation, declaration,
@@ -108,7 +113,7 @@ final class ResourceTimePlanner {
           || span.source() < source.start() || span.source() > span.start())
         throw new IllegalArgumentException("Adapter returned invalid temporal coverage");
     }
-    return support;
+    return ResourceTime.forRequest(copy, support, request);
   }
 
   /** A pipeline cannot fill a gap by executing only some of its stages. */

@@ -58,6 +58,7 @@ public final class ModelValidationGate {
   /** Frozen source and semantic admissions belong to one resolution attempt, never a later request. */
   public static final class ValidationSession implements AutoCloseable {
     private final ValidationSession previous = SESSION.get();
+    private MappingActions mappings;
     private final java.util.Map<SourceKey, KimNamespace> sources = new java.util.HashMap<>();
     private final java.util.Map<ValidationKey, String> validations = new java.util.HashMap<>();
     private final java.util.Map<SemanticKey, SemanticSnapshot> semantics = new java.util.HashMap<>();
@@ -71,6 +72,33 @@ public final class ModelValidationGate {
   }
 
   public static ValidationSession openSession() { return new ValidationSession(); }
+
+  private static MappingActions mappings() {
+    var session = SESSION.get();
+    if (session == null) return new MappingActions();
+    if (session.mappings == null) session.mappings = new MappingActions();
+    return session.mappings;
+  }
+
+  public static org.integratedmodelling.klab.api.lang.ServiceCall mappingCall(
+      Model model, org.integratedmodelling.klab.api.lang.Contextualizable action, Scope scope) {
+    return mappings().bind(model,action,scope);
+  }
+
+  private static java.util.Map<String,String> mappingRevisions(Model model, Scope scope) {
+    java.util.Map<String,String> revisions = null;
+    MappingActions binder = null;
+    for (var action : model.getComputation()) {
+      if (action.getMappingReference() == null) continue;
+      if (binder == null) {
+        binder = mappings();
+        revisions = new java.util.TreeMap<>();
+      }
+      var parameters = binder.bind(model,action,scope).getParameters();
+      revisions.put(parameters.get("mappingUrn",String.class),parameters.get("mappingRevision",String.class));
+    }
+    return revisions == null ? java.util.Map.of() : revisions;
+  }
 
   /** Catalog replacement and its descriptor stores consume the same admitted namespace. */
   public static ValidationSession openPublicationSession(KimNamespace namespace, Scope scope) {
@@ -112,8 +140,18 @@ public final class ModelValidationGate {
       String sourceHash, String executableHash, String reasonerId, long knowledgeRevision,
       java.util.List<org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.PendingMemberQualityDependency> pendingMemberQualities, String semanticFingerprint,
       java.util.List<String> semanticObligations, boolean semanticObligationsComplete,
-      org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness semanticWitness, String semanticSessionId)
+      org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness semanticWitness, String semanticSessionId,
+      java.util.Map<String,String> mappingRevisions)
       implements java.io.Serializable {
+    public AdmissionReceipt(String modelUrn, String namespace, String sourceVersion, String sourceHash,
+        String executableHash, String reasonerId, long knowledgeRevision,
+        java.util.List<org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.PendingMemberQualityDependency> pendingMemberQualities,
+        String semanticFingerprint, java.util.List<String> semanticObligations, boolean semanticObligationsComplete,
+        org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness semanticWitness, String semanticSessionId) {
+      this(modelUrn,namespace,sourceVersion,sourceHash,executableHash,reasonerId,knowledgeRevision,
+          pendingMemberQualities,semanticFingerprint,semanticObligations,semanticObligationsComplete,
+          semanticWitness,semanticSessionId,java.util.Map.of());
+    }
     public AdmissionReceipt(String modelUrn, String namespace, String sourceVersion, String sourceHash,
         String executableHash, String reasonerId, long knowledgeRevision,
         java.util.List<org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.PendingMemberQualityDependency> pendingMemberQualities,
@@ -136,6 +174,7 @@ public final class ModelValidationGate {
           pendingMemberQualities,semanticFingerprint,java.util.List.of(),false,null);
     }
     public AdmissionReceipt {
+      mappingRevisions = mappingRevisions == null ? java.util.Map.of() : java.util.Map.copyOf(mappingRevisions);
       semanticObligations=semanticObligations==null?java.util.List.of():java.util.List.copyOf(semanticObligations);
       pendingMemberQualities=pendingMemberQualities==null?java.util.List.of():java.util.List.copyOf(pendingMemberQualities); }
     public AdmissionReceipt(String modelUrn,String namespace,String sourceVersion,String sourceHash,
@@ -185,6 +224,7 @@ public final class ModelValidationGate {
         && source.knowledgeRevision() == executable.knowledgeRevision()
         && java.util.Objects.equals(source.pendingMemberQualities(), executable.pendingMemberQualities())
         && java.util.Objects.equals(source.semanticFingerprint(), executable.semanticFingerprint())
+        && source.mappingRevisions().equals(executable.mappingRevisions())
         && java.util.Objects.equals(source.semanticSessionId(), executable.semanticSessionId());
   }
 
@@ -333,6 +373,7 @@ public final class ModelValidationGate {
           || receipt.reasonerId()==null || receipt.knowledgeRevision()!=semantic.revision()
           || !java.util.Objects.equals(receipt.semanticFingerprint(),semantic.semanticFingerprint())
           || !java.util.Objects.equals(receipt.semanticSessionId(),semantic.semanticSessionId())) return false;
+      if (!receipt.mappingRevisions().equals(mappingRevisions(model,scope))) return false;
       if (!receipt.sourceBacked()) return receipt.sourceHash()==null && receipt.sourceVersion()==null;
       var saved=sourceFor(model,scope);
       return saved!=null && java.util.Objects.equals(receipt.sourceVersion(),Long.toString(saved.getLastUpdateTimestamp()))
@@ -824,11 +865,12 @@ public final class ModelValidationGate {
         if(!preparable && !pendingMembers.isEmpty())return null;
       }
       if (resources == null || !memberConsumersProved(model,scope,pendingMembers,inspectInstalled)) return null;
+      var pins = mappingRevisions(model,scope);
       if (published != null && java.util.Objects.equals(frozenHash,published.modelHashes().get(model.getUrn()))
           && concretePublishedModel(model,sourceReceipt))
         return new AdmissionReceipt(model.getUrn(),model.getNamespace(),Long.toString(timestamp),namespaceHash,
             frozenHash,reasonerId,revision,pendingMembers,initial==null?null:initial.semanticFingerprint(),
-            sourceReceipt.getSemanticObligations(),sourceReceipt.isSemanticObligationsComplete(),sourceReceipt.getSemanticWitness(),initial==null?null:initial.semanticSessionId());
+            sourceReceipt.getSemanticObligations(),sourceReceipt.isSemanticObligationsComplete(),sourceReceipt.getSemanticWitness(),initial==null?null:initial.semanticSessionId(),pins);
       var syntax = new KimModelImpl();
       syntax.setUrn(model.getUrn());
       for (var output : model.getObservables()) {
@@ -864,7 +906,7 @@ public final class ModelValidationGate {
           || boundRevision!=expected)) return null;
       return new AdmissionReceipt(model.getUrn(),model.getNamespace(),saved==null?null:Long.toString(timestamp),
           namespaceHash,frozenHash,reasonerId,boundRevision,pendingMembers,initial==null?null:initial.semanticFingerprint(),
-          executableReceipt.getSemanticObligations(),executableReceipt.isSemanticObligationsComplete(),executableReceipt.getSemanticWitness(),initial==null?null:initial.semanticSessionId());
+          executableReceipt.getSemanticObligations(),executableReceipt.isSemanticObligationsComplete(),executableReceipt.getSemanticWitness(),initial==null?null:initial.semanticSessionId(),pins);
     } catch (RuntimeException unavailable) { return null; }
   }
 

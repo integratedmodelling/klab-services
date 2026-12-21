@@ -33,6 +33,47 @@ import org.junit.jupiter.api.Test;
 class LookupTableLanguageAdapterTest {
 
   @Test
+  void mappingUrnsSurviveParsingAdaptationAndTransport() throws Exception {
+    var parsed = syntax("""
+        private namespace test.external version 1.0;
+        model type of test:CoverType observing test:CoverCode named code
+          classified according to atlas:stats:lab:legend@1.0.0#profile=forest;
+        model test:Score observing test:CoverClass named cover, test:ZoneId named zone
+          lookup(cover,zone,?,*) into atlas:stats:lab:scores#profile=summer;
+        model test:Index observing test:CoverCode named code
+          on transition classified according to atlas:stats:lab:legend;
+        """);
+    var namespace = LanguageAdapter.INSTANCE.adaptNamespace(parsed,"test-project", List.of(),1L);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var saved = mapper.readValue(mapper.writeValueAsBytes(namespace),KimNamespace.class);
+    var codes = ((KimModel)saved.getStatements().getFirst()).getContextualization().getFirst();
+    assertEquals("atlas:stats:lab:legend@1.0.0#profile=forest",codes.getMappingReference().invocation());
+    assertEquals("CODES",codes.getMappingReference().role().name());
+    assertTrue(codes.getResourceUrns().isEmpty());
+    var lookup = ((KimModel)saved.getStatements().get(1)).getContextualization().getFirst();
+    assertEquals("atlas:stats:lab:scores#profile=summer",lookup.getMappingReference().invocation());
+    assertEquals("LOOKUP",lookup.getMappingReference().role().name());
+    assertEquals(List.of("cover","zone","?","*"),lookup.getMappingReference().arguments());
+    var timed = ((KimModel)saved.getStatements().getLast()).getContextualization().getFirst();
+    assertTrue(mapper.writeValueAsString(timed).contains("TRANSITION"));
+    var visitor = new KimNamespaceVisitor();
+    visitor.visit(saved);
+    var errors = visitor.getNotifications().stream().map(Notification::getMessage).toList();
+    // Only the third model has a numeric output instead of type of X.
+    assertEquals(1,errors.stream().filter(message -> message.contains("type of X")).count(),errors.toString());
+    assertFalse(errors.stream().anyMatch(message -> message.contains("lookup dependency")),errors.toString());
+  }
+
+  @Test
+  void resourceDiscretizationReportsAnError() throws Exception {
+    var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
+        private namespace test.invalid version 1.0;
+        model test:Index discretized according to atlas:stats:lab:legend;
+        """),"test-project", List.of(),1L);
+    assertTrue(namespace.getNotifications().stream().anyMatch(n -> n.getMessage().contains("discretized")));
+  }
+
+  @Test
   void savedMosaicPreservesEveryInvocationInDeclarationOrder() throws Exception {
     var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
         private namespace test.mosaic version 1.0;
@@ -244,7 +285,8 @@ class LookupTableLanguageAdapterTest {
       public ConceptDescriptor getConceptDescriptor(String urn) {
         var parts = urn.split(":", 2);
         return new ConceptDescriptor(
-            parts[0], parts[1], SemanticSyntax.Type.QUANTITY, urn, urn, false, false);
+            parts[0], parts[1], urn.equals("test:CoverType") ? SemanticSyntax.Type.IDENTITY
+                : SemanticSyntax.Type.QUANTITY, urn, urn, false, false);
       }
 
       @Override

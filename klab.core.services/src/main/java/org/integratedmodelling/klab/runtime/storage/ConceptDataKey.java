@@ -74,6 +74,26 @@ final class ConceptDataKey implements DataKey {
       return known;
     }
     Concept canonical = validate(urn);
+    return register(canonical,value);
+  }
+
+  /** Validate all new definitions before allocating any codes for this batch. */
+  synchronized Concept[] prepare(List<String> terms) {
+    var values = new Concept[terms.size()+1];
+    validateWorldview.run();
+    for (int i=0; i<terms.size(); i++) {
+      var urn = terms.get(i);
+      var known = codes.get(urn);
+      values[i+1] = known == null ? validateTerm(urn) : lookup(known);
+    }
+    for (int i=1; i<values.length; i++) {
+      var value = values[i];
+      if (!codes.containsKey(value.getUrn())) register(value,value);
+    }
+    return values;
+  }
+
+  private int register(Concept canonical,Object value) {
     bind();
     if (entries.size() == Integer.MAX_VALUE - 1)
       throw new IllegalStateException("Concept dictionary code overflow");
@@ -97,6 +117,11 @@ final class ConceptDataKey implements DataKey {
   private Concept validate(String urn) {
     if (urn == null || rejected.contains(urn)) throw invalid(urn);
     validateWorldview.run();
+    return validateTerm(urn);
+  }
+
+  private Concept validateTerm(String urn) {
+    if (urn == null || rejected.contains(urn)) throw invalid(urn);
     var canonical = reasoner.resolveConcept(urn);
     if (canonical == null
         || !urn.equals(canonical.getUrn())

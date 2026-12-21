@@ -37,6 +37,185 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Parameterized resource types, 21 December 2026
+
+The table component needs a saved numeric resource to return an object descriptor for
+`#profile=stations`. Compare `ResourcesProvider.retrieve` at `292697844` and the candidate
+with the same updated registry and `table.probe` archive. The original provider is a
+cost reference only. It returned the wrong type. A mocked catalog returned a fresh
+NUMBER descriptor on each call. The registry used the packaged adapter, and each trial
+used a fresh caller. Java 21 ran at tier 1 with one excluded warm-up and three timed
+batches of 1,000 retrievals in each process. JSON size was checked outside the timer.
+
+| Provider in run order | Correct OBJECT results per batch | Warm median | Range |
+|---|---:|---:|---:|
+| Original | 0 | 61.993 ms | 56.714–66.536 ms |
+| Invocation-aware | 1,000 | 85.978 ms | 81.143–88.079 ms |
+| Original repeated | 0 | 58.488 ms | 56.652–70.338 ms |
+
+Each batch made 1,000 catalog reads and returned 593 bytes per descriptor. Selecting the
+type adds a local registry lookup and one opt-in type dispatch per parameterized retrieval,
+about 24–27 microseconds combined in this fixture. There are no additional source or
+service reads. An unparameterized catalog read bypasses both operations. The Runtime
+cache check makes two retrievals for 200 compiled lookups across two invocations.
+These measurements exclude deployed service latency and observation execution.
+
+### Selected CSV profiles, 21 December 2026
+
+The Stage 2 change adds a descriptor binding and a catalog permission check for
+adapters that return `Adapter.Binding`. Repeat the preceding tier-1 retrieval fixture
+with a new caller per batch. The control is the Stage 0 provider from the workspace
+with the Stage 1 archive. Each row represents one warm-up and three timed batches
+of 1,000 successful `#profile=stations` selections. The catalog is mocked.
+
+| Adapter and provider | First batch | Warm median | Warm range | Full descriptor bytes |
+|---|---:|---:|---:|---:|
+| Type-only probe before | 134.208 ms | 83.681 ms | 78.053–85.319 ms | 593 |
+| Type-only probe after | 143.713 ms | 82.503 ms | 81.380–89.884 ms | 593 |
+| CSV network with profiles | 569.427 ms | 483.774 ms | 480.767–503.261 ms | 5,649 |
+
+All batches made 1,000 descriptor reads and returned 1,000 OBJECT results. The
+new CSV workload uses the two-row `examples/network.csv` and `network.profiles.json`
+from `klab.component.table`. Import precedes timing. The full binding includes
+eight attributes, a different interface and finite time and space. It also makes
+1,000 local rights reads per batch to check the actual caller, with no row reads.
+The approximately 0.48 ms per selection includes mock dispatch and is a first
+reference for this workload. It is not a measurement of database or network time.
+
+`ContextualizerComponentResolutionTest` checks that an exact authorized summary
+avoids the previous follow-up descriptor retrieval during admission. Two hundred
+compiled lookups still retrieve twice, once per invocation. A cached OBJECT call
+with a NUMBER target is rejected without another retrieval. `ConnectionTransportTest`
+checks two instances with one shared meaning. The remote builder now asks the
+Reasoner once per distinct child meaning per response, down from once per child.
+
+### Table time coverage and workbooks, 21 December 2026
+
+The Stage 3 table component uses dynamic temporal coverage to keep holes in a
+selected series out of a saved plan. This adds a retrieval and contextualization
+for a previously static timed invocation on a resolution cache miss.
+`ResourceTimePlannerTest` checks two plans of the same invocation in one
+attempt. The fixture makes one retrieval and one contextualization. Four
+timestamps (1,500, 1,900, 3,000 and 6,000 ms) occupy two one-second steps of
+the requested [1,000, 6,000) grid. Only adapters opting into sample aggregation
+receive this alignment. Ordinary dynamic point evidence remains unchanged.
+
+The component's `CsvAdapterTest` uses ten bindings on 1,000 rows and writes
+10,240 doubles per batch. With two warm-ups and seven timed pairs, fresh
+adapters loaded the source ten times both before and after the change
+(52.875 and 62.153 ms medians). A reused adapter had zero additional loads
+in both runs (7.867 and 6.153 ms). The fresh path now validates layout and
+dictionary references and builds row supports. `DimensionalTest` opens a
+1,000-row XLSX once after restart. Ten warm coverage checks took 10.540 ms
+and ten grid encodes took 6.465 ms at the median. These are local timings.
+Real provider latency and service deployment were outside the fixture.
+
+### Linked geometry reads, 21 December 2026
+
+`FeatureProjectionTransportTest` checks a loopback feature request and verifies that the
+client sends the original region only on linked, subdivided numeric requests. The existing
+Avro destination remains the shard. `FeatureReadsTest` compares four simultaneous reads
+in one transaction (one producer call) with changes of caller, context, transaction or
+revision (one new call each). The owner checks access for each invocation.
+
+The sibling table component's `JoinScaleTest` compares two direct polygons with the
+same shapes from a one-page loopback WFS, one year, one warm-up and three fresh
+transactions. Native and linked layouts each decoded two rows once and wrote 100 or
+1,000,000 values per observation. Linked execution added one discovery, one feature
+page (599 response bytes combined) and one index build per trial, for both one and
+four shards. There were no feature reads for the native controls.
+
+On the initial passing run the million-cell warm medians in milliseconds were
+348.45 and 312.04 before the change, 378.89 and 342.04 with native polygons after
+the change, and 373.05 and 359.75 with WFS (one and four shards respectively).
+A subsequent full run during a Services rebuild took 374.86 ms on the four-shard
+native control. Repeating the original isolated workload after the build gave
+320.99 and 310.82 ms native, and 371.37 and 342.78 ms with WFS. The extra native
+time did not reproduce. Request counts and bytes were unchanged across repeats.
+See `klab.component.table/docs/STAGE4.md` for the full ranges and artifact hashes.
+These are local adapter, catalog and transport checks. The fixed 13-member run still
+requires deployed reference and candidate distributions and the authenticated stack.
+
+### Table release and compatibility, 21 December 2026
+
+The changed paths are component installation and export, resource lookup
+binding, plan restoration and scalar rule selection. Ordinary mapping actions
+retain the v1 transport. In `MappingActionsTest.resourceScale`, one code and
+one lookup plan still used two reads, two proof checks, four concept resolutions
+and two pairwise tests. The plans occupied 7,081 bytes together before and
+after. At a million pairs the warm median was 176.572 ms before and 124.260 ms
+in the final run. Two focused repeats measured 132.517 and 133.147 ms.
+At 100 pairs the median was 1.872 ms before and 1.861 ms in the final run.
+The two focused repeats were slower at 2.237 and 2.573 ms. The retained
+Stage 6 median was 2.256 ms. Counts and bytes were unchanged.
+
+For the new lookup, 101 binds, a portable plan round trip and 1,001 scalar
+lookups required one projection, one revision check, one resolution of the
+repeated term and zero hierarchy checks. A separate generated scanner loop
+used keyed concepts and numeric ages and checked boundary and no-data results.
+The component suite also checked a rejected archive before replacement, an
+authorized export, failed catalog update, publication, restart and revision
+stability. Installation adds a manifest check per incoming archive. Export
+checks the caller against the existing descriptor before opening the stream.
+Neither change runs in the model port loop.
+
+See `klab.component.table/docs/STAGE7.md` for cold costs, ranges, fixture
+hashes, exact commands and isolation limits. The fixed selection and canonical
+VXII suite remain outstanding. Local Resources and Runtime were unavailable.
+
+### Live table sources, 21 December 2026
+
+The opt-in adapter discovery change runs during registration. The settings
+supplier is read by the owning adapter at operation time. The existing CSV
+control used 1,000 rows, ten bindings and 10,240 outputs per batch. With two
+warm-ups and seven timed pairs the fresh/reused medians were 36.835/4.705 ms
+before and 36.481/4.965 ms after. Counts stayed at ten fresh parses and zero
+additional parses on reuse. Binding 100 live profiles required no source read.
+
+`LiveConnectorTest.snapshotReadsAreIndependentOfShardsAndCells` in the table
+component compared CSV with two pages of loopback SPARQL results. Each new
+transaction incurred one materialization, two HTTP requests and 657 body bytes
+to verify current content. Neither increasing 100 outputs to a million nor
+splitting the output into four sequential buffers multiplied those counts.
+For a million outputs the isolated one/four-buffer warm medians over three
+trials after the first were 23.775/25.307 ms for CSV and 33.538/37.742 ms for
+SPARQL. See `klab.component.table/docs/STAGE6.md` for ranges, the repeat,
+commands and fixture digests.
+
+`CsvCatalogIT` exercised the packaged providers, SPARQL submission and local
+catalog reopen, including withdrawal of the host grant. These checks cover
+the adapter and Resources paths. They exclude remote provider latency and
+the deployed thirteen-member staging suite.
+
+### Compiled table mappings, 21 December 2026
+
+Run `CompiledValueMappingTest` and `MappingActionsTest` in `klab.core.services`
+with `-Dmapping.scale=true`. Each trial compiles a classification and a three-row
+lookup, then evaluates both for each cell. The control has two codes. The resource
+case adds a third code for one of the same two concepts and includes scoped binding
+and plan checks against local test doubles. Each run has one cold trial and three
+warm trials. The table shows warm medians in milliseconds.
+
+| Paired evaluations | Named and inline before | Named and inline after | URN actions |
+|---:|---:|---:|---:|
+| 100 | 1.774 | 1.325 | 2.480 |
+| 1,000,000 | 149.791 | 116.845 | 127.394 |
+
+At both sizes the control made zero mapping reads and resolved two concepts before
+and after. The resource pair made two projection reads, two revision checks with zero
+rows, two pairwise type checks and four concept resolutions (two each at admission
+and compilation). The two serialized calls totaled 7,081 bytes at both sizes.
+There were no owner or Reasoner calls in either scalar loop. With 101 requests
+for the same binding in one session the owner supplied one projection.
+`ModelAdmissionReceiptTest` also checks that changing a referenced table invalidates
+the corresponding receipt while an ordinary model needs zero mapping reads.
+
+Timings depend on competing builds. The larger reactor run during language generation
+gave million-cell medians of 147.150 ms for the control and 213.817 ms for the URNs.
+The isolated repeat above used the final shadowed-rule check. These figures cover
+local compilation and computation and exclude network latency. The deployed 13-member
+comparison still requires the authenticated stack and reference and candidate builds.
+
 ### VXII stream cleanup and graph reads, 19 December 2026
 
 The CLI can report a failed test even when every assertion passes. Run the test with
@@ -1343,3 +1522,38 @@ ran 300 focused JUnit tests successfully. These cover source and executable admi
 changed and corrupt records, authority access and freshness, edits and candidate construction,
 OWL cache invalidation, model selection, and worldview project precedence and imports.
 One additional test requires a separately exported accepted OWL fixture and was skipped.
+
+### Typed table transport
+
+The observation path adds a tag and a dense validation pass per typed response.
+Concept admission runs per distinct contributing URN at the owner and per
+new definition in target storage. Profile binding reads the schema. It adds
+no source fetch or Reasoner call per model port. No changes were made to
+candidate discovery, admission caching or publication proofs.
+
+`RemoteNumericResourceTest` keeps one submit and one result download per
+six-cell shard before and after the change. The numeric result measured
+158 bytes. Boolean and concept responses measured 134 and 148 bytes.
+The concept case checks one resolution and one descendant test for one
+term. `KeyedStorageTest` checks rejected batches, code reuse and reversed
+dictionary order. `TypedQualityTest` broadcasts one term over one million
+cells with one source read, one resolution and one descendant test.
+
+For local comparison run `mvn -o test -Dtest=CsvAdapterTest,LiveConnectorTest
+-Dtable.scale=true -DargLine=-Xmx2g` in the table checkout. Ten requests
+over 1,000 rows and a 32 × 32 grid took 37.025 / 4.299 ms before and
+32.583 / 4.794 ms after with fresh / reused adapters. These are medians
+of seven paired rounds after two warm-ups. A separate candidate run gave
+32.579 / 4.061 ms. Reads held at ten / one in both builds.
+
+| One million numeric cells | Warm median before (ms) | Warm median after (ms) | Source work per transaction, both builds |
+| --- | ---: | ---: | --- |
+| CSV, one shard | 23.028 | 25.109 | No new read |
+| CSV, four shards | 25.252 | 27.076 | No new read |
+| SPARQL, one shard | 39.134 | 37.410 | One snapshot, two pages, 657 bytes |
+| SPARQL, four shards | 41.238 | 37.413 | One snapshot, two pages, 657 bytes |
+
+Snapshot timings use one warm-up and three more transactions. File timings
+increased by about 2 ms per million cells in this comparison. The source and
+output counters stayed fixed. These are local fixture checks. The authenticated
+13-member and VXII deployments were unavailable for a deployment comparison.

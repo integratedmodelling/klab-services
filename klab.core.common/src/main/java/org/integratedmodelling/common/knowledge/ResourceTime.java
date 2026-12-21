@@ -14,6 +14,7 @@ public final class ResourceTime {
 
   public static final String DECLARATION = "klab.resource.time.v1";
   public static final String SUPPORT = "klab.resource.support.v1";
+  private static final String SAMPLES = "klab.resource.instantSamples.v1";
   public static final String PLAN = "resourceTimePlan.";
   public static final String BINDING = "klab.resource.binding.v1";
   public static final String HEADER = "X-Klab-Resource-Binding";
@@ -71,6 +72,7 @@ public final class ResourceTime {
   public static ResourceImpl detached(Resource source) {
     var copy = Utils.Json.parseObject(Utils.Json.asString(source), ResourceImpl.class);
     copy.getMetadata().remove(SUPPORT);
+    copy.getMetadata().remove(SAMPLES);
     copy.getMetadata().remove(BINDING);
     return copy;
   }
@@ -85,7 +87,38 @@ public final class ResourceTime {
   }
 
   public static void publish(Resource copy, List<Span> spans) {
+    copy.getMetadata().remove(SAMPLES);
     copy.getMetadata().put(SUPPORT, Utils.Json.asString(new Support(spans)));
+  }
+
+  /** Opt in only when the encoder selects all samples in the requested half-open step.
+   * Other point evidence still describes a single instant. */
+  public static void publishSamples(Resource copy, List<Span> samples) {
+    publish(copy, samples);
+    copy.getMetadata().put(SAMPLES, Boolean.TRUE);
+  }
+
+  /** After checking native evidence against the source, assign only occupied request steps.
+   * A step aggregate is bound at its start and has no per-sample execution token. */
+  public static Support forRequest(Resource copy, Support verified, ResourceGeometry.Timeline request) {
+    if (!Boolean.TRUE.equals(copy.getMetadata().get(SAMPLES))) return verified;
+    var steps = new Remaining(request);
+    long anchor = request.start(), end = request.end();
+    var occupied = new ArrayList<Span>();
+    for (var point : verified.spans()) {
+      long at = point.start();
+      if (point.end() != at || point.source() != at || point.token() != null
+          || at < request.start() || at > end)
+        throw new IllegalArgumentException("Expected unbound instant samples in the requested time range");
+      if (at == end && !request.start().equals(request.end())) continue;
+      if (!occupied.isEmpty() && occupied.getLast().contains(at, at)) continue;
+      if (steps.cadence != null) anchor = steps.boundary(anchor, at, false);
+      long until = steps.cadence == null ? end : Math.min(end, steps.cadence.advance(anchor));
+      if (until <= anchor && !request.start().equals(request.end()))
+        throw new IllegalArgumentException("Invalid sample cadence");
+      occupied.add(new Span(anchor, until, anchor, null));
+    }
+    return new Support(occupied);
   }
 
   public static Support evidence(Resource copy) {

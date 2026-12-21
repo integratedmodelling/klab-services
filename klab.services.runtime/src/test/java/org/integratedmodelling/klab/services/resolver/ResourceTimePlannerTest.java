@@ -19,6 +19,32 @@ import org.junit.jupiter.api.*;
 
 class ResourceTimePlannerTest {
   @BeforeAll static void configure() { CollectiveReductionPlanningTest.configure(); }
+
+  @Test void selectedProfileControlsModelCompatibilityAndTemporalSupport() {
+    var urn = Urn.of("local:owner:demo:network#profile=capacity");
+    var stage = new ContextualizableImpl();
+    stage.setResourceUrns(List.of(urn));
+    var descriptor = new ResourceSet.Resource("provider", urn.toInvocationString(), null, null,
+        KlabAsset.KnowledgeClass.RESOURCE, 0, false);
+    var source = new ResourceImpl();
+    source.setAdapterType("table.csv");
+    source.setGeometry(Geometry.create("t1(1){ttype=physical,tstart=1000,tend=6000}"));
+    var binding = new org.integratedmodelling.klab.api.services.resources.adapters.Adapter.Binding(
+        "capacity", Artifact.Type.NUMBER, source.getGeometry(), "m", List.of(), List.of());
+    binding.describe(descriptor.getMetadata());
+    ResourceTime.describe(source, false, descriptor.getMetadata());
+    var requirements = ResourceSet.of(descriptor);
+    var port = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    when(port.getArtifactType()).thenReturn(Artifact.Type.OBJECT);
+    assertThrows(IllegalArgumentException.class, () -> ResolutionCompiler.checkResourceProfiles(requirements, port));
+    when(port.getArtifactType()).thenReturn(Artifact.Type.NUMBER);
+    assertThrows(IllegalArgumentException.class, () -> ResolutionCompiler.checkResourceProfiles(requirements, port));
+    descriptor.getMetadata().remove("im:resourceProfileUnit");
+    ResolutionCompiler.checkResourceProfiles(requirements, port);
+    assertNotNull(new ResourceTimePlanner(grid).plan(stage, requirements, f.scope));
+    stage.setResourceUrns(List.of(Urn.of(urn.getUrn() + "#profile=stations")));
+    assertNull(new ResourceTimePlanner(grid).plan(stage, requirements, f.scope));
+  }
   final CollectiveReductionPlanningTest f = new CollectiveReductionPlanningTest();
   final ResourcesService provider = mock(ResourcesService.class);
   final Map<String, ResourceSet> descriptors = new HashMap<>();
@@ -41,6 +67,10 @@ class ResourceTimePlannerTest {
   }
 
   Model producer(String name, String time, boolean dynamic, ResourceTime.Span... spans) {
+    return producer(name, time, dynamic, false, spans);
+  }
+
+  Model producer(String name, String time, boolean dynamic, boolean samples, ResourceTime.Span... spans) {
     var source = new ResourceImpl();
     source.setUrn("test:reader:data:" + name);
     source.setAdapterType("raster");
@@ -53,7 +83,8 @@ class ResourceTimePlannerTest {
     when(provider.retrieve(source.getUrn(), Resource.class, f.scope)).thenReturn(source);
     when(provider.contextualizeResource(same(source), any(), eq(f.scope))).thenAnswer(call -> {
       var copy = ResourceTime.detached(source);
-      ResourceTime.publish(copy, List.of(spans));
+      if (samples) ResourceTime.publishSamples(copy, List.of(spans));
+      else ResourceTime.publish(copy, List.of(spans));
       return copy;
     });
     var code = new ContextualizableImpl();
@@ -75,6 +106,29 @@ class ResourceTimePlannerTest {
   }
 
   static final String OPEN = "T1{ttype=grid,tstart=1000,tunit=second,tscope=1,tpolicy=physical}";
+
+  @Test void onlyOptedInSamplesOccupyTheirContainingStepAndReuseTheSelection() {
+    var points = new ResourceTime.Span[] {
+        new ResourceTime.Span(1500, 1500, 1500, null),
+        new ResourceTime.Span(1900, 1900, 1900, null),
+        new ResourceTime.Span(3000, 3000, 3000, null),
+        new ResourceTime.Span(6000, 6000, 6000, null)};
+    var source = "t1(1){ttype=physical,tstart=1500,tend=6001}";
+    var model = producer("samples", source, true, true, points);
+    var stage = model.getComputation().getFirst();
+    var requirements = descriptors.get("test:reader:data:samples");
+    var planner = new ResourceTimePlanner(grid);
+    var support = planner.plan(stage, requirements, f.scope).selection();
+    assertEquals(List.of(new ResourceTime.Span(1000, 2000, 1000, null),
+        new ResourceTime.Span(3000, 4000, 3000, null)), support.spans());
+    assertNull(support.at(2000));
+    assertEquals(support, planner.plan(stage, requirements, f.scope).selection());
+    verify(provider, times(1)).retrieve("test:reader:data:samples", Resource.class, f.scope);
+    verify(provider, times(1)).contextualizeResource(any(), any(), eq(f.scope));
+    var ordinary = producer("points", source, true, points);
+    assertEquals(List.of(points), planner.plan(ordinary.getComputation().getFirst(),
+        descriptors.get("test:reader:data:points"), f.scope).selection().spans());
+  }
   @Test void physicalHolesAndTailAreAssignedOnceBeforeDataflowCompilation() {
     var first = producer("a", OPEN, true, new ResourceTime.Span(1000, 3000, 1000, "a12"),
         new ResourceTime.Span(4000, 5000, 4000, "a4"));

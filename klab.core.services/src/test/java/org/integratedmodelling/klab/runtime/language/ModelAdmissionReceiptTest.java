@@ -12,6 +12,8 @@ import org.integratedmodelling.klab.api.lang.kim.*;
 import org.integratedmodelling.klab.api.lang.kim.impl.*;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.*;
+import org.integratedmodelling.klab.api.services.resources.MappingProjection;
+import org.integratedmodelling.klab.api.services.resources.MappingProjection.*;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse;
 import org.junit.jupiter.api.*;
 
@@ -38,6 +40,7 @@ class ModelAdmissionReceiptTest {
     assertTrue(ModelValidationGate.sameSnapshot(preparation,scoped),
         "Source preparation identity is not an execution signature; both scoped admissions remain independently required");
     var changes=new LinkedHashMap<String,Object>();
+    changes.put("mappingRevisions", Map.of("atlas:stats:lab:scores", "r2"));
     changes.put("modelUrn","test:other");changes.put("namespace","other");changes.put("sourceVersion","2");
     changes.put("sourceHash","c".repeat(64));changes.put("executableHash","d".repeat(64));
     changes.put("reasonerId","other");changes.put("knowledgeRevision",4L);
@@ -386,6 +389,43 @@ class ModelAdmissionReceiptTest {
     namespace.setSourceCode("model test:Quality set to 1;");
     doReturn(null).when(reasoner).validateDocument(any(),eq(scope));assertNull(ModelValidationGate.validatedSourcePreparation(model,scope,null));
     model.setNamespace(null);assertNull(ModelValidationGate.validatedSourcePreparation(model,scope,null));
+  }
+
+  @Test void mappingReceiptPinsOnlyTheSelectedProjection() throws Exception {
+    ((ObservableImpl)model.getObservables().getFirst()).setArtifactType(Artifact.Type.NUMBER);
+    var ordinary = ModelValidationGate.validatedPreparableAdmission(model,scope,null);
+    assertNotNull(ordinary);
+    verify(resources,never()).readMapping(any(),any());
+    var original = model.getComputation();
+    var port = new ObservableImpl((ObservableImpl)model.getObservables().getFirst());
+    port.setArtifactType(Artifact.Type.NUMBER);
+    port.setStatedName("zone");
+    model.setDependencies(List.of(port));
+    var lookup = new ContextualizableImpl();
+    var urn = "atlas:stats:lab:scores";
+    lookup.setMappingReference(new Reference(Role.LOOKUP,urn,List.of("zone","?")));
+    model.setComputation(List.of(lookup));
+    var revision = new java.util.concurrent.atomic.AtomicReference<>("a");
+    when(resources.readMapping(any(),same(scope))).thenAnswer(i -> new MappingProjection(1,urn,Role.LOOKUP,
+        revision.get(), null, List.of(new Column("z",Kind.INTEGER),new Column("score",Kind.NUMBER)),
+        List.of(List.of(new Cell("2",false),new Cell("0.6",false))),Map.of()));
+    ModelValidationGate.AdmissionReceipt saved;
+    try (var session = ModelValidationGate.openSession()) {
+      var receipt = ModelValidationGate.validatedPreparableAdmission(model,scope,null);
+      assertNotNull(receipt);
+      var mapper=org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+      saved=mapper.readValue(mapper.writeValueAsBytes(receipt),ModelValidationGate.AdmissionReceipt.class);
+      assertEquals(Map.of(urn,"a"),saved.mappingRevisions());
+      assertTrue(ModelValidationGate.matches(saved,model,scope));
+      ModelValidationGate.mappingCall(model,lookup,scope);
+      verify(resources).readMapping(any(),same(scope));
+    }
+    revision.set("b");
+    assertFalse(ModelValidationGate.matches(saved,model,scope));
+    model.setDependencies(List.of());
+    model.setComputation(original);
+    assertTrue(ModelValidationGate.matches(ordinary,model,scope));
+    verify(resources,times(2)).readMapping(any(),same(scope));
   }
 
   @Test void exactReceiptSurvivesProductionModelAndReceiptTransportWithoutRepeatedValidation() throws Exception {

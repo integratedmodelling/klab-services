@@ -272,7 +272,10 @@ public final class CredentialVault {
           || uri.getQuery() != null || uri.getFragment() != null || uri.getRawPath().contains("%"))
         throw new IllegalArgumentException();
       String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-      if (!Set.of("https", "http", "ssh", "s3").contains(scheme)) throw new IllegalArgumentException();
+      if (!Set.of("https", "http", "ssh", "s3", "postgresql").contains(scheme)) throw new IllegalArgumentException();
+      if ("postgresql".equals(scheme) && (uri.getPort() < 1 || uri.getPort() > 65535
+          || !uri.getPath().matches("/[a-zA-Z0-9_-]+") || !uri.toString().equals(endpoint)))
+        throw new IllegalArgumentException();
       int port = uri.getPort();
       if ((scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80)
           || (scheme.equals("ssh") && port == 22)) port = -1;

@@ -260,6 +260,9 @@ public class KimObservableVisitor {
     visitServiceCall(contextualizable.getServiceCall(), context);
     visitClassification(contextualizable.getClassification(), context);
     visitLookupTable(contextualizable.getLookupTable(), context);
+    if (contextualizable.getMappingReference() != null)
+      reference(contextualizable.getMappingReference().invocation(), KlabAsset.KnowledgeClass.RESOURCE,
+          contextualizable, context);
     visitContextualizable(contextualizable.getCondition(), context);
     visitValue(contextualizable.getLiteral(), context);
     for (Urn urn : safe(contextualizable.getResourceUrns())) {

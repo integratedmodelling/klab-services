@@ -83,6 +83,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public boolean isValid(long index) {
     synchronized (monitor) {
       check(index, type);
+      if (type == Storage.Type.BOOLEAN) return values().byteValue(index) != 2;
       if (type == Storage.Type.DOUBLE) return !Double.isNaN(values().doubleValue(index));
       if (type == Storage.Type.FLOAT) return !Float.isNaN(values().floatValue(index));
       if (type == Storage.Type.KEYED) {
@@ -126,7 +127,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public boolean readBoolean(long index) {
     synchronized (monitor) {
       check(index, Storage.Type.BOOLEAN);
-      return values().byteValue(index) != 0;
+      return values().byteValue(index) == 1;
     }
   }
 
@@ -177,7 +178,7 @@ final class LocalIndexedReader implements IndexedStorageReader {
   public void readBooleans(long start, boolean[] target, int offset, int count) {
     synchronized (monitor) {
       checkBlock(start, target.length, offset, count, Storage.Type.BOOLEAN);
-      for (int i = 0; i < count; i++) target[offset + i] = values().byteValue(start + i) != 0;
+      for (int i = 0; i < count; i++) target[offset + i] = values().byteValue(start + i) == 1;
     }
   }
 

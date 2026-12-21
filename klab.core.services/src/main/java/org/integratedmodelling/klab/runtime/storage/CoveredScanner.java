@@ -222,6 +222,11 @@ public final class CoveredScanner {
       return values.get();
     }
 
+    public void addMissing() {
+      check();
+      values.addMissing();
+    }
+
     public void add(boolean value) {
       check();
       values.add(value);

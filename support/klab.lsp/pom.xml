@@ -108,12 +108,12 @@
         <dependency>
             <groupId>org.integratedmodelling</groupId>
             <artifactId>org.integratedmodelling.languages.kim</artifactId>
-            <version>${klab.languages.version}</version>
+            <version>1.0.1-SNAPSHOT</version>
         </dependency>
         <dependency>
             <groupId>org.integratedmodelling</groupId>
             <artifactId>org.integratedmodelling.languages.kim.ide</artifactId>
-            <version>${klab.languages.version}</version>
+            <version>1.0.1-SNAPSHOT</version>
             <exclusions>
                 <exclusion>
                     <groupId>*</groupId>

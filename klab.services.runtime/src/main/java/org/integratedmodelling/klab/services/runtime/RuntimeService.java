@@ -68,6 +68,7 @@ import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
+import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.*;
 import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
@@ -5086,7 +5087,7 @@ public class RuntimeService extends BaseService
         if (preResolveResourceData.getSecond() != null) {
           var local = preResolveResourceData.getSecond();
           if (local.getGeometry() != null && local.getGeometry().dimension(Geometry.Dimension.Type.TIME) != null) {
-            var descriptor = new ResourceSet.Resource(serviceId(), identifier.getUrn(), null,
+            var descriptor = new ResourceSet.Resource(serviceId(), preResolveResourceData.getFirst(), null,
                 local.getVersion(), KlabAsset.KnowledgeClass.RESOURCE, local.getTimestamp(), false);
             org.integratedmodelling.common.knowledge.ResourceTime.describe(local, false, descriptor.getMetadata());
             ret.getResults().add(descriptor);
@@ -5294,7 +5295,8 @@ public class RuntimeService extends BaseService
                 // Universal resources deliberately have no catalog object. Embedded adapters
                 // synthesize them in CompiledDataflow; remote adapters were checked against their
                 // hosting service above and will retrieve the synthetic object when compiled.
-                if (Urn.of(resource.getResourceUrn()).isUniversal()) {
+                var descriptorUrn = Urn.of(resource.getResourceUrn());
+                if (descriptorUrn.isUniversal()) {
                   continue;
                 }
                 var service =
@@ -5310,7 +5312,18 @@ public class RuntimeService extends BaseService
                               + resource.getResourceUrn()
                               + " is in a service that is not available"));
                 }
-                var res = service.retrieve(resource.getResourceUrn(), Resource.class, scope);
+                // A profile-aware provider already authorized and bound this exact invocation.
+                // No need to transfer the source descriptor for admission.
+                if (resource.getMetadata().containsKey(
+                    org.integratedmodelling.klab.api.services.resources.adapters.Adapter.Binding.PROFILE)
+                    && identifier.toInvocationString().equals(resource.getResourceUrn())) continue;
+                // Older providers describe the base. Never apply the selector to dependencies.
+                var requested = resource.getResourceUrn();
+                if (!identifier.getParameters().isEmpty()
+                    && identifier.getUrn().equals(descriptorUrn.getUrn())) {
+                  requested = identifier.toInvocationString();
+                }
+                var res = service.retrieve(requested, Resource.class, scope);
                 if (res != null && !resource.getMetadata().containsKey(
                     org.integratedmodelling.common.knowledge.ResourceTime.DECLARATION)) {
                   // Older providers cannot attest to dynamic support. Keep the finite declaration only.
@@ -5501,8 +5514,9 @@ public class RuntimeService extends BaseService
   /** Resolve namespace-local definitions before asking the resource service. */
   private Pair<String, Resource> preResolveResource(Urn identifier, ContextScope scope) {
     String urn = identifier.getUrn();
-    if (scope.getData().containsKey(urn))
-      return Pair.of(urn, scope.getData().get(urn, Resource.class));
+    var key = identifier.getParameters().isEmpty() ? urn : identifier.toInvocationString();
+    if (scope.getData().containsKey(key))
+      return Pair.of(key, scope.getData().get(key, Resource.class));
     if (Utils.Urns.isNamespaceBound(urn)) {
       var namespace = Utils.Resources.resolveNamespace(identifier.getNamespace(), scope);
       if (namespace == null) return null;
@@ -5514,10 +5528,16 @@ public class RuntimeService extends BaseService
         var adapterId = map.get("adapter");
         var adapter = adapterId == null ? null : Utils.Resources.resolveAdapter(adapterId.toString(), scope, this);
         if (adapter == null || !adapter.isEmbeddable()) return null;
-        return Pair.of(urn, Resource.builder(urn).withInlineDefinition(map).build());
+        var resource = (ResourceImpl) Resource.builder(key).withInlineDefinition(map).build();
+        if (adapter.hasProfiles()) {
+          adapter.bind(resource, scope).applyTo(resource);
+        } else if (adapter.hasInvocationType()) {
+          resource.setType(adapter.resourceType(resource, scope));
+        }
+        return Pair.of(key, resource);
       }
     }
-    return Pair.of(urn, null);
+    return Pair.of(identifier.isUniversal() ? urn : key, null);
   }
 
   @Override

@@ -423,6 +423,10 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
               .coveredSize();
     }
 
+    private Object exposed(Object value) {
+      return value == StorageImpl.BooleanState.MISSING ? Boolean.FALSE : value;
+    }
+
     Object value(int partition, long index, boolean prior) {
       if (!prior && changes.get(partition).containsKey(index))
         return changes.get(partition).get(index);
@@ -439,7 +443,7 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
             case INTEGER -> Storage.IntScanner.class;
             case LONG -> Storage.LongScanner.class;
             case BOOLEAN -> Storage.BooleanScanner.class;
-            case KEYED -> Storage.KeyScanner.class;
+            case KEYED -> ResourceConcepts.Sink.class;
           };
       var descriptor =
           new ShardImpl(
@@ -457,10 +461,14 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
       var scanner =
           (Storage.Scanner)
               Proxy.newProxyInstance(
-                  Storage.class.getClassLoader(),
+                  ResourceConcepts.class.getClassLoader(),
                   new Class<?>[] {api},
                   (proxy, method, args) -> {
                     switch (method.getName()) {
+                      case "prepare":
+                        if (access != Access.WRITE || prepared)
+                          throw new IllegalStateException("Scanner is not writable");
+                        return storage.key().prepare((java.util.List<String>) args[0]);
                       case "position":
                         return cursor[0];
                       case "seek":
@@ -497,7 +505,8 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
                       case "isValid":
                         return type == Storage.Type.KEYED
                             ? ((Integer) value(partition, cursor[0], access == Access.PRIOR)) != 0
-                            : true;
+                            : type != Storage.Type.BOOLEAN || value(partition, cursor[0], access == Access.PRIOR)
+                                != StorageImpl.BooleanState.MISSING;
                       case "shard":
                         return descriptor;
                       case "size":
@@ -520,7 +529,7 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
                                   .key()
                                   .lookup(
                                       (Integer) value(partition, cursor[0], access == Access.PRIOR))
-                              : value(partition, cursor[0], access == Access.PRIOR);
+                              : exposed(value(partition, cursor[0], access == Access.PRIOR));
                       case "get" ->
                           type == Storage.Type.KEYED
                               ? storage
@@ -528,12 +537,13 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
                                   .lookup(
                                       (Integer)
                                           value(partition, cursor[0]++, access == Access.PRIOR))
-                              : value(partition, cursor[0]++, access == Access.PRIOR);
-                      case "add" -> {
+                              : exposed(value(partition, cursor[0]++, access == Access.PRIOR));
+                      case "add", "addMissing" -> {
                         if (access != Access.WRITE || prepared)
                           throw new IllegalStateException("Scanner is not writable");
                         Object next =
-                            type == Storage.Type.KEYED ? storage.key().code(args[0]) : args[0];
+                            method.getName().equals("addMissing") ? StorageImpl.BooleanState.MISSING
+                                : type == Storage.Type.KEYED ? storage.key().code(args[0]) : args[0];
                         long index = cursor[0]++;
                         if (!created
                             && Objects.equals(

@@ -1067,6 +1067,24 @@ public class LanguageAdapter {
         case CLASSIFICATION, DISCRETIZATION ->
             ret.setClassification(adaptClassification(mappingSyntax, namespace));
         case ACCORDING_TO -> ret.setAccordingTo(mappingSyntax.getReference());
+        case RESOURCE_DISCRETIZATION -> throw new KlabIllegalArgumentException(
+            "discretized according to a resource is not supported");
+        case RESOURCE_CODES, RESOURCE_LOOKUP -> {
+          try {
+            var role = mappingSyntax.getKind() == ValueMappingSyntax.Kind.RESOURCE_CODES
+                ? org.integratedmodelling.klab.api.services.resources.MappingProjection.Role.CODES : org.integratedmodelling.klab.api.services.resources.MappingProjection.Role.LOOKUP;
+            var arguments = new ArrayList<String>();
+            for (var argument : mappingSyntax.getArguments()) {
+              if (argument.id() == null || argument.dimension() != null)
+                throw new IllegalArgumentException("Resource lookups require positional names, ? or *");
+              arguments.add(argument.id());
+            }
+            ret.setMappingReference(new org.integratedmodelling.klab.api.services.resources.MappingProjection.Reference(
+                role, mappingSyntax.getReference(), arguments));
+          } catch (IllegalArgumentException invalid) {
+            throw new KlabIllegalArgumentException(invalid.getMessage());
+          }
+        }
         case LOOKUP, TWO_WAY_LOOKUP ->
             ret.setLookupTable(adaptLookupTable(mappingSyntax, namespace));
         case NAMED_LOOKUP -> {

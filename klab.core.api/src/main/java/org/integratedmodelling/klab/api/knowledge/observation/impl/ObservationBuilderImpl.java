@@ -166,6 +166,12 @@ public abstract class ObservationBuilderImpl implements Observation.Builder {
   }
 
   @Override
+  public Observation.Builder displayName(String name) {
+    if (name != null && !name.isBlank()) this.name = name;
+    return this;
+  }
+
+  @Override
   public Observation.Builder metadata(Map<String, Object> metadata) {
     this.metadata.putAll(metadata);
     return this;

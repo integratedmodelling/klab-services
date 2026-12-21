@@ -189,6 +189,11 @@ public interface Observation extends Knowledge, Artifact, Resolvable, RuntimeAss
      */
     Builder identity(Urn urn);
 
+    /** Set the human-readable name after assigning a stable identity. */
+    default Builder displayName(String name) {
+      return this;
+    }
+
     /**
      * One metadata entry.
      *

@@ -110,8 +110,104 @@ class RemoteNumericResourceTest {
     var reencoded = (BaseDataImpl) builder().build(dest::finish);
     assertEquals(List.of(8f, 3f, 0f, -2f, -3f, Float.NaN), reencoded.asInstance().getFloatData());
     assertEquals(6, transfer.data().size());
+    System.out.println("Remote job NUMBER bytes " + transfer.bytes());
     assertTrue(transfer.bytes() >= 6 * Double.BYTES && transfer.bytes() < 512);
     verify(scope, never()).observation(any(Observable.class));
+  }
+
+  public static void encodeTyped(Storage.Scanner output) {}
+
+  @Test void booleanAndConceptJobsPreserveMissingValuesAndRemapTheCurve() throws Exception {
+    typedJob(Artifact.Type.BOOLEAN);
+    typedJob(Artifact.Type.CONCEPT);
+  }
+
+  @SuppressWarnings("unchecked")
+  private void typedJob(Artifact.Type type) throws Exception {
+    var observable = mock(Observable.class);
+    when(observable.getArtifactType()).thenReturn(type);
+    var resource = new ResourceImpl();
+    resource.setUrn("local:test:rasters:elevation#bandMixer=max_value");
+    resource.setAdapterType("raster");
+    resource.setType(type);
+    var scope = mock(ServiceContextScope.class);
+    when(scope.getJobManager()).thenReturn(new JobManager());
+    var reasoner = mock(Reasoner.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(reasoner.resolveObservable("geography:Elevation")).thenReturn(observable);
+    when(observable.getUrn()).thenReturn("geography:Elevation");
+    var target = mock(Observation.class);
+    when(target.getObservable()).thenReturn(observable);
+    when(target.getGeometry()).thenReturn(Geometry.create("S2(30,20)"));
+
+    var root = mock(org.integratedmodelling.klab.api.knowledge.Concept.class);
+    var forest = mock(org.integratedmodelling.klab.api.knowledge.Concept.class);
+    when(forest.getUrn()).thenReturn("land:Forest");
+    when(observable.is(org.integratedmodelling.klab.api.knowledge.SemanticType.CLASS)).thenReturn(true);
+    when(reasoner.describedType(observable)).thenReturn(root);
+    when(reasoner.resolveConcept("land:Forest")).thenReturn(forest);
+    when(reasoner.is(forest,root)).thenReturn(true);
+    var provider = mock(ResourcesProvider.class);
+    var registry = mock(ComponentRegistry.class);
+    when(provider.getComponentRegistry()).thenReturn(registry);
+    var adapter = mock(Adapter.class);
+    var descriptor = new AdapterDescriptor();
+    descriptor.setFillCurve(Data.FillCurve.D2_XY);
+    when(adapter.getAdapterInfo()).thenReturn(descriptor);
+    var implementation = new ComponentRegistry.ServiceImplementation();
+    implementation.method = getClass().getMethod("encodeTyped", Storage.Scanner.class);
+    when(registry.implementation(adapter.getEncoder())).thenReturn(implementation);
+    when(registry.getAdapter(eq("raster"), any(), same(scope))).thenReturn(adapter);
+    when(provider.retrieveResource(eq(List.of(resource.getUrn())), same(scope))).thenReturn(resource);
+    when(adapter.validate(any(), same(scope), any())).thenReturn(true);
+    when(adapter.encode(any(), any(), isNull(), any(), any(), any(), same(observable), any(), any(), same(scope)))
+        .thenAnswer(call -> {
+          Storage.Scanner writer = call.getArgument(4);
+          var xy = new long[2];
+          while (writer.hasNext()) {
+            writer.spatialCoordinates(xy);
+            if (writer instanceof Storage.BooleanScanner b) {
+              if (xy[0]==1) b.addMissing(); else b.add(xy[0]==0);
+            } else {
+              ((Storage.KeyScanner<org.integratedmodelling.klab.api.knowledge.Concept>)writer)
+                  .add(xy[0]==1 ? null : forest);
+            }
+          }
+          return true;
+        });
+    when(provider.contextualize(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
+    when(provider.contextualizeSynchronous(any(), any(), any(), isNull(), isNull(), same(scope))).thenCallRealMethod();
+    var transfer = remoteJob(resource,target,scope,provider);
+    var received = assertInstanceOf(org.integratedmodelling.common.data.QualityData.class,transfer.data());
+    assertEquals(type,received.type());
+    var wrong = NumericResourceBuffer.create(grid,Data.FillCurve.D2_XY,Storage.IntScanner.class);
+    assertThrows(IllegalArgumentException.class, () -> NumericResourceBuffer.copyTo(received,wrong));
+    assertEquals(0,wrong.position());
+    var dest = NumericResourceBuffer.create(grid,Data.FillCurve.D2_YX,
+        type == Artifact.Type.BOOLEAN ? Storage.BooleanScanner.class : Storage.KeyScanner.class);
+    new WrappingDataBuilder(received,target,null,dest,"raster",scope).fillShards();
+    var result = (BaseDataImpl) new SerializingDataBuilder("test",observable,null,grid,null).build(dest::finish);
+    if (type == Artifact.Type.BOOLEAN) {
+      assertEquals(List.of(1,2,0,1,2,0),result.asInstance().getIntData());
+      verify(reasoner,never()).resolveConcept(anyString());
+    } else {
+      assertEquals(List.of(1,0,1,1,0,1),result.asInstance().getIntData());
+      assertEquals("land:Forest",result.dataKey().get(1));
+      verify(reasoner).resolveConcept("land:Forest");
+      verify(reasoner).is(forest,root);
+      when(reasoner.is(forest,root)).thenReturn(false);
+      var rejected = NumericResourceBuffer.create(grid,Data.FillCurve.D2_YX,Storage.KeyScanner.class);
+      assertThrows(IllegalArgumentException.class, () -> NumericResourceBuffer.copyTo(received,rejected,observable,scope));
+      assertEquals(0,rejected.position());
+    }
+    assertTrue(transfer.bytes()<512);
+    System.out.println("Remote job " + type + " bytes " + transfer.bytes());
+    verify(scope,never()).observation(any(Observable.class));
+    var invalid = received.asInstance();
+    invalid.setIntData(List.of(0,0,0,0,0,3));
+    assertThrows(IllegalArgumentException.class, () -> BaseDataImpl.create(invalid,List.of()));
+    invalid.setDataKey(java.util.Map.of("@klab","unknown/2"));
+    assertThrows(IllegalArgumentException.class, () -> BaseDataImpl.create(invalid,List.of()));
   }
 
   @Test void availabilityPostKeepsTheInvocationAndTargetGeometry() throws Exception {

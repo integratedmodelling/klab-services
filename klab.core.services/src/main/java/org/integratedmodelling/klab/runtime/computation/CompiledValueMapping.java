@@ -69,12 +69,22 @@ public final class CompiledValueMapping {
   private final List<Rule> rules;
   private final Cache<InputKey, Integer> matches;
   private final Object noData;
+  private final java.util.Map<Long,Concept> codes;
+
+  private CompiledValueMapping(String input, java.util.Map<Long,Concept> codes) {
+    this.inputNames = List.of(input);
+    this.codes = java.util.Map.copyOf(codes);
+    this.noData = null;
+    this.matches = null;
+    this.rules = List.of();
+  }
 
   private CompiledValueMapping(
       List<String> inputNames, List<Rule> rules, Object noData, long cacheSize) {
     this.inputNames = List.copyOf(inputNames);
     this.rules = List.copyOf(rules);
     this.noData = noData;
+    this.codes = null;
     this.matches =
         cacheSize <= 0 ? null : Caffeine.newBuilder().maximumSize(cacheSize).recordStats().build();
   }
@@ -104,29 +114,35 @@ public final class CompiledValueMapping {
   /** Compile an annotation-derived codelist for one {@code according to} authority. */
   public static CompiledValueMapping compile(
       Codelist codelist, String authorityId, ContextScope scope) {
+    return compile(codelist, authorityId, "self", scope);
+  }
+
+  /** Exact signed keys. Going through the tuple cache would alias adjacent longs above 2^53. */
+  public static CompiledValueMapping compile(
+      Codelist codelist, String authorityId, String input, ContextScope scope) {
     Objects.requireNonNull(codelist, "codelist");
     if (authorityId == null || authorityId.isBlank())
       throw new KlabIllegalArgumentException("A codelist authority is required");
-    var compiler = new Compiler(scope, List.of("self"));
-    var rules = new ArrayList<Rule>();
-    for (var code : codelist.codes(authorityId)) {
+    var compiler = new Compiler(scope, List.of(input));
+    var concepts = new java.util.HashMap<String,Concept>();
+    var index = new java.util.HashMap<Long,Concept>();
+    java.util.function.BiConsumer<Object,Object> add = (code, value) -> {
       var expected = integralLong(code);
-      if (expected == null)
-        throw new KlabIllegalArgumentException(
-            "Codelist " + codelist.getUrn() + " contains a non-integral code: " + code);
-      var value = codelist.value(authorityId, code);
-      if (!(value instanceof KimConcept concept))
-        throw new KlabIllegalArgumentException(
-            "Codelist " + codelist.getUrn() + " must map codes to KimConcept values");
-      rules.add(
-          new Rule(
-              new Matcher[] {(input, context) -> Objects.equals(expected, integralLong(input))},
-              compiler.resultForConcept(concept)));
+      if (expected == null || !(value instanceof KimConcept concept))
+        throw new KlabIllegalArgumentException("Expected an integral code and a concept in " + codelist.getUrn());
+      var resolved = concepts.computeIfAbsent(concept.getUrn(), key -> compiler.resolve(concept));
+      if (resolved == null || resolved.is(org.integratedmodelling.klab.api.knowledge.SemanticType.NOTHING))
+        throw new KlabIllegalArgumentException("Unresolved category " + concept.getUrn());
+      index.putIfAbsent(expected, resolved);
+    };
+    if (codelist instanceof org.integratedmodelling.klab.api.knowledge.impl.CodelistImpl list) {
+      for (var entry : list.getEntries())
+        if (authorityId.equals(entry.getAuthorityId())) add.accept(entry.getCode(),entry.getValue());
+    } else {
+      for (var code : codelist.codes(authorityId)) add.accept(code,codelist.value(authorityId,code));
     }
-    if (rules.isEmpty())
-      throw new KlabIllegalArgumentException(
-          "Codelist " + codelist.getUrn() + " has no codes for authority " + authorityId);
-    return new CompiledValueMapping(List.of("self"), rules, null, configuredCacheSize());
+    if (index.isEmpty()) throw new KlabIllegalArgumentException("No codes for " + authorityId);
+    return new CompiledValueMapping(input,index);
   }
 
   static CompiledValueMapping compile(KimLookupTable lookup, ContextScope scope, long cacheSize) {
@@ -191,6 +207,10 @@ public final class CompiledValueMapping {
     if (inputs == null || inputs.length != inputNames.size()) {
       throw new KlabIllegalArgumentException(
           "Value mapping expected " + inputNames.size() + " inputs");
+    }
+    if (codes != null) {
+      Long code = integralLong(inputs[0]);
+      return code == null ? null : codes.get(code);
     }
     var key = InputKey.of(inputs);
     Integer index = matches == null ? null : matches.getIfPresent(key);
@@ -263,6 +283,10 @@ public final class CompiledValueMapping {
       } else if (classifier.getStringMatch() != null) {
         String expected = classifier.getStringMatch();
         matcher = (value, context) -> value != null && expected.equals(value.toString());
+      } else if (classifier instanceof org.integratedmodelling.klab.api.lang.kim.impl.KimClassifierImpl exact
+          && exact.getExactConceptUrn() != null) {
+        String urn = exact.getExactConceptUrn();
+        matcher = (value, context) -> value instanceof Concept concept && urn.equals(concept.getUrn());
       } else if (classifier.getConceptMatch() != null) {
         var expected = resolve(classifier.getConceptMatch());
         matcher =

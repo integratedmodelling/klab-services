@@ -578,6 +578,32 @@ public class ResourcesMerger implements ResourcesService {
   }
 
   @Override
+  public org.integratedmodelling.klab.api.services.resources.MappingProjection readMapping(
+      org.integratedmodelling.klab.api.services.resources.MappingProjection.Request request, Scope scope) {
+    var node = org.integratedmodelling.klab.api.knowledge.Urn.of(request.invocation()).getNodeName();
+    // Publication derives the first URN token from the owner's service name. Never
+    // broadcast rows or retry a denied request against another catalog.
+    if ("local".equals(node)) return primary().readMapping(request, scope);
+    var candidates = services();
+    if (candidates.size() == 1) return candidates.getFirst().readMapping(request, scope);
+    ResourcesService owner = null;
+    for (var candidate : candidates) {
+      var name = candidate.serviceName();
+      if (name == null || !node.equals(Utils.Urns.sanitizeUrnComponent(name))) continue;
+      if (owner != null) throw new KlabServiceAccessException("Ambiguous mapping owner " + node);
+      owner = candidate;
+    }
+    if (owner == null) throw new KlabServiceAccessException("Unavailable mapping owner " + node);
+    return owner.readMapping(request, scope);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.FeatureProjection readFeatures(
+      org.integratedmodelling.klab.api.services.resources.FeatureProjection.Request request, Scope scope) {
+    return primary().readFeatures(request, scope);
+  }
+
+  @Override
   public Resource contextualizeResource(Resource resource, Geometry geometry, Scope scope) {
     return primary().contextualizeResource(resource, geometry, scope);
   }

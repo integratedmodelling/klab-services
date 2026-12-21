@@ -177,6 +177,7 @@ public class DirectDataBuilder extends ScannerAdapter implements Data.Builder {
     var observationBuilder = predicates.isEmpty() ? scope.observation(observable)
         : new Observation.NaiveBuilder(observable, scope);
     observationBuilder.geometry(geometry).identity(identity);
+    observationBuilder.displayName(name);
     if (source != null) observationBuilder.between(source, target);
     var observation = predicates.isEmpty() ? observationBuilder.register()
         : ((Observation.NaiveBuilder) observationBuilder).make();

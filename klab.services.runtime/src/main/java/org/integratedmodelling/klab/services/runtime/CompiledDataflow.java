@@ -782,6 +782,9 @@ public class CompiledDataflow {
                               AdapterDescriptor.class,
                               scope)
                       : embeddedAdapter.getAdapterInfo();
+              if (embeddedAdapter != null && !embeddedAdapter.isEmbeddable()
+                  && resource.getMetadata().containsKey(Adapter.Binding.PROFILE))
+                embeddedAdapter = null;
             }
           }
           default -> {}
@@ -798,6 +801,9 @@ public class CompiledDataflow {
       }
     }
 
+    // A cached descriptor is shared by calls with the same URN, not by their target observables.
+    if (ret != null && ret.resource() != null && observation != null)
+      Adapter.Binding.requireCompatible(ret.resource().getMetadata(), observation.getObservable());
     return ret;
   }
 

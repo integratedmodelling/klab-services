@@ -26,6 +26,11 @@ public class KimClassifierImpl /*extends KimStatementImpl*/ implements KimClassi
     private boolean catchAnything;
     private boolean negated;
     private KimConcept conceptMatch;
+    // Resource lookups can match a resolved atomic URN without a hierarchy query per value.
+    private String exactConceptUrn;
+
+    public String getExactConceptUrn() { return exactConceptUrn; }
+    public void setExactConceptUrn(String urn) { this.exactConceptUrn = urn; }
     private Double numberMatch;
     private Boolean booleanMatch;
     private ArrayList<KimClassifier> classifierMatches;

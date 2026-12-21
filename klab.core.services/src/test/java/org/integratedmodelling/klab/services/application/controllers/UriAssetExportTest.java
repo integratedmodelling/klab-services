@@ -62,6 +62,8 @@ class UriAssetExportTest {
     doReturn(registry).when(service).getComponentRegistry();
     var component = mock(Extensions.ComponentDescriptor.class);
     when(component.sourceArchive()).thenReturn(file.toFile());
+    when(component.usageRights()).thenReturn(org.integratedmodelling.klab.api.authentication.ResourcePrivileges.PUBLIC);
+    when(component.fileHash()).thenReturn(org.integratedmodelling.klab.utilities.Utils.Files.hash(file.toFile()));
     when(registry.getComponent(eq("test.authority"), any())).thenReturn(component);
     var capabilities = mock(ResourcesService.Capabilities.class);
     doReturn(capabilities).when(service).capabilities(scope);
@@ -109,6 +111,25 @@ class UriAssetExportTest {
     }
     verify(language).execute(any(), eq(scope), eq(InputStream.class), isNull(),
         same(service), any(Parameters.class), isNull());
+  }
+
+  @Test void privateComponentChecksTheCallerEvenForDirectExport() throws Exception {
+    var descriptor = service.getComponentRegistry().getComponent("test.authority",null);
+    var rights = org.integratedmodelling.klab.api.authentication.ResourcePrivileges.create("reader");
+    when(descriptor.usageRights()).thenReturn(rights);
+    var caller = mock(org.integratedmodelling.klab.api.identities.UserIdentity.class);
+    when(scope.getUser()).thenReturn(caller);
+    when(caller.isAuthenticated()).thenReturn(true);
+    when(caller.getUsername()).thenReturn("other");
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException.class,
+        () -> ComponentIOLibrary.exportComponentDirect(COMPONENT,service,scope));
+    when(caller.getUsername()).thenReturn("reader");
+    try (var stream = ComponentIOLibrary.exportComponentDirect(COMPONENT,service,scope)) {
+      assertArrayEquals(archive,stream.readAllBytes());
+    }
+    when(descriptor.fileHash()).thenReturn(null);
+    assertThrows(org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException.class,
+        () -> ComponentIOLibrary.exportComponentDirect(COMPONENT,service,scope));
   }
 
   @Test void otherUriExportStillUsesItsMatchingSchema() throws Exception {

@@ -1,6 +1,11 @@
 package org.integratedmodelling.klab.runtime.storage;
 
 import java.util.NoSuchElementException;
+import org.integratedmodelling.common.data.QualityData;
+import org.integratedmodelling.klab.api.knowledge.Artifact;
+import org.integratedmodelling.klab.api.knowledge.Concept;
+import org.integratedmodelling.klab.api.knowledge.Observable;
+import org.integratedmodelling.klab.api.scope.Scope;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.PrimitivesArrays;
 import org.integratedmodelling.common.data.BaseDataImpl;
@@ -35,7 +40,9 @@ public abstract class NumericResourceBuffer implements Storage.Scanner {
     if (scannerType == Storage.FloatScanner.class) return new Floats(geometry, curve);
     if (scannerType == Storage.IntScanner.class) return new Ints(geometry, curve);
     if (scannerType == Storage.LongScanner.class) return new Longs(geometry, curve);
-    throw new IllegalArgumentException("Unsupported numeric resource writer " + scannerType.getName());
+    if (scannerType == Storage.BooleanScanner.class) return new Booleans(geometry, curve);
+    if (scannerType == Storage.KeyScanner.class) return new Keys(geometry, curve);
+    throw new IllegalArgumentException("Unsupported resource writer " + scannerType.getName());
   }
 
   private static ConformantScan.Box box(Geometry geometry, Data.FillCurve curve) {
@@ -126,12 +133,72 @@ public abstract class NumericResourceBuffer implements Storage.Scanner {
     @Override void setValues(Instance.Builder instance) { instance.setLongData(values); }
   }
 
+  private abstract static class Tagged extends NumericResourceBuffer {
+    final PrimitivesArrays.IntArray values;
+    final java.util.Map<CharSequence,CharSequence> key = new java.util.LinkedHashMap<>();
+
+    Tagged(Geometry geometry, Data.FillCurve curve, Storage.Type type, String tag) {
+      super(geometry, curve, type);
+      values = new PrimitivesArrays.IntArray((int) size(), ARRAY_INTEGER);
+      key.put(QualityData.TYPE,tag);
+    }
+
+    @Override void setValues(Instance.Builder instance) {
+      instance.setIntData(values);
+      instance.setDataKey(key);
+    }
+  }
+
+  private static final class Booleans extends Tagged implements Storage.BooleanScanner {
+    Booleans(Geometry geometry, Data.FillCurve curve) {
+      super(geometry, curve, Storage.Type.BOOLEAN, QualityData.BOOLEAN);
+    }
+    @Override public void add(boolean value) { values.add(advance(), value ? 1 : 0); }
+    @Override public void addMissing() { values.add(advance(), 2); }
+    @Override public boolean peek() { throw new UnsupportedOperationException("Write-only scanner"); }
+    @Override public boolean get() { throw new UnsupportedOperationException("Write-only scanner"); }
+  }
+
+  private static final class Keys extends Tagged implements Storage.KeyScanner<Concept> {
+    private final java.util.Map<String,Integer> codes = new java.util.HashMap<>();
+
+    Keys(Geometry geometry, Data.FillCurve curve) {
+      super(geometry, curve, Storage.Type.KEYED, QualityData.CONCEPT);
+    }
+
+    @Override public void add(Concept value) {
+      int code = 0;
+      if (value != null) {
+        String urn = value.getUrn();
+        Integer known = codes.get(urn);
+        if (known == null) {
+          if (codes.size() >= QualityData.MAX_TERMS)
+            throw new IllegalArgumentException("Remote category limit exceeded");
+          known = codes.size()+1;
+          key.put(Integer.toString(known),QualityData.checkUrn(urn));
+          codes.put(urn,known);
+        }
+        code = known;
+      }
+      values.add(advance(),code);
+    }
+    @Override public Concept peek() { throw new UnsupportedOperationException("Write-only scanner"); }
+    @Override public Concept get() { throw new UnsupportedOperationException("Write-only scanner"); }
+    @Override public org.integratedmodelling.klab.api.data.mediation.classification.DataKey key() {
+      throw new UnsupportedOperationException("Transport codes are private to the response");
+    }
+  }
+
   private static final Schema ARRAY_DOUBLE = Schema.createArray(Schema.create(Schema.Type.DOUBLE));
   private static final Schema ARRAY_FLOAT = Schema.createArray(Schema.create(Schema.Type.FLOAT));
   private static final Schema ARRAY_INTEGER = Schema.createArray(Schema.create(Schema.Type.INT));
   private static final Schema ARRAY_LONG = Schema.createArray(Schema.create(Schema.Type.LONG));
 
   public static void copyTo(Data data, Storage.Scanner destination) {
+    copyTo(data,destination,null,null);
+  }
+
+  public static void copyTo(Data data, Storage.Scanner destination, Observable observable, Scope scope) {
     if (!(data instanceof BaseDataImpl encoded) || !data.hasStates() || data.empty()) {
       throw new IllegalArgumentException("Missing numeric resource payload");
     }
@@ -148,8 +215,21 @@ public abstract class NumericResourceBuffer implements Storage.Scanner {
       throw new IllegalArgumentException("Resource payload length does not match the requested shard");
     }
 
-    // Select the conversion once. Keep integral samples integral, especially LONG above 2^53.
-    java.util.function.IntConsumer write = switch (destination) {
+    java.util.function.IntConsumer write;
+    if (encoded instanceof QualityData quality) {
+      if (observable != null && observable.getArtifactType() != quality.type())
+        throw new IllegalArgumentException("Remote quality does not match the model output");
+      var codes = record.getIntData();
+      if (quality.type() == Artifact.Type.BOOLEAN && destination instanceof Storage.BooleanScanner booleans) {
+        write = i -> {
+          int code = codes.get(i);
+          if (code == 2) booleans.addMissing(); else booleans.add(code == 1);
+        };
+      } else if (quality.type() == Artifact.Type.CONCEPT && destination instanceof Storage.KeyScanner<?> keys) {
+        var add = ResourceConcepts.writer(keys,java.util.List.copyOf(quality.dataKey().values()),observable,scope);
+        write = i -> add.accept(codes.get(i));
+      } else throw new IllegalArgumentException("Incompatible typed quality destination");
+    } else write = switch (destination) {
       case Storage.DoubleScanner s -> {
         var values = numbers(record);
         yield i -> s.add(floating(values.get(i)));

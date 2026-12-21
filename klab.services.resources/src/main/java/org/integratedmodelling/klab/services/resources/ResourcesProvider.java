@@ -71,6 +71,7 @@ import org.integratedmodelling.klab.api.services.resources.ModelDiscoveryMode;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
@@ -911,6 +912,65 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     // TODO check scope for authorization
   }
 
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.MappingProjection readMapping(
+      org.integratedmodelling.klab.api.services.resources.MappingProjection.Request request, Scope scope) {
+    var urn = Urn.of(request.invocation());
+    var catalogUrn = Version.splitVersion(urn.getUrn()).getFirst();
+    if (!(scope instanceof UserScope user) || urn.isUniversal()
+        || !catalogPermissions(resourcesKbox.getStatus(catalogUrn, null), user).contains(CRUDOperation.READ))
+      throw new KlabResourceAccessException("Cannot read mapping " + urn.getUrn());
+    var stored = resourcesKbox.getResource(urn.getUrn(), urn.getVersion());
+    if (!(stored instanceof ResourceImpl resource)) throw new IllegalArgumentException("Missing mapping resource");
+    var coordinates = Version.splitVersion(resource.getAdapterType());
+    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
+    if (adapter == null || adapter.mappingReader() == null)
+      throw new IllegalArgumentException("Adapter does not support mapping reads");
+    var selected = resource.forInvocation(request.invocation());
+    if (adapter.hasProfiles()) adapter.bind(selected, scope).applyTo(selected);
+    else if (!urn.getParameters().isEmpty()) throw new IllegalArgumentException("Unsupported mapping parameters");
+    if (selected.getType() != Artifact.Type.MAP)
+      throw new IllegalArgumentException("Resource profile does not supply a mapping");
+    try {
+      var result = request.check(adapter.mappingReader().readMapping(selected, request, scope));
+      if (org.integratedmodelling.common.utils.Utils.Json.asString(result)
+          .getBytes(java.nio.charset.StandardCharsets.UTF_8).length > org.integratedmodelling.klab.api.services.resources.MappingProjection.MAX_BYTES)
+        throw new IllegalArgumentException("Oversized mapping projection");
+      return result;
+    } catch (RuntimeException failure) {
+      throw failure;
+    } catch (Exception failure) {
+      if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot read mapping " + urn.getUrn(), failure);
+    }
+  }
+
+  private volatile FeatureReads featureReads;
+
+  @Override
+  public FeatureProjection readFeatures(FeatureProjection.Request request, Scope scope) {
+    var urn = Urn.of(request.invocation());
+    if (!(scope instanceof UserScope user) || urn.isUniversal()
+        || !catalogPermissions(resourcesKbox.getStatus(urn.getUrn(), null), user).contains(CRUDOperation.READ))
+      throw new KlabResourceAccessException("Cannot read linked resource " + urn.getUrn());
+    var stored = resourcesKbox.getResource(urn.getUrn(), urn.getVersion());
+    if (!(stored instanceof ResourceImpl resource)) throw new IllegalArgumentException("Missing object resource");
+    var coordinates = Version.splitVersion(resource.getAdapterType());
+    var adapter = getComponentRegistry().getAdapter(coordinates.getFirst(), coordinates.getSecond(), scope);
+    if (adapter == null || adapter.featureReader() == null)
+      throw new IllegalArgumentException("Adapter does not support feature reads");
+    var selected = resource.forInvocation(request.invocation());
+    if (adapter.hasProfiles()) adapter.bind(selected, scope).applyTo(selected);
+    else if (!urn.getParameters().isEmpty())
+      throw new IllegalArgumentException("Feature reader does not support invocation parameters");
+    if (selected.getType() != Artifact.Type.OBJECT)
+      throw new IllegalArgumentException("Linked resource must supply objects");
+    if (featureReads == null) synchronized (this) {
+      if (featureReads == null) featureReads = new FeatureReads();
+    }
+    return featureReads.read(selected, adapter.featureReader(), request, scope);
+  }
+
   public Resource retrieveResource(List<String> urns, Scope scope) {
     if (urns.size() > 1) {
       // TODO find or cache a merged resource for these URNs with validation and shit
@@ -931,9 +991,37 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     }
 
     var record = resourcesKbox.getResource(Urn.removeParameters(urnId), urn.getVersion());
-    // Nitrite returns a detached record. Keep invocation parameters out of the catalog key.
-    if (!urn.getParameters().isEmpty() && record instanceof ResourceImpl result) result.setUrn(urnId);
+    // Keep invocation state separate even when a repository reuses its default record.
+    if (record instanceof ResourceImpl result && (!urn.getParameters().isEmpty()
+        || result.getMetadata().containsKey(Adapter.Binding.PROFILE))) {
+      var coordinates = Version.splitVersion(result.getAdapterType());
+      var adapter = getComponentRegistry().getAdapter(
+          coordinates.getFirst(), coordinates.getSecond(), scope);
+      var selected = result.forInvocation(urnId);
+      bindInvocation(selected, adapter, scope);
+      return selected;
+    }
     return record;
+  }
+
+  /** One authorization per profiled catalog lookup. No service or file access during binding. */
+  private Adapter.Binding bindInvocation(ResourceImpl resource, Adapter adapter, Scope scope) {
+    if (adapter != null && adapter.hasProfiles()) {
+      var base = Urn.removeParameters(resource.getUrn());
+      if (!(scope instanceof UserScope user)
+          || !catalogPermissions(resourcesKbox.getStatus(base, null), user).contains(CRUDOperation.READ))
+        throw new KlabResourceAccessException("Cannot read resource " + base);
+      var binding = adapter.bind(resource, scope);
+      binding.applyTo(resource);
+      // Publication transfers the attachment. Route execution to this catalog, never its origin.
+      resource.setServiceId(serviceId());
+      return binding;
+    }
+    if (resource.getMetadata().containsKey(Adapter.Binding.PROFILE))
+      throw new KlabResourceAccessException("Resource profile adapter unavailable");
+    if (adapter != null && adapter.hasInvocationType())
+      resource.setType(adapter.resourceType(resource, scope));
+    return null;
   }
 
   private Resource createResourceFromDefinition(String namespace, String resourceId) {
@@ -1152,6 +1240,18 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
               "Adapter " + adapterId + "  is unavailable to this scope for resource " + urnId));
     }
 
+    Adapter.Binding binding = null;
+    if (resource instanceof ResourceImpl saved && (adapter.hasProfiles()
+        || saved.getMetadata().containsKey(Adapter.Binding.PROFILE)
+        || !urn.getParameters().isEmpty() && adapter.hasInvocationType())) {
+      var detached = saved.forInvocation(urnId);
+      resource = detached;
+      try {
+        binding = bindInvocation(detached, adapter, scope);
+      } catch (RuntimeException invalid) {
+        return ResourceSet.empty(Notification.error(invalid.getMessage()));
+      }
+    }
     var info = adapter.getAdapterInfo();
     if (info.getValidatedPhases().contains(ResourceAdapter.Validator.LifecyclePhase.UrnSyntax)) {
       // TODO validate the URN before returning
@@ -1196,8 +1296,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     var resolvedUrn = urn.getParameters().isEmpty() ? resource.getUrn() : urnId;
     var descriptor = new ResourceSet.Resource(serviceId(), resolvedUrn, null,
         resource.getVersion(), KnowledgeClass.RESOURCE, info.getTimestamp(), false);
-    org.integratedmodelling.common.knowledge.ResourceTime.describe(
-        resource, adapter.hasContextualizer() && info.isTemporalAvailability(), descriptor.getMetadata());
+    if (binding != null) binding.describe(descriptor.getMetadata());
+    if (binding == null || binding.type() == Artifact.Type.NUMBER
+        || binding.type() == Artifact.Type.BOOLEAN || binding.type() == Artifact.Type.CONCEPT)
+      org.integratedmodelling.common.knowledge.ResourceTime.describe(
+          resource, adapter.hasContextualizer() && info.isTemporalAvailability(), descriptor.getMetadata());
     ret.getResults().add(descriptor);
 
     return ret;
@@ -1232,22 +1335,39 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       builder.notification(Notification.error("Adapter " + resource.getAdapterType() + " not available"));
       return builder.build();
     }
+    if (adapter.hasProfiles()) {
+      try {
+        Adapter.Binding.requireCompatible(resource.getMetadata(), observable);
+      } catch (IllegalArgumentException incompatible) {
+        builder.notification(Notification.error(incompatible.getMessage()));
+        return builder.build();
+      }
+    }
     if (!adapter.validate(resource, scope, ResourceAdapter.Validator.LifecyclePhase.PreContextualization)) {
       builder.notification(Notification.error("Resource " + resource.getUrn() + " failed pre-contextualization validation"));
       return builder.build();
     }
     var urn = Urn.of(resource.getUrn());
     NumericResourceBuffer buffer = null;
-    if (resource.getType() == Artifact.Type.NUMBER) {
+    var type = resource.getType();
+    if (type == Artifact.Type.NUMBER || type == Artifact.Type.BOOLEAN || type == Artifact.Type.CONCEPT) {
       var implementation = getComponentRegistry().implementation(adapter.getEncoder());
       if (implementation == null || implementation.method == null) {
-        builder.notification(Notification.error("Missing numeric encoder for " + resource.getUrn()));
+        builder.notification(Notification.error("Missing quality encoder for " + resource.getUrn()));
         return builder.build();
       }
       var scannerType = java.util.Arrays.stream(implementation.method.getParameterTypes())
-          .filter(Storage.Scanner.class::isAssignableFrom).findFirst().orElse(Storage.DoubleScanner.class);
-      buffer = NumericResourceBuffer.create(geometry, adapter.getAdapterInfo().getFillCurve(),
-          scannerType == Storage.Scanner.class ? Storage.DoubleScanner.class : scannerType);
+          .filter(Storage.Scanner.class::isAssignableFrom).findFirst().orElse(Storage.Scanner.class);
+      if (scannerType == Storage.Scanner.class) {
+        scannerType = type == Artifact.Type.BOOLEAN ? Storage.BooleanScanner.class
+            : type == Artifact.Type.CONCEPT ? Storage.KeyScanner.class : Storage.DoubleScanner.class;
+      }
+      if ((type == Artifact.Type.BOOLEAN) != (scannerType == Storage.BooleanScanner.class)
+          || (type == Artifact.Type.CONCEPT) != (scannerType == Storage.KeyScanner.class)) {
+        builder.notification(Notification.error("Resource type and encoder scanner differ"));
+        return builder.build();
+      }
+      buffer = NumericResourceBuffer.create(geometry, adapter.getAdapterInfo().getFillCurve(), scannerType);
     }
     if (!adapter.encode(resource, geometry, event, builder, buffer, observation, observable, urn,
         Parameters.create(urn.getParameters()), scope)) {
@@ -3063,15 +3183,24 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   }
 
   public synchronized ResourceCatalog.Detail catalogResource(String urn, UserScope scope) {
-    var status = resourcesKbox.getStatus(urn, null);
+    String base = Urn.removeParameters(urn);
+    var status = resourcesKbox.getStatus(base, null);
     var permissions = catalogPermissions(status, scope);
     if (!permissions.contains(CRUDOperation.READ)) return null;
-    var resource = resourcesKbox.getResource(urn, Version.ANY_VERSION);
+    var resource = resourcesKbox.getResource(base, Version.ANY_VERSION);
     if (resource == null) return null;
     var adapterType = resource.getAdapterType();
     var split = adapterType == null ? null : Version.splitVersion(adapterType);
     var adapter = split == null ? null
         : getComponentRegistry().getAdapter(split.getFirst(), split.getSecond(), scope);
+    if (!base.equals(urn)) {
+      // The editor can inspect a selected interface, but edits always target the saved default.
+      if (adapter == null || !adapter.hasProfiles() || !(resource instanceof ResourceImpl saved)) return null;
+      var preview = saved.forInvocation(urn);
+      adapter.bind(preview, scope).applyTo(preview);
+      resource = preview;
+      permissions = Set.of(CRUDOperation.READ);
+    }
     var rights = permissions.contains(CRUDOperation.ADMINISTER) ? status.getRights() : null;
     return new ResourceCatalog.Detail(
         urn, ResourceCatalog.Revision.of(resource), ResourceCatalog.fields(resource),
@@ -3127,7 +3256,17 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   private List<ResourceCatalogValidator.Issue> catalogIssues(
       Resource resource, List<Integer> retainedFiles, UserScope scope) {
-    return catalogIssues(resource, retainedFiles, catalogAdapter(resource, scope));
+    var adapter = catalogAdapter(resource, scope);
+    if (resource.getMetadata().containsKey(Adapter.Binding.PROFILE)
+        && adapter != null && adapter.hasProfiles() && resource instanceof ResourceImpl draft) {
+      try {
+        adapter.bind(draft, scope).applyTo(draft);
+      } catch (RuntimeException invalid) {
+        return new ArrayList<>(List.of(new ResourceCatalogValidator.Issue(
+            ResourceCatalogValidator.Section.PARAMETERS, "parameters", invalid.getMessage())));
+      }
+    }
+    return catalogIssues(resource, retainedFiles, adapter);
   }
 
   private Adapter catalogAdapter(Resource resource, UserScope scope) {

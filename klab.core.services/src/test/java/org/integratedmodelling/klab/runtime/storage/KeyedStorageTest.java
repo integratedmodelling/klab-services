@@ -112,6 +112,36 @@ class KeyedStorageTest {
     assertThrows(UnsupportedOperationException.class,()->key.readOnly().include(a));
   }
 
+  @Test void incomingDictionariesAreValidatedBeforeWritingAndTranslatedByUrn(@TempDir Path directory) {
+    try (var f = new Fixture(directory)) {
+      var writers = f.storage.scan(Scheduler.Event.initialization(), f.layout, Storage.KeyScanner.class, false);
+      int shard = 0;
+      for (var writer : writers) {
+        if (shard == 0) {
+          assertThrows(IllegalArgumentException.class, () -> ResourceConcepts.writer(writer,
+              List.of("test:B", "test:Land"), f.observation.getObservable(), f.scope));
+          assertEquals(1, f.storage.getKey().size());
+          assertEquals(0, writer.position());
+        }
+        var terms = shard++ == 0 ? List.of("test:A", "test:B") : List.of("test:B", "test:A");
+        var add = ResourceConcepts.writer(writer, terms, f.observation.getObservable(), f.scope);
+        while (writer.hasNext()) add.accept(1);
+        f.storage.finalizeRun(writer);
+      }
+      f.storage.flush();
+      assertEquals(2, shard);
+      assertEquals(3, f.storage.getKey().size());
+      verify(f.reasoner).resolveConcept("test:A");
+      verify(f.reasoner, times(2)).resolveConcept("test:B"); // rejected batch, then admission
+      var scans = f.storage.scan(Scheduler.Event.initialization(), f.layout, Storage.KeyScanner.class, true);
+      int index = 0;
+      for (var scan : scans) {
+        var expected = index++ == 0 ? f.a : f.b;
+        while (scan.hasNext()) assertSame(expected, scan.get());
+      }
+    }
+  }
+
   @Test void nativeConformantAndMajorityReadsBindDictionaryEvidence(@TempDir Path directory) {
     try(var f=new Fixture(directory)) {
       f.fill(false);

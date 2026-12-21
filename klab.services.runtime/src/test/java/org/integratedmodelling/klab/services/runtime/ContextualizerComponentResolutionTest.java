@@ -8,11 +8,13 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
@@ -26,6 +28,8 @@ import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.knowledge.Urn;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
+import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
+import org.integratedmodelling.klab.api.lang.kim.KimSymbolDefinition;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
@@ -235,6 +239,142 @@ class ContextualizerComponentResolutionTest {
             "Discovering component for universal resource adapter 'random'",
             "Installed component for universal resource adapter 'random'"),
         notifications.getAllValues().stream().map(Notification::getMessage).toList());
+  }
+
+  @Test
+  void admissionRequestsTheInvocationEvenWhenDiscoveryReturnsOnlyTheCatalogKey() throws Exception {
+    var runtime = mock(RuntimeService.class, CALLS_REAL_METHODS);
+    var settings = mock(Settings.class);
+    var field = BaseService.class.getDeclaredField("settings");
+    field.setAccessible(true);
+    field.set(runtime, settings);
+    when(settings.get(Setting.LOAD_REMOTE_RUNTIME_COMPONENTS, Boolean.class)).thenReturn(false);
+    var scope = mock(ContextScope.class);
+    var resources = mock(ResourcesService.class);
+    var action = mock(Contextualizable.class);
+    var urn = Urn.of("local:test:demo:network#profile=stations");
+    when(action.getResourceUrns()).thenReturn(List.of(urn));
+    when(scope.getData()).thenReturn(Parameters.create());
+    when(scope.getService(ResourcesService.class)).thenReturn(resources);
+    when(scope.findService(eq(ResourcesService.class), any())).thenReturn(Optional.of(resources));
+    when(resources.resolve(urn.toInvocationString(), KlabAsset.KnowledgeClass.RESOURCE, scope)).thenReturn(
+        ResourceSet.of(new ResourceSet.Resource("resources", urn.getUrn(), null,
+            Version.ANY_VERSION, KlabAsset.KnowledgeClass.RESOURCE, 42L, false)));
+    when(resources.retrieve(urn.toInvocationString(), Resource.class, scope)).thenReturn(
+        Resource.builder(urn.toInvocationString()).withType(Artifact.Type.OBJECT).build());
+    assertTrue(!runtime.resolveContextualizables(List.of(action), scope).isEmpty());
+    verify(resources).retrieve(urn.toInvocationString(), Resource.class, scope);
+    verify(resources, never()).retrieve(urn.getUrn(), Resource.class, scope);
+  }
+
+  @Test
+  void admissionUsesTheAuthorizedProfileSummaryWithoutRetrievingTheTable() throws Exception {
+    var runtime = mock(RuntimeService.class, CALLS_REAL_METHODS);
+    var settings = mock(Settings.class);
+    var field = BaseService.class.getDeclaredField("settings");
+    field.setAccessible(true);
+    field.set(runtime, settings);
+    when(settings.get(Setting.LOAD_REMOTE_RUNTIME_COMPONENTS, Boolean.class)).thenReturn(false);
+    var scope = mock(ContextScope.class);
+    var resources = mock(ResourcesService.class);
+    var action = mock(Contextualizable.class);
+    var urn = Urn.of("local:test:demo:network#profile=stations");
+    when(action.getResourceUrns()).thenReturn(List.of(urn));
+    when(scope.getData()).thenReturn(Parameters.create());
+    when(scope.getService(ResourcesService.class)).thenReturn(resources);
+    when(scope.findService(eq(ResourcesService.class), any())).thenReturn(Optional.of(resources));
+    var summary = new ResourceSet.Resource("resources", urn.toInvocationString(), null,
+        Version.ANY_VERSION, KlabAsset.KnowledgeClass.RESOURCE, 42L, false);
+    summary.getMetadata().put(Adapter.Binding.PROFILE, "stations");
+    summary.getMetadata().put(Adapter.Binding.TYPE, "OBJECT");
+    when(resources.resolve(urn.toInvocationString(), KlabAsset.KnowledgeClass.RESOURCE, scope))
+        .thenReturn(ResourceSet.of(summary));
+    var result = runtime.resolveContextualizables(List.of(action), scope);
+    assertEquals("OBJECT", result.getResults().iterator().next().getMetadata().get(Adapter.Binding.TYPE));
+    verify(resources, never()).retrieve(any(), eq(Resource.class), eq(scope));
+  }
+
+  @Test
+  void inlineSelectionsHaveDistinctScopeKeysAndUseTheConfiguredSchema() throws Exception {
+    var runtime = mock(RuntimeService.class, CALLS_REAL_METHODS);
+    var settings = mock(Settings.class);
+    var field = BaseService.class.getDeclaredField("settings");
+    field.setAccessible(true);
+    field.set(runtime, settings);
+    when(settings.get(Setting.LOAD_REMOTE_RUNTIME_COMPONENTS, Boolean.class)).thenReturn(false);
+    var scope = mock(ServiceContextScope.class);
+    when(scope.getData()).thenReturn(Parameters.create());
+    var action = mock(Contextualizable.class);
+    var base = "inline:resources:demo:network";
+    var symbol = mock(KimSymbolDefinition.class);
+    when(symbol.getUrn()).thenReturn("demo.network");
+    when(symbol.getValue()).thenReturn(Map.of("adapter", "table", "schema", "stations"));
+    var namespace = mock(KimNamespace.class);
+    doReturn(List.of(symbol)).when(namespace).getStatements();
+    var adapter = mock(Adapter.class);
+    when(adapter.isEmbeddable()).thenReturn(true);
+    when(adapter.hasInvocationType()).thenReturn(true);
+    when(adapter.resourceType(any(Resource.class), eq(scope))).thenAnswer(call -> {
+      Resource resource = call.getArgument(0);
+      assertEquals("stations", resource.getParameters().get("schema"));
+      return resource.getUrn().equals(base) ? Artifact.Type.NUMBER : Artifact.Type.OBJECT;
+    });
+    try (var common = mockStatic(org.integratedmodelling.common.utils.Utils.Resources.class);
+         var local = mockStatic(org.integratedmodelling.klab.utilities.Utils.Resources.class)) {
+      common.when(() -> org.integratedmodelling.common.utils.Utils.Resources
+          .resolveNamespace("demo", scope)).thenReturn(namespace);
+      local.when(() -> org.integratedmodelling.klab.utilities.Utils.Resources
+          .resolveAdapter("table", scope, runtime)).thenReturn(adapter);
+      for (String id : List.of(base, base + "#profile=stations", base)) {
+        when(action.getResourceUrns()).thenReturn(List.of(Urn.of(id)));
+        runtime.resolveContextualizables(List.of(action), scope);
+      }
+    }
+    assertEquals(Artifact.Type.NUMBER, scope.getData().get(base, Resource.class).getType());
+    assertEquals(Artifact.Type.OBJECT, scope.getData().get(base + "#profile=stations", Resource.class).getType());
+    verify(adapter, org.mockito.Mockito.times(2)).resourceType(any(Resource.class), eq(scope));
+  }
+
+  @Test
+  void compiledResourceCallsReuseEachInvocationWithoutSharingItsType() throws Exception {
+    var scope = mock(ServiceContextScope.class);
+    var registry = mock(ComponentRegistry.class);
+    var service = mock(ResourcesService.class);
+    var adapter = mock(Adapter.class);
+    when(scope.getData()).thenReturn(Parameters.create());
+    when(scope.getService(ResourcesService.class)).thenReturn(service);
+    when(registry.getAdapter("table", Version.ANY_VERSION, scope)).thenReturn(adapter);
+    when(adapter.getAdapterInfo()).thenReturn(mock(AdapterDescriptor.class));
+    var base = "local:test:demo:network";
+    var objects = Urn.of(base);
+    objects.getParameters().put("profile", "station & sample");
+    when(service.retrieve(base, Resource.class, scope)).thenReturn(
+        Resource.builder(base).withAdapterType("table").withType(Artifact.Type.NUMBER).build());
+    var stations = Resource.builder(objects.toInvocationString()).withAdapterType("table")
+        .withType(Artifact.Type.OBJECT).build();
+    stations.getMetadata().put(Adapter.Binding.PROFILE, "stations");
+    stations.getMetadata().put(Adapter.Binding.TYPE, "OBJECT");
+    when(service.retrieve(objects.toInvocationString(), Resource.class, scope)).thenReturn(stations);
+    var compiled = new CompiledDataflow(mock(RuntimeService.class), mock(Dataflow.class), registry, scope);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    for (var urn : List.of(objects, Urn.of(base))) {
+      var call = new ServiceCallImpl("klab.core.urn.resolver", "urns", List.of(urn));
+      var transported = mapper.readValue(mapper.writeValueAsBytes(call), ServiceCall.class);
+      var expected = urn.getParameters().isEmpty() ? Artifact.Type.NUMBER : Artifact.Type.OBJECT;
+      for (int i = 0; i < 100; i++) {
+        assertEquals(expected, compiled.getCallInfo(transported, null).resource().getType());
+      }
+      if (expected == Artifact.Type.OBJECT) {
+        assertTrue(compiled.getCallInfo(transported, null).embeddedAdapter() == null);
+        var target = mock(org.integratedmodelling.klab.api.knowledge.observation.Observation.class);
+        var wrong = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+        when(target.getObservable()).thenReturn(wrong);
+        when(wrong.getArtifactType()).thenReturn(Artifact.Type.NUMBER);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> compiled.getCallInfo(transported, target));
+      }
+      verify(service).retrieve(urn.toInvocationString(), Resource.class, scope);
+    }
   }
 
   @Test

@@ -51,6 +51,32 @@ public class ResourceImpl implements Resource {
 
   public ResourceImpl() {}
 
+  /** Invocation overlays replace interface fields and metadata, never mutate the catalog record. */
+  public ResourceImpl forInvocation(String invocation) {
+    var copy = new ResourceImpl();
+    copy.urn = invocation;
+    copy.version = version;
+    copy.adapterType = adapterType;
+    copy.geometry = geometry;
+    copy.localName = localName;
+    copy.type = type;
+    copy.timestamp = timestamp;
+    copy.metadata = Metadata.create(metadata);
+    copy.parameters = parameters;
+    copy.localFiles = localFiles;
+    copy.history = history;
+    copy.notifications = notifications;
+    copy.attributes = attributes;
+    copy.inputs = inputs;
+    copy.outputs = outputs;
+    copy.categorizables = categorizables;
+    copy.codelists = codelists;
+    copy.serviceId = serviceId;
+    copy.annotations = annotations;
+    copy.localProjectName = localProjectName;
+    return copy;
+  }
+
   public String getUrn() {
     return urn;
   }

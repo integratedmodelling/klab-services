@@ -96,6 +96,27 @@ class StorageScanTest {
     public void close() { storage.close(null); }
   }
 
+  @Test void booleanValiditySurvivesNativeAndPlannedScans() {
+    try (var f = new Fixture(1, Storage.Type.BOOLEAN)) {
+      var event = Scheduler.Event.initialization();
+      var writer = (Storage.BooleanScanner) f.storage.partitionWriters(event, f.strategy,
+          f.storage.writeLayout(event)).getFirst().get();
+      writer.add(false);
+      writer.addMissing();
+      writer.add(true);
+      f.storage.finalizeRun(writer);
+      try (var session = f.storage.open(f.storage.plan(f.request(Storage.BooleanScanner.class)))) {
+        var reader = session.scanners().getFirst();
+        assertTrue(reader.isValid());
+        assertFalse(reader.get());
+        assertFalse(reader.isValid());
+        assertFalse(reader.get());
+        assertTrue(reader.isValid());
+        assertTrue(reader.get());
+      }
+    }
+  }
+
   @Test void metadataPlanningIsLazyImmutableAndSerializable() {
     try (var f = new Fixture(1, Storage.Type.DOUBLE)) {
       var request = f.request(Storage.DoubleScanner.class);

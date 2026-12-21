@@ -180,6 +180,11 @@ public interface Storage {
     boolean peek();
 
     void add(boolean value);
+
+    /** Write an absent value. Test isValid() before get() to distinguish absence from false. */
+    default void addMissing() {
+      throw new UnsupportedOperationException("Boolean scanner cannot represent missing values");
+    }
   }
 
   interface KeyScanner<T extends Serializable> extends Scanner {

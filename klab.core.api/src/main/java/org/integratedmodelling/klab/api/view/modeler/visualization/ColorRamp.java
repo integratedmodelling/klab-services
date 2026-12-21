@@ -80,6 +80,20 @@ public final class ColorRamp {
         if ("colormap".equals(annotation.getName())) selected = annotation;
       }
     }
+    // Resolve the explicit annotation at render time. A later contributor replaces the
+    // complete fallback, including unknown and no-data colors.
+    if (selected == null && observation.getMetadata() != null
+        && observation.getMetadata().get(org.integratedmodelling.klab.api.services.resources.MappingProjection.PALETTE)
+            instanceof String encoded) {
+      var values = new LinkedHashMap<String,Integer>();
+      // First line is the mapping revision. Remaining lines contain canonical URN and ARGB.
+      for (String line : encoded.lines().skip(1).toList()) {
+        int split = line.indexOf('\t');
+        if (split < 1) throw invalid("Invalid resource palette");
+        values.put(line.substring(0,split), Integer.parseInt(line.substring(split+1)));
+      }
+      if (!values.isEmpty()) return new ColorRamp(new int[0],null,values,null,null,null,0,0);
+    }
     return fromAnnotation(selected);
   }
 

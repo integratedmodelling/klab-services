@@ -100,6 +100,195 @@ runtime close to the data. A service-bound adapter must be invoked through the R
 that provides it, which is appropriate when the adapter depends on server-side state or protected
 infrastructure.
 
+#### Selecting an output type from invocation parameters
+
+Leave the adapter's fixed `type` unset for dynamic attribution. A plain
+`@ResourceAdapter.Type` method still determines the saved type during import. Use
+`@ResourceAdapter.Type(perInvocation = true)` when the selected output can change, for
+example from a numeric field to the objects represented by the same table.
+
+The method returns a concrete `Artifact.Type` or, with `perInvocation` enabled,
+an `Adapter.Binding`. It can take the configured `Resource` and
+the invocation `Urn`. Read the saved schema from `resource.getParameters()` and the
+selectors from `urn.getParameters()`. Reject unknown or incompatible selections. Keep
+the method deterministic and free of source reads and service calls. An invocation may
+be retrieved during both admission and execution. Adapters whose type checks need
+external data should save the supported choices at import before opting in.
+
+Resources keeps the catalog key and stored default unchanged. It invokes the opt-in hook
+on the detached record for a parameterized retrieval before returning it to the caller.
+For a type-only hook, unparameterized retrieval uses the saved type. Runtime also
+binds opt-in inline definitions and caches them under the full invocation.
+
+#### Configured profiles
+
+Return `Adapter.Binding(profile, type, geometry, unit, attributes, outputs)` when
+selectors change more than the type. The local import validator must establish the
+schema and coverage for every allowed profile before the descriptor is committed.
+The default is bound without invocation parameters. All profiles use the resource's
+existing access policy and inputs. Use separate resources for different rights or inputs.
+The adapter must reject unknown profiles, measures and predicates from the saved schema.
+
+Resources checks catalog read access on profiled lookups, including the default.
+The selected descriptor retains the complete invocation and the source version.
+Discovery carries a compact summary in `im:resourceProfile`, `im:resourceProfileType`
+and `im:resourceProfileCoverage`, with optional `im:resourceProfileUnit` and
+`im:resourceProfileOutput`. The catalog editor preserves these service-owned entries.
+The summary allows model compatibility checks without transferring the full resource.
+Units currently require an exact textual match, with `1` for dimensionless values.
+Numeric, boolean and concept declarations carry temporal availability. Object validity is tested
+by the instantiator against the request.
+
+### Remote quality observations
+
+An encoder serving multiple quality types can accept `Storage.Scanner`. Resources
+chooses the writer from the bound type. Numeric encoders may still request a
+specific numeric scanner. Supply exactly one value per cell of the requested
+shard, including missing cells. Use `BooleanScanner.addMissing()` or
+`KeyScanner.add(null)`. Boolean readers must check `isValid()` before advancing.
+
+The Avro schema is unchanged. For typed qualities, `Instance.intData` carries
+the dense array and `dataKey["@klab"]` identifies its interpretation.
+
+| Tag | Payload | Dictionary |
+| --- | --- | --- |
+| `boolean/1` | 0 false, 1 true, 2 missing | Only the tag |
+| `concept/1` | 0 missing, 1 through N local codes | Decimal keys 1 through N map to distinct canonical URNs |
+
+Use at most 4,096 terms with at most 1,024 characters per URN. The receiver
+checks the tag, dictionary, codes, geometry, array length and destination type.
+Runtime validates the terms against the target's committed worldview and
+type before writing cells. The observation owns the persistent codes. Each
+response may assign different wire codes. Both types use the numeric path's
+fill-curve conversion and one job per requested shard. Update Resources
+and Runtime together. Older readers reject the tagged integer array.
+
+Runtime checks the actual target again when compiling or replaying a resource call.
+Service-bound profiles run at the owning Resources service even if the same plugin
+is present in Runtime. Use `Data.Builder.object` with singular semantics, the native
+geometry, a human-readable name and a stable two-part identity. Remote registration
+preserves the name independently from the identity. Child observables are resolved
+once per distinct semantics per response.
+
+#### Instant samples in a requested step
+
+An adapter with a `@ResourceAdapter.Contextualizer` can use
+`ResourceTime.publishSamples(copy, samples)` when its encoder collects point samples
+inside a requested step. Publish sorted, distinct `Span(t, t, t, null)` entries
+for the selected invocation on the detached copy. A point at the right boundary
+belongs to the next step. A request for a single instant matches only that instant.
+
+The Resolver verifies native evidence before assigning each occupied step once.
+The encoder receives the step and is responsible for filtering and reducing its
+samples. Missing steps remain available to other producers. Keep using
+`ResourceTime.publish` for continuous support and for points that are valid only
+at the exact timestamp. Detaching a resource clears either selection.
+
+### Reading object features without instantiation
+
+Implement `FeatureProjection.Reader` on a thread-safe resource adapter to offer read-only
+geometry and metadata to other adapters. `ResourcesService.readFeatures(request, scope)`
+checks catalog read permission and binds the requested invocation to an object profile.
+The Resources client also exposes this through `POST /readFeatures`. The serving catalog
+must own the resource. The operation has no observation, target scanner or twin writes.
+
+* A null request geometry asks for a descriptor. Validate the requested fields where
+  the schema is known. A data request carries the exact context and a sorted field list.
+  Forward `request.nextPath()` to dependencies so cycles fail even across profile changes.
+* Emit a stable source identity, original geometry including any validity, and scalar
+  metadata through the sink. Signal page failures with an exception. Only call
+  `completeKeyDomain()` when the result establishes **all** keys before context filtering.
+  The collector enforces identity uniqueness, field selection, a 50,000-feature limit
+  and a 16 MiB budget for serialized entries.
+* Leave `featureRevision` null unless a leaf snapshot is safe to share across authorized
+  calls in one context and transaction. Vary it with the source and settings. The owner
+  rechecks permission before a cache hit and does not cache thrown errors. A trusted
+  in-process scope can provide an explicitly bound projection via `FeatureProjection.Bindings`.
+  The binding provider owns its transaction lifetime and must withdraw stale projections.
+* A saved consumer with `FeatureProjection.LINKED` set to true can receive the original
+  spatial dimension in `FeatureProjection.REGION` when a remote numeric request uses
+  a smaller scanner shard. The transport sends this optional header for encodings up to
+  3,000 bytes. Keep writing into the requested shard. Larger regions use shard-local reads.
+
+See `klab.component.table/docs/STAGE4.md` for the country example and cache measurements.
+
+### Service-bound adapters with a shared implementation
+
+`@ResourceAdapter(inheritMethods = true)` lets a concrete provider reuse public
+annotated lifecycle methods from its base class. The registry skips inherited
+static methods, including file importers, and compiler-generated bridges.
+The default continues to inspect methods declared on the provider itself.
+
+A provider implementing `Adapter.SettingsAware` receives a supplier through
+`bindSettings` at registration. Retain the supplier and obtain the current
+version-specific settings at the start of each operation. This also covers
+direct calls such as feature and mapping projections. Keep host settings private.
+Authorize the caller and resolve any named vault credential before snapshot reuse.
+
+The table component uses this contract for `table.sql`, `table.sdmx` and
+`table.sparql`. An empty host catalog disables access. Reviewed queries and
+endpoints live on the owning Resources service. PostgreSQL vault entries use
+`postgresql://host:port/database` with an explicit port and one database name.
+A different host, port or database requires a matching grant. Credentials,
+queries and fragments are invalid in the endpoint URI.
+
+See `klab.component.table/docs/STAGE6.md` for the configuration examples,
+snapshot lifetime, publication checks and export permissions.
+
+### Component compatibility and archive delivery
+
+Installation checks `Plugin-Requires` before copying the incoming JAR. Verify
+a replacement in an isolated registry first, including a restart. An alpha
+version alone cannot distinguish builds that use different API snapshots.
+The Stage 7 table plugin checks for mapping projection v2 when it starts.
+
+Direct component export checks the installed descriptor's usage rights and
+requires a registered archive hash. A restricted archive requires an authorized
+authenticated identity. The usage grant controls distribution of the code.
+Data reads still require their own caller and resource checks. Keep a trusted
+digest of the approved build for verification after transfer.
+
+### Extended lookup columns
+
+Resource-backed lookups with interval or exact concept inputs use version 2
+of `MappingProjection`. Ordinary literals, wildcards and code tables keep the
+version 1 wire contract. Extended columns can only classify inputs. Intervals
+become ordinary bounded numeric matchers. Concept matching resolves each
+distinct term once per binding, pins the semantic fingerprint and compares
+canonical URNs in the scalar loop. Runtime rechecks the owner and protocol
+when restoring the plan. Hosts can disable v2 actions with
+`-Dklab.mapping.classifiers.enabled=false` or all resource-backed actions
+with `-Dklab.mapping.resources.enabled=false`. Inline tables are independent.
+See `klab.component.table/docs/STAGE7.md` for migration and rollback checks.
+
+### Compiled mapping actions
+
+An adapter can implement `MappingProjection.Reader` for `MAP` profiles. The caller
+uses `ResourcesService.readMapping` with a resource invocation, `CODES` or `LOOKUP`,
+and an optional revision. The owning Resources service checks read access, binds the
+profile and invokes the reader. A reader must authorize any additional sources, reject
+partial reads, and make its revision depend on all data, configuration and dependency
+versions that can affect the result. It must support concurrent reads.
+
+Return ordered, typed literals. Use canonical decimal text for integer keys and
+represent wildcard cells separately. A full projection is nonempty and bounded by
+4,096 rows, 64 columns, 65,536 cells and 4 MiB. For a revision check the reader must
+verify freshness and return an empty row list with the same revision. Never interpret
+file contents as code. The resource descriptor and source model keep references and
+schema, without copying the rows.
+
+KIM `classified according to <urn>` and one-way `lookup(...) into <urn>` use these
+profiles. Resolution validates model bindings and records revisions in admission
+receipts. The Resolver lowers the rows into normal LUT service calls. Runtime checks
+the pin before scalar compilation, including when restoring a plan. The optional
+`im:mappingPaletteV1` observation metadata contains a revision line followed by
+canonical concept URNs and signed ARGB values separated by a tab. An effective
+`@colormap` replaces this fallback at render time.
+
+Use the `1.0.1-SNAPSHOT` KIM and KIM IDE bundles together. The `klab.lsp` editor
+archive and Services POMs select these versions. See `klab.component.table/docs/STAGE5.md`
+for the build sequence and authoring examples.
+
 ### Authorities
 
 Authorities connect the Reasoner to external terminologies and classifications that are too large

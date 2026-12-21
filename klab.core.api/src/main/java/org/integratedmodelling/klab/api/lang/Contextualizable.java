@@ -359,6 +359,9 @@ public interface Contextualizable extends KlabStatement {
    */
   String getAccordingTo();
 
+  /** A catalog action, distinct from a resource observation and a named classification scheme. */
+  default org.integratedmodelling.klab.api.services.resources.MappingProjection.Reference getMappingReference() { return null; }
+
   /**
    * One or more URNs specifying a remote computation. Only one among getLiteral(),
    * getServiceCall(), getUrn() and getExpression() will return a non-null value.

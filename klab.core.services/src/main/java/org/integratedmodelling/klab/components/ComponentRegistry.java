@@ -1977,6 +1977,11 @@ public class ComponentRegistry {
     }
     pluginPath.mkdirs();
 
+    // Reject incompatible archives before copying over a working installation.
+    if (!isCompatibleWithCurrentKlab(resourcePath)) {
+      return Pair.of(null, ResourceSet.empty(Notification.error("Incompatible component archive")));
+    }
+
     // TODO allow same path with different versions and replacing same version
     var pluginDestination =
         new File(pluginPath, Utils.Files.getFileBaseName(resourcePath) + ".jar");
@@ -4200,6 +4205,8 @@ public class ComponentRegistry {
     Set<ResourceAdapter.Validator.LifecyclePhase> validationPhases =
         EnumSet.noneOf(ResourceAdapter.Validator.LifecyclePhase.class);
     private Extensions.FunctionDescriptor typeAttributor;
+    private boolean invocationType;
+    private boolean profileBinding;
     private Extensions.FunctionDescriptor encoder;
     private Extensions.FunctionDescriptor contextualizer;
     private Map<ResourceAdapter.Validator.LifecyclePhase, Extensions.FunctionDescriptor> validator =
@@ -4252,6 +4259,9 @@ public class ComponentRegistry {
               name + ": thread safe adapters must have a single no-argument constructor");
         }
       }
+      if (this.implementation instanceof Adapter.SettingsAware aware) {
+        aware.bindSettings(() -> this.settings);
+      }
       this.adapterInfo = scanAdapterClass(implementationClass);
       if (!annotation.description().isBlank()) {
         this.adapterInfo.getMetadata().put(Metadata.DC_DESCRIPTION, annotation.description());
@@ -4282,6 +4292,37 @@ public class ComponentRegistry {
     }
 
     @Override
+    public boolean hasInvocationType() {
+      return invocationType;
+    }
+
+    @Override
+    public org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader mappingReader() {
+      return implementation instanceof org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader reader
+          ? reader : null;
+    }
+
+    @Override
+    public org.integratedmodelling.klab.api.services.resources.FeatureProjection.Reader featureReader() {
+      return implementation instanceof org.integratedmodelling.klab.api.services.resources.FeatureProjection.Reader reader
+          ? reader : null;
+    }
+
+    @Override
+    public boolean hasProfiles() {
+      return profileBinding;
+    }
+
+    @Override
+    public Adapter.Binding bind(Resource resource, Scope scope) {
+      if (!profileBinding) throw new UnsupportedOperationException("No profile binding for " + name);
+      var result = attribute(resource, scope);
+      if (result instanceof Adapter.Binding binding) return binding;
+      throw new IllegalArgumentException("Cannot bind resource profile for " + resource.getUrn(),
+          result instanceof Throwable failure ? failure : null);
+    }
+
+    @Override
     public Artifact.Type resourceType(Urn urn) {
       if (!resourceType.isEmpty()) return resourceType.iterator().next();
       var resource = Resource.builder(urn.toString()).withAdapterType(name)
@@ -4293,12 +4334,17 @@ public class ComponentRegistry {
     public Artifact.Type resourceType(Resource resource, Scope scope) {
       if (!resourceType.isEmpty()) return resourceType.iterator().next();
       if (typeAttributor == null) return null;
-      var urn = Urn.of(resource.getUrn());
-      var result = executeMethod(implementation(typeAttributor), resource, resource.getGeometry(), null,
-          null, null, urn, Parameters.create(urn.getParameters()), null, null, null, null, null, null, null, scope);
+      if (profileBinding) return bind(resource, scope).type();
+      var result = attribute(resource, scope);
       if (result instanceof Artifact.Type type && type != Artifact.Type.VOID) return type;
       throw new IllegalArgumentException("Cannot determine type for " + resource.getUrn(),
           result instanceof Throwable failure ? failure : null);
+    }
+
+    private Object attribute(Resource resource, Scope scope) {
+      var urn = Urn.of(resource.getUrn());
+      return executeMethod(implementation(typeAttributor), resource, resource.getGeometry(), null,
+          null, null, urn, Parameters.create(urn.getParameters()), null, null, null, null, null, null, null, scope);
     }
 
     @Override
@@ -4534,8 +4580,10 @@ public class ComponentRegistry {
       List<ResourceTransport.Schema> exportSchemata = new ArrayList<>();
       List<ResourceTransport.Schema> importSchemata = new ArrayList<>();
 
-      // annotated methods
-      for (Method method : adapterClass.getDeclaredMethods()) {
+      boolean inherit = adapterClass.getAnnotation(ResourceAdapter.class).inheritMethods();
+      for (Method method : inherit ? adapterClass.getMethods() : adapterClass.getDeclaredMethods()) {
+        if (inherit && (method.isBridge() || method.isSynthetic()
+            || method.getDeclaringClass() != adapterClass && Modifier.isStatic(method.getModifiers()))) continue;
 
         if (method.isAnnotationPresent(ResourceAdapter.Encoder.class)) {
           var funcData =
@@ -4604,12 +4652,18 @@ public class ComponentRegistry {
           validations.addAll(Arrays.asList(a.phase()));
         } else if (method.isAnnotationPresent(ResourceAdapter.Type.class)) {
 
-          if (!Artifact.Type.class.isAssignableFrom(method.getReturnType())) {
+          var type = method.getAnnotation(ResourceAdapter.Type.class);
+          profileBinding = type.perInvocation() && method.getReturnType() == Adapter.Binding.class;
+          if (!profileBinding && !Artifact.Type.class.isAssignableFrom(method.getReturnType())) {
             throw new KlabIllegalStateException(
-                "Adapter methods annotated with @Type must return an Artifact.Type");
+                "@Type must return Artifact.Type or a per-invocation Adapter.Binding");
           }
-          var funcData =
-              createServiceImplementation(method, method.getAnnotation(ResourceAdapter.Type.class));
+          if (type.perInvocation() && !resourceType.isEmpty()) {
+            throw new KlabIllegalStateException(
+                "Adapter " + name + " declares both a fixed and a per-invocation type");
+          }
+          invocationType = type.perInvocation();
+          var funcData = createServiceImplementation(method, type);
           serviceImplementations.put(
               funcData.getFirst().serviceInfo.getName(), funcData.getSecond());
           this.typeAttributor = funcData.getFirst();

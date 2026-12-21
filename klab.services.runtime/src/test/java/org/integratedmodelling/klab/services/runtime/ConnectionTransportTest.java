@@ -22,6 +22,30 @@ import org.junit.jupiter.api.Test;
 class ConnectionTransportTest {
   @BeforeAll static void setup() { ServiceConfiguration.injectInstantiators(); }
 
+  @Test void childrenKeepNamesIndependentOfTheirKeysAndResolveOneSharedMeaning() {
+    var collective = ConnectionExecutionTest.observation(-10, SemanticType.SUBJECT, true, false);
+    var observable = ConnectionExecutionTest.observation(-20, SemanticType.SUBJECT, false, false).getObservable();
+    var builder = new SerializingDataBuilder("stations", collective.getObservable(), null, Geometry.UNIVERSAL, null);
+    builder.object("North", observable, null, Urn.of("table:abc")).metadata("id", "001");
+    builder.object("West", observable, null, Urn.of("table:def")).metadata("id", "002");
+    var scope = mock(ContextScope.class);
+    var reasoner = mock(Reasoner.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(reasoner.resolveObservable(observable.getUrn())).thenReturn(observable);
+    when(scope.observation(observable)).thenAnswer(ignored -> new ObservationBuilderImpl(observable, scope) {
+      public Observation register() { return build(); }
+      public CompletableFuture<Observation> submit() { return CompletableFuture.completedFuture(build()); }
+    });
+    var wrapped = new WrappingDataBuilder(builder.build(), collective, null, null, "table.csv", scope);
+    var children = wrapped.getObjects();
+    assertEquals(2, children.size());
+    assertEquals("North", children.getFirst().getObservation().getName());
+    assertEquals("table:abc", children.getFirst().getObservation().getUrn());
+    assertEquals("001", children.getFirst().getObservation().getMetadata().get("id"));
+    assertEquals("West", children.getLast().getObservation().getName());
+    verify(reasoner, times(1)).resolveObservable(observable.getUrn());
+  }
+
   @Test void endpointReferencesSurviveObservationJsonWithoutRecursiveParticipantGraphs() throws Exception {
     var source = ConnectionExecutionTest.observation(-11, SemanticType.SUBJECT, false, false);
     var target = ConnectionExecutionTest.observation(-12, SemanticType.SUBJECT, false, false);

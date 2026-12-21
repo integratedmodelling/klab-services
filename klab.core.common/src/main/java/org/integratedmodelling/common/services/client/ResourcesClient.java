@@ -676,6 +676,20 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
   }
 
   @Override
+  public org.integratedmodelling.klab.api.services.resources.MappingProjection readMapping(
+      org.integratedmodelling.klab.api.services.resources.MappingProjection.Request request, Scope scope) {
+    return client.withResourceSupplierScope(scope)
+        .post(ServicesAPI.RESOURCES.READ_MAPPING, request, org.integratedmodelling.klab.api.services.resources.MappingProjection.class);
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.FeatureProjection readFeatures(
+      org.integratedmodelling.klab.api.services.resources.FeatureProjection.Request request, Scope scope) {
+    return client.withResourceSupplierScope(scope)
+        .post(ServicesAPI.RESOURCES.READ_FEATURES, request, org.integratedmodelling.klab.api.services.resources.FeatureProjection.class);
+  }
+
+  @Override
   public Resource contextualizeResource(Resource resource, Geometry geometry, Scope scope) {
 
     var request = new ResourceContextualizationRequest();
@@ -760,7 +774,24 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
     var transport = client.withScope(scope);
     var binding = contextualizedResource.getMetadata() == null ? null
         : contextualizedResource.getMetadata().get(org.integratedmodelling.common.knowledge.ResourceTime.BINDING);
-    return transport.postData(request, binding instanceof String token ? token : null);
+    // Keep the scanner shard as the numeric destination. Only linked adapters need the
+    // full spatial request to share one auxiliary read across remote partitions.
+    String region = null;
+    if (contextualizedResource.getMetadata() != null
+        && Boolean.TRUE.equals(contextualizedResource.getMetadata().get(org.integratedmodelling.klab.api.services.resources.FeatureProjection.LINKED))
+        && observation.getGeometry() != null && geometry != observation.getGeometry()) {
+      var space = observation.getGeometry().dimension(Geometry.Dimension.Type.SPACE);
+      if (space != null) {
+        var encoding = space.encode();
+        var shard = geometry.dimension(Geometry.Dimension.Type.SPACE);
+        if (shard != null && encoding.length() <= 3000 && !encoding.equals(shard.encode())) {
+          var bytes = encoding.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+          if (bytes.length <= 3000) region = java.util.Base64.getUrlEncoder().encodeToString(bytes);
+        }
+      }
+    }
+    String token = binding instanceof String value ? value : null;
+    return region == null ? transport.postData(request, token) : transport.postData(request, token, region);
   }
 
   @Override

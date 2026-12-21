@@ -29,12 +29,158 @@ import org.integratedmodelling.klab.api.lang.kim.impl.KimLookupTableImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimTableImpl;
 import org.integratedmodelling.klab.api.lang.kim.impl.KimValueMappingValidator;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.MappingProjection;
+import org.integratedmodelling.klab.api.services.resources.MappingProjection.*;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.junit.jupiter.api.Test;
 
 class CompiledValueMappingTest {
+  @Test
+  void transportedConceptAndIntervalLookupUsesKeyAndNumericScanners() throws Exception {
+    var scope = mock(ContextScope.class);
+    var reasoner = mock(Reasoner.class);
+    var caps = mock(Reasoner.Capabilities.class);
+    var owner = mock(ResourcesService.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(scope.getService(ResourcesService.class)).thenReturn(owner);
+    when(reasoner.capabilities(scope)).thenReturn(caps);
+    when(caps.getSemanticContentFingerprint()).thenReturn("world1");
+    var forest = mock(Concept.class);
+    var water = mock(Concept.class);
+    when(forest.getUrn()).thenReturn("cover:Forest");
+    when(water.getUrn()).thenReturn("cover:Water");
+    when(reasoner.resolveConcept("cover:Forest")).thenReturn(forest);
+    var urn = "atlas:stats:lab:bands";
+    var columns = List.of(new Column("cover",Kind.CONCEPT),new Column("band",Kind.INTERVAL),
+        new Column("score",Kind.INTEGER));
+    var rows = List.of(List.of(new Cell("cover:Forest",false),new Cell("[1,4)",false),new Cell("2",false)));
+    var read = new Request(urn,Role.LOOKUP,null);
+    var proof = new Request(urn,Role.LOOKUP,"r1");
+    when(owner.readMapping(read,scope)).thenReturn(new MappingProjection(2,urn,Role.LOOKUP,"r1",null,columns,rows,Map.of()));
+    when(owner.readMapping(proof,scope)).thenReturn(new MappingProjection(2,urn,Role.LOOKUP,"r1",null,columns,List.of(),Map.of()));
+    var cover = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    var age = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    when(cover.getStatedName()).thenReturn("cover");
+    when(cover.getArtifactType()).thenReturn(Artifact.Type.CONCEPT);
+    when(age.getStatedName()).thenReturn("age");
+    when(age.getArtifactType()).thenReturn(Artifact.Type.NUMBER);
+    var model = mock(org.integratedmodelling.klab.api.knowledge.Model.class);
+    var action = new org.integratedmodelling.common.lang.ContextualizableImpl();
+    action.setMappingReference(new Reference(Role.LOOKUP,urn,List.of("cover","age","?")));
+    when(model.getDependencies()).thenReturn(List.of(cover,age));
+    when(model.getComputation()).thenReturn(List.of(action));
+    when(model.getObservables()).thenReturn(List.of(age));
+    var call = new org.integratedmodelling.klab.runtime.language.MappingActions().bind(model,action,scope);
+    var json = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    var restored = json.readValue(json.writeValueAsBytes(call),org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    var target = numericObservation();
+    var builder = ScalarComputationGroovy.builder(target,scope,mock(Actuator.class),
+        Map.of("cover",observation(Storage.Type.KEYED),"age",numericObservation()));
+    assertTrue(builder.add(restored));
+    var executable = builder.build();
+    assertNotNull(executable,target.getNotifications().toString());
+    var output = new ArrayDoubleScanner(0,0,0,0);
+    assertTrue(executable.execute(Map.of("self",output,"cover",new ArrayKeyScanner(forest,forest,water,forest),
+        "age",new ArrayDoubleScanner(1,4,2,2)),null,scope));
+    assertEquals(List.of(2d,Double.NaN,Double.NaN,2d),output.written);
+    org.mockito.Mockito.verify(owner).readMapping(read,scope);
+    org.mockito.Mockito.verify(owner).readMapping(proof,scope);
+    org.mockito.Mockito.verify(reasoner).resolveConcept("cover:Forest");
+  }
+
+  @Test
+  void portableClassificationUsesNamedScannerAndKeepsExactLongKeys() throws Exception {
+    var reasoner = mock(Reasoner.class);
+    var scope = mock(ContextScope.class);
+    var caps = mock(Reasoner.Capabilities.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(reasoner.capabilities(scope)).thenReturn(caps);
+    when(caps.getSemanticContentFingerprint()).thenReturn("world1");
+    var owner = mock(ResourcesService.class);
+    when(scope.getService(ResourcesService.class)).thenReturn(owner);
+    var urn = "atlas:stats:lab:legend";
+    var proof = new MappingProjection.Request(urn, Role.CODES, "v1");
+    when(owner.readMapping(proof,scope)).thenReturn(new MappingProjection(1,urn,Role.CODES,"v1",null,
+        List.of(new Column("code",Kind.INTEGER),new Column("concept",Kind.TEXT)),List.of(),Map.of()));
+    var forest = mock(Concept.class);
+    var water = mock(Concept.class);
+    when(reasoner.resolveConcept("cover:Forest")).thenReturn(forest);
+    when(reasoner.resolveConcept("cover:Water")).thenReturn(water);
+    var codes = new CodelistImpl();
+    codes.setUrn(urn);
+    for (long code : new long[]{10,20,Long.MIN_VALUE,Long.MAX_VALUE,1L<<53,(1L<<53)+1}) {
+      String id = code==20 || (code&1)==1 ? "cover:Water" : "cover:Forest";
+      codes.getEntries().add(new CodelistImpl.Entry("legend",code,concept(id),id,code==10||code==20));
+    }
+    var palette = "v1\ncover:Forest\t" + 0xff228b22;
+    var call = new ServiceCallImpl(RuntimeService.CoreFunctor.LUT_RESOLVER.getServiceCallName(),
+        "mappingUrn",urn,"mappingRole","CODES","mappingRevision","v1","mappingWorldview","world1",
+        "accordingTo","legend","codelist",codes,"mappingInput","code","mappingPalette",palette);
+    var json = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    var restored = json.readValue(json.writeValueAsBytes(call),org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    var target = observation(Storage.Type.KEYED);
+    var builder = ScalarComputationGroovy.builder(target,scope,mock(Actuator.class),Map.of("code",numericObservation()));
+    assertTrue(builder.add(restored));
+    var executable = builder.build();
+    assertNotNull(executable,target.getNotifications().toString());
+    var out = new ArrayKeyScanner(null,null,null,null,null);
+    assertTrue(executable.execute(Map.of("self",out,"code",new ArrayDoubleScanner(10,20,10.5,30,Double.NaN)),null,scope));
+    assertEquals(java.util.Arrays.asList(forest,water,null,null,null),out.written);
+    org.mockito.Mockito.verify(owner).readMapping(proof,scope);
+    assertEquals(palette,target.getMetadata().get(MappingProjection.PALETTE));
+    var saved = json.readValue(json.writeValueAsBytes(target),Observation.class);
+    assertEquals(palette,saved.getMetadata().get(MappingProjection.PALETTE));
+    var exact = CompiledValueMapping.compile((CodelistImpl)restored.getParameters().get("codelist"),"legend",scope);
+    for (var code : new Object[]{Long.MIN_VALUE,1L<<53}) assertEquals(forest,exact.lookup(new Object[]{code},scope));
+    for (var code : new Object[]{Long.MAX_VALUE,(1L<<53)+1}) assertEquals(water,exact.lookup(new Object[]{code},scope));
+    for (var code : new Object[]{0x1.0p63,Double.POSITIVE_INFINITY,-0x1.1p63})
+      assertEquals(null,exact.lookup(new Object[]{code},scope));
+  }
+
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "mapping.scale", matches = "true")
+  void mappingScale() {
+    var codes = new CodelistImpl();
+    codes.setUrn("cover:CoverType");
+    codes.getEntries().add(new CodelistImpl.Entry("legend",10L,concept("cover:Forest"),"Forest",true));
+    codes.getEntries().add(new CodelistImpl.Entry("legend",20L,concept("cover:Water"),"Water",true));
+    var table = new KimTableImpl();
+    var any = new KimClassifierImpl();
+    any.setCatchAll(true);
+    table.setRows(List.of(new KimClassifier[]{text("forest"),number(1),number(.9),text("wet")},
+        new KimClassifier[]{text("forest"),number(2),number(.6),text("dry")},
+        new KimClassifier[]{any,any,number(.1),text("default")}));
+    var lut = lookup(table,"cover","zone","?","*");
+    for (int n : List.of(100, 1000000)) {
+      var times = new double[4];
+      for (int trial = 0; trial < 4; trial++) {
+        var scope = mock(ContextScope.class);
+        var reasoner = mock(Reasoner.class);
+        when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+        var forest = mock(Concept.class);
+        when(reasoner.resolveConcept("cover:Forest")).thenReturn(forest);
+        var water = mock(Concept.class);
+        when(reasoner.resolveConcept("cover:Water")).thenReturn(water);
+        long start = System.nanoTime();
+        var a = CompiledValueMapping.compile(codes,"legend",scope);
+        var b = CompiledValueMapping.compile(lut,scope);
+        int matched = 0;
+        for (int i=0; i<n; i++) {
+          if (a.lookup(new Object[]{i%2==0?10:20}, scope)==forest) matched++;
+          if (Double.valueOf(.6).equals(b.lookup(new Object[]{"forest",i%2+1},scope))) matched++;
+        }
+        times[trial]=(System.nanoTime()-start)/1e6;
+        assertEquals(n,matched);
+        org.mockito.Mockito.verify(reasoner,org.mockito.Mockito.times(2)).resolveConcept(org.mockito.Mockito.anyString());
+      }
+      java.util.Arrays.sort(times,1,4);
+      System.out.println("Mapping scale " + n + " cold and sorted warm ms " + java.util.Arrays.toString(times));
+    }
+  }
 
   @Test
   void annotationCodelistsCompileToExactIntegralConceptMappings() {

@@ -59,6 +59,10 @@ public @interface ResourceAdapter {
    */
   boolean threadSafe() default true;
 
+  /** Include inherited public instance methods in lifecycle discovery. Static helpers such as
+   * format-specific importers must still be declared on the concrete adapter. */
+  boolean inheritMethods() default false;
+
   /**
    * The geometry that this adapter can handle. The input and output will be adapted to the geometry
    * declared. Default is the universal geometry, meaning that the adapter can handle any geometry
@@ -372,6 +376,8 @@ public @interface ResourceAdapter {
 
   /**
    * Annotates a method returning {@link Artifact.Type} and taking a {@link Resource} as argument.
+   * With perInvocation enabled it may return {@link Adapter.Binding} to project the complete
+   * selected schema, unit and coverage on a detached descriptor.
    * Only used if the type is not specified in the {@link ResourceAdapter} arguments.
    *
    * @author Ferd
@@ -380,6 +386,11 @@ public @interface ResourceAdapter {
   @Retention(RetentionPolicy.RUNTIME)
   @Target({ElementType.METHOD, ElementType.TYPE})
   @interface Type {
-    // no parameters
+    /**
+     * Recompute the output type for a configured resource with invocation parameters. The method
+     * must be deterministic and side-effect free, using only the descriptor and invocation URN.
+     * Leave disabled for import-time attribution that needs to open a source or contact a service.
+     */
+    boolean perInvocation() default false;
   }
 }

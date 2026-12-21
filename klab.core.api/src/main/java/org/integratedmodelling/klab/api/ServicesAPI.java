@@ -588,6 +588,8 @@ public interface ServicesAPI {
 
     String CONTEXTUALIZE = "/contextualize";
     String CONTEXTUALIZE_RESOURCE = "/contextualizeResource";
+    String READ_FEATURES = "/readFeatures";
+    String READ_MAPPING = "/readMapping";
 
     /**
      * The RESOLVE endpoint always returns a ResourceSet with the full dependency closure for the

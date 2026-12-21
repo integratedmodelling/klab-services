@@ -1297,6 +1297,11 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
       public CompletableFuture<org.integratedmodelling.klab.api.data.Data> postData(
           DataRequest dataRequest, String binding) {
+        return postData(dataRequest, binding, null);
+      }
+
+      public CompletableFuture<org.integratedmodelling.klab.api.data.Data> postData(
+          DataRequest dataRequest, String binding, String featureRegion) {
 
         var apiCall = substituteTemplateParameters(ServicesAPI.RESOURCES.CONTEXTUALIZE, Map.of());
         responseHeaders.clear();
@@ -1325,6 +1330,8 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
           if (binding != null)
             requestBuilder.header(org.integratedmodelling.common.knowledge.ResourceTime.HEADER, binding);
+          if (featureRegion != null)
+            requestBuilder.header(org.integratedmodelling.klab.api.services.resources.FeatureProjection.HEADER, featureRegion);
           ByteArrayOutputStream dataStream = new ByteArrayOutputStream();
           var encoder = EncoderFactory.get().binaryEncoder(dataStream, null);
           var writer = new SpecificDatumWriter<>(DataRequest.class);

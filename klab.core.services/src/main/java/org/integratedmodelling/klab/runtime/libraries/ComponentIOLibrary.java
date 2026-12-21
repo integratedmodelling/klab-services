@@ -166,14 +166,24 @@ public class ComponentIOLibrary {
     var componentRegistry = service.getComponentRegistry();
     var version = Version.splitVersion(componentId);
     var component = componentRegistry.getComponent(version.getFirst(), version.getSecond());
-    if (component.sourceArchive() != null) {
-      try {
-        return new FileInputStream(component.sourceArchive());
-      } catch (FileNotFoundException e) {
-        Logging.INSTANCE.error(e.getMessage(), e);
-        // just return null;
-      }
+    if (component == null || component.sourceArchive() == null) return null;
+    // URI exporters can be invoked without going through component discovery.
+    var rights = component.usageRights();
+    var user = scope instanceof org.integratedmodelling.klab.api.scope.UserScope caller
+        ? caller.getUser() : null;
+    boolean authorized = rights != null && (user == null || !user.isAuthenticated()
+        ? rights.isPublic()
+        : rights.checkAuthorization(user.getUsername(),
+            user.getGroups() == null ? java.util.List.of() : user.getGroups()));
+    if (!authorized || component.fileHash() == null || component.fileHash().isBlank()) {
+      throw new org.integratedmodelling.klab.api.exceptions.KlabAuthorizationException(
+          "Component is unavailable for distribution");
     }
-    return null;
+    try {
+      return new FileInputStream(component.sourceArchive());
+    } catch (FileNotFoundException e) {
+      Logging.INSTANCE.error(e.getMessage(), e);
+      return null;
+    }
   }
 }

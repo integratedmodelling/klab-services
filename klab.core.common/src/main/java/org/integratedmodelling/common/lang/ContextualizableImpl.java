@@ -34,6 +34,8 @@ public class ContextualizableImpl extends KimStatementImpl implements Contextual
   private KimClassification classification;
   private KimLookupTable lookupTable;
   private String accordingTo;
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private org.integratedmodelling.klab.api.services.resources.MappingProjection.Reference mappingReference;
   private List<Urn> resourceUrns = new ArrayList<>();
   private Collection<Pair<String, Artifact.Type>> inputs;
   private Collection<String> interactiveParameters = new ArrayList<>();
@@ -233,6 +235,15 @@ public class ContextualizableImpl extends KimStatementImpl implements Contextual
 
   public void setLookupTable(KimLookupTable lookupTable) {
     this.lookupTable = lookupTable;
+  }
+
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.MappingProjection.Reference getMappingReference() {
+    return mappingReference;
+  }
+
+  public void setMappingReference(org.integratedmodelling.klab.api.services.resources.MappingProjection.Reference reference) {
+    this.mappingReference = reference;
   }
 
   public void setAccordingTo(String accordingTo) {

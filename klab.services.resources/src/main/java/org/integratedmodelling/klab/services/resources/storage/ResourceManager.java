@@ -155,9 +155,16 @@ public class ResourceManager {
           descriptor.setLocalFiles(new ArrayList<>(files));
         }
       }
-      var type = adapter.resourceType(resource, scope);
-      if (type != null && type != org.integratedmodelling.klab.api.knowledge.Artifact.Type.VOID) {
-        ((org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource).setType(type);
+      if (adapter.hasProfiles()) {
+        if (!Urn.of(resource.getUrn()).getParameters().isEmpty())
+          throw new IllegalArgumentException("Save the default resource without invocation parameters");
+        adapter.bind(resource, scope).applyTo(
+            (org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource);
+      } else {
+        var type = adapter.resourceType(resource, scope);
+        if (type != null && type != org.integratedmodelling.klab.api.knowledge.Artifact.Type.VOID) {
+          ((org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl) resource).setType(type);
+        }
       }
       // Establish the proper local name and URN for the new resource
       var currentName = resource.getLocalName();

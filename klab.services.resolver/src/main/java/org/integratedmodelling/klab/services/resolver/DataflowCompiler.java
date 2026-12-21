@@ -1056,6 +1056,16 @@ public class DataflowCompiler {
               RuntimeService.CoreFunctor.URN_RESOLVER.getServiceCallName(),
               "urns",
               contextualizer.getResourceUrns());
+    } else if (contextualizer.getMappingReference() != null) {
+      ret = org.integratedmodelling.klab.runtime.language.ModelValidationGate
+          .mappingCall(model,contextualizer,scope);
+      if (model.getNamespace() != null && !model.getNamespace().isBlank()) {
+        var receipt = resolutionGraph.admission(model);
+        var invocation = ret.getParameters().get("mappingUrn", String.class);
+        var revision = ret.getParameters().get("mappingRevision", String.class);
+        if (receipt == null || !revision.equals(receipt.mappingRevisions().get(invocation)))
+          throw new KlabIllegalStateException("Mapping changed after model admission " + invocation);
+      }
     } else if (contextualizer.getAccordingTo() != null) {
       var codelist = resolveCodelist(contextualizer.getAccordingTo(), model);
       ret =

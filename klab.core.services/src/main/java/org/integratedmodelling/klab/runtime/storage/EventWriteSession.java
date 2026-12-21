@@ -94,20 +94,24 @@ final class EventWriteSession<T extends Storage.Scanner> implements StorageScan.
             case INTEGER -> Storage.IntScanner.class;
             case LONG -> Storage.LongScanner.class;
             case BOOLEAN -> Storage.BooleanScanner.class;
-            case KEYED -> Storage.KeyScanner.class;
+            case KEYED -> ResourceConcepts.Sink.class;
           };
       @SuppressWarnings("unchecked")
       T writer =
           (T)
               Proxy.newProxyInstance(
-                  Storage.class.getClassLoader(),
+                  ResourceConcepts.class.getClassLoader(),
                   new Class<?>[] {api},
                   (proxy, method, args) -> {
                     if (closed) throw new IllegalStateException("Event scanner is closed");
                     switch (method.getName()) {
-                      case "add" -> {
+                      case "prepare" -> {
+                        return key.prepare((java.util.List<String>) args[0]);
+                      }
+                      case "add", "addMissing" -> {
                         if (!reader.hasNext()) throw new NoSuchElementException();
-                        pending.put(reader.position(), key == null ? args[0] : key.code(args[0]));
+                        pending.put(reader.position(), method.getName().equals("addMissing")
+                            ? StorageImpl.BooleanState.MISSING : key == null ? args[0] : key.code(args[0]));
                         reader.nextLong();
                         return null;
                       }

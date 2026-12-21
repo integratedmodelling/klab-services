@@ -24,6 +24,13 @@ import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
  */
 public interface Adapter {
 
+  /** Optional for shared providers with direct entry points such as mapping and feature reads.
+   * The registry supplies a live accessor once, before publication. Read one immutable snapshot
+   * per operation. Do not retain caller credentials or copy settings into resource descriptors. */
+  interface SettingsAware {
+    void bindSettings(java.util.function.Supplier<java.util.Map<String, Object>> settings);
+  }
+
   /** A parameter for the adapter. Resource parameters are validated against these on import. */
   interface Parameter {
 
@@ -82,6 +89,81 @@ public interface Adapter {
    * @return
    */
   Artifact.Type resourceType(Urn urn);
+
+  /** Whether invocation parameters can change a configured resource's output type. */
+  default boolean hasInvocationType() {
+    return false;
+  }
+
+  /**
+   * A descriptor-only projection for a validated invocation. No rows, credentials, rights or
+   * mutable execution state. An adapter returning this from @Type opts into profile selection.
+   */
+  record Binding(String profile, Artifact.Type type, Geometry geometry, String unit,
+                 List<Resource.Attribute> attributes, List<Resource.Attribute> outputs) {
+    public static final String PROFILE = "im:resourceProfile";
+    public static final String TYPE = "im:resourceProfileType";
+    public static final String UNIT = "im:resourceProfileUnit";
+    public static final String OUTPUT = "im:resourceProfileOutput";
+    public static final String COVERAGE = "im:resourceProfileCoverage";
+
+    public Binding {
+      if (profile == null || profile.isBlank() || type == null || type == Artifact.Type.VOID || geometry == null)
+        throw new IllegalArgumentException("Incomplete resource profile");
+      attributes = List.copyOf(attributes);
+      outputs = List.copyOf(outputs);
+    }
+
+    /** Only apply to an editable draft or a detached catalog read. Never change identity or access. */
+    public void applyTo(org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl resource) {
+      resource.setType(type);
+      resource.setGeometry(geometry);
+      resource.setAttributes(new java.util.ArrayList<>(attributes));
+      resource.setOutputs(new java.util.ArrayList<>(outputs));
+      describe(resource.getMetadata());
+    }
+
+    public void describe(java.util.Map<String, Object> metadata) {
+      metadata.put(PROFILE, profile);
+      metadata.put(TYPE, type.name());
+      metadata.put(COVERAGE, geometry.encode());
+      metadata.remove(UNIT);
+      metadata.remove(OUTPUT);
+      if (unit != null) metadata.put(UNIT, unit);
+      if (outputs.size() == 1) metadata.put(OUTPUT, outputs.getFirst().getName());
+    }
+
+    /** Check the selected contract against an actual model port, including on replay. */
+    public static void requireCompatible(java.util.Map<String, Object> metadata, Observable observable) {
+      if (metadata == null || !metadata.containsKey(PROFILE) || observable == null) return;
+      var type = observable.getArtifactType();
+      if (type != null && !type.name().equals(metadata.get(TYPE)))
+        throw new IllegalArgumentException("Resource profile " + metadata.get(PROFILE)
+            + " produces " + metadata.get(TYPE) + " but the model requires " + type);
+      var unit = metadata.get(UNIT);
+      if (unit != null && !unit.equals(java.util.Objects.toString(observable.getUnit(), "1")))
+        throw new IllegalArgumentException("Resource profile requires unit " + unit);
+    }
+  }
+
+  default boolean hasProfiles() {
+    return false;
+  }
+
+  /** Optional bounded mapping reader, independent of observational encoding. */
+  default org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader mappingReader() {
+    return null;
+  }
+
+  /** Optional non-instantiating object reader for use by the owning service. */
+  default org.integratedmodelling.klab.api.services.resources.FeatureProjection.Reader featureReader() {
+    return null;
+  }
+
+  /** Bind the configured schema and invocation without opening the source. */
+  default Binding bind(Resource resource, Scope scope) {
+    throw new UnsupportedOperationException("This adapter does not publish resource profiles");
+  }
 
   /** Determine output type when a configured resource and the caller's scope are available. */
   default Artifact.Type resourceType(Resource resource, Scope scope) {

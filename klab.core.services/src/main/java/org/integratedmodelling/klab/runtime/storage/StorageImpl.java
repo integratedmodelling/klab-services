@@ -157,7 +157,9 @@ public class StorageImpl implements Storage {
           case FLOAT -> addToHistogram(histogram, data.floatValue(i));
           case INTEGER, KEYED -> addToHistogram(histogram, data.intValue(i));
           case LONG -> addToHistogram(histogram, data.longValue(i));
-          case BOOLEAN -> addToHistogram(histogram, data.byteValue(i) == 0 ? 0 : 1);
+          case BOOLEAN -> {
+            if (data.byteValue(i) != 2) addToHistogram(histogram, data.byteValue(i));
+          }
         }
       }
     }
@@ -1116,7 +1118,7 @@ public class StorageImpl implements Storage {
       case FLOAT -> data.floatValue(index);
       case INTEGER, KEYED -> data.intValue(index);
       case LONG -> data.longValue(index);
-      case BOOLEAN -> data.byteValue(index) != 0;
+      case BOOLEAN -> data.byteValue(index) == 2 ? BooleanState.MISSING : data.byteValue(index) == 1;
     };
   }
 
@@ -1196,7 +1198,8 @@ public class StorageImpl implements Storage {
       for (long index = 0; index < buffer.data.count(); index++) {
         if (cursor != null && (index = cursor.next(index)) == buffer.data.count()) break;
         var nativeValue = value.apply(partition, index);
-        if (nativeValue instanceof Boolean b) ((Mutate1D) buffer.data).set(index, b ? 1 : 0);
+        if (nativeValue == BooleanState.MISSING) ((Mutate1D) buffer.data).set(index, 2);
+        else if (nativeValue instanceof Boolean b) ((Mutate1D) buffer.data).set(index, b ? 1 : 0);
         else if (nativeValue instanceof Long l) ((Mutate1D) buffer.data).set(index, l.longValue());
         else if (nativeValue instanceof Integer i) ((Mutate1D) buffer.data).set(index, i.intValue());
         else ((Mutate1D) buffer.data).set(index, ((Number) nativeValue).doubleValue());
@@ -1698,7 +1701,7 @@ public class StorageImpl implements Storage {
         case INTEGER -> values.intValue(index) != Integer.MIN_VALUE;
         case LONG -> values.longValue(index) != Long.MIN_VALUE;
         case KEYED -> values.intValue(index) != 0;
-        case BOOLEAN -> true;
+        case BOOLEAN -> values.byteValue(index) != 2;
       };
     }
 
@@ -1738,12 +1741,20 @@ public class StorageImpl implements Storage {
   }
 
   class LocalKeyScanner extends BaseScanner
-      implements Storage.KeyScanner<org.integratedmodelling.klab.api.knowledge.Concept> {
+      implements ResourceConcepts.Sink {
     private final ConceptDataKey key;
 
     LocalKeyScanner(ShardImpl shard, Access1D<?> data, boolean readOnly) {
       super(shard, data, null, readOnly);
       key = StorageImpl.this.key();
+    }
+
+    public org.integratedmodelling.klab.api.knowledge.Concept[] prepare(List<String> terms) {
+      synchronized (scanLock) {
+        assertUnleased();
+        assertWritable();
+        return key.prepare(terms);
+      }
     }
 
     public DataKey key() {
@@ -1910,6 +1921,9 @@ public class StorageImpl implements Storage {
     }
   }
 
+  // Native bytes 0 and 1 retain their meaning. Byte 2 represents an absent value.
+  enum BooleanState { MISSING }
+
   class LocalBooleanScanner extends BaseScanner implements Storage.BooleanScanner {
 
     LocalBooleanScanner(
@@ -1922,21 +1936,26 @@ public class StorageImpl implements Storage {
 
     @Override
     public boolean get() {
-      return values.byteValue(index++) != 0;
+      return values.byteValue(index++) == 1;
     }
 
     @Override
     public boolean peek() {
-      return values.byteValue(index) != 0;
+      return values.byteValue(index) == 1;
     }
 
     @Override
-    public void add(boolean value) {
+    public void add(boolean value) { write(value ? 1 : 0); }
+
+    @Override public void addMissing() { write(2); }
+
+    private void write(int value) {
       synchronized (scanLock) {
         assertUnleased();
         assertWritable();
-        addToHistogram(histogram, value ? 1 : 0);
-        writer.set(index++, (byte) (value ? 1 : 0));
+        if (!hasNext()) throw new NoSuchElementException();
+        if (value != 2) addToHistogram(histogram, value);
+        writer.set(index++, (byte) value);
         scanGeneration++;
         readableShards.remove(shard.getUrn());
       }
