@@ -4297,6 +4297,12 @@ public class ComponentRegistry {
     }
 
     @Override
+    public org.integratedmodelling.klab.api.services.resources.TableDraft.Reader tableReader() {
+      return implementation instanceof org.integratedmodelling.klab.api.services.resources.TableDraft.Reader reader
+          ? reader : null;
+    }
+
+    @Override
     public org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader mappingReader() {
       return implementation instanceof org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader reader
           ? reader : null;

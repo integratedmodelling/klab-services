@@ -71,6 +71,7 @@ import org.integratedmodelling.klab.api.services.resources.ModelDiscoveryMode;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
@@ -3167,6 +3168,119 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     return queryResources(queryPattern, scope, ResourceIndexer.MAX_RESULT_COUNT, resourceTypes);
   }
 
+  /** Omit registry settings and connection details. Only local writers may create resources. */
+  public List<String> tableAdapters(UserScope scope) {
+    if (!isLocal() || !isAllowed(CRUDOperation.CREATE, scope)) return List.of();
+    return TableDraft.ADAPTERS.stream().filter(name -> {
+      var adapter = getComponentRegistry().getAdapter(name, Version.ANY_VERSION, scope);
+      return adapter != null && adapter.tableReader() != null;
+    }).toList();
+  }
+
+  private ResourceImpl tableDescriptor(TableDraft request, UserScope scope) {
+    if (request == null || !TableDraft.supports(request.adapter()) || request.parameters() == null
+        || !TableDraft.PARAMETERS.containsAll(request.parameters().keySet())
+        || request.parameters().values().stream().anyMatch(v -> v == null || v.length() > 262144))
+      throw new KlabIllegalArgumentException("Invalid table adapter or parameters");
+    var resource = new ResourceImpl();
+    if (request.existingUrn() == null) {
+      if (!isLocal() || !isAllowed(CRUDOperation.CREATE, scope))
+        throw new KlabResourceAccessException("Create tables on a local Resources service with creation access");
+      resource.setUrn("local:editor:draft:table");
+      resource.setAdapterType(request.adapter());
+      resource.setServiceId(serviceId());
+      resource.setTimestamp(System.currentTimeMillis());
+      resource.setVersion(Version.create("1.0.0"));
+      resource.setGeometry(Geometry.create("1"));
+      resource.setType(org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER);
+    } else {
+      var urn = request.existingUrn();
+      if (!urn.equals(Urn.removeParameters(urn)) ||
+          !catalogPermissions(resourcesKbox.getStatus(urn, null), scope).contains(CRUDOperation.UPDATE))
+        throw new KlabResourceAccessException("Editing this table requires update access");
+      var saved = requireCatalogRevision(urn, null);
+      if (!request.adapter().equals(saved.getAdapterType()))
+        throw new KlabIllegalArgumentException("Cannot change a table's adapter");
+      resource = saved.forInvocation(urn);
+      resource.setLocalFiles(new ArrayList<>(saved.getLocalFiles()));
+      resource.setMetadata(Metadata.create(saved.getMetadata()));
+    }
+    resource.setParameters(Parameters.create(request.parameters()));
+    return resource;
+  }
+
+  private static List<ResourceCatalog.Upload> tableUpload(File file) {
+    return file == null ? List.of() : List.of(new ResourceCatalog.Upload(file.getName(),
+        () -> java.nio.file.Files.newInputStream(file.toPath())));
+  }
+
+  @Override
+  public TableDraft.Preview previewTable(TableDraft request, File file, UserScope scope) {
+    return previewTableUpload(request, tableUpload(file), scope);
+  }
+
+  public TableDraft.Preview previewTableUpload(
+      TableDraft request, List<ResourceCatalog.Upload> uploads, UserScope scope) {
+    var resource = tableDescriptor(request, scope);
+    var adapter = catalogAdapter(resource, scope);
+    var reader = adapter == null ? null : adapter.tableReader();
+    if (reader == null) return TableDraft.Preview.error("Install a table component with editor support");
+    try (var staged = new ResourceCatalogFiles()) {
+      if (!uploads.isEmpty()) staged.apply(resource, List.of(), uploads,
+          getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath());
+      checkTableAttachment(resource);
+      return reader.previewTable(resource, request.invocation(), scope);
+    } catch (Exception failure) {
+      var detail = failure.getMessage();
+      return TableDraft.Preview.error(detail != null && detail.startsWith("table — ")
+          ? detail.substring(8) : "Cannot read this table. Check source settings, access and selected columns.");
+    }
+  }
+
+  private static void checkTableAttachment(Resource resource) {
+    var files = resource.getLocalFiles();
+    if (files.size() > 1 || !TableDraft.accepts(resource.getAdapterType(),
+        files.isEmpty() ? null : files.getFirst().getName()))
+      throw new KlabIllegalArgumentException("Choose one matching CSV or Excel file. Live sources take no files.");
+  }
+
+  @Override
+  public ResourceSet saveTable(TableDraft.Save edit, File file, UserScope scope) {
+    return saveTableUpload(edit, tableUpload(file), scope);
+  }
+
+  public synchronized ResourceSet saveTableUpload(
+      TableDraft.Save edit, List<ResourceCatalog.Upload> uploads, UserScope scope) {
+    var descriptor = tableDescriptor(edit.draft(), scope);
+    var fields = ResourceCatalog.tableFields(edit);
+    if (edit.draft().existingUrn() != null) {
+      if (!edit.draft().existingUrn().equals(edit.urn()) || edit.previousVersion() == null)
+        throw new KlabIllegalArgumentException("Specify the original table and revision");
+      return saveCatalogResource(edit.urn(), new ResourceCatalog.Edit(
+          new ResourceCatalog.Revision(edit.previousVersion(), edit.previousTimestamp()),
+          edit.version(), edit.temporary(), fields, uploads.isEmpty() ? null : List.of()), uploads, scope);
+    }
+    if (edit.temporary() || edit.urn() == null || !edit.urn().equals(Urn.removeParameters(edit.urn())))
+      throw new KlabIllegalArgumentException("Use a base resource URN for a new table");
+    descriptor.setUrn(edit.urn());
+    descriptor.setVersion(Version.create(edit.version()));
+    ResourceCatalog.apply(descriptor, fields);
+    try (var staged = new ResourceCatalogFiles()) {
+      if (!uploads.isEmpty()) staged.apply(descriptor, List.of(), uploads,
+          getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath());
+      checkTableAttachment(descriptor);
+      requireValidCatalogResource(catalogIssues(descriptor, null, scope));
+      var result = ingestResource(descriptor, SubmissionMode.ADD, scope);
+      if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications()))
+        staged.commit();
+      else if (result.getNotifications().isEmpty())
+        return ResourceSet.empty(Notification.error("This table URN is already in use"));
+      return result;
+    } catch (java.io.IOException failure) {
+      throw new KlabIllegalArgumentException("Cannot store the table attachment", failure);
+    }
+  }
+
   public List<ResourceCatalog.Hit> searchResourceCatalog(String query, int limit, UserScope scope) {
     boolean administrator = isAllowed(CRUDOperation.ADMINISTER, scope);
     if (!administrator && !isAllowed(CRUDOperation.READ, scope)) return List.of();
@@ -3236,7 +3350,8 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
         if (!invalidFields.isEmpty()) return invalidFields;
       }
     }
-    var issues = catalogIssues(resource, edit.retainedFiles(), scope);
+    var issues = catalogIssues(resource, edit.retainedFiles(), scope,
+        edit.retainedFiles() != null || edit.fields() != null && edit.fields().has("parameters"));
     if (edit.version() != null && permissions.contains(CRUDOperation.UPDATE)) {
       try {
         var version = Version.create(edit.version().strip());
@@ -3256,9 +3371,17 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
 
   private List<ResourceCatalogValidator.Issue> catalogIssues(
       Resource resource, List<Integer> retainedFiles, UserScope scope) {
+    return catalogIssues(resource, retainedFiles, scope, false);
+  }
+
+  private List<ResourceCatalogValidator.Issue> catalogIssues(
+      Resource resource, List<Integer> retainedFiles, UserScope scope, boolean sourceChanged) {
     var adapter = catalogAdapter(resource, scope);
+    // A changed table needs the new column labels from preview or LocalImport.
+    // Saved definitions and metadata-only edits still use the stored binding.
     if (resource.getMetadata().containsKey(Adapter.Binding.PROFILE)
-        && adapter != null && adapter.hasProfiles() && resource instanceof ResourceImpl draft) {
+        && adapter != null && adapter.hasProfiles() && resource instanceof ResourceImpl draft
+        && (!sourceChanged || adapter.tableReader() == null)) {
       try {
         adapter.bind(draft, scope).applyTo(draft);
       } catch (RuntimeException invalid) {
@@ -3366,7 +3489,9 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
             : getConfigurationSubdirectory(startupOptions(), "data/resource-files").toPath();
         staged.apply(resource, edit.retainedFiles(), uploads, directory);
       }
-      if (!edit.temporary()) requireValidCatalogResource(catalogIssues(resource, null, scope));
+      if (TableDraft.supports(resource.getAdapterType())) checkTableAttachment(resource);
+      if (!edit.temporary()) requireValidCatalogResource(catalogIssues(resource, null, scope,
+          fileChanges || edit.fields().has("parameters")));
       var result = ingestResource(resource, edit.temporary() ? SubmissionMode.REPLACE : SubmissionMode.UPDATE, scope);
       if (!result.getResources().isEmpty() && !Utils.Notifications.hasErrors(result.getNotifications())) staged.commit();
       return result;

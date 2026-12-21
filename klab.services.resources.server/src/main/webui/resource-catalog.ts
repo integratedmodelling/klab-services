@@ -83,7 +83,24 @@ export const interfaceFields = [
 const root = "api/v1/resource-catalog";
 const urnQuery = (urn: string) => new URLSearchParams({ urn }).toString();
 
+function tableBody(draft: unknown, file?: File) {
+  const body = new FormData();
+  body.append("draft",JSON.stringify(draft));
+  if (file) body.append("file",file);
+  return body;
+}
+
 export const catalogApi = (api: ServiceApi) => ({
+  tables: () => api.get<{service:string; adapters:string[]}>(root + "/tables",true),
+  previewTable: (draft: unknown, file?: File) =>
+    api.request<import("../../../../klab.core.common/src/main/resources/klab/table-editor.js").TablePreview>(
+      root + "/tables/preview", {method:"POST",body:tableBody(draft,file),includeProblemDetail:[400,403,409]}),
+  async createTable(draft: unknown,file?: File) {
+    const result = await mutation(api, root + "/tables","POST",tableBody(draft,file));
+    const urn = result?.resources?.[0]?.resourceUrn;
+    if (!urn) throw new Error("Table creation failed. Check the resource ID and table setup.");
+    return urn;
+  },
   search: (q: string, signal: AbortSignal) =>
     api.get<CatalogHit[]>(`${root}?${new URLSearchParams({ q })}`, true, { signal }),
   open: (urn: string, signal?: AbortSignal) =>
@@ -143,7 +160,7 @@ function post<T>(api: ServiceApi, action: string, urn: string, body: unknown, si
 
 async function mutation(api: ServiceApi, path: string, method: "PUT" | "POST" | "DELETE", body?: unknown) {
   const multipart = body instanceof FormData;
-  const result = await api.request<{ notifications?: CatalogResource["notifications"] } | undefined>(path, {
+  const result = await api.request<{ resources?: {resourceUrn:string}[]; notifications?: CatalogResource["notifications"] } | undefined>(path, {
     method,
     headers: body === undefined || multipart ? undefined : { "Content-Type": "application/json" },
     body: body === undefined || multipart ? body as FormData | undefined : JSON.stringify(body),
@@ -151,6 +168,7 @@ async function mutation(api: ServiceApi, path: string, method: "PUT" | "POST" | 
   });
   const errors = result?.notifications?.filter(n => n.level === "Error" || n.level === "SystemError");
   if (errors?.length) throw new Error(errors.map(n => n.message).join(" · "));
+  return result;
 }
 
 export function nextVersion(version: string | null): string {

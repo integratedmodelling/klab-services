@@ -96,6 +96,13 @@ public final class ResourceCatalog {
 
   public record AccessEdit(String previous, String rules) {}
 
+  static ObjectNode tableFields(org.integratedmodelling.klab.api.services.resources.TableDraft.Save edit) {
+    var fields = MAPPER.createObjectNode().put("localName", edit.localName());
+    fields.set("metadata", MAPPER.valueToTree(edit.metadata()));
+    fields.set("parameters", MAPPER.valueToTree(edit.draft().parameters()));
+    return fields;
+  }
+
   static Map<String, Object> fields(Resource resource) {
     Map<String, Object> fields = new LinkedHashMap<>();
     fields.put("localName", resource.getLocalName());
@@ -167,9 +174,10 @@ public final class ResourceCatalog {
         if (originalUrn != null) metadata.put(Metadata.IM_ORIGINAL_URN, originalUrn);
         // Profile metadata is derived on import. An ordinary metadata edit must neither discard
         // the profile marker (and its access checks) nor inject it into a static adapter.
-        metadata.keySet().removeIf(name -> name.startsWith("im:resourceProfile"));
+        boolean table = org.integratedmodelling.klab.api.services.resources.TableDraft.supports(resource.getAdapterType());
+        metadata.keySet().removeIf(name -> name.startsWith("im:resourceProfile") || table && name.startsWith("table:"));
         resource.getMetadata().forEach((name, entry) -> {
-          if (name.startsWith("im:resourceProfile")) metadata.put(name, entry);
+          if (name.startsWith("im:resourceProfile") || table && name.startsWith("table:")) metadata.put(name, entry);
         });
         resource.setMetadata(Metadata.create(metadata));
       }

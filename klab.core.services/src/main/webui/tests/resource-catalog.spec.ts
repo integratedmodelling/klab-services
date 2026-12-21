@@ -150,6 +150,155 @@ async function dashboard(page: Page, permissions: string[], resourceReviewEnable
   return { requests, writes, resource, initialMetadata: resource.fields.metadata };
 }
 
+test("sets up a mixed file without entering JSON and keeps trial parameters out of the save", async ({page})=>{
+  const {resource,writes}=await dashboard(page,["READ","UPDATE","UPDATE_METADATA"]);
+  resource.fields.adapterType="table.csv";
+  Object.assign(resource.fields.parameters,{source:'{"file":"river-flow.csv"}',mode:"quality",
+    mapping:'{"measures":["score","active"],"select":"score","fields":{"active":{"type":"boolean"}}}',profiles:"{}"});
+  let reads=0;
+  await page.route("**/resource-catalog/tables/preview",async route=>{
+    const body=route.request().postData()!;
+    reads++;
+    if(body.includes('"invocation":null')) return route.fulfill({json:{columns:[
+      {label:"score",position:1,candidate:"integer",missing:0},{label:"active",position:2,candidate:"boolean",missing:1}],rows:4}});
+    expect(body).toContain('"invocation":{"select":"active"}');
+    return route.fulfill({json:{rows:3,type:"BOOLEAN",invocation:urn+"#select=active"}});
+  });
+  await (await findRiver(page)).press("Enter");
+  await page.getByText("Adapter parameters",{exact:true}).first().click();
+  await expect(page.getByRole("button",{name:"Read columns"})).toBeEnabled();
+  expect(reads).toBe(0);
+  await page.getByRole("button",{name:"Read columns"}).click();
+  await expect(page.getByText("boolean",{exact:true})).toBeVisible();
+  await page.locator(".table-editor").screenshot({path:"test-results/table-wide.png"});
+  await page.getByRole("button",{name:"Mapping",exact:true}).click();
+  await page.getByLabel("Default measure").selectOption("active");
+  await page.getByRole("button",{name:"Try selection"}).click();
+  await page.getByRole("combobox",{name:"Measure",exact:true}).selectOption("active");
+  await page.getByRole("button",{name:"Check selection"}).click();
+  await expect(page.getByText(/BOOLEAN · 3 matching/)).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await page.locator(".table-editor").screenshot({path:"test-results/table-narrow.png"});
+  await page.getByRole("button",{name:"Save new version"}).click();
+  await expect.poll(()=>writes.length).toBe(2); // automatic validation, then the explicit save
+  const fields=(writes[1] as {fields:{parameters:Record<string,string>}}).fields;
+  expect(JSON.parse(fields.parameters.mapping).select).toBe("active");
+  expect(fields.parameters.select).toBeUndefined();
+  expect(reads).toBe(2);
+
+});
+
+test("validates changed table mappings and switches fields with each profile mode", async ({page}) => {
+  const {resource}=await dashboard(page,["READ","UPDATE","UPDATE_METADATA"]);
+  resource.fields.adapterType="table.sql";
+  Object.assign(resource.fields.parameters,{source:'{"connection":"approved","view":"stations"}',mode:"quality"});
+  let reads=0;
+  await page.route("**/resource-catalog/tables/preview",route=>{
+    expect(route.request().postData()).toContain('"invocation":{}');
+    reads++;
+    return route.fulfill({json:{problem:"Choose a measure for the default profile"}});
+  });
+  await (await findRiver(page)).press("Enter");
+  await page.getByText("Adapter parameters",{exact:true}).first().click();
+  const editor=page.locator(".table-editor");
+  await editor.getByText("Manage profiles").click();
+  await editor.getByLabel("Profile name").fill("stations");
+  await editor.getByRole("button",{name:"Add",exact:true}).click();
+  const mode=editor.getByLabel("Use as");
+  await expect(mode.locator("option[value=dictionary]")).toHaveCount(0);
+  await mode.selectOption("codes");
+  await expect(editor.getByLabel("Concept URN")).toBeVisible();
+  await mode.selectOption("lookup");
+  await expect(editor.getByLabel("Ordered columns")).toBeVisible();
+  await mode.selectOption("objects");
+  await expect(editor.getByLabel("Identifier fields")).toBeVisible();
+  await editor.getByLabel("Spatial match").selectOption("join");
+  await editor.getByLabel("Resource URN").fill("local:owner:geo:stations");
+  await editor.getByLabel("Feature property").fill("id");
+  expect(reads).toBe(0);
+  await page.getByRole("button",{name:"Validate",exact:true}).click();
+  await expect(page.getByText("Choose a measure for the default profile",{exact:false}).first()).toBeVisible();
+  expect(reads).toBe(1);
+});
+
+test("reads a new CSV once and proposes coordinates and typed measures", async ({page}) => {
+  await dashboard(page,["READ","UPDATE","UPDATE_METADATA"]);
+  await page.route("**/resource-catalog/tables",route=>route.fulfill({
+    json:{service:"resources",adapters:["table.csv"]}}));
+  let reads=0;
+  await page.route("**/resource-catalog/tables/preview",route=>{
+    reads++;
+    const body=route.request().postData()!;
+    expect(body).toContain('filename="points.csv"');
+    if (reads===1) return route.fulfill({json:{rows:1,columns:["x","y","score","active"].map((label,i)=>({
+      position:i+1,label,candidate:i===3?"boolean":"number",missing:0
+    }))}});
+    expect(body).toContain(JSON.stringify('"measures":["score","active"]').slice(1,-1));
+    expect(body).toContain("EPSG:4326");
+    return route.fulfill({json:{rows:1,type:"NUMBER",invocation:"local:editor:draft:table"}});
+  });
+  await page.getByRole("button",{name:"New table"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name:"points.csv",mimeType:"text/csv",buffer:Buffer.from("x,y,score,active\n1,2,3,true")
+  });
+  await dialog.getByRole("button",{name:"Suggest mapping"}).click();
+  await expect(dialog.getByLabel("Default measure")).toHaveValue("score");
+  await expect(dialog.getByLabel("Spatial match")).toHaveValue("xy");
+  expect(reads).toBe(1);
+  await dialog.getByRole("button",{name:"Check table"}).click();
+  await expect(dialog.getByText(/NUMBER · 1 matching/)).toBeVisible();
+  expect(reads).toBe(2);
+});
+
+test("creates a table through the file and live setup dialog",async({page})=>{
+  await dashboard(page,["READ","UPDATE","UPDATE_METADATA"]);
+  await page.route("**/resource-catalog/tables",route=>route.fulfill({json:route.request().method()==="GET"?
+    {service:"resources",adapters:["table.csv","table.excel","table.sql","table.sdmx","table.sparql"]}:
+    {resources:[{resourceUrn:urn}]}}));
+  await page.getByRole("button",{name:"New table"}).click();
+  const dialog=page.getByRole("dialog");
+  await expect(dialog.getByLabel("Table file",{exact:false})).toBeVisible();
+  await dialog.getByLabel("Table adapter").click();
+  await page.getByRole("option",{name:"SQL",exact:true}).click();
+  await expect(dialog.getByLabel("Connection")).toBeVisible();
+  await dialog.getByLabel("Connection").fill("stats");
+  await dialog.getByLabel("Statement name").fill("rates_by_year");
+  await dialog.getByRole("button",{name:"Mapping",exact:true}).click();
+  await dialog.getByLabel("Measures",{exact:true}).fill("rate");
+  await expect(dialog.getByText("Stored parameters (JSON object)")).toHaveCount(0);
+  await page.screenshot({path:"test-results/table-create.png",fullPage:true});
+  for(const [label,value] of [["Owner","hydrology"],["Catalog","rivers"],["Resource name","levels"],
+     ["Display label","Levels"],["Originator","Team"],["Contact","curator"],["Description","Water levels"]])
+    await dialog.getByLabel(label,{exact:true}).fill(value);
+  await dialog.getByLabel("License",{exact:true}).click();
+  await page.getByRole("option").first().click();
+  await dialog.getByRole("button",{name:"Create table"}).click();
+  await expect(page.getByRole("heading",{name:"River flow"})).toBeVisible();
+});
+
+for (const [adapter,visible,absent] of [
+  ["table.csv@1.0.0","Character set","Sheet number"],
+  ["table.excel","Sheet number","Character set"],
+  ["table.sql","Operation","Agency"],
+  ["table.sdmx","Agency","Statement name"],
+  ["table.sparql","Statement name","Operation"],
+]) {
+  test("opens the right table form for "+adapter+" without reading the data source",async({page})=>{
+    const {resource}=await dashboard(page,["READ"]);
+    resource.fields.adapterType=adapter;
+    let previews=0;
+    await page.route("**/resource-catalog/tables/preview",r=>{previews++;return r.abort()});
+    await (await findRiver(page)).press("Enter");
+    await page.getByText("Adapter parameters",{exact:true}).first().click();
+    const editor=page.locator(".table-editor");
+    await expect(editor.getByLabel(visible,{exact:true})).toBeDisabled();
+    await expect(editor.getByLabel(absent,{exact:true})).toHaveCount(0);
+    await expect(editor.getByRole("button",{name:"Check table"})).toHaveCount(0);
+    expect(previews).toBe(0);
+  });
+}
+
 test("validates the draft and submits only the saved resource to a shared service", async ({ page }) => {
   const { requests, writes } = await dashboard(page, ["READ", "UPDATE", "UPDATE_METADATA", "ADMINISTER"], false, true);
   await (await findRiver(page)).press("Enter");

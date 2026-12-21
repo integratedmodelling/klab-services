@@ -35,6 +35,7 @@ import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.*;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
 import org.integratedmodelling.klab.api.services.resources.workflow.Workflow;
@@ -539,6 +540,22 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
       return asset.getUrn().substring(asset.getUrn().lastIndexOf('/') + 1);
     }
     return asset.getUrn();
+  }
+
+  @Override
+  public TableDraft.Preview previewTable(TableDraft draft, java.io.File attachment, UserScope scope) {
+    var result = client.withScope(scope).uploadParts(ServicesAPI.RESOURCES.RESOURCE_CATALOG + "/tables/preview",
+        Map.of("draft", Utils.Json.asString(draft)), "file", attachment == null ? List.of() : List.of(attachment),
+        TableDraft.Preview.class);
+    return result == null ? TableDraft.Preview.error("Could not preview the table. Check access and service version.") : result;
+  }
+
+  @Override
+  public ResourceSet saveTable(TableDraft.Save edit, java.io.File attachment, UserScope scope) {
+    var result = client.withScope(scope).uploadParts(ServicesAPI.RESOURCES.RESOURCE_CATALOG + "/tables",
+        Map.of("draft", Utils.Json.asString(edit)), "file", attachment == null ? List.of() : List.of(attachment),
+        ResourceSet.class);
+    return result == null ? ResourceSet.empty(Notification.error("Could not save the table. Check permissions and version.")) : result;
   }
 
   @Override

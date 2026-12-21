@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TableEditor from "../TableEditor.vue";
+import NewTable from "../NewTable.vue";
 import StartWorkflowDialog from "../StartWorkflowDialog.vue";
 import SubmittedTextField from "../SubmittedTextField.vue";
 import { submittedTextHistory } from "../submitted-text-history";
@@ -92,6 +94,17 @@ const version = ref("");
 const rules = ref("");
 const detachedFiles = ref<number[]>([]);
 const newFiles = shallowRef<File[]>([]);
+const newTable = ref(false);
+const tableAdapter = computed(() => {
+  const name = String(resource.value?.fields.adapterType ?? "");
+  return /^table\.(csv|excel|sql|sdmx|sparql)(?:@.*)?$/.test(name) ? name : "";
+});
+const fileTable = computed(() => /^table\.(csv|excel)(?:@.*)?$/.test(tableAdapter.value));
+function createdTable(urn:string) {
+  newTable.value = false;
+  resultQuery.value = undefined;
+  void load(urn);
+}
 const sections = [
   { id: "overview", label: "Overview" }, { id: "metadata", label: "Metadata & license" },
   { id: "geometry", label: "Geometry" }, { id: "parameters", label: "Adapter parameters" },
@@ -387,7 +400,20 @@ function initialize(current: CatalogResource) {
 }
 function chooseFiles(event: Event) {
   const input = event.target as HTMLInputElement;
-  newFiles.value = [...newFiles.value, ...Array.from(input.files || [])];
+  if (fileTable.value && input.files?.length) {
+    newFiles.value = [input.files[0]];
+    detachedFiles.value = resource.value!.files.map((_,i)=>i);
+    const values = parameterMap();
+    if (values?.source) {
+      try {
+        const source = JSON.parse(String(values.source));
+        if (source.file && source.file !== input.files[0].name) {
+          delete source.file;
+          jsonDraft.value.parameters = json({...values,source:JSON.stringify(source)});
+        }
+      } catch { /* Leave invalid text for explicit repair in Advanced. */ }
+    }
+  } else newFiles.value = [...newFiles.value, ...Array.from(input.files || [])];
   input.value = "";
 }
 function openSearch() {
@@ -501,6 +527,16 @@ async function validateDraft(signal?: AbortSignal) {
     const issues = await api.validate(
       current.urn, current.revision, proposedVersion, fields, retainedFileIndices(current), signal);
     if (signal?.aborted || disposed || generation !== draftGeneration) return;
+    // Only an explicit check of an edited source should run a live operation.
+    if (!saved && tableAdapter.value && canEdit.value && adapterValues.value
+        && ("parameters" in fields || newFiles.value.length > 0)) {
+      const result = await api.previewTable({
+        adapter: tableAdapter.value, existingUrn: current.urn,
+        parameters: adapterValues.value, invocation: {}
+      }, newFiles.value[0]);
+      if (signal?.aborted || disposed || generation !== draftGeneration) return;
+      if (result.problem) issues.push({ section: "PARAMETERS", field: "parameters", message: result.problem });
+    }
     validation.value = issues;
     if (saved) {
       const valid = issues.length === 0;
@@ -690,7 +726,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="catalog">
     <div class="catalog-search" @focusout="closeSearchOutside">
-      <label :for="id">Find a resource</label>
+      <div class="catalog-label"><label :for="id">Find a resource</label>
+        <q-btn flat dense no-caps icon="add" label="New table" :disable="locked || dirty" @click="newTable = true" />
+      </div>
       <div class="search-field">
         <q-icon name="search" size="21px" aria-hidden="true" />
         <input :id="id" ref="searchBox" v-model="query" type="text" role="combobox" autocomplete="off"
@@ -726,6 +764,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <q-dialog v-model="newTable" persistent aria-label="New table">
+      <NewTable :api="context.api" :presets="presets" @close="newTable=false" @created="createdTable" />
+    </q-dialog>
     <q-banner v-if="error" class="catalog-error" role="alert">
       {{ error }}
       <template v-if="failedUrn" #action><q-btn flat no-caps label="Reload resource" @click="load(failedUrn)" /></template>
@@ -780,7 +821,7 @@ onBeforeUnmount(() => {
             <q-input outlined label="Adapter" :for="id + '-validation-overview.adapter'"
               :error="!!fieldError('overview.adapter')" :error-message="fieldError('overview.adapter')" :model-value="text(resource.fields.adapterType)" readonly />
             <q-input outlined label="Artifact type" :for="id + '-validation-overview.type'"
-              :error="!!fieldError('overview.type')" :error-message="fieldError('overview.type')" :model-value="text(draft.type)" :readonly="!canEdit || locked"
+              :error="!!fieldError('overview.type')" :error-message="fieldError('overview.type')" :model-value="text(draft.type)" :readonly="!!tableAdapter || !canEdit || locked"
               @update:model-value="draft.type = text($event).trim().toUpperCase() || null" />
           </div>
           <div v-if="resource.notifications.length" class="resource-notices">
@@ -810,7 +851,7 @@ onBeforeUnmount(() => {
                 :model-value="text(metadata()[field.key])" :readonly="!canEditMetadata || locked" @update:model-value="changeMetadata(field.key, $event)" />
             </SubmittedTextField>
           </template>
-          <q-input v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
+          <q-input v-if="!tableAdapter" v-model="jsonDraft.extraMetadata" outlined type="textarea" rows="5" label="Additional metadata (JSON object)"
             :for="id + '-validation-metadata.extraMetadata'"
             :error="!!fieldError('metadata.extraMetadata')" :error-message="fieldError('metadata.extraMetadata')" :readonly="!canEditMetadata || locked" class="wide source-field" />
         </section>
@@ -819,10 +860,18 @@ onBeforeUnmount(() => {
             :saved="text(resource.fields.geometry)" :temporal-availability="resource.temporalAvailability"
             @pending="geometryPending = $event"
             :model-value="text(draft.geometry)" :field-id="id + '-validation-geometry.geometry'"
-            :validation-error="fieldError('geometry.geometry')" :readonly="!canEdit || locked"
+            :validation-error="fieldError('geometry.geometry')" :readonly="!!tableAdapter || !canEdit || locked"
             @update:model-value="draft.geometry = $event || null" />
         </section>
         <section v-if="section === 'parameters'" class="editor-body" aria-label="Adapter parameters">
+          <template v-if="tableAdapter && adapterValues">
+            <p v-if="fieldError('parameters.parameters')" role="alert">{{fieldError('parameters.parameters')}}</p>
+            <TableEditor :key="geometryGeneration + '-' + canEdit" :api="context.api" :adapter="tableAdapter"
+              :urn="resource.urn" :file="newFiles[0]" :filename="resource.files[0]" :parameters="adapterValues"
+              :schema="text(resource.fields.metadata['table:schema'])" :readonly="!canEdit" :locked="locked"
+              @change="jsonDraft.parameters = json($event)" />
+          </template>
+          <template v-else>
           <div v-if="resource.adapterParameters.length && adapterValues" class="field-grid parameter-fields">
             <template v-for="parameter in resource.adapterParameters" :key="parameter.name">
               <q-select v-if="parameter.enumValues?.length || parameter.type === 'BOOLEAN'" outlined
@@ -842,11 +891,12 @@ onBeforeUnmount(() => {
           <q-input v-model="jsonDraft.parameters" outlined type="textarea" rows="7" label="Stored parameters (JSON object)"
             :for="id + '-validation-parameters.parameters'"
             :error="!!fieldError('parameters.parameters')" :error-message="fieldError('parameters.parameters')" :readonly="!canEdit || locked" class="source-field" />
+          </template>
         </section>
         <section v-else-if="section === 'interface'" class="editor-body field-grid" aria-label="Data interface">
           <ResourceAttributeList v-for="field in ports" :key="field.key" :label="field.label"
             :attributes="JSON.parse(jsonDraft[field.key])" :field-id="id + '-validation-interface.' + field.key"
-            :error-for="key => fieldError('interface.' + field.key + key)" :readonly="!canEdit || locked" class="wide"
+            :error-for="key => fieldError('interface.' + field.key + key)" :readonly="!!tableAdapter || !canEdit || locked" class="wide"
             @change="jsonDraft[field.key] = json($event)" />
           <q-input v-for="field in otherInterfaceFields" :key="field.key" v-model="jsonDraft[field.key]" outlined type="textarea" rows="4"
             class="source-field" :label="field.label + ' (JSON array)'" :for="id + '-validation-interface.' + field.key"
@@ -875,7 +925,7 @@ onBeforeUnmount(() => {
               <span>{{ file }} <small v-if="detachedFiles.includes(index)"> · Pending removal</small>
                 <small v-else-if="fieldError('history.files.' + index)" class="file-validation-error">{{ fieldError('history.files.' + index) }}</small>
               </span>
-              <q-btn v-if="canEdit" flat no-caps :disable="locked"
+              <q-btn v-if="canEdit && !tableAdapter" flat no-caps :disable="locked"
                 :aria-label="(detachedFiles.includes(index) ? 'Keep ' : 'Detach ') + file"
                 :label="detachedFiles.includes(index) ? 'Keep' : 'Detach'"
                 @click="detachedFiles = detachedFiles.includes(index) ? detachedFiles.filter(i => i !== index) : [...detachedFiles, index]" />
@@ -883,11 +933,12 @@ onBeforeUnmount(() => {
             <li v-for="(file, index) in newFiles" :key="'new-' + index" class="file-row">
               <span>{{ file.name }} <small> · Pending upload</small></span>
               <q-btn flat no-caps label="Remove" :aria-label="'Remove ' + file.name" :disable="locked"
-                @click="newFiles = newFiles.filter((_, i) => i !== index)" />
+                @click="if (fileTable) detachedFiles = []; newFiles = newFiles.filter((_, i) => i !== index)" />
             </li>
           </ul><p v-else>No associated files.</p>
-          <label v-if="canEdit" class="upload-field">Attach files
-            <input type="file" multiple :disabled="locked" @change="chooseFiles" />
+          <label v-if="canEdit && (!tableAdapter || fileTable)" class="upload-field">{{fileTable ? 'Replace table file' : 'Attach files'}}
+            <input type="file" :multiple="!fileTable" :accept="fileTable ? (tableAdapter.startsWith('table.csv') ? '.csv' : '.xls,.xlsx') : undefined"
+              :disabled="locked" @change="chooseFiles" />
           </label>
           </div>
           <div><h3>Previous versions</h3><ul v-if="resource.history.length" class="record-list">
@@ -1032,7 +1083,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .catalog { display: grid; align-content: start; gap: 18px; color: var(--klab-ink); min-width: 0; }
 .catalog-search { position: relative; z-index: 3; min-width: 0; }
-.catalog-search > label { display: block; font-weight: 650; margin-bottom: 6px; }
+.catalog-label { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; font-weight:650; }
 .search-field { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 3px 8px 3px 14px; background: var(--klab-surface); border: 1px solid var(--klab-field-border); border-radius: var(--klab-radius); color: var(--klab-muted); }
 .search-field:focus-within { outline: 2px solid var(--klab-action); outline-offset: 1px; }
 .search-field input { border: 0; outline: 0; flex: 1; width: 0; min-height: 40px; background: transparent; color: var(--klab-ink); font: inherit; }

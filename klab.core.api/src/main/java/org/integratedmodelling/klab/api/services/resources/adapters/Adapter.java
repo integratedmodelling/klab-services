@@ -150,6 +150,11 @@ public interface Adapter {
     return false;
   }
 
+  /** Optional editor support, never called during resolution or ordinary catalog reads. */
+  default org.integratedmodelling.klab.api.services.resources.TableDraft.Reader tableReader() {
+    return null;
+  }
+
   /** Optional bounded mapping reader, independent of observational encoding. */
   default org.integratedmodelling.klab.api.services.resources.MappingProjection.Reader mappingReader() {
     return null;

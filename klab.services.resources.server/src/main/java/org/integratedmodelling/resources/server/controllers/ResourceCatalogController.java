@@ -9,6 +9,7 @@ import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.common.knowledge.ResourceGeometry;
 import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Envelope;
@@ -58,6 +59,36 @@ public class ResourceCatalogController {
   public ResourceCatalogController(ResourcesServer server) {
     this.server = server;
     this.publication = new CatalogPublication(server);
+  }
+
+  @GetMapping("/tables")
+  public java.util.Map<String,Object> tables(Principal principal) {
+    var service = server.klabService();
+    return java.util.Map.of("service", service.serviceName(), "adapters", service.tableAdapters(user(principal)));
+  }
+
+  private static List<ResourceCatalog.Upload> tableFiles(List<MultipartFile> files) {
+    if (files == null || files.isEmpty()) return List.of();
+    if (files.size() != 1 || files.getFirst().getSize() > 16L * 1024 * 1024)
+      throw new KlabIllegalArgumentException("Choose a single table file up to 16 MiB");
+    var file = files.getFirst();
+    return List.of(new ResourceCatalog.Upload(file.getOriginalFilename(), file::getInputStream));
+  }
+
+  @PostMapping(value = "/tables/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public TableDraft.Preview previewTable(@RequestPart("draft") String draft,
+      @RequestPart(value = "file", required = false) List<MultipartFile> files, Principal principal) {
+    var scope = user(principal);
+    return server.klabService().previewTableUpload(
+        org.integratedmodelling.common.utils.Utils.Json.parseObject(draft, TableDraft.class), tableFiles(files), scope);
+  }
+
+  @PostMapping(value = "/tables", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public ResourceSet saveTable(@RequestPart("draft") String draft,
+      @RequestPart(value = "file", required = false) List<MultipartFile> files, Principal principal) {
+    var scope = user(principal);
+    return server.klabService().saveTableUpload(
+        org.integratedmodelling.common.utils.Utils.Json.parseObject(draft, TableDraft.Save.class), tableFiles(files), scope);
   }
 
   @GetMapping

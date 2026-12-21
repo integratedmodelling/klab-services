@@ -33,6 +33,7 @@ import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
+import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
@@ -263,6 +264,15 @@ public interface ResourcesService extends KlabService {
 
   /** Metadata key used to nominate an editor when a non-editor publishes a resource. */
   String INTENDED_EDITOR_METADATA = "klab.publication.intendedEditor";
+
+  /** Explicit editor actions only. The optional attachment is uploaded as a separate part. */
+  default TableDraft.Preview previewTable(TableDraft draft, File attachment, UserScope scope) {
+    throw new UnsupportedOperationException("Table preview is unavailable");
+  }
+
+  default ResourceSet saveTable(TableDraft.Save edit, File attachment, UserScope scope) {
+    throw new UnsupportedOperationException("Table editing is unavailable");
+  }
 
   /** A drawable longitude/latitude extent and its optional grid dimensions. */
   record ResourceFootprint(double west, double south, double east, double north,
