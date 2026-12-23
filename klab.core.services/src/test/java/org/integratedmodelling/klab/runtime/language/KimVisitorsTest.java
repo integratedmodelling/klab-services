@@ -16,6 +16,21 @@ import org.junit.jupiter.api.Test;
 class KimVisitorsTest {
 
   @Test
+  void onlyDiagnosticsNeedTheSuppressionPathAndErrorsStillReachTheCaller() {
+    var visitor = new KimObservableVisitor();
+    var context = org.mockito.Mockito.mock(KimObservableVisitor.Context.class);
+    visitor.addNotifications(List.of(), context);
+    org.mockito.Mockito.verifyNoInteractions(context);
+
+    var document = new KimNamespaceImpl();
+    document.getAnnotations().add(org.integratedmodelling.klab.api.lang.Annotation.of("suppress"));
+    org.mockito.Mockito.when(context.getPath()).thenReturn(List.of(document));
+    var error = Notification.error("retain this error");
+    visitor.addNotifications(List.of(Notification.warning("suppress this warning"), error), context);
+    assertEquals(List.of(error), visitor.getNotifications());
+  }
+
+  @Test
   void authorityRequirementsValidateIdentityAndProviderAtTheClause() {
     var ontology = new KimOntologyImpl();
     ontology.setUrn("test");

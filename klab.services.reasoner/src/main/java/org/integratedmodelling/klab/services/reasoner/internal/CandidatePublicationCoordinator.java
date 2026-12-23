@@ -223,6 +223,18 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
     return submitted;
   }
 
+  /** Reserve a generation before preflight, even when there is no previous job to cancel. */
+  synchronized void beginPreflight() {
+    if (closed) return;
+    if (generation != 0) {
+      invalidate();
+      return;
+    }
+    generation++;
+    logicalStatus = LogicalStatus.PENDING;
+    notifyAll();
+  }
+
   /** Call before any captured dependency/configuration change can make publication stale. */
   public synchronized void invalidate() {
     if (closed) return;

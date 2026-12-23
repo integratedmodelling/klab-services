@@ -22,6 +22,7 @@ class TargetedBoundDiscoveryTest {
   public static class CounterReasoner extends org.semanticweb.HermiT.Reasoner {
 
     int classifications, reloads, globalQueries, entailments;
+    final Set<OWLClassExpression> testedParents = new HashSet<>();
 
     CounterReasoner(OWLOntology root) {
       super(new org.semanticweb.HermiT.Configuration(), root);
@@ -54,6 +55,7 @@ class TargetedBoundDiscoveryTest {
     @Override
     public boolean isEntailed(OWLAxiom x) {
       entailments++;
+      if (x instanceof OWLSubClassOfAxiom sub) testedParents.add(sub.getSuperClass());
       return super.isEntailed(x);
     }
 
@@ -225,6 +227,106 @@ class TargetedBoundDiscoveryTest {
       assertEquals(0, candidate.dl.classifications, "Bound discovery must not classify the whole ontology");
       assertEquals(0, candidate.dl.globalQueries, "No global hierarchy API is needed for bounds");
     }
+  }
+
+  @Test
+  void oneNegativeDisjunctionProofExcludesAllOwners() throws Exception {
+    try (var fixture = new Fixture()) {
+      for (int i = 0; i < 12; i++) fixture.trial(i, "Marker");
+      var support = new OWLSemanticClauseSupport(fixture.owl);
+      var rock = fixture.domain.getConcept("Rock");
+      var actual = actualBounds(support, rock);
+      assertTrue(fixture.dl.testedParents.stream().anyMatch(OWLObjectUnionOf.class::isInstance));
+      assertFalse(fixture.dl.testedParents.contains(fixture.c("Trial1")));
+      assertEquals(normalize(legacyBounds(fixture.owl, support, rock)), actual);
+    }
+  }
+
+  @Test
+  void disjunctionWithoutAnIndividualWitnessMustNotSupplyAnyOwnersBounds() throws Exception {
+    try (var fixture = new Fixture()) {
+      for (int i = 0; i < 12; i++) fixture.trial(i, "Marker");
+      fixture.add(fixture.f.getOWLSubClassOfAxiom(fixture.c("Rock"),
+          fixture.f.getOWLObjectUnionOf(fixture.c("Trial1"), fixture.c("Trial2"))));
+      var support = new OWLSemanticClauseSupport(fixture.owl);
+      var rock = fixture.domain.getConcept("Rock");
+      var actual = actualBounds(support, rock);
+      assertTrue(fixture.dl.testedParents.stream().anyMatch(OWLObjectUnionOf.class::isInstance));
+      assertTrue(fixture.dl.testedParents.contains(fixture.c("Trial1")));
+      assertEquals(normalize(legacyBounds(fixture.owl, support, rock)), actual);
+    }
+  }
+
+  @Test
+  void positiveDisjunctionStillFindsAnIndividuallyInferredRestriction() throws Exception {
+    try (var fixture = new Fixture()) {
+      for (int i = 0; i < 12; i++) fixture.trial(i, "Marker");
+      var root = fixture.c("Rock");
+      var marker = fixture.c("Marker");
+      fixture.add(fixture.f.getOWLSubClassOfAxiom(root, marker));
+      fixture.add(fixture.f.getOWLSubClassOfAxiom(
+          fixture.f.getOWLObjectIntersectionOf(root, marker), fixture.c("Trial1")));
+      var support = new OWLSemanticClauseSupport(fixture.owl);
+      var rock = fixture.domain.getConcept("Rock");
+      var actual = actualBounds(support, rock);
+      assertTrue(fixture.dl.testedParents.stream().anyMatch(OWLObjectUnionOf.class::isInstance));
+      assertTrue(fixture.dl.testedParents.contains(fixture.c("Trial1")));
+      assertTrue(actual.stream().anyMatch(bound -> bound.contains("Trial1")));
+      assertEquals(normalize(legacyBounds(fixture.owl, support, rock)), actual);
+    }
+  }
+
+  @Test
+  void sharesOnlyAssertedEvidenceAcrossRootsAndRebuildsAfterChanges() throws Exception {
+    try (var fixture = new Fixture()) {
+      var support = new OWLSemanticClauseSupport(fixture.owl);
+      var trait = fixture.domain.getConcept("Trait");
+      var rock = fixture.domain.getConcept("Rock");
+      long initial = fixture.owl.compilationMetrics().get("boundIndexBuilds");
+      var before = actualBounds(support, trait);
+      assertEquals(normalize(legacyBounds(fixture.owl, support, rock)), actualBounds(support, rock));
+      assertEquals(initial + 1, fixture.owl.compilationMetrics().get("boundIndexBuilds"));
+
+      fixture.mutate();
+      var after = actualBounds(support, trait);
+      assertNotEquals(before, after);
+      assertEquals(normalize(legacyBounds(fixture.owl, support, trait)), after);
+      assertEquals(initial + 2, fixture.owl.compilationMetrics().get("boundIndexBuilds"));
+      fixture.external(true);
+      assertEquals(normalize(legacyBounds(fixture.owl, support, trait)), actualBounds(support, trait));
+      fixture.removeExternal();
+      assertEquals(normalize(legacyBounds(fixture.owl, support, trait)), actualBounds(support, trait));
+      assertEquals(initial + 4, fixture.owl.compilationMetrics().get("boundIndexBuilds"));
+    }
+  }
+
+  @Test
+  void equivalentCycleDelegatesInheritedBoundsButTestsTheRestrictionOwner() throws Exception {
+    try (var fixture = new Fixture()) {
+      var support = new OWLSemanticClauseSupport(fixture.owl);
+      var rock = fixture.domain.getConcept("Rock");
+      var actual = actualBounds(support, rock);
+      assertTrue(fixture.dl.testedParents.contains(fixture.c("Parent")));
+      assertFalse(fixture.dl.testedParents.contains(fixture.c("Trait")));
+      assertFalse(fixture.dl.testedParents.contains(fixture.c("Alias")));
+      assertEquals(normalize(legacyBounds(fixture.owl, support, rock)), actual);
+    }
+  }
+
+  @Test
+  void inferredOwnerCanInheritThroughAnEdgeOutsideTheReasonerImports() throws Exception {
+    compare(f -> {
+      // Only inference can reach Bridge. Only the manager asserts the path from
+      // Bridge to Owner, so querying Owner in the DL signature cannot replace it.
+      var other = f.owl.manager.createOntology(IRI.create("urn:offline:outside"));
+      var bridge = f.f.getOWLClass(IRI.create("urn:offline:inside#Bridge"));
+      f.add(f.f.getOWLSubClassOfAxiom(
+          f.f.getOWLObjectIntersectionOf(f.c("Trait"), f.c("Marker")), bridge));
+      var external = f.f.getOWLClass(IRI.create("urn:offline:outside#Owner"));
+      f.owl.manager.addAxiom(other, f.f.getOWLSubClassOfAxiom(bridge, external));
+      f.owl.manager.addAxiom(other, f.f.getOWLSubClassOfAxiom(external,
+          f.f.getOWLObjectAllValuesFrom(f.p("appliesTo"), f.c("Plant"))));
+    });
   }
 
   @Test

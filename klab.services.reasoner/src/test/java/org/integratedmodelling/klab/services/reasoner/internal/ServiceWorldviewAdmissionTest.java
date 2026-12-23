@@ -131,11 +131,11 @@ class ServiceWorldviewAdmissionTest {
 
   @Test void actualLoadBoundaryUsesServiceScopeForPreflight() throws Exception {
     var runtime = mock(AcceptedSemanticRuntime.class);
-    when(runtime.beginPreflight(any(), same(service))).thenAnswer(i ->
+    when(runtime.beginPreflight(any(), same(service), eq(false))).thenAnswer(i ->
         new AcceptedSemanticRuntime.PreflightAttempt(i.getArgument(0), "same-global-key", 2, false));
     reasoner(runtime).loadKnowledge(world("saved source"), caller);
     verify(runtime).beginPreflight(argThat(w -> w != discovered && SemanticEnvironmentFactory.sources(w)
-        .equals(SemanticEnvironmentFactory.sources(discovered))), same(service));
+        .equals(SemanticEnvironmentFactory.sources(discovered))), same(service), eq(false));
     verifyNoMoreInteractions(ignoreStubs(runtime));
   }
 
@@ -158,6 +158,7 @@ class ServiceWorldviewAdmissionTest {
     assertTrue(response.getNotifications().stream().anyMatch(n -> n.getMessage().contains("differs from the service worldview")));
     verify(runtime, never()).validate(any(), any());
     verify(runtime, never()).beginPreflight(any(), any());
+    verify(runtime, never()).beginPreflight(any(), any(), anyBoolean());
   }
 
   @Test void repeatedUserRepairsAndPollingDoNotSupersedePendingServiceCompilation() throws Exception {
@@ -326,7 +327,7 @@ class ServiceWorldviewAdmissionTest {
     doReturn(manager).when(root).getScopeManager();
     when(resources.retrieve("a", org.integratedmodelling.klab.api.lang.kim.KimObservationStrategyDocument.class, caller)).thenReturn(first);
     when(resources.retrieve("world", Worldview.class, caller)).thenReturn(discovered);
-    when(runtime.beginPreflight(any(), same(service))).thenAnswer(i ->
+    when(runtime.beginPreflight(any(), same(service), eq(false))).thenAnswer(i ->
         new AcceptedSemanticRuntime.PreflightAttempt(i.getArgument(0), "same-global-key", 2, false));
     var changes = new org.integratedmodelling.klab.api.services.resources.ResourceSet();
     changes.getObservationStrategies().add(new org.integratedmodelling.klab.api.services.resources.ResourceSet.Resource(
@@ -335,7 +336,7 @@ class ServiceWorldviewAdmissionTest {
     var result = root.updateKnowledge(changes, caller);
     assertFalse(org.integratedmodelling.klab.api.utils.Utils.Resources.hasErrors(result));
     verify(runtime).beginPreflight(argThat(w -> w.getObservationStrategies().stream()
-        .map(org.integratedmodelling.klab.api.lang.kim.KimObservationStrategyDocument::getUrn).toList().equals(List.of("a", "b"))), same(service));
+        .map(org.integratedmodelling.klab.api.lang.kim.KimObservationStrategyDocument::getUrn).toList().equals(List.of("a", "b"))), same(service), eq(false));
   }
 
   @Test void successiveSavesStaleDiscoveryFailedEditsAndOverlappingPollsPreserveAcceptedState() throws Exception {

@@ -2784,17 +2784,29 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
       public <T> List<T> getCollection(
           String apiRequest, Class<T> resultClass, Object... parameters) {
 
-        return getCollectionInternal(apiRequest, resultClass, false, parameters);
+        return getCollectionInternal(apiRequest, resultClass, false, null, parameters);
       }
 
       /** Preserve request failures so graph caches cannot mistake them for empty adjacency. */
       public <T> List<T> getCollectionOrThrow(
           String apiRequest, Class<T> resultClass, Object... parameters) {
-        return getCollectionInternal(apiRequest, resultClass, true, parameters);
+        return getCollectionInternal(apiRequest, resultClass, true, null, parameters);
+      }
+
+      /** One caller-owned HTTP representation. Never retain or share decoded, mutable assets. */
+      public static final class CollectionValidator {
+        private record Response(GetRequest request, String tag, String json) {}
+        private volatile Response previous;
+      }
+
+      public <T> List<T> revalidateCollection(
+          CollectionValidator validator, String apiRequest, Class<T> resultClass, Object... parameters) {
+        return getCollectionInternal(apiRequest, resultClass, true, validator, parameters);
       }
 
       private <T> List<T> getCollectionInternal(
-          String apiRequest, Class<T> resultClass, boolean strict, Object... parameters) {
+          String apiRequest, Class<T> resultClass, boolean strict,
+          CollectionValidator validator, Object... parameters) {
         var options = new Options();
         var params = makeKeyMap(options, parameters);
         var apiCall = substituteTemplateParameters(apiRequest, params);
@@ -2813,17 +2825,31 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
             requestBuilder = requestBuilder.header(HttpHeaders.ACCEPT, forcedAcceptHeader);
           }
 
-          var response =
-              client.send(
-                  requestBuilder
-                      .uri(URI.create(uri + apiCall + encodeParameters(params)))
-                      .timeout(Duration.ofSeconds(timeoutSeconds))
-                      .build(),
-                  HttpResponse.BodyHandlers.ofString());
+          String target = uri + apiCall + encodeParameters(params);
+          var request = validator == null ? null
+              : new GetRequest(target, authorization, Map.copyOf(headers), forcedAcceptHeader, resultClass);
+          var previous = validator == null ? null : validator.previous;
+          if (previous != null && previous.request().equals(request))
+            requestBuilder.header(HttpHeaders.IF_NONE_MATCH, previous.tag());
+          else previous = null;
+          var response = client.send(
+              requestBuilder.uri(URI.create(target)).timeout(Duration.ofSeconds(timeoutSeconds)).build(),
+              HttpResponse.BodyHandlers.ofString());
 
+          if (previous != null && response.statusCode() == 304
+              && previous.tag().equals(response.headers().firstValue(HttpHeaders.ETAG).orElse(null))) {
+            parseHeaders(response);
+            return parseResponseList(previous.json(), resultClass);
+          }
           if (response != null && HttpStatus.valueOf(response.statusCode()).is2xxSuccessful()) {
             parseHeaders(response);
-            return parseResponseList(response.body(), resultClass);
+            var parsed = parseResponseList(response.body(), resultClass);
+            if (validator != null) {
+              var tag = response.headers().firstValue(HttpHeaders.ETAG).orElse("");
+              validator.previous = tag.startsWith("\"sha256-") && response.statusCode() == 200
+                  ? new CollectionValidator.Response(request, tag, response.body()) : null;
+            }
+            return parsed;
           }
 
           if (strict)

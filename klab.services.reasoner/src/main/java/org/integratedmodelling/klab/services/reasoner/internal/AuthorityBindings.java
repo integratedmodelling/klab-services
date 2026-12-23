@@ -133,7 +133,8 @@ public final class AuthorityBindings {
   }
 
   public synchronized void validateWorldview(Binding binding, Reasoner reasoner) {
-    try {
+    try (var phase = CandidateTrace.phase(CandidateTrace.Phase.AUTHORITY_VALIDATION,
+        CandidateTrace.enabled() ? CandidateTrace.digest(binding.request().name()) : null)) {
       if (binding.provider() instanceof CachedAuthority cached)
         cached.validateWorldview(binding.id(), reasoner);
       else WorldviewBoundAuthority.validate(binding.provider(), binding.id(), reasoner);

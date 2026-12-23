@@ -112,6 +112,10 @@ class WorldviewValidationTest {
     var reasoner = org.mockito.Mockito.mock(
         org.integratedmodelling.klab.services.reasoner.ReasonerService.class,
         org.mockito.Mockito.CALLS_REAL_METHODS);
+    var indexer = org.integratedmodelling.klab.services.reasoner.ReasonerService.class
+        .getDeclaredField("indexer");
+    indexer.setAccessible(true);
+    indexer.set(reasoner, org.mockito.Mockito.mock(indexer.getType()));
     var ontology = org.mockito.Mockito.mock(org.integratedmodelling.klab.services.reasoner.owl.Ontology.class);
     org.mockito.Mockito.when(ontology.getName()).thenReturn("test");
     var scope = org.mockito.Mockito.mock(org.integratedmodelling.klab.api.scope.Scope.class);

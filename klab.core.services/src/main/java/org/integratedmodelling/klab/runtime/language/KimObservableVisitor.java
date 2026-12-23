@@ -446,7 +446,7 @@ public class KimObservableVisitor {
   }
 
   protected final void addNotifications(Collection<Notification> diagnostics, Context context) {
-    if (diagnostics == null) return;
+    if (diagnostics == null || diagnostics.isEmpty()) return;
     var sources = context == null ? new Object[0] : context.getPath().toArray();
     addNotifications(diagnostics.stream().filter(java.util.Objects::nonNull)
         .filter(notification -> !org.integratedmodelling.klab.api.lang.NotificationSuppression.suppresses(notification.getLevel(),sources)).toList());

@@ -54,6 +54,9 @@ public class ResourceCRUDController {
 
   @Autowired private ResourcesServer resourcesServer;
 
+  private static final com.fasterxml.jackson.databind.ObjectWriter WORLDVIEW_JSON =
+      org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper().writer();
+
   @GetMapping(ServicesAPI.RESOURCES.PREPARE_RESOURCE_PUBLICATION)
   public org.integratedmodelling.klab.api.knowledge.Resource prepareResourcePublication(
       @RequestParam("urn") String urn, @RequestParam("targetServiceName") String targetServiceName,
@@ -189,6 +192,27 @@ public class ResourceCRUDController {
     }
 
     throw new KlabAuthorizationException("No valid scope in resource LIST request");
+  }
+
+  /** Revalidate the exact authorized representation, including diagnostics and authority metadata. */
+  @GetMapping(value = ServicesAPI.RESOURCES.LIST, params = {"worldviewPoll=true", "!worldviewHeaders"})
+  public void pollWorldview(
+      @PathVariable("knowledgeClass") KlabAsset.KnowledgeClass assetClass,
+      @RequestHeader(name = "If-None-Match", required = false) String previous,
+      Principal principal, jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+    if (assetClass != KlabAsset.KnowledgeClass.WORLDVIEW)
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    // Always perform normal access checks, component selection and authority validation first.
+    byte[] body = WORLDVIEW_JSON.writeValueAsBytes(list(assetClass, false, principal));
+    String tag = "\"sha256-" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(body) + "\"";
+    response.setHeader("Cache-Control", "private, no-cache");
+    response.setHeader("ETag", tag);
+    if (tag.equals(previous)) {
+      response.setStatus(jakarta.servlet.http.HttpServletResponse.SC_NOT_MODIFIED);
+      return;
+    }
+    response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+    response.getOutputStream().write(body);
   }
 
   @Operation(summary = "Delete asset", description = "Delete a k.LAB asset by its URN")

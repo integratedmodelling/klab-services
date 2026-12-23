@@ -3426,17 +3426,22 @@ public class ComponentRegistry {
       }
 
       File plugin = new File(pluginPath, result.getResourceUrn() + ".jar");
-      try (var input =
-              service.exportAsset(
-                  result.getResourceUrn(),
-                  KlabAsset.KnowledgeClass.COMPONENT,
-                  mediaType,
-                  Parameters.create(),
-                  scope);
-          var output = new FileOutputStream(plugin)) {
-        IOUtils.copy(input, output);
-        // give the OS time to react - found that often the file is truncated
-        TimeUnit.SECONDS.sleep(2);
+      var expectedHash = result.getMetadata().get("authority.bootstrap.expected.md5", String.class);
+      var approvedSha256 =
+          result.getMetadata().get("authority.bootstrap.expected.sha256", String.class);
+      OwnedBootstrapDiagnostics.Reason mismatch;
+      try {
+        mismatch =
+            stageComponent(
+                service.exportAsset(
+                    result.getResourceUrn(),
+                    KlabAsset.KnowledgeClass.COMPONENT,
+                    mediaType,
+                    Parameters.create(),
+                    scope),
+                plugin.toPath(),
+                expectedHash,
+                approvedSha256);
       } catch (Exception e) {
         reportOwnedBootstrapFailure(OwnedBootstrapDiagnostics.Phase.COMPONENT_EXPORT, result,
             OwnedBootstrapDiagnostics.Reason.EXCEPTION, e);
@@ -3445,37 +3450,15 @@ public class ComponentRegistry {
         scope.error(visible);
         return false;
       }
-      // Bootstrap adds a descriptor-vetted content pin; verify before executing plugin code.
-      var expectedHash = result.getMetadata().get("authority.bootstrap.expected.md5", String.class);
-      if (expectedHash != null && !expectedHash.equals(Utils.Files.hash(plugin))) {
-        resourceSet
-            .getNotifications()
-            .add(Notification.error("Authority artifact differs from selected descriptor"));
+      if (mismatch != null) {
+        resourceSet.getNotifications().add(Notification.error(
+            mismatch == OwnedBootstrapDiagnostics.Reason.MD5_MISMATCH
+                ? "Authority artifact differs from selected descriptor"
+                : "Authority artifact differs from approved SHA-256"));
         reportOwnedBootstrapFailure(OwnedBootstrapDiagnostics.Phase.COMPONENT_VERIFY, result,
-            OwnedBootstrapDiagnostics.Reason.MD5_MISMATCH, null);
+            mismatch, null);
         return false;
       }
-      var approvedSha256 =
-          result.getMetadata().get("authority.bootstrap.expected.sha256", String.class);
-      if (approvedSha256 != null)
-        try (var input = new java.io.FileInputStream(plugin)) {
-          if (!approvedSha256.equals(
-              org.apache.commons.codec.digest.DigestUtils.sha256Hex(input))) {
-            resourceSet
-                .getNotifications()
-                .add(Notification.error("Authority artifact differs from approved SHA-256"));
-            reportOwnedBootstrapFailure(OwnedBootstrapDiagnostics.Phase.COMPONENT_VERIFY, result,
-                OwnedBootstrapDiagnostics.Reason.SHA256_MISMATCH, null);
-            return false;
-          }
-        } catch (IOException failure) {
-          reportOwnedBootstrapFailure(OwnedBootstrapDiagnostics.Phase.COMPONENT_VERIFY, result,
-              OwnedBootstrapDiagnostics.Reason.EXCEPTION, failure);
-          resourceSet
-              .getNotifications()
-              .add(Notification.error("Cannot verify approved authority artifact SHA-256"));
-          return false;
-        }
       var installation =
           installComponent(
               plugin,
@@ -3521,6 +3504,41 @@ public class ComponentRegistry {
     componentManager.startPlugins();
 
     return true;
+  }
+
+  /** Close the entire transfer and verify both descriptor pins before exposing a loadable JAR. */
+  static OwnedBootstrapDiagnostics.Reason stageComponent(
+      java.io.InputStream input, java.nio.file.Path destination, String expectedHash,
+      String approvedSha256) throws IOException {
+    java.nio.file.Path staged = null;
+    try {
+      try (input) {
+        staged = Files.createTempFile(destination.toAbsolutePath().getParent(), ".component-", ".part");
+        Files.copy(input, staged, StandardCopyOption.REPLACE_EXISTING);
+      }
+      if (expectedHash != null && !expectedHash.equals(Utils.Files.hash(staged.toFile()))) {
+        return OwnedBootstrapDiagnostics.Reason.MD5_MISMATCH;
+      }
+      if (approvedSha256 != null) {
+        try (var bytes = Files.newInputStream(staged)) {
+          if (!approvedSha256.equals(org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes))) {
+            return OwnedBootstrapDiagnostics.Reason.SHA256_MISMATCH;
+          }
+        }
+      }
+      try {
+        Files.move(staged, destination, StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING);
+      } catch (AtomicMoveNotSupportedException unavailable) {
+        Files.move(staged, destination, StandardCopyOption.REPLACE_EXISTING);
+      }
+      staged = null;
+      return null;
+    } finally {
+      if (staged != null) {
+        Files.deleteIfExists(staged);
+      }
+    }
   }
 
   private void reportOwnedBootstrapFailure(OwnedBootstrapDiagnostics.Phase phase,

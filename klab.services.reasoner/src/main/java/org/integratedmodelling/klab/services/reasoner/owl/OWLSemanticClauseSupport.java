@@ -375,18 +375,22 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
   private boolean disjoint(Set<OWLClassExpression> constraints, Runnable checkpoint) {
     checkpoint.run();
     if (hierarchy != null && hierarchy.usable(owl)) {
-      for (var axiom : hierarchy.disjoint(checkpoint)) {
-        checkpoint.run();
-        long matched =
-            axiom.stream()
-                .filter(
-                    bound ->
-                        constraints.stream()
-                            .anyMatch(c -> specializes(c, bound, new HashSet<>(), checkpoint)))
-                .count();
-        if (matched > 1) return true;
-      }
-      return false;
+      // Check manager membership on entry and exit of this read-only scan. Nested
+      // specializations still observe the change listener and cancellation checkpoints.
+      return hierarchy.query(() -> {
+        for (var axiom : hierarchy.disjoint(checkpoint)) {
+          checkpoint.run();
+          long matched =
+              axiom.stream()
+                  .filter(
+                      bound ->
+                          constraints.stream()
+                              .anyMatch(c -> specializes(c, bound, new HashSet<>(), checkpoint)))
+                  .count();
+          if (matched > 1) return true;
+        }
+        return false;
+      }, checkpoint);
     }
     for (var ontology : owl.manager.getOntologies())
       for (var axiom : ontology.getAxioms(AxiomType.DISJOINT_CLASSES)) {
@@ -449,14 +453,54 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
     }
   }
 
+  /**
+   * Full asserted walks of named owners always start with inherited=true and a fresh visited
+   * set. They are independent of the query root. Keep the two query-specific filters and the
+   * DL proof outside this cache. Only complete walks are retained under the OWL monitor.
+   */
+  static final class BoundGraph {
+    final OWLOntology root;
+    final BoundAxiomIndex index;
+    private final Map<OWLClass, List<Bound>> walks = new HashMap<>();
+    private List<OWLEntity> propertyKeys;
+    private int records;
+
+    BoundGraph(OWLOntology root, BoundAxiomIndex index) {
+      this.root = root;
+      this.index = index;
+    }
+
+    void bindProperties(BoundPropertyMemo properties) {
+      // The k.LAB name mapping can change independently of an OWL axiom edit.
+      var keys = new ArrayList<OWLEntity>(PROPERTIES.size() + 1);
+      for (String name : PROPERTIES.values()) {
+        var property = properties.property(name);
+        keys.add(property == null ? null : property.getOWLEntity());
+      }
+      var applies = properties.property(NS.APPLIES_TO_PROPERTY);
+      keys.add(applies == null ? null : applies.getOWLEntity());
+      if (!keys.equals(propertyKeys)) {
+        walks.clear();
+        records = 0;
+        propertyKeys = keys;
+      }
+    }
+
+    void remember(OWLClass owner, List<Bound> complete) {
+      if (walks.size() < 4096 && records + complete.size() <= 16384) {
+        walks.put(owner, complete);
+        records += complete.size();
+      }
+    }
+  }
+
   private List<Bound> computeBounds(OWLClass root, boolean applicabilityOnly, Runnable checkpoint) {
     var previous = propertyMemos.get();
     var previousAxioms = assertedAxioms.get();
     try (var properties = new BoundPropertyMemo(owl)) {
       propertyMemos.set(properties);
-      assertedAxioms.set(
-          BoundAxiomIndex.build(
-              owl.manager, this::marked, checkpoint, properties::verifyUnchanged));
+      var graph = owl.boundGraph(properties.root, checkpoint, properties::verifyUnchanged);
+      assertedAxioms.set(graph.index);
       var result = new ArrayList<Bound>();
       visit(root, false, new HashSet<>(), result, checkpoint);
       // Prove inheritance only for owners that contribute bounds. Enumerating the full
@@ -477,20 +521,32 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
           // subclasshood of names in unrelated manager ontologies.
           if (applicabilityOnly) result.removeIf(bound -> !bound.applicability());
           var established = new HashSet<>(result);
+          var outside = outsideReasonerScope(properties, checkpoint);
+          if (outside != null) graph.bindProperties(properties);
+          var candidates = new LinkedHashMap<OWLClass, List<Bound>>();
           for (var owner : owl.reasonerClassSignature()) {
             checkpoint.run();
             if (owner.isOWLThing() || owner.equals(root)) continue;
-            var inherited = new ArrayList<Bound>();
-            visit(owner, true, new HashSet<>(), inherited, checkpoint);
-            // Only owners contributing a requested bound can affect the result.
-            if (applicabilityOnly) inherited.removeIf(bound -> !bound.applicability());
-            if (!established.containsAll(inherited)
-                && entails(
-                    owl.manager.getOWLDataFactory().getOWLSubClassOfAxiom(root, owner))) {
-              established.addAll(inherited);
-              result.addAll(inherited);
+            var edges = graph.index.parents(owner);
+            if (edges.isEmpty()) continue;
+            boolean mayDelegate = outside != null && !outside.contains(owner);
+            // With only named parents the owner cannot introduce its own restriction.
+            // Each parent is checked separately, including sources in an equivalence cycle.
+            if (mayDelegate && onlyNamedParents(edges, root)) continue;
+            List<Bound> inherited = outside == null ? null : graph.walks.get(owner);
+            if (inherited == null) {
+              var complete = new ArrayList<Bound>();
+              visit(owner, true, new HashSet<>(), complete, checkpoint);
+              inherited = List.copyOf(complete);
+              if (outside != null) graph.remember(owner, inherited);
             }
+            // Only owners contributing a requested bound can affect the result.
+            if (applicabilityOnly) inherited = inherited.stream().filter(Bound::applicability).toList();
+            if (established.containsAll(inherited)) continue;
+            if (mayDelegate && coveredByParents(owner, root, inherited, established)) continue;
+            candidates.put(owner, inherited);
           }
+          addInferredBounds(root, candidates, established, result, outside != null, checkpoint);
         }
       }
       var computed =
@@ -510,6 +566,70 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
       if (previous == null) propertyMemos.remove();
       else propertyMemos.set(previous);
     }
+  }
+
+  private void addInferredBounds(OWLClass root, Map<OWLClass, List<Bound>> candidates,
+      Set<Bound> established, List<Bound> result, boolean pinned, Runnable checkpoint) {
+    var factory = owl.manager.getOWLDataFactory();
+    // If root is a subclass of any individual owner, it must be a subclass of their
+    // union. A negative DL answer therefore rules out every owner in one operation.
+    // A positive answer proves nothing about individual members (including for an
+    // unsatisfiable root). Keep every individual proof and its own provenance then.
+    if (pinned && candidates.size() >= 8) {
+      checkpoint.run();
+      var union = factory.getOWLObjectUnionOf(candidates.keySet());
+      if (!entails(factory.getOWLSubClassOfAxiom(root, union))) return;
+    }
+    for (var entry : candidates.entrySet()) {
+      checkpoint.run();
+      var inherited = entry.getValue();
+      if (!established.containsAll(inherited)
+          && entails(factory.getOWLSubClassOfAxiom(root, entry.getKey()))) {
+        established.addAll(inherited);
+        result.addAll(inherited);
+      }
+    }
+  }
+
+  // The asserted walk covers the whole manager. Only delegate across edges known to
+  // the flushed backend, under the same change/import fence as the bounds themselves.
+  private Set<OWLClass> outsideReasonerScope(BoundPropertyMemo snapshot, Runnable checkpoint) {
+    if (!owl.hasPinnedBufferingReasoner()
+        || !(snapshot.reasoner instanceof org.semanticweb.HermiT.Reasoner dl)
+        || !dl.getPendingChanges().isEmpty()
+        || snapshot.root.getOWLOntologyManager() != snapshot.manager) return null;
+    var imports = Collections.newSetFromMap(new IdentityHashMap<OWLOntology, Boolean>());
+    snapshot.root.importsClosure().forEach(imports::add);
+    var outside = new HashSet<OWLClass>();
+    for (var ontology : snapshot.ontologies) {
+      checkpoint.run();
+      if (!imports.contains(ontology)) outside.addAll(ontology.getClassesInSignature());
+    }
+    return outside;
+  }
+
+  // If root <= owner then root <= each asserted named parent. The signature loop
+  // tests those parents independently with exactly the same inherited provenance.
+  private static boolean onlyNamedParents(List<BoundAxiomIndex.Edge> edges, OWLClass root) {
+    for (var edge : edges)
+      if (!(edge.parent() instanceof OWLClass parent) || parent.isOWLThing() || parent.equals(root))
+        return false;
+    return true;
+  }
+
+  // Even in a cycle we keep the check at every source of a new restriction. Retain
+  // the full walk for compound edges and parents excluded from the signature loop.
+  private boolean coveredByParents(
+      OWLClass owner, OWLClass root, List<Bound> inherited, Set<Bound> established) {
+    var source = owner.getIRI().toString();
+    for (var bound : inherited)
+      if (source.equals(bound.source()) && !established.contains(bound)) return false;
+    for (var edge : assertedAxioms.get().parents(owner)) {
+      if (edge.parent() instanceof OWLObjectIntersectionOf) return false;
+      if (edge.parent() instanceof OWLClass parent && (parent.isOWLThing() || parent.equals(root)))
+        return false;
+    }
+    return true;
   }
 
   private void visit(
@@ -605,7 +725,7 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
     // A union in the superclass hierarchy does not assert either branch individually.
   }
 
-  private boolean marked(OWLAxiom axiom) {
+  static boolean marked(OWLAxiom axiom) {
     return axiom
         .annotations()
         .anyMatch(

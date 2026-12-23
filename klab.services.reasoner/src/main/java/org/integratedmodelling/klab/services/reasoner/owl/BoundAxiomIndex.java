@@ -5,9 +5,8 @@ import java.util.function.Predicate;
 import org.semanticweb.owlapi.model.*;
 
 /**
- * Immutable asserted edges for one bounds computation. The caller holds the OWL monitor and owns
- * the mutation/import/backend fence from before construction until bounds publication. This is
- * scratch space, not a semantic answer cache: every owner retains its own traversal and DL checks.
+ * Immutable asserted edges for an unchanged ontology graph. The caller owns the OWL monitor
+ * and the mutation, import and backend checks for the lifetime of the index.
  */
 final class BoundAxiomIndex {
   record Edge(OWLClassExpression parent, boolean semantic) {}

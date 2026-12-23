@@ -18,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.integratedmodelling.common.diagnostics.DocumentValidationTrace;
+import org.integratedmodelling.common.distribution.LocalInstanceImpl;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.IntelligentMap;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
@@ -32,6 +33,7 @@ import org.integratedmodelling.klab.api.configuration.Setting;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.data.Version;
+import org.integratedmodelling.klab.api.engine.distribution.Distribution;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalArgumentException;
 import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
@@ -1880,10 +1882,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       return true;
     }
 
-    var ret = candidatePublication && candidateRuntime.status().acceptedGeneration() > 0;
+    var status = candidatePublication ? candidateRuntime.status() : null;
+    var ret = candidatePublication && status.acceptedGeneration() > 0;
     if (candidatePublication) setOperational(ret);
     Worldview discovered;
     try {
+      if (candidatePublication && status.inputGeneration() == 0 && !ret
+          && awaitingLocalResources()) return false;
       discovered = WorldviewSources.discover(serviceScope());
     } catch (RuntimeException failure) {
       serviceScope().warn("Worldview discovery failed: " + failure.getMessage());
@@ -1906,6 +1911,43 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       ret = true;
     }
     return ret;
+  }
+
+  private static final Duration LOCAL_RESOURCES_GRACE = Duration.ofMinutes(4);
+  private final long serviceCreated = System.nanoTime();
+  private File startupRunDirectory;
+
+  // Only scheduled, initial local discovery may defer a remote bootstrap. Never
+  // sleep on the service monitor, delay reloads, or trust a stale launcher file.
+  boolean awaitingLocalResources() {
+    if (System.nanoTime() - serviceCreated >= LOCAL_RESOURCES_GRACE.toNanos()
+        || !Utils.URLs.isLocalHost(getUrl())) return false;
+    var providers = serviceScope().getServices(ResourcesService.class);
+    boolean remote = false;
+    for (var provider : providers) {
+      if (!Utils.URLs.isLocalHost(provider.getUrl())) {
+        remote = true;
+      } else {
+        var status = provider.status();
+        if (status != null && status.isAvailable()) return false;
+      }
+    }
+    if (!remote) return false;
+    try {
+      if (startupRunDirectory == null)
+        startupRunDirectory = SettingsImpl.forEngine().get(Setting.RUN_DIRECTORY, File.class);
+      return localResourcesStarting(startupRunDirectory, System.currentTimeMillis());
+    } catch (java.io.IOException | RuntimeException unavailable) {
+      // The launcher is an optional hint. Discovery itself remains authoritative.
+      return false;
+    }
+  }
+
+  static boolean localResourcesStarting(File runDirectory, long now) throws java.io.IOException {
+    var start = LocalInstanceImpl.runningServiceStart(runDirectory, Distribution.Product.Type.RESOURCES_SERVICE);
+    if (start.isEmpty()) return false;
+    long age = now - start.getAsLong();
+    return age >= 0 && age < LOCAL_RESOURCES_GRACE.toMillis();
   }
 
   @Override

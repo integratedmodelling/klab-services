@@ -38,16 +38,49 @@ public final class WorldviewSources {
         .toList();
     var views = new ArrayList<Worldview>();
     var seen = new HashSet<String>();
+    var projects = new HashSet<String>();
+    int indexed = 0;
     for (var provider : providers) {
       var status = provider.status();
       if (status == null || !status.isAvailable() || !provider.capabilities(scope).isWorldviewProvider()) continue;
       var identity = Objects.toString(provider.serviceId(), provider.getUrl().toExternalForm());
       if (seen.add(identity)) {
         var user = scope instanceof UserScope owner ? owner : null;
-        views.addAll(routingOnly ? provider.listWorldviewHeaders(user) : provider.list(Worldview.class, user));
+        if (routingOnly) {
+          views.addAll(provider.listWorldviewHeaders(user));
+          continue;
+        }
+        // A lower-priority copy of an already selected project contributes no
+        // sources, bindings or diagnostics. Keep its header for composition, but
+        // always fetch complete documents for any provider that could contribute.
+        while (indexed < views.size()) {
+          var view = views.get(indexed++);
+          if (Objects.equals(views.getFirst().getUrn(), view.getUrn()))
+            projects.addAll(projectNames(view));
+        }
+        if (!projects.isEmpty()) {
+          var headers = provider.listWorldviewHeaders(user);
+          if (!headers.isEmpty() && headers.stream().allMatch(header ->
+              Objects.equals(views.getFirst().getUrn(), header.getUrn())
+                  && projects.containsAll(projectNames(header)))) {
+            views.addAll(headers);
+            continue;
+          }
+        }
+        views.addAll(provider.list(Worldview.class, user));
       }
     }
     return compose(views);
+  }
+
+  private static Set<String> projectNames(Worldview view) {
+    var names = new HashSet<String>();
+    if (view.getMetadata().get(Worldview.PROJECT_SOURCES) instanceof Map<?, ?> manifest)
+      for (var project : manifest.keySet())
+        if (project instanceof String name) names.add(name);
+    for (var ontology : view.getOntologies()) names.add(ontology.getProjectName());
+    for (var strategy : view.getObservationStrategies()) names.add(strategy.getProjectName());
+    return names;
   }
 
   /** Inputs are in provider precedence order; each describes a complete provider snapshot. */

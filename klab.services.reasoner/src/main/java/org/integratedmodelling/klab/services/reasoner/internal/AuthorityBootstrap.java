@@ -327,6 +327,13 @@ public final class AuthorityBootstrap {
     return new Plan(List.copyOf(components),resources,digest(JSON.valueToTree(revisions).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
   }
 
+  private static void traceCapture(String configuration, String input, CandidateTrace.Reason reason) {
+    // Both values are existing cache digests. Never inspect or serialize a provider for tracing.
+    if (CandidateTrace.enabled())
+      CandidateTrace.emit(CandidateTrace.Event.PERSISTENT_CAPTURE, CandidateTrace.job(), -1, -1,
+          configuration, input, reason);
+  }
+
   private static CapturedAuthorityCatalog produce(Path root, Map<String,byte[]> core, Worldview source,
       Scope owner, Plan plan, CandidatePublicationCoordinator.Cancellation cancellation) throws Exception {
     boolean localBootstrap = AuthorityComponentResolver.localBootstrapScope(owner);
@@ -345,6 +352,7 @@ public final class AuthorityBootstrap {
     cancellation.checkpoint();
     var cached = store.exact();
     if (cached != null && source.getAuthorityBindings().stream().allMatch(cached::supports)) {
+      traceCapture(configuration, input, CandidateTrace.Reason.EXACT_CAPTURE);
       if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
       return cached;
     }
@@ -355,15 +363,18 @@ public final class AuthorityBootstrap {
       var prior = new PersistentAuthorityStore(persistent, legacy, input).exact();
       if (prior != null && source.getAuthorityBindings().stream().allMatch(prior::supports)) {
         store.save(prior);
+        traceCapture(configuration, input, CandidateTrace.Reason.LEGACY_CAPTURE);
         if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
         return prior;
       }
     }
     var previous = store.previous();
     if (previous != null && source.getAuthorityBindings().stream().allMatch(previous::supports)) {
+      traceCapture(configuration, input, CandidateTrace.Reason.REFRESH_CAPTURE);
       if (localBootstrap) warnCachedStartup(owner, "a verified local authority capture");
       return refresh(root, core, source, owner, previous, store, cancellation);
     }
+    traceCapture(configuration, input, CandidateTrace.Reason.NEW_CAPTURE);
     Files.createDirectories(root);var job=Files.createTempDirectory(root,"capture-");
     var knowledge=Files.createDirectories(job.resolve("knowledge"));var state=Files.createDirectories(job.resolve("data/services/reasoner"));
     ReasonerService actor=null;

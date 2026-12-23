@@ -37,6 +37,103 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Local worldview startup, 23 December 2026
+
+The [follow-up publication benchmark and Resources profile](STARTUP_VALIDATION_2026-12-23.md)
+use the later 12:48 distribution, after the first set of changes below.
+The [controlled comparison](CONTROLLED_STARTUP_2026-12-23.md) repeats publication
+with fixed CPU affinity and compares indexed discovery against a full classpath scan.
+The [workspace profile](WORKSPACE_LOADING_2026-12-23.md) separates language setup,
+parsing, dependency ordering and validation, with a second series using the standard timer.
+
+The reference was the Java 21 develop distribution built at 08:40 on 23 December,
+commit `609b56b0f`. The comparison used the same distribution with the modified
+classes first on the classpath. Neither run restarted the user's services. Other
+service activity and local tests varied during the measurements. Treat elapsed
+times as observations on this machine and use the work counts for regression checks.
+
+**Publication replay.** One Resources snapshot contained 26 ontologies and two
+strategies from `imod`. Both versions used the same five OWL files, seven validated
+authority configurations, captured responses and pinned codelist repository commit.
+Each JVM ran a warm-up and three fresh private compiler builds. The candidate ran
+first. Earlier sandbox runs that stopped while materializing provider responses
+were discarded. Each build checked all 28 documents, performed a final classification and
+returned `VALID` with zero diagnostics. Supplier discovery, first-time provider
+capture and service launch were outside the timed interval.
+
+| Publication measurement | Reference | Candidate |
+| --- | ---: | ---: |
+| Warm wall time, median (range), s | 238.55 (146.94–304.38) | 139.82 (126.03–154.42) |
+| Warm build-thread CPU, median (range), s | 198.16 (139.16–232.89) | 108.77 (108.36–115.91) |
+| Warm description reconciliation, median (range), s | 70.01 (34.10–81.47) | 14.15 (9.76–18.94) |
+| First build, wall / build-thread CPU, s | 306.40 / 230.34 | 153.68 / 131.25 |
+| Entailment requests / misses per build | 166,193 / 127,610 | 99,404 / 61,335 |
+| Satisfiability checks / actual flushes / reasoner creations | 2,272 / 130 / 1 | 2,272 / 130 / 1 |
+| Staged nodes / edges / definitions / universal bounds | 911 / 995 / 79 / 156 | 911 / 995 / 79 / 156 |
+
+The warm median decreased by 41.4%. The ranges overlap. The original build's
+last trial, when fewer other tasks were running, took 146.94 s. The repeatable
+result was 66,789 fewer entailment requests and 66,275 fewer misses per build.
+The publication timings used the OWL changes alone over the packaged Reasoner.
+The separate discovery trial exercised the HTTP and provider selection changes.
+
+The disjointness scan shares one guarded hierarchy query. The unclassified
+HermiT path can leave inherited restrictions to their named parents only when
+the flushed reasoner covers those edges. A new restriction at the owner, a
+compound edge, a skipped parent or an assertion outside the import closure keeps
+the original check. `TargetedBoundDiscoveryTest` compares complete bound records
+with full classification and checks which owner queries are avoided.
+
+**Watcher and discovery.** The Windows watcher saw a JGit fast-forward from
+`b6df082` to `ba4ade9` in throwaway checkouts of the nine changed source and
+strategy files. With callbacks held until after checkout, the warm median fell
+from 18 events (16–18) to nine (9–9). Deletes delivered for existing replacements
+fell from nine (8–9) to zero. All four candidate checkouts reported one update for
+`chemistry.kwv`. Manager tests also cover delayed events, real deletion, invalid
+replacement and restoration with the original import still present.
+
+Two loopback providers served identical projects through the HTTP clients and
+Resources controllers. The selected owner retained all documents and the other
+provider contributed only project routing information. A field comparison of the
+composed snapshots matched after ignoring iteration order only within semantic
+type sets. Both providers checked the caller-visible view on every poll.
+
+| Discovery per poll | Reference | Candidate |
+| --- | ---: | ---: |
+| First response bodies combined, bytes | 5,493,996 | 2,760,383 |
+| Warm response bodies combined, bytes | 5,493,996 | 13,385 |
+| Warm requests / full downloads | 2 / 2 | 2 / 0 |
+| Warm median (range), ms | 1,370 (1,305–1,656) | 480 (440–1,027) |
+
+A routing header cannot certify unchanged source. For service discovery, an
+upgraded Resources server first authorizes and validates the complete response,
+then compares its exact JSON representation with the client's ETag. Only a
+matching 304 can reuse the previous response body. Each decode gets fresh objects.
+User-scoped requests keep their own authorization path. Older servers can keep
+returning full responses.
+
+**Reproduction.** [CapturedWorldviewProfile](../tools/validation/CapturedWorldviewProfile.java)
+takes a trusted fixture directory and the local authority Git repository. The
+fixture holds the original single-view Resources list response in `world.json`,
+a verified `catalog.json`, the exact repository commit in `ref.txt` and the OWL
+files under `knowledge/`. Keep provider data private. Use the same input bytes
+and JVM flags for both runs, separate disposable homes and the corresponding
+Reasoner distribution in `$reasoner`. The local reference snapshot had SHA-256
+`ae63ce76d95d8fdfeabb9d0377fa2a1d58d0a92db97523c135a5be404fa917ad` for the
+worldview and `3523a01e5691b622b7db6681bde7c685211c7854cc737478bdc9a39fedfd44c6`
+for the authority catalog.
+
+```powershell
+javac -proc:none -cp "$reasoner/*" -d "$scratch" tools/validation/CapturedWorldviewProfile.java
+java -Xmx2g "-Duser.home=$scratch" "-Djava.io.tmpdir=$scratch" "-Dklab.reasoner.traceCandidate=true" -cp "$scratch;$reasoner/*" org.integratedmodelling.klab.services.reasoner.internal.CapturedWorldviewProfile "$fixture" "$repository"
+```
+
+On a live restart, `-Dklab.reasoner.traceCandidate=true` also records
+`PERSISTENT_CAPTURE`. Its reason distinguishes an exact match, a verified legacy
+match, a refresh or a new capture. Compare the configuration and provider input
+digests across restarts. The isolated timings do not predict the duration of a
+cold authority bootstrap.
+
 ### Parameterized resource types, 21 December 2026
 
 The table component needs a saved numeric resource to return an object descriptor for

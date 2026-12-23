@@ -496,7 +496,7 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
                 ? CandidateTrace.Reason.SAME_KEY_RETRY
                 : CandidateTrace.Reason.NEW_KEY);
       if (force || Objects.equals(key, submittedKey)) factory.retryBootstrapFailures();
-      coordinator.invalidate();
+      coordinator.beginPreflight();
       return new PreflightAttempt(owned, key, coordinator.status().inputGeneration(), true);
     }
   }

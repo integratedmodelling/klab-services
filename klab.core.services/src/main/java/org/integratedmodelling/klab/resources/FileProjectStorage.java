@@ -15,7 +15,6 @@ import org.eclipse.jgit.internal.storage.file.FileRepository;
 import org.eclipse.jgit.lib.Ref;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.authentication.CRUDOperation;
-import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.collections.Triple;
 import org.integratedmodelling.klab.api.data.RepositoryState;
 import org.integratedmodelling.klab.api.exceptions.KlabIOException;
@@ -770,7 +769,7 @@ public class FileProjectStorage implements ProjectStorage {
     private final File rootDirectory;
     private final BiConsumer<File, WatchEvent.Kind<?>> action;
     private final AtomicBoolean stop = new AtomicBoolean(false);
-    private static final Map<WatchKey, Path> keyPathMap = new HashMap<>();
+    private final Map<WatchKey, Path> keyPathMap = new HashMap<>();
 
     public FileWatcher(File rootDirectory, BiConsumer<File, WatchEvent.Kind<?>> actionOnChange) {
       this.rootDirectory = rootDirectory;
@@ -785,8 +784,6 @@ public class FileProjectStorage implements ProjectStorage {
       stop.set(true);
     }
 
-    Set<File> timestamp = new HashSet<>();
-
     @Override
     public void run() {
       try (WatchService watcher = FileSystems.getDefault().newWatchService()) {
@@ -794,10 +791,11 @@ public class FileProjectStorage implements ProjectStorage {
         registerDirectory(watcher, path);
         while (!isStopped()) {
 
-          // intercepts double events within same cycle
-          Set<Pair<File, WatchEvent.Kind<?>>> events = new HashSet<>();
-
           WatchKey key = watcher.take();
+          // Let a checkout or atomic save settle before draining this directory's events.
+          // A single MODIFY is meaningful too. Do not depend on a second timestamp event.
+          Thread.sleep(250);
+          Map<File, WatchEvent.Kind<?>> events = new LinkedHashMap<>();
           for (WatchEvent<?> event : key.pollEvents()) {
 
             WatchEvent.Kind<?> kind = event.kind();
@@ -810,26 +808,26 @@ public class FileProjectStorage implements ProjectStorage {
               Thread.yield();
               continue;
             } else {
-              var file = new File(keyPathMap.get(key) + File.separator + filename.toFile());
-              // modification affect both content and timestamp, so we ignore the first
-              if (kind != StandardWatchEventKinds.ENTRY_MODIFY || timestamp.contains(file)) {
-                events.add(Pair.of(file, kind));
-                timestamp.remove(file);
-              } else {
-                // somehow this gives it enough time to intercept the second event every time
-                Thread.sleep(50);
-                timestamp.add(file);
-              }
-            }
-            boolean valid = key.reset();
-            if (!valid) {
-              break;
+              var file = keyPathMap.get(key).resolve(filename).toFile();
+              // Keep the first structural event. DELETE then CREATE is a replacement,
+              // CREATE then MODIFY is a new document. Final existence is checked below.
+              events.merge(file, kind, (first, next) ->
+                  first == StandardWatchEventKinds.ENTRY_MODIFY ? next : first);
             }
           }
-          Thread.sleep(250);
-
-          for (var event : events) {
-            action.accept(event.getFirst(), event.getSecond());
+          if (!key.reset()) keyPathMap.remove(key);
+          for (var event : events.entrySet()) {
+            var file = event.getKey();
+            var kind = event.getValue();
+            // A replace can span more than one watch batch. Never announce a delete
+            // for a replacement already present, or a create for a vanished file.
+            if (Files.notExists(file.toPath())) {
+              kind = StandardWatchEventKinds.ENTRY_DELETE;
+            } else if (kind == StandardWatchEventKinds.ENTRY_DELETE) {
+              if (!Files.isRegularFile(file.toPath())) continue;
+              kind = StandardWatchEventKinds.ENTRY_MODIFY;
+            }
+            action.accept(file, kind);
           }
         }
       } catch (Throwable e) {
@@ -840,8 +838,8 @@ public class FileProjectStorage implements ProjectStorage {
 
     private void registerDirectory(WatchService watcher, Path path) throws IOException {
 
-      // TODO remove aux directories like .git
-      if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+      if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+          || ".git".equals(String.valueOf(path.getFileName()))) {
         return;
       }
       WatchKey key =

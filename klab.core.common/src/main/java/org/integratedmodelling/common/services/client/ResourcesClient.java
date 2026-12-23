@@ -46,6 +46,9 @@ import org.integratedmodelling.klab.rest.ResourceContextualizationRequest;
 
 public class ResourcesClient extends BaseServiceClient implements ResourcesService {
 
+  private final Utils.Http.Client.CollectionValidator worldviewPoll =
+      new Utils.Http.Client.CollectionValidator();
+
   @Override
   public <T> T info(String urn, KnowledgeClass assetClass, Class<T> infoClass, UserScope scope) {
     if (infoClass == String.class
@@ -683,6 +686,12 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
 
   @Override
   public <T extends KlabAsset> List<T> list(Class<T> assetClass, UserScope scope) {
+    // User requests never share a representation. Legacy providers ignore the
+    // opt-in parameter and simply return the full list on every request.
+    if (assetClass == Worldview.class && scope == null)
+      return client.withResourceSupplierScope(null).revalidateCollection(
+          worldviewPoll, ServicesAPI.RESOURCES.LIST, assetClass,
+          "knowledgeClass", KnowledgeClass.WORLDVIEW, "worldviewPoll", true);
     return client
         .withResourceSupplierScope(scope)
         .getCollection(

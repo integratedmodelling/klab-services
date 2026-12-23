@@ -116,6 +116,29 @@ class WorldviewSourcesTest {
     assertThrows(IllegalArgumentException.class, () -> WorldviewSources.compose(List.of(local, remote)));
   }
 
+  @Test void shadowedProviderNeedsOnlyHeadersUntilItOwnsAProject() throws Exception {
+    var local = view("local");
+    var selected = ontology(local, "upper", "base");
+    var remote = view("remote");
+    ontology(remote, "upper", "base");
+    ontology(remote, "upper", "chemistry");
+    var scope = Mockito.mock(ServiceScope.class);
+    var r = provider(scope, remote, "https://192.0.2.10/resources");
+    var l = provider(scope, local, "http://127.0.0.1:8092/resources");
+    Mockito.when(scope.getServices(ResourcesService.class)).thenReturn(List.of(r, l));
+    Mockito.when(r.listWorldviewHeaders(null))
+        .thenAnswer(call -> List.of(WorldviewImpl.routingHeader(remote)));
+    assertEquals(List.of(selected), WorldviewSources.discover(scope).getOntologies());
+    selected.getImportedOntologies().add("chemistry");
+    assertThrows(IllegalArgumentException.class, () -> WorldviewSources.discover(scope));
+    Mockito.verify(r, Mockito.never()).list(Worldview.class, null);
+    selected.getImportedOntologies().clear();
+    var added = ontology(remote, "new-project", "earth", "base");
+    assertEquals(List.of(selected, added), WorldviewSources.discover(scope).getOntologies());
+    Mockito.verify(r).list(Worldview.class, null);
+    Mockito.verify(l, Mockito.times(3)).list(Worldview.class, null);
+  }
+
   @Test void routingHeadersSelectTheSameOwnersAndCheckTheSameImports() {
     var local = view("local");
     ontology(local, "base-project", "base");

@@ -19,7 +19,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EStructuralFeature;
@@ -801,7 +803,7 @@ public class WorkspaceManager {
           .computeIfAbsent(workspaceName, k -> new LinkedHashSet<>())
           .add(projectName);
 
-      var storage = new FileProjectStorage(projectHome, projectName, this::handleFileChange);
+      var storage = new FileProjectStorage(projectHome, projectName, this::handleWatchedChange);
 
       ProjectDescriptor descriptor = new ProjectDescriptor();
       descriptor.storage = storage;
@@ -857,11 +859,11 @@ public class WorkspaceManager {
     return ret;
   }
 
-  public ResourceSet resolveWorldview(String urn, Scope scope) {
+  public synchronized ResourceSet resolveWorldview(String urn, Scope scope) {
 
     getWorldview();
 
-    if (_worldview.getUrn().equals(urn)) {
+    if (urn != null && urn.equals(_worldview.getUrn())) {
 
       ResourceSet ret = new ResourceSet();
       _ontologyOrder.forEach(
@@ -958,6 +960,12 @@ public class WorkspaceManager {
 
   class StrategyParser extends Parser<ObservationDocument> {
 
+    StrategyParser() {}
+
+    private StrategyParser(ObservationStandaloneSetup setup) {
+      super(setup::createInjector, setup::register);
+    }
+
     @Inject ObservationGrammarAccess grammarAccess;
 
     public Collection<String> getKeywords() {
@@ -1032,6 +1040,12 @@ public class WorkspaceManager {
   }
 
   class BehaviorParser extends Parser<Behavior> {
+
+    BehaviorParser() {}
+
+    private BehaviorParser(KActorsStandaloneSetup setup) {
+      super(setup::createInjector, setup::register);
+    }
 
     @Override
     protected Injector createInjector() {
@@ -1224,6 +1238,12 @@ public class WorkspaceManager {
   }
 
   static class OntologyParser extends Parser<Ontology> {
+
+    OntologyParser() {}
+
+    private OntologyParser(WorldviewStandaloneSetup setup) {
+      super(setup::createInjector, setup::register);
+    }
     @Inject WorldviewGrammarAccess grammarAccess;
 
     public Collection<String> getKeywords() {
@@ -1253,6 +1273,12 @@ public class WorkspaceManager {
   }
 
   static class KimParser extends Parser<Model> {
+
+    KimParser() {}
+
+    private KimParser(KimStandaloneSetup setup) {
+      super(setup::createInjector, setup::register);
+    }
     @Inject KimGrammarAccess grammarAccess;
 
     public Collection<String> getKeywords() {
@@ -1281,11 +1307,13 @@ public class WorkspaceManager {
     }
   }
 
-  private ObservableParser observableParser = new ObservableParser();
-  private StrategyParser strategyParser = new StrategyParser();
-  private BehaviorParser behaviorParser = new BehaviorParser();
-  private OntologyParser ontologyParser = new OntologyParser();
-  private final KimParser namespaceParser = new KimParser();
+  // All four dependent Xtext setups call ObservableStandaloneSetup.doSetup() first.
+  // Register that prerequisite once, then give each language its own injector and EMF services.
+  private final ObservableParser observableParser = new ObservableParser();
+  private final StrategyParser strategyParser = new StrategyParser(new ObservationStandaloneSetup());
+  private final BehaviorParser behaviorParser = new BehaviorParser(new KActorsStandaloneSetup());
+  private final OntologyParser ontologyParser = new OntologyParser(new WorldviewStandaloneSetup());
+  private final KimParser namespaceParser = new KimParser(new KimStandaloneSetup());
 
   private class ProjectDescriptor {
     String name;
@@ -1411,7 +1439,7 @@ public class WorkspaceManager {
             switch (projectConfiguration.getStorageType()) {
               case FILE ->
                   new FileProjectStorage(
-                      projectConfiguration.getLocalPath(), projectName, this::handleFileChange);
+                      projectConfiguration.getLocalPath(), projectName, this::handleWatchedChange);
               // TODO others
               default -> {
                 scope.error(
@@ -1583,7 +1611,7 @@ public class WorkspaceManager {
         return Collections.emptyList();
       }
 
-      // finish building the ontologies in the given order using a new language validator
+      var declarations = new ConceptIndex();
       TopologicalOrderIterator<String, DefaultEdge> sort =
           new TopologicalOrderIterator<>(dependencyGraph);
       while (sort.hasNext()) {
@@ -1647,7 +1675,7 @@ public class WorkspaceManager {
                   notifications,
                   lastUpdates.get(syntax.getName()));
           preserveDocumentSource(ontology, od.getFirst());
-          validateSemanticAsset(ontology);
+          validateLoadedDocument(ontology, declarations);
           documentURLs.put(ontology.getUrn(), urlCache.get(ontology.getUrn()));
         }
 
@@ -1778,7 +1806,7 @@ public class WorkspaceManager {
         return Collections.emptyList();
       }
 
-      // finish building the ontologies in the given order using a new language validator
+      var declarations = new ConceptIndex();
       TopologicalOrderIterator<String, DefaultEdge> sort =
           new TopologicalOrderIterator<>(dependencyGraph);
       while (sort.hasNext()) {
@@ -1843,7 +1871,7 @@ public class WorkspaceManager {
                   lastUpdates.get(syntax.getUrn()));
           applyModelVisibility(namespace);
           preserveDocumentSource(namespace, od.getFirst());
-          validateSemanticAsset(namespace);
+          validateLoadedDocument(namespace, declarations);
           documentURLs.put(namespace.getUrn(), urlCache.get(namespace.getUrn()));
         }
 
@@ -2023,6 +2051,7 @@ public class WorkspaceManager {
     if (_observationStrategyDocuments == null) {
       _observationStrategyDocuments = new ArrayList<>();
       _observationStrategyDocumentMap = new HashMap<>();
+      var declarations = new ConceptIndex();
 
       for (var pd : projectDescriptors.values()) {
         if (pd.externalProject == null) {
@@ -2066,7 +2095,7 @@ public class WorkspaceManager {
                   var document =
                       LanguageAdapter.INSTANCE.adaptStrategies(
                           syntax, pd.name, notifications, timestamp);
-                  validateSemanticAsset(document);
+                  validateLoadedDocument(document, declarations);
                   _observationStrategyDocuments.add(document);
                   _observationStrategyDocumentMap.put(document.getUrn(), document);
                   documentURLs.put(document.getUrn(), strategyUrl);
@@ -2229,7 +2258,7 @@ public class WorkspaceManager {
 
         projectName = Utils.Git.clone(projectUrl, workspace, false, scope);
         if (projectHome.exists()) {
-          ret = new FileProjectStorage(projectHome, projectName, this::handleFileChange);
+          ret = new FileProjectStorage(projectHome, projectName, this::handleWatchedChange);
         }
 
       } else if (projectUrl.startsWith("http")) {
@@ -2248,7 +2277,7 @@ public class WorkspaceManager {
 
         var file = Utils.URLs.getFileForURL(projectUrl);
         if (file.isDirectory()) {
-          ret = new FileProjectStorage(file, projectName, this::handleFileChange);
+          ret = new FileProjectStorage(file, projectName, this::handleWatchedChange);
         } else if (Utils.Files.JAVA_ARCHIVE_EXTENSIONS.contains(
             Utils.Files.getFileExtension(file))) {
           projectName = org.integratedmodelling.klab.resources.ProjectArchiveIO.projectName(file.toPath());
@@ -2257,7 +2286,7 @@ public class WorkspaceManager {
           var directory = org.integratedmodelling.klab.resources.ProjectArchiveIO.importProject(
               file.toPath(), BaseService.getConfigurationSubdirectory(startupOptions, "workspaces").toPath());
           projectName = directory.getFileName().toString();
-          ret = new FileProjectStorage(directory.toFile(), projectName, this::handleFileChange);
+          ret = new FileProjectStorage(directory.toFile(), projectName, this::handleWatchedChange);
         }
       }
     } catch (Throwable t) {
@@ -2339,9 +2368,21 @@ public class WorkspaceManager {
    */
   public List<ResourceSet> handleFileChange(
       String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes) {
-    var result = applyFileChanges(project, changes);
-    if (documentDeletionListener != null && !result.isEmpty()
-        && changes.stream().anyMatch(change -> change.getSecond() == CRUDOperation.DELETE)) {
+    return handleFileChange(project, changes, false);
+  }
+
+  void handleWatchedChange(
+      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes) {
+    handleFileChange(project, changes, true);
+  }
+
+  private List<ResourceSet> handleFileChange(
+      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes,
+      boolean watched) {
+    var result = applyFileChanges(project, changes, watched);
+    if (documentDeletionListener != null && result.stream().anyMatch(set ->
+        org.integratedmodelling.common.utils.Utils.Resources.collectChanges(set).stream()
+            .anyMatch(resource -> resource.getOperation() == CRUDOperation.DELETE))) {
       documentDeletionListener.accept(project, result);
     }
     return result;
@@ -2351,12 +2392,61 @@ public class WorkspaceManager {
     documentDeletionListener = listener;
   }
 
+  // loadWorkspace owns this monitor through snapshot synchronization and ingestion.
+  // A queued checkout notification can therefore arrive *after* loading is false.
+  // Reconcile against the actual source and the document loaded for this project.
+  private Triple<ProjectStorage.ResourceType, CRUDOperation, URL> reconcileWorldviewChange(
+      String project, Triple<ProjectStorage.ResourceType, CRUDOperation, URL> change, boolean watched) {
+    var type = change.getFirst();
+    if ((type != ProjectStorage.ResourceType.ONTOLOGY && type != ProjectStorage.ResourceType.STRATEGY)
+        || (!watched && change.getSecond() != CRUDOperation.DELETE)
+        || change.getThird() == null || !"file".equals(change.getThird().getProtocol())) return change;
+    var descriptor = projectDescriptors == null ? null : projectDescriptors.get(project);
+    if (descriptor == null || !(descriptor.storage instanceof FileProjectStorage storage)) return change;
+    var url = change.getThird();
+    var urn = storage.getDocumentUrn(type, url);
+    if (urn == null) return change;
+    Map<String, ? extends KlabDocument<?>> index = type == ProjectStorage.ResourceType.ONTOLOGY
+        ? _ontologyMap : _observationStrategyDocumentMap;
+    KlabDocument<?> current = index == null ? null : index.get(urn);
+    if (current != null && !project.equals(current.getProjectName())) {
+      // Never remove another project's canonical entry for a duplicate name.
+      if (change.getSecond() == CRUDOperation.DELETE) return null;
+      return change;
+    }
+    var path = java.nio.file.Path.of(java.net.URI.create(url.toExternalForm()));
+    if (java.nio.file.Files.notExists(path)) {
+      if (!watched) return change;
+      return current == null ? null : Triple.of(type, CRUDOperation.DELETE, url);
+    }
+    if (!java.nio.file.Files.isRegularFile(path)) return null;
+    if (current == null) return Triple.of(type, CRUDOperation.CREATE, url);
+    try {
+      if (java.nio.file.Files.readString(path).equals(current.getSourceCode())) return null;
+    } catch (IOException failure) {
+      scope.error(failure);
+      return null;
+    }
+    return Triple.of(type, CRUDOperation.UPDATE, url);
+  }
+
   private synchronized List<ResourceSet> applyFileChanges(
-      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes) {
+      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes,
+      boolean watched) {
 
     if (loading.get()) {
       return Collections.emptyList();
     }
+    try {
+      return processFileChanges(project, changes, watched);
+    } finally {
+      loading.set(false);
+    }
+  }
+
+  private List<ResourceSet> processFileChanges(
+      String project, List<Triple<ProjectStorage.ResourceType, CRUDOperation, URL>> changes,
+      boolean watched) {
     // File-watcher echoes must not turn a deferred save into automatic validation.
     changes = changes.stream().filter(change -> deferredDocuments == null || deferredDocuments.values().stream()
         .noneMatch(pending -> pending.project().equals(project)
@@ -2369,6 +2459,10 @@ public class WorkspaceManager {
       changes = changes.stream().filter(change -> change.getFirst() != ProjectStorage.ResourceType.ONTOLOGY).toList();
       if (changes.isEmpty()) return rejectedResults;
     }
+
+    changes = changes.stream().map(change -> reconcileWorldviewChange(project, change, watched))
+        .filter(Objects::nonNull).toList();
+    if (changes.isEmpty()) return rejectedResults;
 
     /*
     populate the resource set changes in order of workspace affected
@@ -2433,8 +2527,18 @@ public class WorkspaceManager {
           switch (newAsset) {
             case KimNamespace ns -> replaceAndIndex(ns);
             case KActorsBehavior ns -> replaceAndIndex(ns);
-            case KimObservationStrategyDocument ns -> replaceAndIndex(ns);
-            case KimOntology ns -> replaceAndIndex(ns);
+            case KimObservationStrategyDocument strategy -> {
+              replaceAndIndex(strategy);
+              documentURLs.put(strategy.getUrn(), change.getThird());
+            }
+            case KimOntology ontology -> {
+              replaceAndIndex(ontology);
+              documentURLs.put(ontology.getUrn(), change.getThird());
+              if (_worldviewOntologies.stream().noneMatch(o -> o.getUrn().equals(ontology.getUrn())))
+                _worldviewOntologies.add(ontology);
+              if (!ontology.isInactive()) languageValidationScope.addNamespace(ontology);
+              mustRecomputeOrder = true;
+            }
             default -> {}
           }
           newAssets.add(newAsset);
@@ -2597,8 +2701,7 @@ public class WorkspaceManager {
         for (var strategies : getStrategyDocuments()) {
           if (affectedStrategies.contains(strategies.getUrn())) {
             var descriptor = addToResultSet(strategies, Workspace.EXTERNAL_WORKSPACE_URN, result);
-            if (_worldviewOntologies.stream()
-                .anyMatch(ont -> newAsset.getUrn().equals(ont.getUrn()))) {
+            if (supportsProjectOntologies(strategies.getProjectName())) {
               worldviewChange.getObservationStrategies().add(descriptor);
             }
           }
@@ -2616,16 +2719,13 @@ public class WorkspaceManager {
       for (KimOntology oldOntology : _ontologyOrder) {
         if (affectedOntologies.contains(oldOntology.getUrn())) {
 
-          boolean isWorldview =
-              _worldviewOntologies.stream().anyMatch(o -> newAsset.getUrn().equals(o.getUrn()));
-
           this.languageValidationScope.clearNamespace(oldOntology.getUrn());
           var newOntology =
               oldOntology.getUrn().equals(newAsset.getUrn())
                   ? newAsset
                   : loadOntology(
                       documentURLs.get(oldOntology.getUrn()), oldOntology.getProjectName());
-          this.languageValidationScope.addNamespace((KimOntology) newOntology);
+          if (!newOntology.isInactive()) this.languageValidationScope.addNamespace((KimOntology) newOntology);
           newDocuments.add(newOntology);
         }
       }
@@ -2665,7 +2765,7 @@ public class WorkspaceManager {
                   _worldviewOntologies.stream()
                       .map(o -> o.getUrn().equals(document.getUrn()) ? ontology : o)
                       .collect(toList());
-              _worldview.setOntologies(_worldviewOntologies);
+              if (_worldview != null) _worldview.setOntologies(_worldviewOntologies);
             }
             _ontologyOrder =
                 _ontologyOrder.stream()
@@ -2693,18 +2793,35 @@ public class WorkspaceManager {
                     .map(o -> o.getUrn().equals(document.getUrn()) ? strategies : o)
                     .collect(toList());
             _observationStrategyDocumentMap.put(strategies.getUrn(), strategies);
-            _worldview.setObservationStrategies(_observationStrategyDocuments);
+            if (_worldview != null) _worldview.setObservationStrategies(_observationStrategyDocuments);
           }
           default -> throw new KlabIllegalStateException("can't deal with " + document);
         }
       }
 
       if (!newDocuments.contains(newAsset)) {
-        addToResultSet(newAsset, projectDescriptor.workspace, result)
-            .setOperation(CRUDOperation.CREATE);
+        var created = addToResultSet(newAsset, Workspace.EXTERNAL_WORKSPACE_URN, result);
+        created.setOperation(CRUDOperation.CREATE);
+        if (newAsset instanceof KimOntology) worldviewChange.getOntologies().add(created);
+        if (newAsset instanceof KimObservationStrategyDocument
+            && supportsProjectOntologies(newAsset.getProjectName()))
+          worldviewChange.getObservationStrategies().add(created);
       }
     }
 
+    // A structural change can restore a previously missing import or change the root.
+    // Rebuild the validated snapshot from canonical documents in dependency order.
+    if (changes.stream().anyMatch(change ->
+        (watched || change.getSecond() == CRUDOperation.CREATE)
+            && (change.getFirst() == ProjectStorage.ResourceType.ONTOLOGY
+                || change.getFirst() == ProjectStorage.ResourceType.STRATEGY))) {
+      if (mustRecomputeOrder) {
+        var names = _worldviewOntologies.stream().map(KimOntology::getUrn).collect(Collectors.toSet());
+        _worldviewOntologies = _ontologyOrder.stream()
+            .filter(ontology -> names.contains(ontology.getUrn())).collect(toList());
+      }
+      _worldview = null;
+    }
     this.loading.set(false);
 
     if (manifestChanged) refreshWorldviewMembership();
@@ -2900,6 +3017,7 @@ public class WorkspaceManager {
     documentURLs.remove(deletedUrn);
 
     if (change.getFirst() == ProjectStorage.ResourceType.ONTOLOGY) {
+      if (previous != null && languageValidationScope != null) languageValidationScope.clearNamespace(deletedUrn);
       boolean worldviewOntology =
           _worldviewOntologies.stream().anyMatch(o -> o.getUrn().equals(deletedUrn));
       _worldviewOntologies =
@@ -3134,7 +3252,10 @@ public class WorkspaceManager {
     TopologicalOrderIterator<String, DefaultEdge> sort =
         new TopologicalOrderIterator<>(dependencyGraph);
     while (sort.hasNext()) {
-      documents.add(documentMap.get(sort.next()));
+      // Imports can be supplied by a different project or genuinely unresolved.
+      // Keep the import on its owner for validation, never add a null document.
+      var document = documentMap.get(sort.next());
+      if (document != null) documents.add(document);
     }
   }
 
@@ -3857,8 +3978,14 @@ public class WorkspaceManager {
    * deliberately does not call the public lazy-loading accessors while a workspace is being loaded.
    */
   private <T extends KlabDocument<?>> T validateSemanticAsset(T asset) {
+    return validateLoadedDocument(asset, null);
+  }
+
+  private <T extends KlabDocument<?>> T validateLoadedDocument(T asset, ConceptIndex declarations) {
     if (asset instanceof KimOntology ontology) validateOntologyProject(ontology);
-    return syntaxOnly != null && syntaxOnly.get() ? asset : validateSemanticAsset(asset, this::resolveKimReference);
+    if (syntaxOnly != null && syntaxOnly.get()) return asset;
+    return validateSemanticAsset(asset, (urn, type, context) ->
+        resolveKimReference(urn, type, context, declarations));
   }
 
   private KimOntology duplicateOntology(String urn, String project, String source, long timestamp,
@@ -3924,7 +4051,8 @@ public class WorkspaceManager {
   }
 
   private Object resolveKimReference(
-      String urn, KlabAsset.KnowledgeClass knowledgeClass, KimObservableVisitor.Context context) {
+      String urn, KlabAsset.KnowledgeClass knowledgeClass, KimObservableVisitor.Context context,
+      ConceptIndex declarations) {
     if (urn == null || urn.isBlank()) {
       return null;
     }
@@ -3938,7 +4066,7 @@ public class WorkspaceManager {
           matchingDocument(
               document, urn, KimObservationStrategyDocument.class, _observationStrategyDocumentMap);
       case MODEL, DEFINITION -> resolveNamespaceStatement(urn, document, knowledgeClass);
-      case CONCEPT, CONCEPT_STATEMENT -> resolveConceptStatement(urn, document);
+      case CONCEPT, CONCEPT_STATEMENT -> resolveConceptStatement(urn, document, declarations);
       default -> null;
     };
   }
@@ -4007,16 +4135,45 @@ public class WorkspaceManager {
     return false;
   }
 
-  private KimConceptStatement resolveConceptStatement(String urn, KlabDocument<?> current) {
+  /**
+   * One bulk validation pass over stable declaration trees. Keep separate indexes by document
+   * identity so the current document still wins and the visible ontology order stays live as
+   * dependencies are loaded. Neither misses nor validation results survive the pass.
+   */
+  static final class ConceptIndex {
+    private final Map<KimOntology, Map<String, KimConceptStatement>> byOntology =
+        new IdentityHashMap<>();
+
+    KimConceptStatement find(KimOntology ontology, String urn) {
+      return byOntology.computeIfAbsent(ontology, ConceptIndex::index).get(urn);
+    }
+
+    private static Map<String, KimConceptStatement> index(KimOntology ontology) {
+      var names = new HashMap<String, KimConceptStatement>();
+      for (var statement : ontology.getStatements()) add(names, ontology.getUrn(), statement);
+      return names;
+    }
+
+    private static void add(Map<String, KimConceptStatement> names, String namespace,
+        KimConceptStatement statement) {
+      // Match the depth-first search, including aliases and duplicates in invalid documents.
+      names.putIfAbsent(statement.getUrn(), statement);
+      names.putIfAbsent(namespace + ":" + statement.getUrn(), statement);
+      for (var child : statement.getChildren()) add(names, namespace, child);
+    }
+  }
+
+  private KimConceptStatement resolveConceptStatement(
+      String urn, KlabDocument<?> current, ConceptIndex declarations) {
     if (current instanceof KimOntology ontology) {
-      var ret = findConceptStatement(ontology, urn);
+      var ret = findConceptStatement(ontology, urn, declarations);
       if (ret != null) {
         return ret;
       }
     }
     if (_ontologyMap != null) {
       for (var ontology : _ontologyMap.values()) {
-        var ret = findConceptStatement(ontology, urn);
+        var ret = findConceptStatement(ontology, urn, declarations);
         if (ret != null) {
           return ret;
         }
@@ -4025,7 +4182,9 @@ public class WorkspaceManager {
     return null;
   }
 
-  private KimConceptStatement findConceptStatement(KimOntology ontology, String urn) {
+  private KimConceptStatement findConceptStatement(
+      KimOntology ontology, String urn, ConceptIndex declarations) {
+    if (declarations != null) return declarations.find(ontology, urn);
     for (var statement : ontology.getStatements()) {
       var ret = findConceptStatement(statement, ontology.getUrn(), urn);
       if (ret != null) {
@@ -4804,6 +4963,13 @@ public class WorkspaceManager {
       createInjector().injectMembers(this);
     }
 
+    /** Used only after the workspace has registered the shared Observable grammar. */
+    private Parser(Supplier<Injector> create, Consumer<Injector> register) {
+      var injector = create.get();
+      register.accept(injector);
+      injector.injectMembers(this);
+    }
+
     protected abstract Injector createInjector();
 
     public T parse(InputStream input, List<Notification> errors) {
@@ -4853,7 +5019,7 @@ public class WorkspaceManager {
    *     be negotiated across multiple results when merging.
    * @return
    */
-  public Worldview getWorldview() {
+  public synchronized Worldview getWorldview() {
 
     // Source changes invalidate this snapshot. Do not re-log the same validation failures
     // for every reasoner discovery poll while the user is correcting them.

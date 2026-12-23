@@ -35,6 +35,25 @@ class AcceptedSemanticRuntimePreflightTest {
   }
   private AcceptedSemanticRuntime runtime(){return new AcceptedSemanticRuntime(factory,clock::get);}
 
+  @Test void firstPreflightIsPendingAndOnlySupersedingWorkReportsCancellation() {
+    try (var runtime = runtime()) {
+      var first = runtime.beginPreflight(world("first"), scope);
+      assertTrue(first.retry());
+      assertEquals(1, runtime.status().inputGeneration());
+      assertEquals(CandidatePublicationCoordinator.LogicalStatus.PENDING,
+          runtime.status().logicalStatus());
+      assertTrue(runtime.status().diagnostics().isEmpty());
+
+      var second = runtime.beginPreflight(world("second"), scope);
+      assertTrue(second.retry());
+      assertFalse(runtime.rejectPreflight(first, errors, scope));
+      assertEquals(CandidatePublicationCoordinator.LogicalStatus.CANCELLED,
+          runtime.status().logicalStatus());
+      assertTrue(runtime.rejectPreflight(second, errors, scope));
+      assertEquals(List.of("invalid source"), runtime.status().diagnostics());
+    }
+  }
+
   @Test void repeatedSamePrincipalRequestsWithDifferentCredentialsDoNotRebuild() throws Exception {
     try (var runtime = runtime()) {
       var source = world("unchanged");

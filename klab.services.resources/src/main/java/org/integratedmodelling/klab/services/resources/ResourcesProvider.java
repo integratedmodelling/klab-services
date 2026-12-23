@@ -236,6 +236,7 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   public ResourcesProvider(ServiceScope scope, ServiceStartupOptions options) {
 
     super(scope, Type.RESOURCES, options);
+    long phaseStart = Boolean.getBoolean("klab.resources.traceStartup") ? System.nanoTime() : 0L;
     try {
       var directory = getConfigurationDirectory(options).toPath();
       this.resourceLicensePresets =
@@ -247,9 +248,11 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
       throw new java.io.UncheckedIOException("Cannot initialize Resources persistence", e);
     }
     this.resourcesKbox = resourcesDatabase.kbox();
+    phaseStart = startupPhase(phaseStart, "persistence");
     this.workspaceManager =
         new WorkspaceManager(
             scope, getStartupOptions(), this, this.resourcesKbox, this::resolveRemoteProject);
+    phaseStart = startupPhase(phaseStart, "workspace");
     this.resourcesDatabase.setWorkspaceMonitor(workspaceManager);
     this.resourceManager = new ResourceManager(this.resourcesKbox, this);
     this.workflowManager = new WorkflowManager(this.resourcesKbox, resourceReviewEnabled());
@@ -273,10 +276,48 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
                     org.integratedmodelling.klab.api.lang.kactors.KActorsBehavior.class))));
 
     ServiceConfiguration.INSTANCE.setMainService(this);
+    phaseStart = startupPhase(phaseStart, "workflowAndRegistry");
+
+    var index = getConfigurationDirectory(options).toPath().resolve("cache/instance-packages.json");
+    registerInstances(index, phaseStart != 0L);
+    phaseStart = startupPhase(phaseStart, "instanceDiscovery");
+
+    this.kbox = ModelCatalogs.create(this, options);
+    phaseStart = startupPhase(phaseStart, "modelCatalog");
 
     /*
-    Find out any Instance-annotated classes before we read anything
+    initialize the plugin system to handle components
      */
+    getComponentRegistry()
+        .initializeComponents(
+            this.workspaceManager.getConfiguration(),
+            getConfigurationSubdirectory(options, "components"));
+    phaseStart = startupPhase(phaseStart, "components");
+
+    // load predefined runtime libraries
+    getComponentRegistry()
+        .loadExtensions(
+            "org.integratedmodelling.klab.runtime.libraries",
+            "org.integratedmodelling.klab.services.resources.library");
+    startupPhase(phaseStart, "extensions");
+  }
+
+  private void registerInstances(java.nio.file.Path index, boolean trace) {
+    String[] packages;
+    try {
+      var result = InstanceDiscovery.discover(index, new io.github.classgraph.ClassGraph());
+      if (trace) {
+        Logging.INSTANCE.info("RESOURCES_INSTANCES artifacts=" + result.artifacts()
+            + " reused=" + result.reused() + " classFilesRead=" + result.classFilesRead()
+            + " bytesHashed=" + result.bytesHashed() + " packages=" + result.packages().size());
+      }
+      if (result.packages().isEmpty()) return;
+      packages = result.packages().toArray(String[]::new);
+    } catch (java.io.IOException | RuntimeException failure) {
+      // No handler has run yet. Recover the original all-package discovery on any scan failure.
+      Logging.INSTANCE.warn("Cannot index instance annotations, scanning the full classpath", failure);
+      packages = new String[0];
+    }
     scanPackages(
         (annotation, annotated) -> {
           if (!LanguageAdapter.INSTANCE.registerInstanceClass(annotation, annotated)) {
@@ -296,23 +337,14 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
                         Notification.Level.Error));
           }
         },
-        Instance.class);
+        Instance.class, packages);
+  }
 
-    this.kbox = ModelCatalogs.create(this, options);
-
-    /*
-    initialize the plugin system to handle components
-     */
-    getComponentRegistry()
-        .initializeComponents(
-            this.workspaceManager.getConfiguration(),
-            getConfigurationSubdirectory(options, "components"));
-
-    // load predefined runtime libraries
-    getComponentRegistry()
-        .loadExtensions(
-            "org.integratedmodelling.klab.runtime.libraries",
-            "org.integratedmodelling.klab.services.resources.library");
+  private static long startupPhase(long start, String phase) {
+    if (start == 0L) return 0L;
+    long elapsed = System.nanoTime() - start;
+    Logging.INSTANCE.info("RESOURCES_STARTUP phase=" + phase + " elapsedNanos=" + elapsed);
+    return System.nanoTime();
   }
 
   public Project resolveRemoteProject(String projectId) {

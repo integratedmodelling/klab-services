@@ -159,12 +159,35 @@ public class OWL {
 
   private final com.github.benmanes.caffeine.cache.Cache<ClauseBoundsKey, List<OWLSemanticClauseSupport.Bound>> clauseBounds =
       com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(2_000).recordStats().build();
+  private OWLSemanticClauseSupport.BoundGraph boundGraph;
 
   private void clearInferenceAnswers() {
+    boundGraph = null;
     entailments.invalidateAll(); satisfiability.invalidateAll();
     hierarchyAnswers.invalidateAll(); equivalenceAnswers.invalidateAll(); specializationAnswers.invalidateAll();
     specializationParents.invalidateAll();
     clauseBounds.invalidateAll();
+  }
+
+  /** Shared only within this actor's unchanged manager, ontology objects, imports and backend. */
+  synchronized OWLSemanticClauseSupport.BoundGraph boundGraph(
+      OWLOntology root, Runnable checkpoint, Runnable verifyUnchanged) {
+    requireAvailableClosure();
+    prepareSpecializationCache();
+    checkpoint.run();
+    verifyUnchanged.run();
+    if (boundGraph == null || boundGraph.root != root) {
+      long before = inferenceRevision.get();
+      var index = BoundAxiomIndex.build(
+          manager, OWLSemanticClauseSupport::marked, checkpoint, verifyUnchanged);
+      prepareSpecializationCache();
+      verifyUnchanged.run();
+      if (before != inferenceRevision.get())
+        throw new java.util.ConcurrentModificationException("Ontology changed during bound indexing");
+      boundGraph = new OWLSemanticClauseSupport.BoundGraph(root, index);
+      boundIndexBuilds++;
+    }
+    return boundGraph;
   }
 
   synchronized List<OWLSemanticClauseSupport.Bound> clauseBounds(OWLClass root, boolean applicabilityOnly,
@@ -304,7 +327,7 @@ public class OWL {
       flushRequests,
       actualFlushes,
       satisfiabilityQueries,
-      entailmentQueries;
+      entailmentQueries, boundIndexBuilds;
 
   /**
    * Private compilation suppresses partial-graph DL queries until the complete candidate exists.
@@ -322,6 +345,8 @@ public class OWL {
 
   public synchronized Map<String, Long> compilationMetrics() {
     return Map.of(
+        "boundIndexBuilds",
+        boundIndexBuilds,
         "reasonerCreations",
         reasonerCreations,
         "flushRequests",

@@ -88,6 +88,8 @@ class SemanticValidationPublicationTest {
     var state = new SemanticValidationState(); state.settle(7, true);
     field(reasoner, "semanticValidationState", state);
     field(reasoner, "knowledgeRevision", new AtomicLong(7));
+    field(reasoner, "enclosedPredicateRoots", new java.util.concurrent.ConcurrentHashMap<>());
+    reasoner.indexer = mock(org.integratedmodelling.klab.indexing.Indexer.class);
     field(reasoner, "knowledgeReady", true);
     field(reasoner, "consistent", new AtomicBoolean(true));
     field(reasoner, "authorityBindings", bindings);

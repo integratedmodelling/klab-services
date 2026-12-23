@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -191,18 +192,26 @@ public abstract class LocalInstanceImpl implements LocalInstance {
       if (!type.isService()) {
         continue;
       }
-      var pidFile = runDirectory.toPath().resolve(type.getId() + ".pid");
-      try {
-        var fields = Files.readString(pidFile, StandardCharsets.UTF_8).trim().split(":");
-        if (fields.length == 3 && type.getId().equals(fields[1])
-            && isSameProcess(Long.parseLong(fields[0]), Long.parseLong(fields[2]))) {
-          running.add(type);
-        }
-      } catch (java.nio.file.NoSuchFileException | NumberFormatException ignored) {
-        // A stopped process can remove the file while the check is running.
-      }
+      if (runningServiceStart(runDirectory, type).isPresent()) running.add(type);
     }
     return running;
+  }
+
+  /** Launch time in epoch milliseconds, verified against the live process to reject stale PIDs. */
+  public static OptionalLong runningServiceStart(File runDirectory, Distribution.Product.Type type)
+      throws IOException {
+    if (!type.isService()) return OptionalLong.empty();
+    var pidFile = runDirectory.toPath().resolve(type.getId() + ".pid");
+    try {
+      var fields = Files.readString(pidFile, StandardCharsets.UTF_8).trim().split(":");
+      if (fields.length == 3 && type.getId().equals(fields[1])) {
+        long start = Long.parseLong(fields[2]);
+        if (isSameProcess(Long.parseLong(fields[0]), start)) return OptionalLong.of(start);
+      }
+    } catch (java.nio.file.NoSuchFileException | NumberFormatException ignored) {
+      // A stopped process can remove the file while the check is running.
+    }
+    return OptionalLong.empty();
   }
 
   private static boolean isSameProcess(long expectedPid, Long expectedStartMillis) {

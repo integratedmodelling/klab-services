@@ -14,6 +14,50 @@ import org.junit.jupiter.api.Test;
 
 class WorldviewDiscoveryTest {
   @Test
+  void startupPreferenceExpiresAndRejectsStalePidFiles(@org.junit.jupiter.api.io.TempDir java.nio.file.Path run)
+      throws Exception {
+    var file = run.resolve("resources.pid");
+    var process = ProcessHandle.current();
+    long start = process.info().startInstant().orElseThrow().toEpochMilli();
+    assertFalse(ReasonerService.localResourcesStarting(run.toFile(), start));
+    java.nio.file.Files.writeString(file, process.pid() + ":resources:" + (start - 1));
+    assertFalse(ReasonerService.localResourcesStarting(run.toFile(), start));
+    java.nio.file.Files.writeString(file, process.pid() + ":resources:" + start);
+    assertTrue(ReasonerService.localResourcesStarting(run.toFile(), start + 70_000));
+    assertFalse(ReasonerService.localResourcesStarting(run.toFile(), start + 240_000));
+  }
+
+  @Test
+  void remoteSubmissionWaitsOnlyWhileTheLocalLauncherIsStarting() throws Exception {
+    var reasoner = mock(ReasonerService.class, CALLS_REAL_METHODS);
+    var scope = mock(ServiceScope.class);
+    var runtime = mock(org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime.class);
+    var field = ReasonerService.class.getDeclaredField("candidateRuntime");
+    field.setAccessible(true);
+    field.set(reasoner, runtime);
+    when(runtime.status()).thenReturn(new org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.Status(
+        0, 0, org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.BeanStatus.NOT_CHECKED,
+        org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.LogicalStatus.NOT_RUN,
+        java.util.Map.of(), java.util.Map.of(), List.of(), List.of()));
+    when(reasoner.serviceScope()).thenReturn(scope);
+    doNothing().when(reasoner).setOperational(anyBoolean());
+    doReturn(true, false).when(reasoner).awaitingLocalResources();
+    var remote = mock(ResourcesService.class);
+    when(remote.getUrl()).thenReturn(URI.create("https://remote.example/resources").toURL());
+    when(scope.getServices(ResourcesService.class)).thenReturn(List.of(remote));
+    var status = new ServiceStatusImpl();
+    status.setAvailable(true);
+    when(remote.status()).thenReturn(status);
+    var capabilities = mock(ResourcesService.Capabilities.class);
+    when(remote.capabilities(scope)).thenReturn(capabilities);
+    when(capabilities.isWorldviewProvider()).thenReturn(true);
+    assertFalse(reasoner.checkWorldview());
+    verify(remote, never()).list(Worldview.class, null);
+    assertFalse(reasoner.checkWorldview());
+    verify(remote).list(Worldview.class, null);
+  }
+
+  @Test
   void duplicateChangeEventUsesIngestionGateWithoutInvalidatingCandidate() throws Exception {
     var reasoner = mock(ReasonerService.class, CALLS_REAL_METHODS);
     var scope = mock(org.integratedmodelling.klab.api.scope.UserScope.class);
