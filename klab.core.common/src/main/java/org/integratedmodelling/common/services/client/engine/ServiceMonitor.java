@@ -3,6 +3,7 @@ package org.integratedmodelling.common.services.client.engine;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -46,6 +47,8 @@ public class ServiceMonitor {
       List.of(KlabService.Type.RESOURCES, KlabService.Type.REASONER,
           KlabService.Type.RUNTIME, KlabService.Type.RESOLVER);
 
+  private static final long GRACEFUL_SHUTDOWN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(40);
+
   private final AtomicBoolean processShutdownMonitorRunning = new AtomicBoolean();
 
   private final Map<BaseServiceClient, KlabService.ServiceStatus> clients =
@@ -56,6 +59,7 @@ public class ServiceMonitor {
       Collections.synchronizedList(new ArrayList<>());
   private EngineStatusImpl lastRecordedStatus = EngineStatusImpl.inop();
   private final Map<KlabService.Type, LocalInstance> serviceInstances = new ConcurrentHashMap<>();
+  private CompletableFuture<Void> localShutdown;
   private Boolean lastLocalProcessesStopped;
   private final Settings settings;
   private boolean handleAMQPService = false;
@@ -620,9 +624,17 @@ public class ServiceMonitor {
   }
 
   public int stopLocalServices() {
+    return stopLocalServices(() -> {});
+  }
 
+  int stopLocalServices(Runnable afterShutdown) {
     var services = clientSnapshot().stream().filter(BaseServiceClient::isLocal).toList();
-    stopLocalServices(services);
+    stopLocalServices(services)
+        .thenRun(afterShutdown)
+        .exceptionally(failure -> {
+          Logging.INSTANCE.error(failure);
+          return null;
+        });
     return services.size();
   }
 
@@ -637,7 +649,7 @@ public class ServiceMonitor {
     }
     var services = clientSnapshot().stream()
         .filter(service -> service.isLocal() && service.isAlive()).toList();
-    return stopLocalServices(services).thenRun(this::stopApplicationAuxiliaryServices);
+    return stopLocalServices(services);
   }
 
   private void restoreInstance(Stack stack, Stack.Tag tag, KlabService.Type type,
@@ -648,15 +660,34 @@ public class ServiceMonitor {
   }
 
   private CompletableFuture<Void> stopLocalServices(List<BaseServiceClient> services) {
-    stoppingLocalServices = true;
-    publishTransitionStatus(true);
     var completed = new CompletableFuture<Void>();
+    synchronized (this) {
+      if (localShutdown != null && !localShutdown.isDone()) {
+        return localShutdown;
+      }
+      localShutdown = completed;
+      stoppingLocalServices = true;
+    }
+    try {
+      publishTransitionStatus(true);
+    } catch (RuntimeException | Error failure) {
+      completed.completeExceptionally(failure);
+      throw failure;
+    }
 
     Thread.ofVirtual()
         .name("klab-local-instance-stop")
         .uncaughtExceptionHandler((thread, failure) -> completed.completeExceptionally(failure))
         .start(
             () -> {
+              var instances = new EnumMap<KlabService.Type, LocalInstance>(KlabService.Type.class);
+              for (var type : PRIMARY_TYPES) {
+                var instance = serviceInstances.get(type);
+                if (instance != null) {
+                  instances.put(type, instance);
+                }
+              }
+              Set<LocalInstance> acknowledged = ConcurrentHashMap.newKeySet();
               var shutdownThreads = new ArrayList<Thread>();
               for (var service : services) {
                 shutdownThreads.add(
@@ -665,7 +696,12 @@ public class ServiceMonitor {
                         .start(
                             () -> {
                               try {
-                                service.requestShutdown();
+                                if (service.requestShutdown()) {
+                                  var instance = instances.get(KlabService.Type.classify(service));
+                                  if (instance != null) {
+                                    acknowledged.add(instance);
+                                  }
+                                }
                               } catch (Throwable throwable) {
                                 Logging.INSTANCE.error(throwable);
                               }
@@ -680,25 +716,35 @@ public class ServiceMonitor {
                 }
               }
 
-              for (var service : new ArrayList<>(serviceInstances.values())) {
-
-                if (!Distribution.Product.Type.PRIMARY_SERVICES.contains(
-                    service.getProduct().getType())) {
-                  continue;
-                }
-
+              // The shutdown endpoint acknowledges before the server drains its HTTP requests.
+              waitForGracefulShutdown(acknowledged);
+              for (var instance : instances.values()) {
                 try {
-                  service.stop();
+                  if (!acknowledged.contains(instance) || instance.isAlive()) {
+                    instance.stop();
+                  }
                 } catch (Throwable throwable) {
                   Logging.INSTANCE.error(throwable);
                 }
               }
               refreshLocalClientStatuses();
               recomputeEngineStatus();
-              recomputeWhenProcessesHaveStopped();
+              stopApplicationAuxiliaryServices();
               completed.complete(null);
             });
     return completed;
+  }
+
+  private static void waitForGracefulShutdown(Set<LocalInstance> instances) {
+    long deadline = System.nanoTime() + GRACEFUL_SHUTDOWN_TIMEOUT_NANOS;
+    while (System.nanoTime() < deadline && instances.stream().anyMatch(LocalInstance::isAlive)) {
+      try {
+        Thread.sleep(100);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 
   /**
