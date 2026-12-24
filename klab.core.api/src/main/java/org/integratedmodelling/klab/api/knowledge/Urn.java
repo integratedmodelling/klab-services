@@ -31,8 +31,10 @@ public class Urn implements Serializable {
 
   public static final String SINGLE_PARAMETER_KEY = "value";
 
+  private static final String RESOURCE_PATH = "[A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z_][A-Za-z0-9_-]*)*";
   public static final Pattern URN_RESOURCE_PATTERN =
-      Pattern.compile("[A-z]+:[A-z]+:[A-z]+:[A-z]+(#.+)?");
+      Pattern.compile("(?:urn:klab:)?(?:" + RESOURCE_PATH + ":){3}" + RESOURCE_PATH
+          + "(?:[@:][^\\s:#]+)?(?:#.+)?");
   public static final Pattern URN_KIM_OBJECT_PATTERN = Pattern.compile("[a-z]+(\\.[a-z]+)+");
   public static final Pattern URN_CONCEPT_PATTERN = Pattern.compile("[a-z]+:[A-Z]+");
 
@@ -220,7 +222,7 @@ public class Urn implements Serializable {
       return Type.REMOTE_URL;
     } else if (urn.contains("/:") && !urn.contains(" ")) {
       return Type.URL;
-    } else if (URN_RESOURCE_PATTERN.matcher(urn).find()) {
+    } else if (URN_RESOURCE_PATTERN.matcher(urn).matches()) {
       return Type.RESOURCE;
     } else if (URN_KIM_OBJECT_PATTERN.matcher(urn).find()) {
       return Type.KIM_OBJECT;

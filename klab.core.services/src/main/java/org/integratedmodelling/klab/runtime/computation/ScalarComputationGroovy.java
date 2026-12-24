@@ -358,13 +358,13 @@ public class ScalarComputationGroovy implements ScalarComputation {
       // Disambiguate KeyScanner.add(null) from Groovy's Iterator extension overloads.
       codeInfo.getMainCodeBlocks().add(targetType == Storage.Type.KEYED
           ? "(org.integratedmodelling.klab.api.knowledge.Concept) (" + result + ")" : result);
+      // A resource can supply numeric self to a keyed output. The input scanner owns
+      // its type, while in-place scalar assignments still peek at the output.
       if (scalarBuffers.containsKey(Dataflow.SELF_ID))
         codeInfo
             .getBodyInitializationStatements()
-            .add(
-                "def priorSelfBuffer = ("
-                    + getScannerType(targetType)
-                    + ") (scanners.get(\"__prior_self\") ?: scanners.get(\"self\"))\ndef priorSelfIsOutput = priorSelfBuffer.is(selfBuffer)");
+            .add("def priorSelfBuffer = scanners.get(\"__prior_self\") ?: selfBuffer\n"
+                + "def priorSelfIsOutput = priorSelfBuffer.is(selfBuffer)");
 
       for (String var : scalarBuffers.keySet()) {
         var info = scalarBuffers.get(var);

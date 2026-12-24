@@ -74,6 +74,31 @@ class LookupTableLanguageAdapterTest {
   }
 
   @Test
+  void publishedMosaicAndItsDirectClassificationSurviveNamespaceStorage() throws Exception {
+    var prefix = "im.resources-main:eu.land:im.data.global:im-data-global-landcover.";
+    var members = List.of(
+        prefix + "clc2000acc_v2018_20_4326",
+        prefix + "clc2006acc_v2018_20",
+        prefix + "clc2012acc_v2018_20_4326",
+        prefix + "clc2018acc_v2018_20_4326");
+    var mapping = "resources.example:staging:eu.land.legends:imod.corine.latest";
+    var parsed = syntax("""
+        namespace data.land.eu.corine version 1.0 using land;
+        model %s as type of land:LandCover
+          classified according to %s;
+        """.formatted(String.join(",\n      ", members), mapping));
+    var namespace = LanguageAdapter.INSTANCE.adaptNamespace(parsed, "test-project", List.of(), 1L);
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var restored = mapper.readValue(mapper.writeValueAsBytes(namespace), KimNamespace.class);
+    assertEquals(1, restored.getStatements().size());
+    var cover = assertInstanceOf(KimModel.class, restored.getStatements().getFirst());
+    assertEquals(members, cover.getResourceUrns().stream().map(Object::toString).toList());
+    assertTrue(cover.getDependencies().isEmpty());
+    assertEquals(1, cover.getContextualization().size());
+    assertEquals(mapping, cover.getContextualization().getFirst().getMappingReference().invocation());
+  }
+
+  @Test
   void savedMosaicPreservesEveryInvocationInDeclarationOrder() throws Exception {
     var namespace = LanguageAdapter.INSTANCE.adaptNamespace(syntax("""
         private namespace test.mosaic version 1.0;
@@ -285,7 +310,8 @@ class LookupTableLanguageAdapterTest {
       public ConceptDescriptor getConceptDescriptor(String urn) {
         var parts = urn.split(":", 2);
         return new ConceptDescriptor(
-            parts[0], parts[1], urn.equals("test:CoverType") ? SemanticSyntax.Type.IDENTITY
+            parts[0], parts[1], (urn.equals("test:CoverType") || urn.equals("land:LandCover"))
+                ? SemanticSyntax.Type.IDENTITY
                 : SemanticSyntax.Type.QUANTITY, urn, urn, false, false);
       }
 

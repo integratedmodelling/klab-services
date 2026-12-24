@@ -45,7 +45,8 @@ final class ResourceExecution {
   /** Reopen exactly one writer on a scheduled restore, before fetching any catalog members. */
   static int writer(Actuator actuator, long from, long to) {
     int writer = -1;
-    for (int i = 0; i < actuator.getComputation().size(); i++) {
+    int writers = SampledResource.writerCount(actuator);
+    for (int i = 0; i < writers; i++) {
       var span = read(actuator, i).selection().at(from);
       if (span == null || !span.contains(from, to)) continue;
       if (writer != -1) throw new IllegalStateException("Competing resource writers");

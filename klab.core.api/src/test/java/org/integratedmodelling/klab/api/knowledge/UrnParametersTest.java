@@ -4,9 +4,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.junit.jupiter.api.Test;
 
 class UrnParametersTest {
+  @Test void classifiedResourceIncludesAllFourPublishedPaths() {
+    var coordinates = new PublicationCoordinates(
+        "eu.land", "im.data.global", "im-data-global-landcover.clc2000acc_v2018_20_4326");
+    var key = coordinates.urn("im.resources-main");
+    assertEquals("im.resources-main:eu.land:im.data.global:im-data-global-landcover.clc2000acc_v2018_20_4326", key);
+    assertEquals(Urn.Type.RESOURCE, Urn.classify(key));
+    assertEquals(Urn.Type.RESOURCE, Urn.classify("urn:klab:" + key + "@1.0.0#band=1"));
+    assertEquals(Urn.Type.RESOURCE, Urn.classify(key + ":1.0.0"));
+    assertEquals(Urn.Type.RESOURCE, Urn.classify("klab:opendata:eonet:severeStorms"));
+    assertEquals(Urn.Type.KIM_OBJECT, Urn.classify("im.data.global"));
+    assertEquals(Urn.Type.OBSERVABLE, Urn.classify("land:LandCover"));
+  }
+
   @Test void retainedExplicitParametersRoundTripWithoutChangingTheCatalogKey() {
     String key = "klab:opendata:osm:points";
     var urn = Urn.of(key + "#name=A+B&empty=");

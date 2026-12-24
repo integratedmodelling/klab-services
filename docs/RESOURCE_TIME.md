@@ -96,6 +96,12 @@ scheduled plan reopens only the selected producer and, for a mosaic, only the
 selected sample. A stale revision or mismatched selection fails execution.
 Resolve afresh after such a failure.
 
+For a [mosaic with scalar actions](KIM.md#combining-resource-snapshots-and-tiles),
+the leading URN list owns the time selection. The remaining actions run on the
+selected sample at initialization and at each scheduled step. A classification
+reads the current numeric cells even when the previous stored state was a
+category. The complete sequence must cover the request.
+
 ## Providing temporal evidence
 
 An adapter with an encoder can implement a method annotated

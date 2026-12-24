@@ -1,7 +1,9 @@
 package org.integratedmodelling.klab.services.runtime;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
@@ -12,6 +14,7 @@ import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.resources.adapters.ResourceAdapter;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
+import org.integratedmodelling.klab.api.services.runtime.ScalarComputation;
 import org.integratedmodelling.klab.common.data.Instance;
 import org.integratedmodelling.klab.data.AbstractResourceContextualizer;
 import org.integratedmodelling.klab.data.LocalResourceContextualizer;
@@ -23,6 +26,11 @@ import org.integratedmodelling.klab.runtime.storage.TemporalHistory;
 final class MosaicExecutor extends AbstractExecutor {
   private final ResourceMosaic mosaic;
   private final Long initial;
+  private ScalarComputation transform;
+
+  void transform(ScalarComputation computation) {
+    transform = Objects.requireNonNull(computation, "Cannot compile mosaic scalar actions");
+  }
 
   MosaicExecutor(CompiledDataflow.CallDescriptors info, Observation observation,
       Map<String, Observation> dependencies, ContextScope scope, ShardExecution shards,
@@ -46,7 +54,8 @@ final class MosaicExecutor extends AbstractExecutor {
   }
 
   @Override protected List<String> temporalOutputPorts() {
-    return mosaic.temporal() && Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL))
+    return (resourceExecution != null || mosaic.temporal())
+        && Boolean.TRUE.equals(observation.getMetadata().get(TemporalHistory.EPHEMERAL))
         ? List.of(Dataflow.SELF_ID) : List.of();
   }
 
@@ -59,6 +68,14 @@ final class MosaicExecutor extends AbstractExecutor {
       instant = null; // A changing quality starts from the earliest available state.
     if (resourceExecution != null) instant = resourceExecution.selected(event).source();
     var tiles = mosaic.select(instant);
+    if (transform != null) {
+      var output = scanners.get(Dataflow.SELF_ID);
+      var input = samples(tiles, output, (source, buffer) -> read(source, buffer, event, scope, context));
+      if (input == null) return false;
+      var bindings = new HashMap<>(scanners);
+      bindings.put("__prior_self", input);
+      return transform.execute(bindings, event, scope);
+    }
     if (tiles.size() == 1)
       return read(tiles.getFirst().resource(), scanners.get(Dataflow.SELF_ID), event, scope, context);
     if (!(scanners.get(Dataflow.SELF_ID) instanceof Storage.DoubleScanner output))
@@ -94,7 +111,62 @@ final class MosaicExecutor extends AbstractExecutor {
 
   /** Read just the intersecting windows. Write once in the destination's own (possibly masked) order. */
   static boolean compose(List<ResourceMosaic.Tile> tiles, Storage.DoubleScanner output, Read reader) {
+    var input = samples(tiles, output, reader);
+    if (input == null) return false;
+    while (output.hasNext()) output.add(input.currentCell());
+    return true;
+  }
+
+  /** Follow the destination's traversal, including masks. A scalar step consumes the
+   * current sample once before advancing the writable cursor. */
+  private static final class Samples implements Storage.DoubleScanner {
+    private final Storage.Scanner output;
+    private final int width;
+    private final java.util.function.IntToDoubleFunction values;
+    private final long[] xy = new long[2];
+    private long next;
+
+    Samples(Storage.Scanner output, int width, java.util.function.IntToDoubleFunction values) {
+      this.output = output;
+      this.width = width;
+      this.values = values;
+    }
+
+    private double currentCell() {
+      if (width == 0) return values.applyAsDouble(Math.toIntExact(output.position()));
+      output.spatialCoordinates(xy);
+      return values.applyAsDouble(Math.toIntExact(xy[1] * width + xy[0]));
+    }
+    @Override public double peek() {
+      if (next > output.position()) throw new IllegalStateException("Mosaic cell already consumed");
+      return currentCell();
+    }
+    @Override public double get() {
+      double value = peek();
+      next = output.position() + 1;
+      return value;
+    }
+    @Override public boolean hasNext() { return position() < size(); }
+    // A masked destination can skip positions between two consecutive reads.
+    @Override public long position() { return Math.max(next, output.position()); }
+    @Override public long size() { return output.size(); }
+    @Override public Storage.Shard shard() { return output.shard(); }
+    @Override public void add(double value) { throw new UnsupportedOperationException("Read-only mosaic"); }
+    @Override public long nextLong() { throw new UnsupportedOperationException("Use get()"); }
+  }
+
+  private static Samples samples(List<ResourceMosaic.Tile> tiles, Storage.Scanner output, Read reader) {
     var target = ResourceMosaic.Grid.read(output.shard().getGeometry());
+    if (tiles.size() == 1) {
+      var geometry = target == null ? output.shard().getGeometry() : target.geometry();
+      var buffer = NumericResourceBuffer.create(geometry, target == null ? Data.FillCurve.UNSPECIFIED
+          : Data.FillCurve.D2_YX, Storage.DoubleScanner.class);
+      if (!reader.read(tiles.getFirst().resource(), (Storage.DoubleScanner) buffer)) return null;
+      var payload = Instance.newBuilder();
+      buffer.finish(payload);
+      return new Samples(output, target == null ? 0 : Math.toIntExact(target.width()),
+          payload.getDoubleData()::get);
+    }
     if (target == null) throw new IllegalArgumentException("Spatial mosaic needs a target grid");
     int width = Math.toIntExact(target.width());
     double[] values = new double[Math.toIntExact(Math.multiplyExact(target.width(), target.height()))];
@@ -112,7 +184,7 @@ final class MosaicExecutor extends AbstractExecutor {
       var window = new ResourceMosaic.Grid(target.projection(), west, east, south, north, w, h);
       var buffer = NumericResourceBuffer.create(window.geometry(), Data.FillCurve.D2_YX,
           Storage.DoubleScanner.class);
-      if (!reader.read(tile.resource(), (Storage.DoubleScanner) buffer)) return false;
+      if (!reader.read(tile.resource(), (Storage.DoubleScanner) buffer)) return null;
       var payload = Instance.newBuilder();
       buffer.finish(payload);
       var samples = payload.getDoubleData();
@@ -123,11 +195,6 @@ final class MosaicExecutor extends AbstractExecutor {
     }
     if (written != values.length)
       throw new IllegalArgumentException("Requested grid exceeds the spatial mosaic");
-    var xy = new long[2];
-    while (output.hasNext()) {
-      output.spatialCoordinates(xy);
-      output.add(values[Math.toIntExact(xy[1] * width + xy[0])]);
-    }
-    return true;
+    return new Samples(output, width, i -> values[i]);
   }
 }

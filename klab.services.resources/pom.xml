@@ -72,7 +72,7 @@
         <dependency>
             <groupId>org.integratedmodelling</groupId>
             <artifactId>org.integratedmodelling.languages.kim</artifactId>
-            <version>1.0.0-SNAPSHOT</version>
+            <version>${kimVersion}</version>
         </dependency>
         <dependency>
             <groupId>org.integratedmodelling</groupId>

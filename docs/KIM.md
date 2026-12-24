@@ -258,8 +258,8 @@ A source before `as` supplies the primary contextualizable for the model.
 
 ### Combining resource snapshots and tiles
 
-List the resource URNs in one `model` statement to supply successive states of a numeric
-quality. For example, each map below carries its own dated geometry in the resource catalog.
+List the resource URNs in one `model` statement to supply successive numeric samples.
+Each map below carries its own dated geometry in the resource catalog.
 
 ```kim
 model public.data:climate:maps:rain2015,
@@ -268,14 +268,17 @@ model public.data:climate:maps:rain2015,
   as climate:RainfallVolume in mm;
 ```
 
-Runtime uses the start of each resource's time extent. The dates can be irregular and
-declaration order has no effect on selection. A single requested period uses the sample
-closest to its start. Ties go to the earlier sample. Before the first sample and after the
-last, the nearest endpoint applies. An undated request starts with the earliest sample.
+The dates come from catalog geometry. They can be irregular and declaration order has
+no effect on selection. For a dated request the Resolver uses the
+[declared time support](RESOURCE_TIME.md#how-the-resolver-chooses-a-source). A Logical
+state can carry forward until superseded or its declared cutoff. A Physical interval
+must cover the requested step. A point can supply the matching instant only. A map
+from the future cannot fill a gap. An undated request starts with the earliest sample.
+Only a mosaic without a Resolver time plan uses the nearest start, with earlier ties.
 
-On a time grid with multiple intervals, the quality initializes from the earliest map.
+On a time grid with multiple intervals, a planned quality initializes from the first step.
 For a quality X, Runtime pre-resolves `change in X` on the same bearer and records
-that it `affects X`. The quality's saved computation selects the nearest sample at each
+that it `affects X`. The quality's saved computation selects the assigned sample at each
 interval start. The context grid determines when to run. The list determines which
 resources can supply the values. A later change request can reuse that writer.
 
@@ -286,11 +289,28 @@ overlaps. Each date must cover the same grid. Request a grid inside this area in
 same projection, with tile seams on output cell boundaries. Missing cells in a sample
 stay missing.
 
-Use one directly modeled numeric quality without dependencies or additional computation
-steps. Use catalog resources with a common adapter, units, codelists and interpretation.
+Use numeric catalog resources with a common adapter, units, codelists and interpretation.
 Runtime checks declared fields and geometry during resolution. At each scheduled interval
 it reopens the selected sample under the current caller and checks its recorded revision.
 It cannot infer whether two undocumented bands have the same meaning.
+
+The merged numeric value is available as `self` to scalar actions in the same model.
+For example, use a codes table to classify CORINE samples directly. Replace the
+illustrative URNs with the accessible raster and mapping URNs.
+
+```kim
+model im.resources-main:eu.land:im.data.global:land-cover.clc2000,
+      im.resources-main:eu.land:im.data.global:land-cover.clc2006
+  as type of land:LandCover
+  classified according to resources.example:staging:eu.land.legends:imod.corine.latest;
+```
+
+For each step Runtime selects the sample, reads the intersecting tiles and applies the
+scalar actions in order. Only the final values reach observation storage. The mapping
+can supply a colour per identity. Unknown codes produce no data. Scheduled restores
+check the mapping revision and worldview again. The mosaic must cover all requested
+steps. A second independent resource writer or a procedure cannot be part of this
+scalar sequence.
 
 Object snapshots are currently rejected. Extending this rule to objects requires stable
 identities and a comparison with the last committed sample. A new identity would trigger
@@ -553,6 +573,10 @@ Network resources use a structured URN, conventionally:
 ```text
 urn:klab:<node>:<catalog>:<namespace>:<resource>[@<version>][#<fragment>]
 ```
+
+Each published component can be a dot-separated path. Each part starts with a
+lowercase letter and can also contain digits, underscores and hyphens. Adapter
+resource IDs can also contain uppercase letters. Preserve the published spelling.
 
 The grammar also accepts the compact four-section form without the
 `urn:klab:` prefix. Published documentation should normally use the full form

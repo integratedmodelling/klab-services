@@ -1045,8 +1045,10 @@ public class ResolutionCompiler {
                 break;
               }
               for (var plan : modelResolution.resourcePlans.values()) {
-                // A pipeline has no independent sample dispatcher. Its INIT reads the entire period.
-                if (plan.selection().spans().size() != 1) continue candidates;
+                // A mosaic and its scalar actions run together at each step. Other pipelines
+                // still need one selection for the entire observation.
+                if (plan.selection().spans().size() != 1
+                    && !ResourceTimePlanner.mosaicPipeline(model.getComputation())) continue candidates;
                 var required = new ResourceTime.Remaining(planner.request());
                 required.claim(plan.selection());
                 if (!required.complete()) continue candidates;

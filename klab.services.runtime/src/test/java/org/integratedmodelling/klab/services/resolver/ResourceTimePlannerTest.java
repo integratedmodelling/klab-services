@@ -107,6 +107,70 @@ class ResourceTimePlannerTest {
 
   static final String OPEN = "T1{ttype=grid,tstart=1000,tunit=second,tscope=1,tpolicy=physical}";
 
+  @Test void fourLogicalMapsCompileAsOneOrderedCallAndSelectByDate() {
+    var model = producer("cover", "t1{ttype=logical,tstart=1000}", false);
+    var stage = (ContextualizableImpl) model.getComputation().getFirst();
+    var members = new ArrayList<Urn>();
+    var requirements = new ResourceSet();
+    for (long start : List.of(4000L, 1000L, 5000L, 3000L)) {
+      var source = new ResourceImpl();
+      source.setUrn("im.resources-main:eu.land:im.data.global:land-cover.clc" + start);
+      source.setAdapterType("raster");
+      source.setGeometry(Geometry.create("t1{ttype=logical,tstart=" + start + "}"));
+      members.add(Urn.of(source.getUrn()));
+      var descriptor = new ResourceSet.Resource("provider", source.getUrn(), null, null,
+          KlabAsset.KnowledgeClass.RESOURCE, 0, false);
+      ResourceTime.describe(source, false, descriptor.getMetadata());
+      requirements.getResults().add(descriptor);
+    }
+    stage.setResourceUrns(members);
+    descriptors.put(members.getFirst().getUrn(), requirements);
+    var graph = resolve(model);
+    assertFalse(graph.isEmpty());
+    var root = new DataflowCompiler(f.request, graph, f.scope).compile().getComputation().getFirst();
+    assertEquals(1, root.getComputation().size());
+    var call = root.getComputation().getFirst();
+    assertEquals(members.stream().map(Urn::toInvocationString).toList(),
+        call.getParameters().getList("urns", Urn.class).stream().map(Urn::toInvocationString).toList());
+    var plan = Utils.Json.parseObject((String) root.getData().get(ResourceTime.PLAN + 0),
+        ResourceTime.Plan.class);
+    assertEquals(List.of(1000L, 1000L, 3000L, 4000L, 5000L),
+        List.of(1000L, 2000L, 3000L, 4000L, 5000L).stream()
+            .map(t -> plan.selection().at(t).source()).toList());
+    var point = new ResourceTimePlanner(Geometry.create("t1{time=3000}"));
+    assertEquals(3000L, point.plan(stage, requirements, f.scope).selection().at(3000).source());
+    var before = new ResourceTimePlanner(Geometry.create("t1{time=500}"));
+    assertTrue(before.plan(stage, requirements, f.scope).selection().spans().isEmpty());
+    verify(provider, never()).contextualizeResource(any(), any(), any());
+  }
+
+  @Test void classifiedMosaicRetainsAllSamplesAndRequiresCompleteCoverage() {
+    var model = producer("west", "t1{ttype=logical,tstart=1000}", false);
+    var later = producer("east", "t1{ttype=logical,tstart=3000}", false);
+    var stage = (ContextualizableImpl) model.getComputation().getFirst();
+    var first = stage.getResourceUrns().getFirst();
+    var second = later.getComputation().getFirst().getResourceUrns().getFirst();
+    stage.setResourceUrns(List.of(first, second));
+    var requirements = descriptors.get(first.getUrn());
+    requirements.getResults().addAll(descriptors.get(second.getUrn()).getResults());
+    var action = new ContextualizableImpl();
+    action.setClassification(new org.integratedmodelling.klab.api.lang.kim.impl.KimClassificationImpl());
+    when(model.getComputation()).thenReturn(List.of(stage, action));
+    var graph = resolve(model);
+    assertFalse(graph.isEmpty());
+    var root = new DataflowCompiler(f.request, graph, f.scope).compile().getComputation().getFirst();
+    assertEquals(List.of("klab.core.urn.resolver", "klab.core.lut.resolver"),
+        root.getComputation().stream().map(c -> c.getUrn()).toList());
+    var plan = Utils.Json.parseObject((String) root.getData().get(ResourceTime.PLAN + 0), ResourceTime.Plan.class);
+    assertEquals(1000L, plan.selection().at(2000L).source());
+    assertEquals(3000L, plan.selection().at(5000L).source());
+    assertNull(root.getData().get(ResourceTime.PLAN + 1));
+    verify(provider, never()).contextualizeResource(any(), any(), any());
+    var gap = new ResourceTimePlanner(Geometry.create(
+        "T1(7){ttype=GRID,tstart=0,tend=6000,tunit=second,tscope=1}"));
+    assertThrows(IllegalArgumentException.class, () -> gap.stages(model.getComputation(), requirements, f.scope, true));
+  }
+
   @Test void onlyOptedInSamplesOccupyTheirContainingStepAndReuseTheSelection() {
     var points = new ResourceTime.Span[] {
         new ResourceTime.Span(1500, 1500, 1500, null),

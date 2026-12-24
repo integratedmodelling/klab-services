@@ -2790,7 +2790,10 @@ public class CompiledDataflow {
       for (var call : actuator.getComputation()) {
         var lexicalConstraints =
             actuator.getComputationConstraints().getOrDefault(computationIndex++, List.of());
-        if (restoringResource >= 0 && actuator == rootActuator && computationIndex - 1 != restoringResource)
+        // A scheduled restore skips competing resource writers, never the selected writer's
+        // scalar actions. They must be recompiled and reauthorized under this transaction.
+        if (restoringResource >= 0 && actuator == rootActuator && computationIndex - 1 != restoringResource
+            && RuntimeService.CoreFunctor.classify(call) == RuntimeService.CoreFunctor.URN_RESOLVER)
           continue;
         int firstExecutor = executors.size();
 
@@ -2884,7 +2887,7 @@ public class CompiledDataflow {
               var temporalPlan = ResourceExecution.read(actuator, computationIndex - 1);
               if (mosaic != null) {
                 if (!SampledResource.directQuality(actuator))
-                  throw new IllegalArgumentException("A resource mosaic must directly model one quality");
+                  throw new IllegalArgumentException("A mosaic requires one quality and scalar value actions");
                 mosaic.requireCoverage(observation.getGeometry());
                 mosaic.bindIndex(actuator.getData(), computationIndex - 1);
                 SampledResource.configure(actuator, temporalPlan != null || mosaic.temporal());
@@ -2940,12 +2943,10 @@ public class CompiledDataflow {
                 OpenEOActuatorGraph.capture(actuator, computationIndex - 1, callInfo.resource());
             }
             case EXPRESSION_RESOLVER, LUT_RESOLVER, CONSTANT_RESOLVER -> {
-              (scalarBuilder == null
-                      ? (scalarBuilder =
-                          runtimeService.getComputationBuilder(
-                              observation, scope, actuator, localReferences))
-                      : scalarBuilder)
-                  .add(call);
+              if (scalarBuilder == null)
+                scalarBuilder = runtimeService.getComputationBuilder(observation, scope, actuator, localReferences);
+              if (!scalarBuilder.add(call) && executors.size() == 1
+                  && executors.getFirst() instanceof MosaicExecutor) return false;
             }
           }
         } else {
@@ -3024,6 +3025,12 @@ public class CompiledDataflow {
 
     private boolean getScalarOperator(
         ScalarComputation.Builder scalarBuilder, Map<String, Observation> knownObservations) {
+      // The final storage can be keyed. Keep numeric codes local to the source shard and
+      // run the whole value pipeline before committing one output per cell.
+      if (executors.size() == 1 && executors.getFirst() instanceof MosaicExecutor mosaic) {
+        mosaic.transform(scalarBuilder.build());
+        return true;
+      }
       var executor =
           new ScalarOperationExecutor(
               scalarBuilder,

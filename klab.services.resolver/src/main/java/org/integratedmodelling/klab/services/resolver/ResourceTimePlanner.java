@@ -82,6 +82,14 @@ final class ResourceTimePlanner {
         throw new IllegalArgumentException("Dynamic collections must be resolved as separate producers");
       for (var span : plan.selection().spans()) samples.put(span.source(), span);
     }
+    if (request.start().equals(request.end())) {
+      // Clipping to a point leaves no positive-length range. Keep the latest eligible
+      // sample, without borrowing a future state or extending a physical interval.
+      var instant = request.start();
+      var selected = samples.descendingMap().values().stream()
+          .filter(span -> span.contains(instant, instant)).limit(1).toList();
+      return new Plan(null, plans.getFirst().declaration(), new Support(selected));
+    }
     var ranges = new ArrayList<Span>();
     for (var span : samples.values()) {
       var next = samples.higherKey(span.source());
@@ -116,6 +124,22 @@ final class ResourceTimePlanner {
     return ResourceTime.forRequest(copy, support, request);
   }
 
+  /** One mosaic supplies numeric self to a sequence of scalar actions on the same step. */
+  static boolean mosaicPipeline(List<Contextualizable> stages) {
+    if (stages.size() < 2 || stages.getFirst().getResourceUrns().size() < 2) return false;
+    for (int i = 1; i < stages.size(); i++) {
+      var step = stages.get(i);
+      if (!step.getResourceUrns().isEmpty() || step.getServiceCall() != null
+          || step.getAction() == Contextualizable.Action.DO
+          || step.getAction() == Contextualizable.Action.INTEGRATE
+          || step.getExpression() == null && step.getLiteral() == null
+              && step.getClassification() == null && step.getLookupTable() == null
+              && step.getAccordingTo() == null && step.getMappingReference() == null)
+        return false;
+    }
+    return true;
+  }
+
   /** A pipeline cannot fill a gap by executing only some of its stages. */
   Map<Integer, Plan> stages(List<Contextualizable> stages, ResourceSet requirements,
                             ContextScope scope, boolean allowPartial) {
@@ -123,7 +147,8 @@ final class ResourceTimePlanner {
     for (int i = 0; i < stages.size(); i++) {
       var plan = plan(stages.get(i), requirements, scope);
       if (plan == null) continue;
-      if (stages.size() > 1 && (plans != null || plan.selection().spans().size() != 1))
+      if (stages.size() > 1 && (plans != null
+          || plan.selection().spans().size() != 1 && !mosaicPipeline(stages)))
         throw new IllegalArgumentException("A resource pipeline requires a single continuous selection");
       if (!allowPartial || stages.size() != 1) {
         var remaining = new Remaining(request);

@@ -24,10 +24,14 @@ import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
+import org.integratedmodelling.klab.api.knowledge.impl.CodelistImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.lang.UnarySemanticOperator;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimConceptImpl;
+import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.MappingProjection;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.adapters.Adapter;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
@@ -78,6 +82,27 @@ class ResourceMosaicTest {
     assertSame(c, plan.select(Long.MAX_VALUE).getFirst().resource());
   }
 
+  @Test void datedLocatorsRestoreOnlyTheSelectedCatalogMember() {
+    var members = new ArrayList<Resource>();
+    for (var instant : List.of(4000, 1000, 5000, 3000)) {
+      var source = member("land-cover.clc" + instant, null, WEST);
+      source.setGeometry(Geometry.create("t1{time=" + instant + "}" + WEST));
+      members.add(source);
+    }
+    var mosaic = ResourceMosaic.of(members);
+    var data = new java.util.HashMap<String, Object>();
+    mosaic.bindIndex(data);
+    var urns = members.stream().map(Resource::getUrn).toList();
+    var reads = new ArrayList<String>();
+    var restored = ResourceMosaic.restore(data.get(ResourceMosaic.INDEX).toString(), 3000, urns,
+        urn -> {
+          reads.add(urn);
+          return members.get(urns.indexOf(urn));
+        });
+    assertEquals(List.of(urns.getLast()), reads);
+    assertSame(members.getLast(), restored.select(3000L).getFirst().resource());
+  }
+
   @Test void incompatibleOrAmbiguousMembersFailBeforeWriting() {
     var a = member("a", 1000L, WEST);
     var b = member("b", 2000L, WEST);
@@ -125,6 +150,20 @@ class ResourceMosaicTest {
     var west = NumericResourceBuffer.create(Geometry.create(WEST), Data.FillCurve.D2_XY, Storage.DoubleScanner.class);
     assertTrue(MosaicExecutor.compose(plan.select(null), (Storage.DoubleScanner) west, reader));
     assertEquals(List.of(a), reads);
+
+    var masked = mock(Storage.DoubleScanner.class);
+    when(masked.shard()).thenReturn(west.shard());
+    var written = new ArrayList<Double>();
+    when(masked.hasNext()).thenAnswer(call -> written.size() < 2);
+    when(masked.position()).thenAnswer(call -> written.isEmpty() ? 0L : 3L);
+    doAnswer(call -> {
+      long[] xy = call.getArgument(0);
+      xy[0] = xy[1] = written.size();
+      return null;
+    }).when(masked).spatialCoordinates(any());
+    doAnswer(call -> written.add(call.getArgument(0))).when(masked).add(anyDouble());
+    assertTrue(MosaicExecutor.compose(plan.select(null), masked, reader));
+    assertEquals(List.of(10., 11.), written);
   }
 
   @Test void scheduledRestoreReadsOnlyTheSelectedTilesAndAbortsBeforeWritingOnFailure() {
@@ -256,6 +295,136 @@ class ResourceMosaicTest {
     var stale = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
     assertThrows(IllegalArgumentException.class, () ->
         stale.restoreOccurrenceExecutor(Utils.Json.parseObject(saved, Actuator.class), transition));
+  }
+
+  @Test void classifyMergedCodesOnInitializationAndScheduledRestore() {
+    var scope = mock(ServiceContextScope.class);
+    var service = mock(ResourcesService.class);
+    var runtime = mock(RuntimeService.class);
+    var registry = mock(ComponentRegistry.class);
+    var adapter = mock(Adapter.class);
+    var reasoner = mock(Reasoner.class);
+    var capabilities = mock(Reasoner.Capabilities.class);
+    when(scope.getData()).thenReturn(Parameters.create());
+    when(scope.getService(ResourcesService.class)).thenReturn(service);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(reasoner.capabilities(scope)).thenReturn(capabilities);
+    when(capabilities.getSemanticContentFingerprint()).thenReturn("imod");
+    when(runtime.shardExecution()).thenReturn(new ShardExecution(() -> 1));
+    when(runtime.getComputationBuilder(any(), any(), any(), any())).thenCallRealMethod();
+    when(registry.getAdapter("raster", Version.ANY_VERSION, scope)).thenReturn(adapter);
+    when(adapter.getAdapterInfo()).thenReturn(new AdapterDescriptor());
+    when(adapter.validate(any(), any(), any())).thenReturn(true);
+    long first = 1577836800000L, next = 1577923200000L, end = 1578009600000L;
+    String grid = "S2(4,2){proj=EPSG:4326,bbox=[0 4 0 2]}";
+    // The first date is tiled. The next date has one raster for the same footprint.
+    var sources = List.of(member("future", end, grid), member("west1", first, WEST),
+        member("east1", first, EAST), member("full2", next, grid));
+    for (var member : sources) when(service.retrieve(member.getUrn(), Resource.class, scope)).thenReturn(member);
+    var reads = new ArrayList<Resource>();
+    when(adapter.encode(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(call -> {
+          Resource source = call.getArgument(0);
+          reads.add(source);
+          var scanner = assertInstanceOf(Storage.DoubleScanner.class, call.getArgument(4));
+          // The second date uses the raster equivalent of CLC 311.
+          double code = source == sources.get(1) ? 111 : source == sources.get(2) ? 311 : 23;
+          scanner.add(code);
+          scanner.add(code);
+          scanner.add(Double.NaN);
+          scanner.add(23.5);
+          return true;
+        });
+
+    var target = new ObservationImpl();
+    var category = new ConceptImpl();
+    category.setName("Cover");
+    category.setNamespace("test");
+    category.setUrn("test:Cover");
+    category.getType().addAll(List.of(SemanticType.QUALITY, SemanticType.CLASS));
+    target.setObservable(ObservableImpl.promote(category, null));
+    target.setId(101);
+    target.setUrn("context.101");
+    var full = Geometry.create(grid);
+    target.setGeometry(Geometry.create(GRID + grid));
+    var cd = new ObservationImpl.ContextualizationDataImpl();
+    cd.setNativeShardingStrategy(Data.ShardingStrategy.trivial(Storage.Type.KEYED));
+    target.setContextualizationData(cd);
+    when(scope.getObservation(101L)).thenReturn(target);
+    var plan = new ActuatorImpl();
+    plan.setObservation(target);
+    plan.getComputation().add(new ServiceCallImpl("klab.core.urn.resolver", "urns",
+        sources.stream().map(source -> Urn.of(source.getUrn())).toList()));
+    var declaration = new ResourceTime.Declaration(ResourceGeometry.timeline(sources.getFirst().getGeometry()),
+        false, 0, "", "raster");
+    plan.getData().put(ResourceTime.PLAN + 0, Utils.Json.asString(new ResourceTime.Plan(null, declaration,
+        new ResourceTime.Support(List.of(new ResourceTime.Span(first, next, first, null),
+            new ResourceTime.Span(next, end, next, null))))));
+
+    String legend = "test:staging:eu.land.legends:imod.corine.latest";
+    var pin = new MappingProjection.Request(legend, MappingProjection.Role.CODES, "v1");
+    when(service.readMapping(pin, scope)).thenReturn(new MappingProjection(1, legend, pin.role(), "v1",
+        "land:LandCover", List.of(new MappingProjection.Column("code", MappingProjection.Kind.INTEGER),
+        new MappingProjection.Column("concept", MappingProjection.Kind.TEXT)), List.of(), Map.of()));
+    var codes = new CodelistImpl();
+    codes.setUrn(legend);
+    String urban = "land.corine.rules:ContinuousUrbanFabric", forest = "land.corine.rules:BroadLeavedForest";
+    for (var id : List.of(urban, forest)) {
+      var value = mock(Concept.class);
+      when(value.getUrn()).thenReturn(id);
+      when(reasoner.resolveConcept(id)).thenReturn(value);
+    }
+    for (long code : new long[]{111, 311, 23}) {
+      var term = new KimConceptImpl();
+      term.setUrn(code == 111 ? urban : forest);
+      codes.getEntries().add(new CodelistImpl.Entry("legend", code, term, term.getUrn(), code != 23));
+    }
+    var palette = "v1\n" + urban + "\t" + 0xffe6004d + "\n" + forest + "\t" + 0xff80ff00;
+    plan.getComputation().add(new ServiceCallImpl("klab.core.lut.resolver",
+        "mappingUrn", legend, "mappingRole", "CODES", "mappingRevision", "v1", "mappingWorldview", "imod",
+        "accordingTo", "legend", "codelist", codes, "mappingInput", "self", "mappingPalette", palette));
+    var compiled = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
+    var init = compiled.new ExecutorImpl(plan);
+    assertTrue(init.isOperational(), target.getNotifications().toString());
+    assertEquals(1, init.executors.size());
+    assertEquals(Actuator.ExecutionRole.SAMPLED_RESOURCE, plan.getExecutionRole());
+    assertEquals(2, plan.getOccurrenceSchedules().size());
+    assertEquals(palette, target.getMetadata().get(MappingProjection.PALETTE));
+    var context = mock(RuntimeService.ContextualizationScope.class);
+    var output = NumericResourceBuffer.create(full, Data.FillCurve.D2_XY, Storage.KeyScanner.class);
+    assertTrue(((MosaicExecutor) init.executors.getFirst()).run(Scheduler.Event.initialization(),
+        Map.of("self", output), scope, context), target.getNotifications().toString());
+    var states = Instance.newBuilder();
+    output.finish(states);
+    assertEquals(List.of(1,0,1,0,2,0,2,0), states.getIntData());
+    assertEquals(urban, states.getDataKey().get("1"));
+    assertEquals(forest, states.getDataKey().get("2"));
+    verify(service).readMapping(pin, scope);
+    verify(service, times(4)).retrieve(anyString(), eq(Resource.class), same(scope));
+    assertEquals(2, reads.size());
+
+    var saved = Utils.Json.asString(CompiledDataflow.portableOccurrencePlan(plan));
+    var tick = new TransitionEvent("tick", next, end, null);
+    var restored = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
+    var active = (CompiledDataflow.ExecutorImpl) restored.restoreOccurrenceExecutor(
+        Utils.Json.parseObject(saved, Actuator.class), tick);
+    assertEquals(1, active.executors.size());
+    output = NumericResourceBuffer.create(Geometry.create(WEST), Data.FillCurve.D2_XY, Storage.KeyScanner.class);
+    assertTrue(((MosaicExecutor) active.executors.getFirst()).run(tick, Map.of("self", output), scope, context));
+    states = Instance.newBuilder();
+    output.finish(states);
+    assertEquals(List.of(1,0,1,0), states.getIntData());
+    assertEquals(forest, states.getDataKey().get("1"));
+    assertEquals(sources.getLast(), reads.getLast());
+    assertEquals(3, reads.size());
+    verify(service, times(5)).retrieve(anyString(), eq(Resource.class), same(scope));
+    verify(service, times(2)).readMapping(pin, scope);
+    verify(reasoner, times(4)).resolveConcept(anyString());
+    when(service.readMapping(pin, scope)).thenReturn(null);
+    var stale = new CompiledDataflow(runtime, mock(Dataflow.class), registry, scope);
+    assertThrows(IllegalArgumentException.class, () ->
+        stale.restoreOccurrenceExecutor(Utils.Json.parseObject(saved, Actuator.class), tick));
+    assertEquals(3, reads.size());
   }
 
   @Test void restoredSecondDayReadsOnlyTheSecondProducer() {

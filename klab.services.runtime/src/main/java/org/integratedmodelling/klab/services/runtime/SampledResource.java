@@ -26,19 +26,39 @@ final class SampledResource {
   private SampledResource() {}
 
   static boolean directQuality(Actuator actuator) {
-    return !actuator.getComputation().isEmpty()
-        && (actuator.getComputation().size() == 1 || planned(actuator))
-        && actuator.getComputation().stream().allMatch(c -> CoreFunctor.classify(c) == CoreFunctor.URN_RESOLVER)
-        && actuator.getChildren().isEmpty()
-        && actuator.getObservation() != null
-        && actuator.getObservation().getObservable().is(SemanticType.QUALITY);
+    var calls = actuator.getComputation();
+    if (calls.isEmpty() || actuator.getObservation() == null
+        || !actuator.getObservation().getObservable().is(SemanticType.QUALITY)) return false;
+    if (mosaicPipeline(actuator)) return true;
+    return actuator.getChildren().isEmpty() && (calls.size() == 1 || planned(actuator))
+        && calls.stream().allMatch(c -> CoreFunctor.classify(c) == CoreFunctor.URN_RESOLVER);
+  }
+
+  /** The scalar tail consumes the selected cells. Only the leading URN call owns time support. */
+  static boolean mosaicPipeline(Actuator actuator) {
+    var calls = actuator.getComputation();
+    if (calls.size() < 2 || CoreFunctor.classify(calls.getFirst()) != CoreFunctor.URN_RESOLVER
+        || !(calls.getFirst().getParameters().get("urns") instanceof java.util.Collection<?> urns)
+        || urns.size() < 2) return false;
+    for (int i = 1; i < calls.size(); i++) {
+      switch (CoreFunctor.classify(calls.get(i))) {
+        case EXPRESSION_RESOLVER, CONSTANT_RESOLVER, LUT_RESOLVER -> {}
+        case null, default -> { return false; }
+      }
+    }
+    return true;
+  }
+
+  static int writerCount(Actuator actuator) {
+    return mosaicPipeline(actuator) ? 1 : actuator.getComputation().size();
   }
 
   static boolean planned(Actuator actuator) {
-    for (int i = 0; i < actuator.getComputation().size(); i++)
+    int writers = writerCount(actuator);
+    for (int i = 0; i < writers; i++)
       if (!(actuator.getData().get(org.integratedmodelling.common.knowledge.ResourceTime.PLAN + i)
           instanceof String)) return false;
-    return !actuator.getComputation().isEmpty();
+    return writers > 0;
   }
 
   private static boolean datedRaster(Resource resource) {

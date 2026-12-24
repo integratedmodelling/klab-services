@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services.runtime;
 
 import java.util.*;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
+import org.integratedmodelling.common.knowledge.ResourceGeometry;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
@@ -202,6 +203,14 @@ final class ResourceMosaic {
       if (dated) {
         var from = time.getParameters().get(GeometryImpl.PARAMETER_TIME_START, Long.class);
         var to = time.getParameters().get(GeometryImpl.PARAMETER_TIME_END, Long.class);
+        if (from == null) {
+          // A locator or an encoded period can supply the date without an explicit tstart.
+          var sample = ResourceGeometry.declaration(geometry);
+          if (sample != null) {
+            from = sample.start();
+            to = sample.end();
+          }
+        }
         if (from == null || to != null && to < from || time.size() > 1)
           throw new IllegalArgumentException("Expected one dated sample for " + resource.getUrn());
         start = from;
