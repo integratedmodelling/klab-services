@@ -1403,6 +1403,8 @@ public class Utils extends org.integratedmodelling.common.utils.Utils {
   public static class Git {
 
     public static final String MAIN_BRANCH = "master";
+    /** Remember an explicit local helper selection even when the vault also has matching sets. */
+    public static final String NATIVE_CREDENTIAL = "native-git";
 
     /**
      * Compound repository operations (as implemented in Utils.Git in the common package) return one
@@ -1637,13 +1639,11 @@ public class Utils extends org.integratedmodelling.common.utils.Utils {
     private static ExternalAuthenticationCredentials resolveCredentials(
         String endpoint, Scope scope, String storedId) {
       var context = credentialContext.get();
-      if (context != null)
-        return context
-            .vault()
-            .resolve(
-                context.id() == null || context.id().isBlank() ? storedId : context.id(),
-                endpoint,
-                context.caller());
+      if (context != null) {
+        var id = context.id() == null || context.id().isBlank() ? storedId : context.id();
+        if (NATIVE_CREDENTIAL.equals(id) && context.nativeGit()) return null;
+        return context.vault().resolve(id, endpoint, context.caller());
+      }
       if (scope == null) throw new SecurityException("A repository operation requires a caller");
       for (var service :
           scope.getServices(org.integratedmodelling.klab.api.services.KlabService.class)) {

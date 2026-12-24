@@ -31,6 +31,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.ResourceTransport;
 import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
@@ -638,6 +639,12 @@ public class ResourcesMerger implements ResourcesService {
   @Override
   public <T extends KlabAsset> T parseAsset(URL url, Class<T> assetClass, UserScope scope) {
     return primary().parseAsset(url, assetClass, scope);
+  }
+
+  @Override
+  public GitHubShare.Result shareOnGitHub(
+      String projectName, GitHubShare.Request request, UserScope scope) {
+    return primary().shareOnGitHub(projectName, request, scope);
   }
 
   @Override

@@ -641,6 +641,7 @@ public interface ServicesAPI {
 
     String PARSE_ASSET = "/parseAsset/{assetClass}";
 
+    String SHARE_GITHUB = API_BASE + "/project/share/github/{urn}";
     String MANAGE_PROJECT = API_BASE + "/project/manage/{urn}";
 
     /**

@@ -89,6 +89,8 @@ import org.integratedmodelling.klab.api.services.resources.workflow.Flow;
 import org.integratedmodelling.klab.services.resources.workflow.WorkspaceReviewTarget;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
 import org.integratedmodelling.klab.runtime.language.WorldviewValidationScope;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
+import org.integratedmodelling.klab.utilities.GitHubPublisher;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.languages.*;
 import org.integratedmodelling.languages.api.*;
@@ -497,6 +499,101 @@ public class WorkspaceManager {
 
   public String getAdoptedWorldview() {
     return this.adoptedWorldview;
+  }
+
+  public GitHubShare.Result shareOnGitHub(
+      String project, GitHubShare.Request request, UserScope caller) {
+    if (request == null || request.action() == null)
+      return GitHubShare.Result.failure("Missing GitHub sharing action.");
+    try {
+      var storage = shareableProject(project, caller);
+      if (request.action() == GitHubShare.Action.CREDENTIALS) {
+        var choices = GitHubPublisher.choices(service, caller);
+        if (choices.isEmpty())
+          return GitHubShare.Result.failure(
+              "Install a Git access token for https://github.com on this Resources service.");
+        return new GitHubShare.Result(choices, List.of(), null, null, List.of());
+      }
+      var publisher = GitHubPublisher.connect(service, caller, request);
+      return switch (request.action()) {
+        case OWNERS -> publisher.owners();
+        case CHECK -> {
+          publisher.check(project);
+          yield new GitHubShare.Result(List.of(), List.of(), null, null, List.of());
+        }
+        case CREATE -> publishProject(project, storage, caller, publisher);
+        default -> throw new IllegalArgumentException();
+      };
+    } catch (IOException failure) {
+      return GitHubShare.Result.failure(failure.getMessage());
+    } catch (SecurityException unavailable) {
+      return GitHubShare.Result.failure("The selected GitHub credential is unavailable.");
+    } catch (RuntimeException failure) {
+      return GitHubShare.Result.failure("Cannot share this project. Check project access and credentials.");
+    }
+  }
+
+  private synchronized FileProjectStorage shareableProject(String project, UserScope caller)
+      throws IOException {
+    var storage = materialStorage(project, caller, true);
+    if (!configuration.getProjectConfiguration().containsKey(project))
+      throw new IOException("Project is not configured on this service.");
+    GitHubPublisher.requireUntracked(storage.getRootFolder().toPath(), project);
+    return storage;
+  }
+
+  private GitHubShare.Result publishProject(String project, FileProjectStorage storage,
+      UserScope caller, GitHubPublisher publisher) throws IOException {
+    // Serialize competing shares of this project without blocking other projects on network I/O.
+    synchronized (storage) {
+      if (shareableProject(project, caller) != storage) throw new IOException("Project changed.");
+      var root = storage.getRootFolder().toPath();
+      var created = publisher.create(project);
+      String error = null;
+      boolean committed = false;
+      synchronized (this) {
+        try {
+          if (shareableProject(project, caller) != storage) throw new IOException();
+          publisher.initialize(root, created);
+          committed = true;
+        } catch (Exception failed) {
+          error = "Created " + created.origin()
+              + " but could not commit the project. Check the local checkout before retrying.";
+          // Only record an origin that this checkout actually acquired.
+          if (!storage.isTracked() || !created.origin().equals(
+              Objects.toString(storage.getRepositoryState().getRepositoryUrl(), null)))
+            return GitHubShare.Result.failure(error);
+        }
+        var config = configuration.getProjectConfiguration().get(project);
+        config.setSourceUrl(created.origin() + "#" + created.branch());
+        try {
+          saveConfiguration();
+        } catch (RuntimeException failed) {
+          error = (error == null ? "" : error + " ")
+              + "Could not save the repository URL in resources.yaml. Check service storage.";
+        }
+      }
+      try {
+        if (committed) publisher.push(root, created);
+      } catch (Exception failed) {
+        error = "Created " + created.origin() + " and committed locally. The initial push was not "
+            + "confirmed. Check GitHub access and publish the local commit again."
+            + (error == null ? "" : " " + error);
+      }
+      synchronized (this) {
+        var descriptor = projectDescriptors.get(project);
+        if (descriptor == null || descriptor.storage != storage)
+          return GitHubShare.Result.failure("Project changed during publication. Check " + created.origin());
+        var state = storage.getRepositoryState();
+        if (projects.get(project) instanceof ProjectImpl impl) impl.setRepositoryState(state);
+        var changes = new ArrayList<ResourceSet>();
+        changes.add(ResourceSet.empty());
+        addRepositoryState(changes, descriptor, state);
+        if (error == null) changes.getFirst().getNotifications().add(Notification.info(
+            "Shared " + project + " at " + created.origin(), UIView.Interactivity.DISPLAY));
+        return new GitHubShare.Result(List.of(), List.of(), null, error, changes);
+      }
+    }
   }
 
   public List<ResourceSet> manageRepository(

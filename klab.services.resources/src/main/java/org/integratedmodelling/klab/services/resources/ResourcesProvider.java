@@ -70,6 +70,7 @@ import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resources.ModelDiscoveryMode;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
@@ -2988,6 +2989,15 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
   public ResourceSet resolveModel(String modelName, Scope scope) {
     // TODO Auto-generated method stub
     return null;
+  }
+
+  @Override
+  public GitHubShare.Result shareOnGitHub(
+      String projectName, GitHubShare.Request request, UserScope scope) {
+    if (!(scope instanceof org.integratedmodelling.klab.api.scope.ServiceSideScope local)
+        || !local.isAuthorized(CRUDOperation.ADMINISTER))
+      throw new SecurityException("Repository administration requires an administrator");
+    return workspaceManager.shareOnGitHub(projectName, request, scope);
   }
 
   @Override

@@ -32,6 +32,7 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.resolver.Coverage;
 import org.integratedmodelling.klab.api.services.resources.ResourceInfo;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.FeatureProjection;
@@ -543,6 +544,12 @@ public interface ResourcesService extends KlabService {
    */
   List<ResourceSet> manageRepository(
       String projectName, RepositoryState.Operation operation, String... arguments);
+
+  /** Discover destinations, check availability or publish a new project on its hosting service. */
+  default GitHubShare.Result shareOnGitHub(
+      String projectName, GitHubShare.Request request, UserScope scope) {
+    throw new UnsupportedOperationException("GitHub sharing is unavailable on this service");
+  }
 
   /** Execute using the caller's credential grants and an optional explicit credential set ID. */
   default List<ResourceSet> manageRepository(String projectName, RepositoryState.Operation operation,

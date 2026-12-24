@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.api.knowledge.organization.Project;
 import org.integratedmodelling.klab.api.knowledge.organization.ProjectStorage;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
 import org.integratedmodelling.klab.services.application.security.Role;
@@ -225,6 +226,13 @@ public class ResourceAdminController {
       return resourcesServer.klabService().unlockProject(urn, auth.getScope(UserScope.class));
     }
     throw new KlabInternalErrorException("Resources service is incapable of admin operation");
+  }
+
+  @PostMapping(ServicesAPI.RESOURCES.SHARE_GITHUB)
+  public GitHubShare.Result shareOnGitHub(
+      @PathVariable("urn") String urn, @RequestBody GitHubShare.Request request, Principal principal) {
+    if (!(principal instanceof EngineAuthorization auth)) throw new SecurityException();
+    return resourcesServer.klabService().shareOnGitHub(urn, request, auth.getScope(UserScope.class));
   }
 
   @Operation(

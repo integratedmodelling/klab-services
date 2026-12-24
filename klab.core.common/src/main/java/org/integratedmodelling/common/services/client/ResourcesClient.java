@@ -34,6 +34,7 @@ import org.integratedmodelling.klab.api.lang.kim.*;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.*;
 import org.integratedmodelling.klab.api.services.resources.PublicationCoordinates;
+import org.integratedmodelling.klab.api.services.resources.GitHubShare;
 import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.api.services.resources.TableDraft;
 import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
@@ -844,6 +845,15 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
             assetClass,
             "assetClass",
             KlabAsset.KnowledgeClass.classify(assetClass));
+  }
+
+  @Override
+  public GitHubShare.Result shareOnGitHub(
+      String projectName, GitHubShare.Request request, UserScope scope) {
+    var result = client.withScope(scope).postRequired(
+        ServicesAPI.RESOURCES.SHARE_GITHUB, request, GitHubShare.Result.class, "urn", projectName);
+    if (request.action() == GitHubShare.Action.CREATE) invalidateCaches();
+    return result;
   }
 
   @Override
