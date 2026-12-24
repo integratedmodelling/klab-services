@@ -1806,22 +1806,20 @@ public class WorkspaceManager {
     return authoring;
   }
 
-  /**
-   * Return all the namespaces in order of dependency. Resolution is internal like in {@link
-   * #getOntologies(boolean)}.
-   *
-   * @return
-   */
+  /** Load each local namespace once, retaining invalid sources for project editors. */
   public List<KimNamespace> getNamespaces() {
 
     if (_namespaceOrder == null) {
       _namespaceOrder = new ArrayList<>();
       _namespaceMap = new HashMap<>();
 
-      Map<String, String> kimProjects = new HashMap<>();
-      Map<String, Pair<Model, KimNamespace>> cache = new HashMap<>();
-      Map<String, URL> urlCache = new HashMap<>();
-      Map<String, Long> lastUpdates = new HashMap<>();
+      record NamespaceSource(
+          String project,
+          String source,
+          long timestamp,
+          Model parsed,
+          List<Notification> notifications) {}
+      var cache = new HashMap<String, NamespaceSource>();
       for (var pd : projectDescriptors.values()) {
         if (pd.externalProject == null) {
           for (var namespaceUrl :
@@ -1834,98 +1832,79 @@ public class WorkspaceManager {
                       : new File(namespaceUrl.getFile()).lastModified();
               var source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
               var parsed = namespaceParser.parse(new StringReader(source), errors);
-              var storageUrn =
-                  documentUrn(pd.name, ProjectStorage.ResourceType.MODEL_NAMESPACE, namespaceUrl);
-              var namespaceUrn = storageUrn;
-              try {
-                if (parsed != null && parsed.getNamespace() != null) {
-                  var name = parsed.getNamespace().getName();
-                  if (name != null && !name.isBlank()) namespaceUrn = name;
-                }
-              } catch (Throwable ignored) {
-                // Use the file-derived URN below.
+              var namespaceUrn =
+                  parsed == null || parsed.getNamespace() == null
+                      ? null
+                      : parsed.getNamespace().getName();
+              if (namespaceUrn == null || namespaceUrn.isBlank()) {
+                namespaceUrn =
+                    documentUrn(pd.name, ProjectStorage.ResourceType.MODEL_NAMESPACE, namespaceUrl);
+                if (errors.isEmpty()) errors.add(Notification.error("Missing namespace declaration"));
               }
-              if (!errors.isEmpty()) {
+              if (namespaceUrn == null || namespaceUrn.isBlank()) {
                 scope.error(
-                    "Namespace resource has errors: " + namespaceUrl,
+                    "Cannot identify namespace at " + namespaceUrl,
                     Klab.ErrorCode.RESOURCE_VALIDATION,
                     Klab.ErrorContext.NAMESPACE);
-                cache.put(
-                    namespaceUrn,
-                    Pair.of(
-                        null, invalidNamespace(namespaceUrn, pd.name, source, timestamp, errors)));
-              } else {
-                cache.put(namespaceUrn, Pair.of(parsed, null));
+                continue;
               }
-
-              urlCache.put(namespaceUrn, namespaceUrl);
+              cache.put(
+                  namespaceUrn, new NamespaceSource(pd.name, source, timestamp, parsed, errors));
               documentURLs.put(namespaceUrn, namespaceUrl);
-              kimProjects.put(namespaceUrn, pd.name);
-              lastUpdates.put(namespaceUrn, timestamp);
             } catch (IOException e) {
-              // log error and return failure
               scope.error(
                   "Error loading namespace " + namespaceUrl,
                   Klab.ErrorCode.READ_FAILED,
                   Klab.ErrorContext.NAMESPACE);
-              //                            return Collections.emptyList();
             }
           }
         }
       }
 
-      // we have the ontologies and there are no errors this far: now build the order and if
-      // something is unresolved, log error and say goodbye
+      // Only local k.IM documents need ordering. Worldview concepts are already in scope.
       Graph<String, DefaultEdge> dependencyGraph = new DefaultDirectedGraph<>(DefaultEdge.class);
-      Map<String, KimOntology> ontologies = new HashMap<>();
-      for (String namespaceId : cache.keySet()) {
-        var od = cache.get(namespaceId);
-        dependencyGraph.addVertex(namespaceId);
-        if (od.getFirst() != null) {
-          for (var imported : od.getFirst().getNamespace().getImported()) {
-            dependencyGraph.addVertex(imported.getName());
-            dependencyGraph.addEdge(imported.getName(), namespaceId);
+      cache.keySet().forEach(dependencyGraph::addVertex);
+      for (var entry : cache.entrySet()) {
+        var document = entry.getValue();
+        if (!document.notifications().isEmpty()) continue;
+        for (var imported : document.parsed().getNamespace().getImported()) {
+          var name = imported.getName();
+          if (cache.containsKey(name)) {
+            dependencyGraph.addEdge(name, entry.getKey());
+            continue;
           }
-        } else {
-          for (var imported : od.getSecond().getImports().keySet()) {
-            dependencyGraph.addVertex(imported);
-            dependencyGraph.addEdge(imported, namespaceId);
+          var ontology = _ontologyMap == null ? null : _ontologyMap.get(name);
+          if (ontology == null || ontology.isInactive()) {
+            document.notifications().add(
+                namespaceImportError(imported, "Unresolved namespace import: " + name));
           }
         }
       }
 
-      CycleDetector<String, DefaultEdge> cycleDetector = new CycleDetector<>(dependencyGraph);
-      if (cycleDetector.detectCycles()) {
-        scope.error(
-            "Circular dependencies in namespace graph: cannot continue",
-            Klab.ErrorCode.CIRCULAR_REFERENCES,
-            Klab.ErrorContext.NAMESPACE);
-        return Collections.emptyList();
+      // Break incoming edges only for the documents in a cycle. Keep their source and
+      // diagnostics in the project, and the remaining documents in dependency order.
+      var cycles = new CycleDetector<>(dependencyGraph).findCycles();
+      for (var urn : cycles) {
+        var document = cache.get(urn);
+        document.notifications().add(
+            Notification.error("Circular namespace dependency involving " + urn));
+        dependencyGraph.removeAllEdges(new ArrayList<>(dependencyGraph.incomingEdgesOf(urn)));
       }
 
       var declarations = new ConceptIndex();
-      TopologicalOrderIterator<String, DefaultEdge> sort =
-          new TopologicalOrderIterator<>(dependencyGraph);
+      var sort = new TopologicalOrderIterator<>(dependencyGraph);
       while (sort.hasNext()) {
         var namespaceId = sort.next();
-        var od = cache.get(namespaceId);
-        if (od == null) {
-          scope.error(
-              "Namespace "
-                  + namespaceId
-                  + " cannot be resolved either locally or "
-                  + "through"
-                  + " the network",
-              Klab.ErrorCode.UNRESOLVED_REFERENCE,
-              Klab.ErrorContext.ONTOLOGY);
-          return Collections.emptyList();
-        }
-        AtomicBoolean errors = new AtomicBoolean(false);
-        List<Notification> notifications = new ArrayList<>();
-        var namespace = od.getSecond();
-        if (namespace == null) {
+        var document = cache.get(namespaceId);
+        var notifications = document.notifications();
+        KimNamespace namespace;
+        if (!notifications.isEmpty()) {
+          namespace =
+              invalidNamespace(
+                  namespaceId, document.project(), document.source(), document.timestamp(), notifications);
+        } else {
           var syntax =
-              new NamespaceSyntaxImpl(od.getFirst(), this.languageValidationScope) {
+              new NamespaceSyntaxImpl(document.parsed(), this.languageValidationScope) {
 
                 @Override
                 protected void logWarning(
@@ -1957,34 +1936,36 @@ public class WorkspaceManager {
                           message,
                           org.integratedmodelling.klab.api.services.runtime.Notification.Level
                               .Error));
-                  errors.set(true);
                 }
               };
           namespace =
               LanguageAdapter.INSTANCE.adaptNamespace(
-                  syntax,
-                  kimProjects.get(syntax.getUrn()),
-                  notifications,
-                  lastUpdates.get(syntax.getUrn()));
+                  syntax, document.project(), notifications, document.timestamp());
           applyModelVisibility(namespace);
-          preserveDocumentSource(namespace, od.getFirst());
+          preserveDocumentSource(namespace, document.parsed());
           validateLoadedDocument(namespace, declarations);
-          documentURLs.put(namespace.getUrn(), urlCache.get(namespace.getUrn()));
         }
 
-        if (errors.get()) {
+        if (Utils.Notifications.hasErrors(notifications)) {
           scope.error(
-              "Logical errors in namespace " + namespaceId + ": cannot continue",
+              "Namespace " + namespaceId + " has errors in " + documentURLs.get(namespaceId),
               Klab.ErrorCode.RESOURCE_VALIDATION,
-              Klab.ErrorContext.ONTOLOGY);
-          //                    return Collections.emptyList();
+              Klab.ErrorContext.NAMESPACE);
         }
-
         this._namespaceOrder.add(namespace);
         this._namespaceMap.put(namespace.getUrn(), namespace);
       }
     }
     return _namespaceOrder;
+  }
+
+  private static Notification namespaceImportError(EObject imported, String message) {
+    var node = org.eclipse.xtext.nodemodel.util.NodeModelUtils.getNode(imported);
+    if (node == null) return Notification.error(message);
+    var context = new NotificationImpl.LexicalContextImpl();
+    context.setOffsetInDocument(node.getOffset());
+    context.setLength(node.getLength());
+    return Notification.create(message, Notification.Level.Error, context);
   }
 
   public ResourcesConfiguration getConfiguration() {
