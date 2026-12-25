@@ -145,8 +145,8 @@ class ResourceTimePlannerTest {
   }
 
   @Test void classifiedMosaicRetainsAllSamplesAndRequiresCompleteCoverage() {
-    var model = producer("west", "t1{ttype=logical,tstart=1000}", false);
-    var later = producer("east", "t1{ttype=logical,tstart=3000}", false);
+    var model = producer("west", "t1{ttype=logical,tstart=1000,tend=3000}", false);
+    var later = producer("east", "t1{ttype=logical,tstart=3000,tend=6000}", false);
     var stage = (ContextualizableImpl) model.getComputation().getFirst();
     var first = stage.getResourceUrns().getFirst();
     var second = later.getComputation().getFirst().getResourceUrns().getFirst();
@@ -169,6 +169,11 @@ class ResourceTimePlannerTest {
     var gap = new ResourceTimePlanner(Geometry.create(
         "T1(7){ttype=GRID,tstart=0,tend=6000,tunit=second,tscope=1}"));
     assertThrows(IllegalArgumentException.class, () -> gap.stages(model.getComputation(), requirements, f.scope, true));
+    var expired = new ResourceTimePlanner(Geometry.create(
+        "T1(1){ttype=GRID,tstart=6000,tend=7000,tunit=second,tscope=1}"));
+    var missing = assertThrows(IllegalArgumentException.class,
+        () -> expired.stages(model.getComputation(), requirements, f.scope, true));
+    assertTrue(missing.getMessage().contains("1970-01-01T00:00:06Z"));
   }
 
   @Test void onlyOptedInSamplesOccupyTheirContainingStepAndReuseTheSelection() {

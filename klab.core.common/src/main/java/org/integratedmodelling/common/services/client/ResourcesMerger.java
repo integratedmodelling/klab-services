@@ -114,6 +114,12 @@ public class ResourcesMerger implements ResourcesService {
     }
   }
 
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.ValueSourceRevision valueSourceRevision(UserScope scope) {
+    return org.integratedmodelling.klab.api.services.resources.ValueSourceRevision.merge(
+        services(true).stream().map(service -> service.valueSourceRevision(scope)).toList());
+  }
+
   private ResourcesService primary() {
     return services().stream()
         .findFirst()

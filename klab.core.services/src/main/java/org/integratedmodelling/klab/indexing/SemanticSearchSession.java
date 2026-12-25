@@ -1,6 +1,6 @@
 package org.integratedmodelling.klab.indexing;
 
-import java.math.BigDecimal;
+import org.integratedmodelling.languages.api.SemanticSyntax;
 import java.util.*;
 import org.integratedmodelling.common.knowledge.SemanticLabels;
 import org.integratedmodelling.klab.api.knowledge.Concept;
@@ -48,6 +48,7 @@ public final class SemanticSearchSession {
   }
 
   private final Reasoner reasoner;
+  private final boolean valueExpressions;
   private final Search search;
   private final SemanticClauseSupport clauseSupport;
   private final Set<SemanticType> resultTypes;
@@ -78,6 +79,15 @@ public final class SemanticSearchSession {
     Observable observable;
     boolean complete;
     boolean value;
+    ValueOperator pending;
+    ValueOperator parentOperator;
+    Concept owner;
+    Concept bearer;
+    boolean tested;
+    boolean reduced;
+    boolean grouped;
+    boolean exists;
+    boolean checkedBearer;
     boolean collectiveExpression;
     Concept clauseOwner;
     SemanticRole clauseRole;
@@ -101,6 +111,15 @@ public final class SemanticSearchSession {
       copy.observable = observable;
       copy.complete = complete;
       copy.value = value;
+      copy.pending = pending;
+      copy.parentOperator = parentOperator;
+      copy.owner = owner;
+      copy.bearer = bearer;
+      copy.tested = tested;
+      copy.reduced = reduced;
+      copy.grouped = grouped;
+      copy.exists = exists;
+      copy.checkedBearer = checkedBearer;
       copy.collectiveExpression = collectiveExpression;
       copy.clauseOwner = clauseOwner;
       copy.clauseRole = clauseRole;
@@ -128,6 +147,8 @@ public final class SemanticSearchSession {
       SemanticClauseSupport clauseSupport) {
     this.clauseSupport = Objects.requireNonNull(clauseSupport);
     this.reasoner = Objects.requireNonNull(reasoner);
+    valueExpressions = initial.getValueExpressionVersion()
+        == org.integratedmodelling.klab.api.knowledge.ValueExpression.SYNTAX_VERSION;
     this.search = Objects.requireNonNull(search);
     resultTypes = initial.getSemanticTypes() == null ? Set.of() : Set.copyOf(initial.getSemanticTypes());
     matchTypes = initial.getMatchTypes() == null ? Set.of() : Set.copyOf(initial.getMatchTypes());
@@ -160,7 +181,15 @@ public final class SemanticSearchSession {
         case UNDO -> { if (!next.isEmpty()) next.removeLast(); }
         case OPEN_SCOPE -> next.add("(");
         case CLOSE_SCOPE -> next.add(")");
-        case VALUE -> next.add(literal(request.getQueryString()));
+        case VALUE -> {
+          var frame = state.current();
+          require(frame.value, "A literal value is not expected here.");
+          require(request.getMatchesRequestId() == proposalRequestId,
+              "The expression has changed. Check the current operand.");
+          next.add(new Literal(ValueOperandSupport.literal(request.getQueryString(),
+              frame.pending == null ? frame.parentOperator : frame.pending,
+              frame.pending == null ? frame.owner : frame.concept)));
+        }
         case IDENTITY -> {
           if (request.getMatchesRequestId() != proposalRequestId)
             throw new IllegalArgumentException("The expression has changed. Refresh before inserting an identity.");
@@ -315,13 +344,28 @@ public final class SemanticSearchSession {
   private void describe(SemanticSearchResponse response) {
     response.setDeclaration(declaration(tokens));
     response.setCode(tokens.stream().map(this::styled).toList());
-    response.setParenthesisDepth(state.frames().size() - 1);
+    var currentFrame = state.current();
+    int depth = (int) state.frames().stream().filter(f -> f.parentOperator == null).count() - 1;
+    response.setParenthesisDepth(depth);
     response.setCanUndo(!tokens.isEmpty());
-    response.setCanOpenScope(state.current().scope.lexicalRealm.contains(SemanticRole.GROUP_OPEN)
+    response.setCanOpenScope(currentFrame.scope.lexicalRealm.contains(SemanticRole.GROUP_OPEN)
         && (tokens.isEmpty() || !"(".equals(tokens.getLast())));
-    response.setCanCloseScope(state.frames().size() > 1 && state.current().complete
-        && !state.current().awaitingRelationshipTarget);
-    response.setAcceptsValue(state.current().value);
+    response.setCanCloseScope(depth > 0 && currentFrame.parentOperator == null && currentFrame.complete
+        && !currentFrame.awaitingRelationshipTarget);
+    response.setAcceptsValue(currentFrame.value);
+    if (valueExpressions) {
+      response.setValueExpressionVersion(org.integratedmodelling.klab.api.knowledge.ValueExpression.SYNTAX_VERSION);
+      var operator = currentFrame.pending != null ? currentFrame.pending : currentFrame.parentOperator;
+      if (operator != null) {
+        var owner = currentFrame.pending != null ? currentFrame.concept : currentFrame.owner;
+        var kinds = currentFrame.complete ? List.of("TEST") : ValueOperandSupport.kinds(operator, owner);
+        String dimension = currentFrame.value ? ValueOperandSupport.expectedDimension(operator, owner) : null;
+        response.setExpectation(new SemanticSearchResponse.ValueExpectation(operator.declaration,
+            owner.getUrn(), kinds, dimension,
+            currentFrame.bearer == null ? null : currentFrame.bearer.getUrn(),
+            state.frames().size() - 1, depth == 0 ? "Complete the operand" : "Complete the operand, then close )"));
+      }
+    }
     Concept current = state.frames().stream().map(f -> f.concept).filter(Objects::nonNull).findFirst().orElse(null);
     response.setCurrentConcept(current);
     if (current != null) response.setClauses(clauseSupport.clauses(current));
@@ -330,6 +374,8 @@ public final class SemanticSearchSession {
         || reasoner.inherent(observable.getSemantics()) != null) && (resultTypes.isEmpty()
         || resultTypes.stream().anyMatch(observable::is))) {
       response.setObservable(observable);
+      response.setComplete(true);
+      response.setExecutable(org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.executable(observable));
       response.setCurrentType(SemanticType.fundamentalType(observable.getSemantics().getType()));
       response.setDescription(observable.getUrn());
     }
@@ -379,6 +425,8 @@ public final class SemanticSearchSession {
         var nested = new Frame(i + 1);
         nested.scope = operands(frame.scope.logicalRealm);
         nested.predicates.addAll(frame.predicates);
+        nested.bearer = frame.bearer;
+        frame.value = false;
         // Carry a clause bound into a directly grouped operand so its choices are filtered too.
         // A group used inside a unary operator is checked when that operator completes instead.
         if (frame.clauseRole != null && (i == frame.operandStart
@@ -391,9 +439,16 @@ public final class SemanticSearchSession {
       } else if (")".equals(token)) {
         require(frames.size() > 1 && frame.complete && !frame.awaitingRelationshipTarget,
             "Complete the grouped expression before closing it.");
+        require(frame.parentOperator == null, "Finish the condition before closing the group.");
         Concept grouped = frame.concept;
+        boolean tested = frame.tested;
+        boolean nestedGroup = frame.grouped;
+        boolean nestedReduction = frame.reduced;
         frames.pop();
         frame = frames.peek();
+        frame.tested |= tested;
+        frame.grouped |= nestedGroup;
+        frame.reduced |= nestedReduction;
         require(admits(frame.scope, grouped), "This grouped expression is not a valid operand here.");
         complete(frame, input, i);
       } else if (token == Qualifier.EACH) {
@@ -430,6 +485,7 @@ public final class SemanticSearchSession {
         frame.complete = false;
         frame.predicates.clear();
       } else if (token instanceof Concept concept) {
+        frame.value = false;
         if (frame.quantitativeStage == 1) {
           require(concept.is(SemanticType.IDENTITY) && !concept.isCollective(),
               "Quantitative within requires a whole identity.");
@@ -471,6 +527,7 @@ public final class SemanticSearchSession {
           frame.predicates.clear();
         }
       } else if (token instanceof UnarySemanticOperator operator) {
+        frame.value = false;
         require(frame.scope.lexicalRealm.contains(SemanticRole.UNARY_OPERATOR), "A unary operator cannot occur here.");
         var resultTypes = operator.apply(Set.of());
         if (resultTypes == null) resultTypes = Set.of(operator.returnType);
@@ -524,23 +581,86 @@ public final class SemanticSearchSession {
         frame.comparisonReady = false;
         frame.complete = false;
       } else if (token instanceof ValueOperator operator) {
-        require(frame.complete && frame.concept.is(SemanticType.QUALITY), "Value operators require a quality.");
-        require(operator != ValueOperator.WHERE, "The where clause is not yet supported.");
+        require(valueExpressions && frame.complete && !frame.awaitingRelationshipTarget
+                && ValueOperandSupport.accepts(operator, frame.concept),
+            "This operator is not applicable to the current expression.");
+        var spec = ValueOperandSupport.contract(operator);
+        if (spec.effect == SemanticSyntax.ValueOperator.Effect.GROUP) {
+          require(!frame.grouped, "Choose one grouping key for this expression.");
+          frame.grouped = true;
+        }
+        if (spec.repetition() == SemanticSyntax.ValueOperator.Repetition.ONE_REDUCTION) {
+          require(!frame.reduced, "Choose one reduction for this expression.");
+          // A suffix immediately after a group key would be parsed on the key itself.
+          require(!frame.grouped || ")".equals(input.get(i - 1)), "Close the group before reducing it.");
+        }
+        if (operator == ValueOperator.EXISTS) require(!frame.exists, "Existence is already tested.");
+        frame.reduced |= spec.effect == SemanticSyntax.ValueOperator.Effect.REDUCTION;
+        frame.exists |= operator == ValueOperator.EXISTS;
+        frame.tested |= spec.effect == SemanticSyntax.ValueOperator.Effect.TEST;
         frame.comparisonOperator = null;
         frame.comparisonReady = false;
         frame.complete = false;
         frame.scope = new SemanticScope();
+        frame.pending = operator;
         if (operator.nArguments == 0) complete(frame, input, i);
-        else if (operator == ValueOperator.BY || operator == ValueOperator.DOWN_TO) {
-          frame.scope = operands(Set.of(SemanticType.CLASS, SemanticType.COUNTABLE));
-        } else {
-          frame.value = true;
-          frame.scope.lexicalRealm.add(SemanticRole.INLINE_VALUE);
+        else {
+          var kinds = ValueOperandSupport.kinds(operator, frame.concept);
+          boolean numeric = kinds.contains("NUMBER") || kinds.contains("QUANTITY");
+          if (spec.operand == SemanticSyntax.ValueOperator.Operand.NUMBER
+              || spec.operand == SemanticSyntax.ValueOperator.Operand.THRESHOLD) {
+            frame.value = true;
+          } else {
+            var child = new Frame(i + 1);
+            child.parentOperator = operator;
+            child.owner = frame.concept;
+            child.bearer = operator == ValueOperator.WHOSE || operator == ValueOperator.WITHOUT
+                ? frame.concept : frame.bearer;
+            child.value = numeric;
+            child.scope = switch (spec.operand) {
+              case GROUP -> operands(Set.of(SemanticType.CLASS, SemanticType.COUNTABLE));
+              case CONCEPT -> operands(Set.of(SemanticType.PREDICATE));
+              case COMPARISON -> operands(Set.of(SemanticType.QUALITY));
+              default -> operands(Set.of(SemanticType.OBSERVABLE, SemanticType.QUALITY,
+                  SemanticType.COUNTABLE));
+            };
+            if (operator == ValueOperator.IS) child.scope.lexicalRealm.remove(SemanticRole.UNARY_OPERATOR);
+            frames.push(child);
+            frame = child;
+          }
+          if (numeric) frame.scope.lexicalRealm.add(SemanticRole.INLINE_VALUE);
         }
       } else if (token instanceof Literal) {
         require(frame.value, "A literal value is not expected here.");
+        if (frame.pending == null) {
+          require(frame.parentOperator != null && frame.start == i, "Finish the current expression first.");
+          frames.pop();
+          frame = frames.peek();
+        }
         complete(frame, input, i);
       } else throw new IllegalArgumentException("Unsupported component.");
+
+      // Implicit operand frames do not emit parentheses. Collapse only a complete
+      // condition, keeping a bare numeric quality open for its test.
+      while (frame.parentOperator != null && frame.complete && !frame.awaitingRelationshipTarget) {
+        if (frame.bearer != null && !frame.checkedBearer && frame.concept.is(SemanticType.QUALITY)) {
+          require(clauseSupport.applicableTo(frame.concept, frame.bearer),
+              "This quality is not applicable to the selected member.");
+          frame.checkedBearer = true;
+        }
+        if (frame.parentOperator != ValueOperator.IS && frame.concept.is(SemanticType.PREDICATE)) break;
+        if (frame.parentOperator == ValueOperator.IS)
+          require(frame.concept.is(SemanticType.PREDICATE), "Choose a semantic category.");
+        if (frame.parentOperator == ValueOperator.BY || frame.parentOperator == ValueOperator.DOWN_TO)
+          require(frame.concept.is(SemanticType.CLASS) || frame.concept.is(SemanticType.COUNTABLE),
+              "Choose a class or countable grouping key.");
+        if ((frame.parentOperator == ValueOperator.WHERE || frame.parentOperator == ValueOperator.WHEN
+            || frame.parentOperator == ValueOperator.WHOSE) && frame.concept.is(SemanticType.QUALITY)
+            && !frame.concept.is(SemanticType.PRESENCE) && !frame.tested) break;
+        frames.pop();
+        frame = frames.peek();
+        complete(frame, input, i);
+      }
     }
     Observable observable = null;
     if (frames.size() == 1 && frames.peek().complete && !frames.peek().awaitingRelationshipTarget) {
@@ -577,7 +697,13 @@ public final class SemanticSearchSession {
       frame.scope.lexicalRealm.add(SemanticRole.RELATIONSHIP_TARGET);
       return;
     }
-    Observable observable = resolve(declaration(input.subList(frame.start, end + 1)));
+    var expression = input.subList(frame.start, end + 1);
+    Observable observable = resolve(declaration(expression));
+    if (valueExpressions && expression.stream().anyMatch(ValueOperator.class::isInstance))
+      require(observable.getValueExpression() != null
+              && observable.getValueExpression().operations().size()
+                  == expression.stream().filter(ValueOperator.class::isInstance).count(),
+          "The Reasoner did not preserve the requested value operators.");
     if (frame.clauseRole == null) validatePredicates(frame, observable.getSemantics());
     if (frame.collectiveExpression) {
       var required = ObservableValidator.conceptAttributeRules().stream()
@@ -606,9 +732,11 @@ public final class SemanticSearchSession {
     frame.complete = true;
     frame.comparisonReady = frame.comparisonOperator != null;
     frame.value = false;
+    frame.pending = null;
     frame.scope = new SemanticScope();
     frame.scope.lexicalRealm.add(SemanticRole.BINARY_OPERATOR);
-    if (frame.concept.is(SemanticType.QUALITY)) frame.scope.lexicalRealm.add(SemanticRole.VALUE_OPERATOR);
+    if (valueExpressions && frame.concept.is(SemanticType.OBSERVABLE))
+      frame.scope.lexicalRealm.add(SemanticRole.VALUE_OPERATOR);
     for (var modifier : SemanticLexicalElement.values()) {
       if (modifier == SemanticLexicalElement.WITHIN) {
         if (end == frame.start && frame.concept.is(SemanticType.IDENTITY)
@@ -661,25 +789,6 @@ public final class SemanticSearchSession {
 
   private static void require(boolean condition, String message) {
     if (!condition) throw new IllegalArgumentException(message);
-  }
-
-  private static Literal literal(String text) {
-    require(text != null && text.length() <= 256, "Enter a number, boolean, or quoted text value.");
-    String value = text.strip();
-    if (value.equals("true") || value.equals("false")) return new Literal(value);
-    if (value.length() >= 2 && value.charAt(0) == '"' && value.charAt(value.length() - 1) == '"') {
-      String content = value.substring(1, value.length() - 1);
-      require(content.chars().noneMatch(c -> c == 34 || c == 92 || Character.isISOControl(c)),
-          "Quoted values cannot contain quotes, escapes, or control characters.");
-      return new Literal(value);
-    }
-    try {
-      var number = new BigDecimal(value);
-      require(Math.abs((long) number.scale()) <= 1000 && number.precision() <= 256,
-          "The numeric value is too large.");
-      return new Literal(number.toPlainString());
-    }
-    catch (NumberFormatException ex) { throw new IllegalArgumentException("Enter a number, boolean, or quoted text value."); }
   }
 
   private StyledKimToken styled(Object token) {

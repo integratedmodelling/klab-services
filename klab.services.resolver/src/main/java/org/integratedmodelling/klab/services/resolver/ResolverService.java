@@ -248,6 +248,7 @@ public class ResolverService extends BaseService implements Resolver {
 
   @Override
   public CompletableFuture<Dataflow> resolve(Observation observation, ContextScope contextScope) {
+    if (observation != null) org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(observation.getObservable());
     return CompletableFuture.supplyAsync(
         () -> {
           var reasoner =

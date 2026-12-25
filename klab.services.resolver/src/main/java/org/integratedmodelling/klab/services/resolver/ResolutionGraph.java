@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.resolver;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
@@ -50,6 +51,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class ResolutionGraph {
   Map<Integer, org.integratedmodelling.common.knowledge.ResourceTime.Plan> resourcePlans = Map.of();
+  ValueOperatorPlan valuePlan;
   Model tableModel;
   org.integratedmodelling.common.services.client.engine.TableObservation.Plan tablePlan;
 
@@ -88,6 +90,14 @@ public class ResolutionGraph {
     return result;
   }
   private Coverage targetCoverage;
+
+  /** Native discovery and the per-member requests execute inside the bound operation. */
+  void acceptMemberPresence(Scale scale) {
+    if (valuePlan == null || valuePlan.selection() == null)
+      throw new IllegalStateException("Missing native selection");
+    targetCoverage = Coverage.create(scale, 1.0);
+    graph.addVertex(target);
+  }
 
   /** A direct strategy APPLY has no model edge. Only call after all requested steps were verified. */
   void acceptResource(Scale scale, org.integratedmodelling.common.knowledge.ResourceTime.Plan plan) {
@@ -310,6 +320,7 @@ public class ResolutionGraph {
     this.graph.addVertex(childGraph.target);
     var edge = new ResolutionEdge(childGraph.targetCoverage, localName);
     edge.resourcePlans = childGraph.resourcePlans;
+    edge.valuePlan = childGraph.valuePlan;
     edge.processPlan = childGraph.processPlan;
     edge.scheduleNegotiation = childGraph.scheduleNegotiation;
     edge.scheduleRequest = childGraph.scheduleRequest;
@@ -393,6 +404,23 @@ public class ResolutionGraph {
     return new ResolutionGraph(target, scaleToCover, this);
   }
 
+  /** Follow the active branch, including ordinary model edges, without scanning other candidates. */
+  boolean hasValueAncestor(String urn) {
+    for (var node = this; node != null; node = node.parent)
+      if (node.target instanceof Observation observation
+          && urn.equals(observation.getObservable().getUrn())) return true;
+    return false;
+  }
+
+  /** Sibling ports of the same model can share successful children. A speculative alternative
+   * must not borrow a child registered under a different model. */
+  ResolutionGraph valueBranch() {
+    for (var node = this; node != null; node = node.parent)
+      if (node.target instanceof Model && (node.parent == null || node.parent.target != node.target))
+        return node;
+    return rootGraph();
+  }
+
   public ResolutionGraph createReference(Observable observable, Observation resolving) {
     return new ResolutionGraph(observable, resolving, this);
   }
@@ -468,6 +496,7 @@ public class ResolutionGraph {
    */
   public static class ResolutionEdge extends DefaultEdge {
     Map<Integer, org.integratedmodelling.common.knowledge.ResourceTime.Plan> resourcePlans = Map.of();
+    ValueOperatorPlan valuePlan;
     org.integratedmodelling.klab.api.digitaltwin.OccurrenceNegotiation.Request scheduleRequest;
     org.integratedmodelling.klab.api.digitaltwin.OccurrenceNegotiation scheduleNegotiation;
     org.integratedmodelling.klab.api.digitaltwin.ProcessPlan processPlan;

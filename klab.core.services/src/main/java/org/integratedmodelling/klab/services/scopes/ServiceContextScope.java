@@ -113,6 +113,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
   private RuntimeService localOrigin;
   private boolean localRuntime;
   private java.util.concurrent.atomic.AtomicBoolean cycleSubscriberDetached;
+  private java.util.List<String> memberSelections = java.util.List.of();
+  private Long valueMemberContainerId;
   private java.util.concurrent.atomic.AtomicReference<String> consequenceFailure =
       new java.util.concurrent.atomic.AtomicReference<>();
   private volatile boolean consequenceErrors;
@@ -151,6 +153,8 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     this.localOrigin = parent.localOrigin;
     this.localRuntime = parent.localRuntime;
     this.cycleSubscriberDetached = parent.cycleSubscriberDetached;
+    this.memberSelections = parent.memberSelections;
+    this.valueMemberContainerId = parent.valueMemberContainerId;
     this.consequenceFailure = parent.consequenceFailure;
     this.consequenceErrors = parent.consequenceErrors;
     this.consequenceWarning = parent.consequenceWarning;
@@ -1184,6 +1188,37 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     return ret;
   }
 
+  /** Discovery is submitted at the cohort root. Keep the actual requesting container. */
+  public Long getValueMemberContainerId() {
+    return valueMemberContainerId;
+  }
+
+  public boolean isValueMemberRequest() {
+    return !memberSelections.isEmpty();
+  }
+
+  /**
+   * Resolve independent native evidence in the caller's cycle. A discovery nested in the
+   * output transaction would expose provisional member IDs to the child requests.
+   * Keep focus, constraints, semantic snapshot, observer and cooperative cancellation.
+   */
+  public ServiceContextScope forMemberSelection(String expression) {
+    if (memberSelections.contains(expression)
+        || memberSelections.size() >= org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.MAX_DEPTH)
+      throw new IllegalStateException("Recursive member selection " + expression);
+    if (isInterrupted() || currentTransaction != null && currentTransaction.isFailed())
+      throw new java.util.concurrent.CancellationException("Inactive member selection");
+    var fresh = new ServiceContextScope(this);
+    fresh.currentTransaction = null;
+    fresh.remoteTransactionId = null;
+    fresh.consequenceSubmissionAdmission = null;
+    var path = new java.util.ArrayList<>(memberSelections);
+    path.add(expression);
+    fresh.memberSelections = java.util.List.copyOf(path);
+    fresh.valueMemberContainerId = contextObservation == null ? null : contextObservation.getId();
+    return fresh;
+  }
+
   /** Start a scheduler attempt without inheriting a resolution or already committed transaction. */
   public ServiceContextScope executingFresh(Activity activity, Object... assets) {
     var fresh = new ServiceContextScope(this);
@@ -1561,6 +1596,14 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     int completePreference = Integer.MAX_VALUE, partialPreference = Integer.MAX_VALUE;
     double partialCoverage = -1;
     for (var candidate : visibleMatches) {
+      if (requiresValueReceipt(observation, candidate)) {
+        // A complete first match wins ties. Only a specific observer could improve a
+        // complete absolute match. Avoid a catalog read just to reject a later input.
+        if (complete != null && (completePreference == 0
+            || candidate.getObservable().getObserverSemantics() == null)) continue;
+        if (!(digitalTwin instanceof org.integratedmodelling.klab.runtime.ValueResultReuse owner)
+            || !owner.currentValue(observation, candidate, this)) continue;
+      }
       int preference =
           org.integratedmodelling.klab.runtime.ObserverResolution.preference(
               candidate.getObservable(), observation.getObservable(), this);
@@ -1591,6 +1634,16 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     // One-result lookup cannot compose multiple existing perspectives. A partial specific cannot
     // hide a complete fallback; if none is complete the caller receives measured partial support.
     return complete != null ? complete : partial;
+  }
+
+  private boolean requiresValueReceipt(Observation request, Observation candidate) {
+    return request.getObservable().getValueExpression() != null
+        || isValueMemberRequest()
+        || request.getMetadata() != null
+            && request.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST)
+        || candidate.getObservable().getValueExpression() != null
+        || candidate.getMetadata() != null
+            && candidate.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.PROTECTED);
   }
 
   private boolean isSameInstance(Observation observation, Observation o) {

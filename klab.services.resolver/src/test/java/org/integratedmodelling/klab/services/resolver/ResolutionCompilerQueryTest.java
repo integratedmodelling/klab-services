@@ -1,6 +1,7 @@
 package org.integratedmodelling.klab.services.resolver;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -10,10 +11,24 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.EnumSet;
+import java.util.List;
+import org.integratedmodelling.common.knowledge.ConceptImpl;
+import org.integratedmodelling.common.knowledge.ObservableImpl;
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
+import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.services.runtime.Actuator;
+import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
+import org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl;
+import org.integratedmodelling.klab.api.knowledge.ObservationStrategy;
+import org.integratedmodelling.klab.api.knowledge.Model;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Observable;
+import org.integratedmodelling.klab.api.knowledge.ValueExpression;
+import org.integratedmodelling.klab.api.lang.ValueOperator;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
@@ -22,6 +37,608 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class ResolutionCompilerQueryTest {
+  private static ObservableImpl height(int factor) {
+    var concept = new ConceptImpl();
+    concept.setName("Height");
+    concept.setUrn("test:Height");
+    concept.setReferenceName("test_height");
+    concept.getType().add(SemanticType.QUALITY);
+    var result = ObservableImpl.promote(concept, null);
+    if (factor != 0) {
+      String literal = Integer.toString(factor);
+      result.applyValueExpression(new ValueExpression(ValueExpression.VERSION, "test:Height times " + literal,
+          List.of(new ValueExpression.Operation("semantics", 0, ValueOperator.TIMES,
+              new ValueExpression.Operand(ValueExpression.Kind.NUMBER, literal, literal, null, null),
+              -1, 0))));
+    }
+    return result;
+  }
+
+  private static ObservationImpl observation(Observable observable, long id, Geometry support) {
+    var result = new ObservationImpl();
+    result.setObservable(observable);
+    result.setId(id);
+    result.setUrn("test:observation" + id);
+    result.setGeometry(support);
+    result.setResolvedCoverage(id > 0 ? 1 : 0);
+    return result;
+  }
+
+  @Test void plainAndDerivedResultsDoNotAliasInEitherDirection() {
+    var scope = mock(ContextScope.class);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    var compiler = new ResolutionCompiler(mock(ResolverService.class));
+    var requested = height(2);
+    var plain = height(0);
+    var exact = observation(requested, 52, scale);
+    when(scope.getObservation(any(Observation.class))).thenReturn(
+        observation(plain, 51, scale), observation(height(3), 53, scale), exact, exact);
+    assertNull(compiler.query(requested, scale, scope).reference());
+    assertNull(compiler.query(requested, scale, scope).reference());
+    assertNull(compiler.query(plain, scale, scope).reference());
+    // Equal syntax without a committed source receipt is insufficient outside the owning twin.
+    assertNull(compiler.query(requested, scale, scope).reference());
+    exact.getMetadata().put(ValueOperatorPlan.RATE_KEY, "different valuation");
+    assertNull(compiler.query(requested, scale, scope).reference());
+  }
+
+  private enum Supplier { STORED_BASE, BASE_MODEL, EXACT_MODEL }
+
+  @Test void namedDependencyFallsBackToOneReadOnlySource() { resolveHeight(Supplier.STORED_BASE); }
+  @Test void exactModelIsPreferredAndSkipsTheBase() { resolveHeight(Supplier.EXACT_MODEL); }
+  @Test void unresolvedBaseIsSuppliedByItsOwnModel() { resolveHeight(Supplier.BASE_MODEL); }
+
+  private static ObservationStrategy directProvider(Observable requested) {
+    var direct = new ObservationStrategyImpl();
+    direct.setUrn("test:provider:" + requested.getUrn());
+    var operation = new ObservationStrategyImpl.OperationImpl();
+    operation.setType(ObservationStrategy.Operation.Type.OBSERVE);
+    operation.setObservable(requested);
+    direct.getOperations().add(operation);
+    return direct;
+  }
+
+  private void resolveHeight(Supplier provider) {
+    var scope = mock(ContextScope.class);
+    when(scope.withResolutionConstraints(any(
+        org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[].class))).thenReturn(scope);
+    var reasoner = mock(Reasoner.class);
+    semanticSnapshot(scope, reasoner);
+    var state = org.integratedmodelling.klab.api.collections.Parameters.<String>create();
+    state.put("__RESOLUTION_GRAPH__", ResolutionGraph.create(scope));
+    when(scope.getData()).thenReturn(state);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    var requested = height(2);
+    requested.setStatedName("doubled");
+    var target = observation(requested, -12, scale);
+    var base = height(0);
+    when(reasoner.computeObservationStrategies(target, scope)).thenReturn(List.of(directProvider(requested)));
+    if (provider == Supplier.BASE_MODEL) {
+      var pending = observation(base, -13, scale);
+      var builder = mock(Observation.Builder.class);
+      when(scope.observation(base)).thenReturn(builder);
+      when(builder.geometry(any())).thenReturn(builder);
+      when(builder.register()).thenReturn(pending);
+      when(reasoner.computeObservationStrategies(pending, scope)).thenReturn(List.of(directProvider(base)));
+    } else {
+      when(scope.getObservation(any(Observation.class))).thenReturn(observation(base, 51, scale));
+    }
+    var compiler = org.mockito.Mockito.spy(new ResolutionCompiler(mock(ResolverService.class)));
+    var model = mock(Model.class);
+    when(model.getUrn()).thenReturn("test:doubled");
+    when(model.getNamespace()).thenReturn("test");
+    when(model.getCoverage()).thenReturn(scale);
+    when(model.getObservables()).thenReturn(List.of(provider == Supplier.BASE_MODEL ? base : requested));
+    when(model.getComputation()).thenReturn(List.of(mock(
+        org.integratedmodelling.klab.api.lang.Contextualizable.class)));
+    org.mockito.Mockito.doReturn(List.of(model)).when(compiler).queryModels(base, null, scope, scale);
+    org.mockito.Mockito.doReturn(provider == Supplier.EXACT_MODEL ? List.of(model) : List.of()).when(compiler)
+        .queryModels(requested, null, scope, scale);
+    org.mockito.Mockito.doReturn(admission(model)).when(compiler).admissionReceipt(model);
+    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
+    when(scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
+    when(runtime.resolveContextualizables(model.getComputation(), scope))
+        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+    var graph = compiler.resolve(target, scope);
+    assertTrue(graph.getCoverage().isComplete());
+    if (provider == Supplier.BASE_MODEL) {
+      verify(scope).observation(base);
+      verify(compiler).queryModels(base, null, scope, scale);
+      assertTrue(graph.graph().containsVertex(model));
+      assertEquals(1, graph.graph().edgeSet().stream().filter(edge -> edge.valuePlan != null).count());
+      return;
+    }
+    verify(scope, never()).observation(any());
+    if (provider == Supplier.EXACT_MODEL) {
+      assertTrue(graph.graph().containsVertex(model));
+      assertTrue(graph.graph().edgeSet().stream().noneMatch(edge -> edge.valuePlan != null));
+      verify(scope).getObservation(any(Observation.class));
+    } else {
+      verify(scope, org.mockito.Mockito.times(2)).getObservation(any(Observation.class));
+      var actuators = new DataflowCompiler(target, graph, scope)
+          .compileObservation(target, scale, null, requested.getStatedName());
+      assertEquals(1, actuators.size());
+      var transform = actuators.getFirst();
+      assertEquals("doubled", transform.getName());
+      var plan = Utils.Json.parseObject(transform.getData().get(ValueOperatorPlan.DATA_KEY).toString(),
+          ValueOperatorPlan.class);
+      assertEquals(requested.getValueExpression(), plan.expression());
+      assertEquals("test:Height", plan.input().observable());
+      assertEquals(1, transform.getChildren().size());
+      var child = transform.getChildren().getFirst();
+      assertEquals(ValueOperatorPlan.INPUT, child.getName());
+      assertEquals(Actuator.Type.REFERENCE, child.getActuatorType());
+      assertEquals(51, child.getId());
+    }
+  }
+
+  private static final String BUILDING = "presence of infrastructure:Building";
+  private static final String FLOOD = "probability of earth:Flood";
+  private static final String GRID = "T0(1){tstart=0,tend=10,ttype=PHYSICAL}"
+      + "S2(5,4){proj=EPSG:4326,shape=EPSG:4326 POLYGON ((0 0&comma;0 4&comma;5 4&comma;5 0&comma;0 0))}";
+
+  private static ObservableImpl quality(String name, SemanticType type) {
+    var concept = new ConceptImpl();
+    concept.setName(name);
+    concept.setUrn(name);
+    concept.setReferenceName(name.replace(' ', '_'));
+    concept.getType().addAll(List.of(SemanticType.QUALITY, type));
+    return ObservableImpl.promote(concept, null);
+  }
+
+  private static ValueExpression.Operation threshold(String owner) {
+    return new ValueExpression.Operation(owner, 0, ValueOperator.GREATER,
+        new ValueExpression.Operand(ValueExpression.Kind.NUMBER, "0.7", "0.7", null, null), -1, 0);
+  }
+
+  private static ObservableImpl conditional(ObservableImpl observable, ValueOperator operator) {
+    var test = new ValueExpression.Operation("semantics", 0, operator,
+        new ValueExpression.Operand(ValueExpression.Kind.OBSERVABLE, FLOOD + " > 0.7", null, null, null), -1, 0);
+    observable.applyValueExpression(new ValueExpression(ValueExpression.VERSION,
+        observable.getUrn() + " " + operator.declaration + " " + test.operand().source(),
+        List.of(test, threshold(test.operandOwner()))));
+    return observable;
+  }
+
+  private static class FloodFixture {
+    final ContextScope scope = mock(ContextScope.class);
+    final Reasoner reasoner = mock(Reasoner.class);
+    final ResolutionCompiler compiler = org.mockito.Mockito.spy(new ResolutionCompiler(mock(ResolverService.class)));
+    final org.integratedmodelling.klab.api.knowledge.observation.scale.Scale scale =
+        GeometryRepository.INSTANCE.scale(Geometry.create(GRID));
+    final ObservableImpl requested = conditional(quality(BUILDING, SemanticType.PRESENCE), ValueOperator.WHERE);
+    final ObservationImpl target = observation(requested, -12, scale);
+    final ObservationImpl presence = observation(quality(BUILDING, SemanticType.PRESENCE), 50, scale);
+    final ObservationImpl flood = observation(quality(FLOOD, SemanticType.PROBABILITY), 51, scale);
+    final ObservableImpl condition = quality(FLOOD, SemanticType.PROBABILITY);
+
+    FloodFixture() {
+      condition.applyValueExpression(new ValueExpression(ValueExpression.VERSION, FLOOD + " > 0.7", List.of(threshold("semantics"))));
+      when(scope.withResolutionConstraints(any(
+          org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[].class))).thenReturn(scope);
+      semanticSnapshot(scope, reasoner);
+      var state = org.integratedmodelling.klab.api.collections.Parameters.<String>create();
+      state.put("__RESOLUTION_GRAPH__", ResolutionGraph.create(scope));
+      when(scope.getData()).thenReturn(state);
+      when(reasoner.resolveObservable(condition.getUrn())).thenReturn(condition);
+      when(reasoner.computeObservationStrategies(target, scope)).thenReturn(List.of(directProvider(requested)));
+      org.mockito.Mockito.doReturn(List.of()).when(compiler).queryModels(requested, null, scope, scale);
+      when(scope.getObservation(any(Observation.class))).thenAnswer(call -> {
+        var query = call.getArgument(0, Observation.class).getObservable();
+        return switch (query.getUrn()) {
+          case BUILDING -> presence;
+          case FLOOD -> flood;
+          default -> null;
+        };
+      });
+    }
+  }
+
+  @Test void buildingWhereFloodResolvesTwoNamedReadOnlyFieldsOnTheSameSupport() {
+    var f = new FloodFixture();
+    var graph = f.compiler.resolve(f.target, f.scope);
+    assertTrue(graph.getCoverage().isComplete());
+    var actuator = new DataflowCompiler(f.target, graph, f.scope)
+        .compileObservation(f.target, f.scale, null, "exposed").getFirst();
+    var plan = Utils.Json.parseObject(actuator.getData().get(ValueOperatorPlan.DATA_KEY).toString(),
+        ValueOperatorPlan.class);
+    assertEquals(f.requested.getValueExpression(), plan.expression());
+    assertEquals(2, actuator.getChildren().size());
+    assertEquals(BUILDING, plan.input().observable());
+    assertEquals(FLOOD, plan.operands().getFirst().input().observable());
+    assertEquals("semantics.valueOperators[0].operand.semantics", plan.operands().getFirst().owner());
+    for (var child : actuator.getChildren()) {
+      assertEquals(Actuator.Type.REFERENCE, child.getActuatorType());
+      assertEquals(ValueOperatorPlan.INPUT.equals(child.getName()) ? 50 : 51, child.getId());
+    }
+    verify(f.reasoner).resolveObservable(FLOOD + " > 0.7");
+    verify(f.scope, org.mockito.Mockito.times(3)).getObservation(any(Observation.class));
+  }
+
+  private static ObservableImpl groupedFlood(String key) {
+    var requested = quality(FLOOD, SemanticType.PROBABILITY);
+    requested.applyValueExpression(new ValueExpression(ValueExpression.VERSION, "(" + FLOOD + " by " + key + ") averaged",
+        List.of(new ValueExpression.Operation("semantics", 0, ValueOperator.BY,
+            new ValueExpression.Operand(ValueExpression.Kind.OBSERVABLE, key, null, null, null), -1, 0),
+            new ValueExpression.Operation("semantics", 1, ValueOperator.AVERAGED,
+            new ValueExpression.Operand(ValueExpression.Kind.NONE, null, null, null, null), -1, 0))));
+    return requested;
+  }
+
+  @Test void groupedProbabilityUsesOneFieldAndOneBoundGroupingDomain() {
+    for (boolean nativeMembers : List.of(false, true)) {
+      var f = new FloodFixture();
+      var region = observation(quality("earth:Region", SemanticType.SUBJECT), 11, f.scale);
+      region.setEventTimestamps(List.of(0L));
+      when(f.scope.getContextObservation()).thenReturn(region);
+      String key = nativeMembers ? "infrastructure:Building" : "test:Class";
+      var group = quality(key, nativeMembers ? SemanticType.SUBJECT : SemanticType.CLASS);
+      when(f.reasoner.resolveObservable(key)).thenReturn(group);
+      var requested = groupedFlood(key);
+      var target = observation(requested, -19, f.scale);
+      var transform = ResolutionGraph.create(f.scope).createChild(directProvider(requested), f.scale);
+      var calls = new java.util.ArrayList<String>();
+      var plan = new ValueOperandPlanner().plan(target, ObservableImpl.valueInput(requested), f.scale,
+          transform, f.scope, false, field -> {
+            calls.add(field.getUrn());
+            return transform.createReference(field, observation(field, 40 + calls.size(), f.scale));
+          });
+      assertEquals(nativeMembers ? List.of(FLOOD) : List.of(FLOOD, key), calls);
+      assertEquals(plan, Utils.Json.parseObject(Utils.Json.asString(plan), ValueOperatorPlan.class));
+      verify(f.reasoner).resolveObservable(key);
+      if (nativeMembers) {
+        assertEquals("each " + key, plan.memberGroup().members());
+        assertEquals(11, plan.memberGroup().container().contextId());
+      } else {
+        assertNull(plan.memberGroup());
+        assertEquals(org.integratedmodelling.klab.api.knowledge.Artifact.Type.CONCEPT,
+            plan.operands().getFirst().type());
+      }
+    }
+  }
+
+  @Test void groupingClassifierReadsOnePendingMeasurementThroughAReference() {
+    var f = new FloodFixture();
+    var group = quality("test:RiskClass", SemanticType.CLASS);
+    var requested = groupedFlood(group.getUrn());
+    var target = observation(requested, -19, f.scale);
+    var classes = observation(group, -18, f.scale);
+    var raw = observation(ObservableImpl.valueInput(requested), -17, f.scale);
+    var named = quality(FLOOD, SemanticType.PROBABILITY);
+    named.setStatedName("amount");
+    when(f.reasoner.resolveObservable(group.getUrn())).thenReturn(group);
+    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
+    when(f.scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
+    org.mockito.Mockito.doReturn(null).when(f.scope).getObservation(any(Observation.class));
+    for (var field : List.of(target, raw, classes)) {
+      var observable = field.getObservable();
+      var builder = mock(Observation.Builder.class);
+      when(f.scope.observation(observable)).thenReturn(builder);
+      when(builder.geometry(any())).thenReturn(builder);
+      when(builder.register()).thenReturn(field);
+      when(f.reasoner.computeObservationStrategies(field, f.scope)).thenReturn(List.of(directProvider(observable)));
+      if (field == target) {
+        org.mockito.Mockito.doReturn(List.of()).when(f.compiler).queryModels(observable, null, f.scope, f.scale);
+        continue;
+      }
+      var model = mock(Model.class);
+      when(model.getUrn()).thenReturn(field == raw ? "test:risk" : "test:classifier");
+      when(model.getNamespace()).thenReturn("test");
+      when(model.getCoverage()).thenReturn(f.scale);
+      when(model.getObservables()).thenReturn(List.of(observable));
+      if (field == classes) when(model.getDependencies()).thenReturn(List.of(named));
+      var literal = new org.integratedmodelling.common.lang.ContextualizableImpl();
+      literal.setLiteral(0.71);
+      when(model.getComputation()).thenReturn(List.of(literal));
+      org.mockito.Mockito.doReturn(List.of(model)).when(f.compiler).queryModels(observable, null, f.scope, f.scale);
+      org.mockito.Mockito.doReturn(admission(model)).when(f.compiler).admissionReceipt(model);
+      when(runtime.resolveContextualizables(model.getComputation(), f.scope))
+          .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+    }
+    var graph = f.compiler.resolve(target, f.scope);
+    assertTrue(graph.getCoverage().isComplete(), () -> graph.getNotifications().toString());
+    verify(f.scope).observation(raw.getObservable());
+    verify(f.reasoner).computeObservationStrategies(raw, f.scope);
+    assertEquals(2, graph.graph().incomingEdgesOf(raw).size());
+    var children = new DataflowCompiler(target, graph, f.scope)
+        .compileObservation(target, f.scale, null, null).getFirst().getChildren();
+    var input = children.stream().filter(a -> ValueOperatorPlan.INPUT.equals(a.getName())).findFirst().orElseThrow();
+    var reference = children.stream().filter(a -> "value_operand_0".equals(a.getName())).findFirst()
+        .orElseThrow().getChildren().getFirst();
+    assertEquals(Actuator.Type.OBSERVE, input.getActuatorType());
+    assertEquals(Actuator.Type.REFERENCE, reference.getActuatorType());
+    assertEquals("amount", reference.getName());
+    assertEquals(input.getId(), reference.getId());
+  }
+
+  @Test void classifierCanOnlyShareItsOwnMeasurementOnTheOriginalSupport() {
+    var f = new FloodFixture();
+    var group = quality("test:RiskClass", SemanticType.CLASS);
+    when(f.reasoner.resolveObservable(group.getUrn())).thenReturn(group);
+    var requested = groupedFlood(group.getUrn());
+    var input = ObservableImpl.valueInput(requested);
+    var planner = new ValueOperandPlanner();
+    var transform = ResolutionGraph.create(f.scope).createChild(directProvider(requested), f.scale);
+    var producer = transform.createReference(input, f.flood);
+    var namespace = ResolutionConstraint.Type.ResolutionNamespace;
+    when(f.scope.getObserverId()).thenReturn(3L);
+    var tx = mock(org.integratedmodelling.klab.api.digitaltwin.DigitalTwin.Transaction.class);
+    when(f.scope.getCurrentTransaction()).thenReturn(tx);
+    when(f.scope.getResolutionConstraints()).thenReturn(List.of(ResolutionConstraint.of(namespace, "test")));
+    planner.plan(observation(requested, -19, f.scale), input, f.scale, transform, f.scope, false, field -> {
+      if (field == input) return producer;
+      when(f.scope.getResolutionConstraints()).thenReturn(List.of(ResolutionConstraint.of(namespace, "test")));
+      assertEquals(producer, planner.groupingInput(input, f.scale, transform, f.scope));
+      assertNull(planner.groupingInput(group, f.scale, transform, f.scope));
+      var shorter = GeometryRepository.INSTANCE.scale(Geometry.create(GRID.replace("tend=10", "tend=5")));
+      assertNull(planner.groupingInput(input, shorter, transform, f.scope));
+      when(f.scope.getObserverId()).thenReturn(7L);
+      assertNull(planner.groupingInput(input, f.scale, transform, f.scope));
+      when(f.scope.getObserverId()).thenReturn(3L);
+      when(f.scope.getCurrentTransaction()).thenReturn(null);
+      assertNull(planner.groupingInput(input, f.scale, transform, f.scope));
+      when(f.scope.getCurrentTransaction()).thenReturn(tx);
+      when(tx.isFailed()).thenReturn(true);
+      assertNull(planner.groupingInput(input, f.scale, transform, f.scope));
+      when(tx.isFailed()).thenReturn(false);
+      when(f.scope.getResolutionConstraints()).thenReturn(List.of(ResolutionConstraint.of(namespace, "other")));
+      assertNull(planner.groupingInput(input, f.scale, transform, f.scope));
+      when(f.scope.getResolutionConstraints()).thenReturn(List.of(ResolutionConstraint.of(namespace, "test")));
+      assertEquals(producer, planner.groupingInput(input, f.scale, transform, f.scope));
+      return transform.createReference(group, observation(group, 52, f.scale));
+    });
+    assertNull(planner.groupingInput(input, f.scale, transform, f.scope));
+  }
+
+  @Test void expensiveBuildingsResolveAMemberRequestAndOnlyFloodOnTheGrid() {
+    var f = new FloodFixture();
+    var region = observation(quality("earth:Region", SemanticType.SUBJECT), 11, f.scale);
+    region.setEventTimestamps(List.of(0L));
+    when(f.scope.getContextObservation()).thenReturn(region);
+    var subject = quality("infrastructure:Building", SemanticType.SUBJECT).getSemantics();
+    var members = ObservableImpl.promote(subject.collective(), null);
+    when(f.reasoner.describedType(any())).thenReturn(subject);
+    when(f.reasoner.resolveObservable("each infrastructure:Building")).thenReturn(members);
+    String price = "economics:MarketValue";
+    String amount = "2000000.EUR@2015";
+    String comparison = price + " > " + amount;
+    var whose = new ValueExpression.Operation("semantics.observable.observable", 0, ValueOperator.WHOSE,
+        new ValueExpression.Operand(ValueExpression.Kind.OBSERVABLE, comparison, null, null, null), -1, 0);
+    var money = new ValueExpression.Operand(ValueExpression.Kind.QUANTITY, amount, "2000000", null, "EUR@2015");
+    var predicate = quality(price, SemanticType.MONETARY_VALUE);
+    predicate.applyValueExpression(new ValueExpression(ValueExpression.VERSION, comparison, List.of(
+        new ValueExpression.Operation("semantics", 0, ValueOperator.GREATER, money, -1, 0))));
+    when(f.reasoner.resolveObservable(comparison)).thenReturn(predicate);
+    var measured = quality(price, SemanticType.MONETARY_VALUE);
+    measured.setCurrency(new org.integratedmodelling.klab.api.data.mediation.impl.CurrencyImpl("EUR@2015"));
+    measured.setUrn(price + " in EUR@2015");
+    when(f.reasoner.resolveObservable(measured.getUrn())).thenReturn(measured);
+    var operations = new java.util.ArrayList<>(f.requested.getValueExpression().operations());
+    operations.add(whose);
+    operations.add(new ValueExpression.Operation(whose.operandOwner(), 0, ValueOperator.GREATER, money, -1, 0));
+    var requested = quality(BUILDING, SemanticType.PRESENCE);
+    requested.applyValueExpression(new ValueExpression(ValueExpression.VERSION,
+        "presence of (infrastructure:Building whose " + comparison + ") where " + FLOOD + " > 0.7", operations));
+    var target = observation(requested, -19, f.scale);
+    when(f.reasoner.computeObservationStrategies(target, f.scope)).thenReturn(List.of(directProvider(requested)));
+    org.mockito.Mockito.doReturn(List.of()).when(f.compiler).queryModels(
+        requested, region.getObservable().getSemantics(), f.scope, f.scale);
+    var graph = f.compiler.resolve(target, f.scope);
+    assertTrue(graph.getCoverage().isComplete());
+    var actuator = new DataflowCompiler(target, graph, f.scope)
+        .compileObservation(target, f.scale, null, "exposed").getFirst();
+    var plan = Utils.Json.parseObject(actuator.getData().get(ValueOperatorPlan.DATA_KEY).toString(),
+        ValueOperatorPlan.class);
+    assertEquals("each infrastructure:Building", plan.selection().members());
+    assertEquals(measured.getUrn(), plan.selection().quality());
+    assertEquals(11, plan.selection().container().contextId());
+    assertEquals(money, plan.expression().memberTest().operand());
+    assertEquals(1, actuator.getChildren().size());
+    assertEquals(51, actuator.getChildren().getFirst().getId());
+    assertEquals(FLOOD, plan.inputs().get("value_operand_0").observable());
+    org.junit.jupiter.api.Assertions.assertFalse(ValueOperatorPlan.reusable(target, target));
+    verify(f.reasoner).resolveObservable(measured.getUrn());
+    verify(f.reasoner).resolveObservable(comparison);
+    verify(f.reasoner).resolveObservable(FLOOD + " > 0.7");
+  }
+
+  @Test void maskResolutionIsSharedOnlyForTheSameModelSupportAndObserver() {
+    var f = new FloodFixture();
+    var planner = new ValueOperandPlanner();
+    var model = ResolutionGraph.create(f.scope).createChild(mock(Model.class), f.scale);
+    var calls = new java.util.HashMap<String, Integer>();
+    var later = GeometryRepository.INSTANCE.scale(Geometry.create(GRID.replace("tend=10", "tend=20")));
+    for (int attempt = 0; attempt < 4; attempt++) {
+      var scale = attempt == 3 ? later : f.scale;
+      when(f.scope.getObserverId()).thenReturn(attempt >= 2 ? 2L : 1L);
+      var output = attempt == 1 ? conditional(height(0), ValueOperator.WHERE) : f.requested;
+      var target = observation(output, -10 - attempt, scale);
+      var parent = model.withScheduleRequest(null).createChild(target, scale);
+      var transform = parent.createChild(directProvider(output), scale);
+      var plan = planner.plan(target, ObservableImpl.valueInput(output), scale, transform, f.scope,
+          false, field -> {
+            calls.merge(field.getUrn(), 1, Integer::sum);
+            return transform.createReference(field, observation(field, 40 + calls.size(), scale));
+          });
+      assertEquals(2, plan.inputs().size());
+      assertEquals(attempt == 0 ? 1 : attempt, calls.get(FLOOD));
+      assertEquals(2, transform.graph().outgoingEdgesOf(transform.target()).size());
+    }
+    verify(f.reasoner, org.mockito.Mockito.times(3)).resolveObservable(FLOOD + " > 0.7");
+    assertEquals(3, calls.get(BUILDING));
+    assertEquals(1, calls.get("test:Height"));
+  }
+
+  @Test void partialMissingAndMisalignedFloodCannotYieldUnmaskedPresence() {
+    for (String issue : List.of("partial", "missing", "grid", "wrong operand")) {
+      var f = new FloodFixture();
+      var planner = new ValueOperandPlanner();
+      var strategy = ResolutionGraph.create(f.scope).createChild(directProvider(f.requested), f.scale);
+      if ("partial".equals(issue)) f.flood.setResolvedCoverage(.6);
+      if ("grid".equals(issue)) f.flood.setGeometry(Geometry.create(GRID.replace("5,4", "10,8")));
+      if ("wrong operand".equals(issue))
+        when(f.reasoner.resolveObservable(f.condition.getUrn())).thenReturn(height(2));
+      var error = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+          planner.plan(f.target, f.presence.getObservable(), f.scale, strategy, f.scope, false, field -> {
+            if (BUILDING.equals(field.getUrn())) return strategy.createReference(field, f.presence);
+            return "missing".equals(issue) ? ResolutionGraph.empty() : strategy.createReference(field, f.flood);
+          }), issue);
+      assertTrue(error.getMessage().contains("semantics.valueOperators[0]"), issue + " " + error);
+    }
+  }
+
+  @Test void spatialAndTemporalConditionsRequireTheirOwnSupportAndAnActualTest() {
+    var where = conditional(height(0), ValueOperator.WHERE).getValueExpression();
+    var when = conditional(height(0), ValueOperator.WHEN).getValueExpression();
+    var space = Geometry.create(GRID.substring(GRID.indexOf("S2")));
+    var time = Geometry.create(GRID.substring(0, GRID.indexOf("S2")));
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+        org.integratedmodelling.klab.runtime.storage.StorageReads.requireValueSupport(when, space));
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+        org.integratedmodelling.klab.runtime.storage.StorageReads.requireValueSupport(where, time));
+    var untested = new ValueExpression(ValueExpression.VERSION, "test:Height where " + FLOOD, List.of(
+        new ValueExpression.Operation("semantics", 0, ValueOperator.WHERE,
+            new ValueExpression.Operand(ValueExpression.Kind.OBSERVABLE, FLOOD, null, null, null), -1, 0)));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        org.integratedmodelling.klab.api.exceptions.KlabValidationException.class, () ->
+        org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireOperand(untested,
+            untested.operations().getFirst(), org.integratedmodelling.klab.api.knowledge.Artifact.Type.NUMBER));
+  }
+
+  @Test void cancelledResolutionStartsNoFurtherInputsAndBudgetIsBounded() {
+    var f = new FloodFixture();
+    var planner = new ValueOperandPlanner();
+    var strategy = ResolutionGraph.create(f.scope).createChild(directProvider(f.requested), f.scale);
+    var reads = new java.util.ArrayList<String>();
+    org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.CancellationException.class, () ->
+        planner.plan(f.target, f.presence.getObservable(), f.scale, strategy, f.scope, false, field -> {
+          reads.add(field.getUrn());
+          when(f.scope.isInterrupted()).thenReturn(true);
+          return strategy.createReference(field, f.presence);
+        }));
+    assertEquals(List.of(BUILDING), reads);
+    when(f.scope.isInterrupted()).thenReturn(false);
+    for (int i = 0; i < 256; i++) planner.enter(f.scope, FLOOD);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        org.integratedmodelling.klab.api.exceptions.KlabValidationException.class,
+        () -> planner.enter(f.scope, FLOOD));
+  }
+
+  @Test void floodModelDependingOnItsMaskedParentFailsWithTheDependencyPath() {
+    var f = new FloodFixture();
+    var pending = observation(f.flood.getObservable(), -13, f.scale);
+    var builder = mock(Observation.Builder.class);
+    when(f.scope.observation(pending.getObservable())).thenReturn(builder);
+    when(builder.geometry(any())).thenReturn(builder);
+    when(builder.register()).thenReturn(pending);
+    org.mockito.Mockito.doAnswer(call -> BUILDING.equals(
+        call.getArgument(0, Observation.class).getObservable().getUrn()) ? f.presence : null)
+        .when(f.scope).getObservation(any(Observation.class));
+    when(f.reasoner.computeObservationStrategies(pending, f.scope)).thenReturn(
+        List.of(directProvider(pending.getObservable())));
+    var model = mock(Model.class);
+    when(model.getUrn()).thenReturn("test:flood");
+    when(model.getNamespace()).thenReturn("test");
+    when(model.getCoverage()).thenReturn(f.scale);
+    when(model.getObservables()).thenReturn(List.of(pending.getObservable()));
+    when(model.getDependencies()).thenReturn(List.of(f.requested));
+    when(model.getComputation()).thenReturn(List.of(mock(
+        org.integratedmodelling.klab.api.lang.Contextualizable.class)));
+    org.mockito.Mockito.doReturn(List.of(model)).when(f.compiler)
+        .queryModels(pending.getObservable(), null, f.scope, f.scale);
+    org.mockito.Mockito.doReturn(admission(model)).when(f.compiler).admissionReceipt(model);
+    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
+    when(f.scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
+    when(runtime.resolveContextualizables(model.getComputation(), f.scope))
+        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+    var graph = f.compiler.resolve(f.target, f.scope);
+    assertTrue(graph.isEmpty());
+    assertTrue(graph.getNotifications().stream().anyMatch(n -> n.getMessage().toString()
+        .contains("Cyclic value dependency")), () -> graph.getNotifications().toString());
+    verify(f.scope, never()).observation(f.requested);
+  }
+
+  @Test void siblingsInOneModelCompileOneFloodProducerAndAReference() {
+    var f = new FloodFixture();
+    f.requested.setStatedName("affected");
+    var other = conditional(height(0), ValueOperator.WHERE);
+    other.setStatedName("height");
+    var first = f.target;
+    var second = observation(other, -13, f.scale);
+    var rawRisk = observation(f.flood.getObservable(), -14, f.scale);
+    var plainHeight = observation(height(0), 55, f.scale);
+    var top = observation(quality("test:Exposure", SemanticType.PROBABILITY), -11, f.scale);
+    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
+    when(f.scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
+    org.mockito.Mockito.doAnswer(call -> switch (call.getArgument(0, Observation.class).getObservable().getUrn()) {
+      case BUILDING -> f.presence;
+      case "test:Height" -> plainHeight;
+      default -> null;
+    }).when(f.scope).getObservation(any(Observation.class));
+    for (var field : List.of(first, second, rawRisk, top)) {
+      var observable = field.getObservable();
+      var builder = mock(Observation.Builder.class);
+      when(f.scope.observation(observable)).thenReturn(builder);
+      when(builder.geometry(any())).thenReturn(builder);
+      when(builder.register()).thenReturn(field);
+      when(f.reasoner.computeObservationStrategies(field, f.scope)).thenReturn(List.of(directProvider(observable)));
+      if (field == first || field == second) {
+        org.mockito.Mockito.doReturn(List.of()).when(f.compiler).queryModels(observable, null, f.scope, f.scale);
+        continue;
+      }
+      var model = mock(Model.class);
+      when(model.getUrn()).thenReturn(field == top ? "test:parent" : "test:probability");
+      when(model.getNamespace()).thenReturn("test");
+      when(model.getCoverage()).thenReturn(f.scale);
+      when(model.getObservables()).thenReturn(List.of(observable));
+      if (field == top) when(model.getDependencies()).thenReturn(List.of(f.requested, other));
+      var literal = new org.integratedmodelling.common.lang.ContextualizableImpl();
+      literal.setLiteral(0.71);
+      when(model.getComputation()).thenReturn(List.of(literal));
+      org.mockito.Mockito.doReturn(List.of(model)).when(f.compiler).queryModels(observable, null, f.scope, f.scale);
+      org.mockito.Mockito.doReturn(admission(model)).when(f.compiler).admissionReceipt(model);
+      when(runtime.resolveContextualizables(model.getComputation(), f.scope))
+          .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
+    }
+    var graph = f.compiler.resolve(top, f.scope);
+    assertTrue(graph.getCoverage().isComplete(), () -> graph.getNotifications().toString());
+    verify(f.reasoner).resolveObservable(f.condition.getUrn());
+    verify(f.scope).observation(rawRisk.getObservable());
+    verify(f.reasoner).computeObservationStrategies(rawRisk, f.scope);
+    assertEquals(2, graph.graph().incomingEdgesOf(rawRisk).size());
+    var dataflow = new DataflowCompiler(top, graph, f.scope);
+    var producer = dataflow.compileObservation(first, f.scale, null, "affected").getFirst().getChildren()
+        .stream().filter(a -> "value_operand_0".equals(a.getName())).findFirst().orElseThrow();
+    var reference = dataflow.compileObservation(second, f.scale, null, "height").getFirst().getChildren()
+        .stream().filter(a -> "value_operand_0".equals(a.getName())).findFirst().orElseThrow();
+    assertEquals(Actuator.Type.OBSERVE, producer.getActuatorType());
+    assertEquals(Actuator.Type.REFERENCE, reference.getActuatorType());
+    assertEquals(producer.getId(), reference.getId());
+  }
+
+  @Test void untypedConditionsCannotReachBaseCandidateLookup() {
+    var service = mock(ResolverService.class);
+    var scope = mock(ContextScope.class);
+    var request = mock(Observation.class);
+    var observable = mock(Observable.class);
+    var condition = new ValueExpression.Operand(ValueExpression.Kind.OBSERVABLE,
+        "probability of earth:Flood > 0.7", null, null, null);
+    var threshold = new ValueExpression.Operand(ValueExpression.Kind.NUMBER, "0.7", "0.7", null, null);
+    var expression = new ValueExpression(ValueExpression.VERSION, "presence of infrastructure:Building where " + condition.source(),
+        java.util.List.of(new ValueExpression.Operation("semantics", 0, ValueOperator.WHERE, condition, 0, 0),
+            new ValueExpression.Operation("semantics.valueOperators[0].operand.semantics",
+                0, ValueOperator.GREATER, threshold, 0, 0)));
+    when(request.getObservable()).thenReturn(observable);
+    when(observable.getValueExpression()).thenReturn(expression);
+    when(observable.getUrn()).thenReturn(expression.declaration());
+    var compiler = new ResolutionCompiler(service);
+    var error = org.junit.jupiter.api.Assertions.assertThrows(
+        org.integratedmodelling.klab.api.exceptions.KlabValidationException.class,
+        () -> compiler.resolve(request, scope));
+    assertTrue(error.getMessage().contains("VALUE_OPERATOR_UNSUPPORTED"));
+    org.mockito.Mockito.verifyNoInteractions(service, scope);
+  }
+
   private static void semanticSnapshot(ContextScope scope, org.integratedmodelling.klab.api.services.Reasoner reasoner) {
     var capabilities=mock(org.integratedmodelling.klab.api.services.Reasoner.Capabilities.class);
     when(scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class)).thenReturn(reasoner);

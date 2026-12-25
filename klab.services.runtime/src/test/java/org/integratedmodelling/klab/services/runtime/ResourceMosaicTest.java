@@ -103,12 +103,56 @@ class ResourceMosaicTest {
     assertSame(members.getLast(), restored.select(3000L).getFirst().resource());
   }
 
+  @Test void corineSamplesOverlapInGreeceDespiteDifferentNativeGrids() {
+    String common = "S2(101054,37777){proj=EPSG:4326,bbox=[-56.50514190170437 72.90610493415676"
+        + " 24.28468292879498 72.66326966834436]}";
+    String other = "S2(64999,45999){proj=EPSG:4326,bbox=[-56.505141901704384 72.90613675900903"
+        + " 24.28417700792107 72.6066088187037]}";
+    var greece = Geometry.create("S2(1114,547){proj=EPSG:4326,bbox=[21.26838806193504 21.910626114943977"
+        + " 38.79364335500986 39.04000891977004]}");
+    var sources = List.<Resource>of(member("clc2000", 946684800000L, common),
+        member("clc2006", 1104537600000L, other), member("clc2012", 1325376000000L, common),
+        member("clc2018", 1514764800000L, common));
+    for (var order : List.of(sources, sources.reversed())) {
+      var mosaic = ResourceMosaic.of(order);
+      mosaic.requireCoverage(greece);
+      assertSame(sources.get(1), mosaic.select(1104537600000L).getFirst().resource());
+      // The northern edge is covered by three dates, the southern edge only by CLC2006.
+      assertThrows(IllegalArgumentException.class, () -> mosaic.requireCoverage(
+          Geometry.create("S2(2,2){proj=EPSG:4326,bbox=[20 21 72.61 72.62]}")));
+      assertThrows(IllegalArgumentException.class, () -> mosaic.requireCoverage(
+          Geometry.create("S2(2,2){proj=EPSG:4326,bbox=[20 21 24.2842 24.2845]}")));
+    }
+  }
+
+  @Test void differentSourceProjectionsMustCoverTheRequestInTheirOwnCoordinates() {
+    var geographic = member("geographic", 1000L,
+        "S2(200,100){proj=EPSG:4326,bbox=[20 24 38 40]}");
+    var projected = member("projected", 2000L,
+        "S2(800,500){proj=EPSG:3035,bbox=[5290000 5370000 1810000 1860000]}");
+    var greece = Geometry.create(
+        "S2(1114,547){proj=EPSG:4326,bbox=[21.268388 21.910626 38.793643 39.040009]}");
+    var mosaic = ResourceMosaic.of(List.of(geographic, projected));
+    mosaic.requireCoverage(greece);
+    assertThrows(IllegalArgumentException.class, () -> mosaic.requireCoverage(
+        Geometry.create("S2(5,5){proj=EPSG:4326,bbox=[22 23 39 40]}")));
+    var data = new java.util.HashMap<String, Object>();
+    mosaic.bindIndex(data);
+    var selected = ResourceMosaic.restore((String) data.get(ResourceMosaic.INDEX), 2000L,
+        List.of(geographic.getUrn(), projected.getUrn()), urn -> {
+          assertEquals(projected.getUrn(), urn);
+          return projected;
+        });
+    selected.requireCoverage(greece);
+  }
+
   @Test void incompatibleOrAmbiguousMembersFailBeforeWriting() {
     var a = member("a", 1000L, WEST);
     var b = member("b", 2000L, WEST);
     for (var invalid : List.of(a, member("c", null, WEST), member("d", 1000L, WEST),
         member("e", 2000L, EAST), member("f", 1000L, EAST.replace("2 4", "3 5")),
         member("g", 1000L, EAST.replace("4326", "3857")),
+        member("no-space", 2000L, ""),
         member("h", 1000L, EAST.replace("2,2", "4,2"))))
       assertThrows(IllegalArgumentException.class, () -> ResourceMosaic.of(List.of(a, invalid)));
     b.getParameters().put("unit", "m");
@@ -123,7 +167,7 @@ class ResourceMosaicTest {
     var b = member("b", null, EAST);
     var plan = ResourceMosaic.of(List.of(b, a));
     assertFalse(plan.temporal());
-    assertEquals(4, plan.coverage().width());
+    plan.requireCoverage(Geometry.create("S2(4,2){proj=EPSG:4326,bbox=[0 4 0 2]}"));
     plan.requireCoverage(Geometry.create(WEST));
     assertThrows(IllegalArgumentException.class, () -> plan.requireCoverage(
         Geometry.create(WEST.replace("0 2 0 2", "3 5 0 2"))));
@@ -317,9 +361,9 @@ class ResourceMosaicTest {
     when(adapter.validate(any(), any(), any())).thenReturn(true);
     long first = 1577836800000L, next = 1577923200000L, end = 1578009600000L;
     String grid = "S2(4,2){proj=EPSG:4326,bbox=[0 4 0 2]}";
-    // The first date is tiled. The next date has one raster for the same footprint.
+    // The first date is tiled. The next date has one larger raster at a different resolution.
     var sources = List.of(member("future", end, grid), member("west1", first, WEST),
-        member("east1", first, EAST), member("full2", next, grid));
+        member("east1", first, EAST), member("full2", next, "S2(12,8){proj=EPSG:4326,bbox=[-1 5 -1 3]}"));
     for (var member : sources) when(service.retrieve(member.getUrn(), Resource.class, scope)).thenReturn(member);
     var reads = new ArrayList<Resource>();
     when(adapter.encode(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -328,6 +372,9 @@ class ResourceMosaicTest {
           reads.add(source);
           var scanner = assertInstanceOf(Storage.DoubleScanner.class, call.getArgument(4));
           // The second date uses the raster equivalent of CLC 311.
+          if (source == sources.getLast())
+            assertEquals(ResourceMosaic.Grid.read(Geometry.create(WEST)),
+                ResourceMosaic.Grid.read(scanner.shard().getGeometry()));
           double code = source == sources.get(1) ? 111 : source == sources.get(2) ? 311 : 23;
           scanner.add(code);
           scanner.add(code);

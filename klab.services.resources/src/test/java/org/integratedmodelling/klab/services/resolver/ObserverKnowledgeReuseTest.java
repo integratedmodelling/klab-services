@@ -11,6 +11,8 @@ import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.identities.UserIdentity;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
+import org.integratedmodelling.klab.runtime.ValueResultReuse;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.services.Reasoner;
@@ -101,6 +103,24 @@ class ObserverKnowledgeReuseTest {
     specific.setGeometry(null); assertSame(absolute, scope.getObservation(requested));
     absolute.setGeometry(null); assertNull(scope.getObservation(requested));
   }
+  @SuppressWarnings("unchecked")
+  @Test void completePlainMatchSkipsTheReceiptLookupForALaterNativeInput() {
+    var graph = mock(KnowledgeGraph.class);
+    var query = (KnowledgeGraph.Query<Observation>) mock(KnowledgeGraph.Query.class, RETURNS_SELF);
+    when(graph.query(eq(Observation.class), any())).thenReturn(query);
+    var quality = observable("geography:Elevation", SemanticType.QUALITY);
+    var plain = observation(42, quality);
+    var nested = observation(43, quality);
+    nested.getMetadata().put(ValueOperatorPlan.PROTECTED, true);
+    when(query.run(any())).thenReturn(List.of(plain, nested));
+    var scope = scope(graph, mock(Reasoner.class));
+    var twin = mock(DigitalTwin.class, withSettings().extraInterfaces(ValueResultReuse.class));
+    when(twin.getKnowledgeGraph()).thenReturn(graph);
+    scope.setDigitalTwin(twin);
+    assertSame(plain, scope.getObservation(observation(-2, quality)));
+    verify((ValueResultReuse) twin, never()).currentValue(any(), any(), any());
+  }
+
   @SuppressWarnings("unchecked")
   @Test void unboundedIdZeroLookupUsesKnownSourceSupportWithoutInstantiation() {
     var graph = mock(KnowledgeGraph.class); var reasoner = mock(Reasoner.class);

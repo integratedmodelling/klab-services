@@ -19,6 +19,29 @@ public class ObservableImpl implements Observable {
   private static final long serialVersionUID = 6188649888474774359L;
 
   private Concept semantics;
+  private org.integratedmodelling.klab.api.knowledge.ValueExpression valueExpression;
+
+  @Override
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  public org.integratedmodelling.klab.api.knowledge.ValueExpression getValueExpression() {
+    return valueExpression;
+  }
+
+  public void setValueExpression(org.integratedmodelling.klab.api.knowledge.ValueExpression expression) {
+    this.valueExpression = expression;
+  }
+
+  /** Apply once, after declaration has built the base and its mediation suffix. */
+  public void applyValueExpression(org.integratedmodelling.klab.api.knowledge.ValueExpression expression) {
+    if (expression == null) return;
+    String base = semantics.getUrn();
+    if (valueExpression != null || !urn.startsWith(base))
+      throw new IllegalStateException("Cannot decorate an inconsistent observable");
+    valueExpression = expression;
+    urn = expression.declaration() + urn.substring(base.length());
+    referenceName += "_v_" + java.util.HexFormat.of().formatHex(
+        expression.declaration().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
   private Concept observerSemantics;
   private Contextualization contextualization;
   private Artifact.Type artifactType;
@@ -57,11 +80,29 @@ public class ObservableImpl implements Observable {
   }
 
   /** Detached observer-only result refinement. The absolute representation tail remains intact. */
+  /** Inverse of applyValueExpression. Keep the requested mediators and observer on the input. */
+  public static ObservableImpl valueInput(Observable result) {
+    if (!(result instanceof ObservableImpl source) || source.valueExpression == null
+        || !source.urn.startsWith(source.valueExpression.declaration()))
+      throw new IllegalArgumentException("Expected a canonical derived observable");
+    var input = new ObservableImpl(source);
+    String declaration = source.valueExpression.declaration();
+    input.valueExpression = null;
+    input.urn = source.semantics.getUrn() + source.urn.substring(declaration.length());
+    if (input.referenceName != null)
+      input.referenceName = input.referenceName.replace("_v_" + java.util.HexFormat.of().formatHex(
+          declaration.getBytes(java.nio.charset.StandardCharsets.UTF_8)), "");
+    input.statedName = null;
+    input.optional = false;
+    return input;
+  }
+
   public static ObservableImpl withObserverSemantics(Observable absolute, Concept observer) {
     if (!(absolute instanceof ObservableImpl implementation) || absolute.getObserverSemantics()!=null
         || observer==null || !observer.is(SemanticType.AGENT) || observer.is(SemanticType.NOTHING))
       throw new IllegalArgumentException("Observer refinement requires an absolute observable and Agent class");
-    String base=absolute.asConcept().getUrn(), full=absolute.getUrn();
+    String base=absolute.getValueExpression() == null ? absolute.asConcept().getUrn()
+        : absolute.getValueExpression().declaration(), full=absolute.getUrn();
     if(base==null || full==null || !full.startsWith(base)
         || full.length()>base.length() && full.charAt(base.length())!=' '
         || full.contains(" observed as "))
@@ -97,6 +138,7 @@ public class ObservableImpl implements Observable {
     this.serviceId = other.serviceId;
     this.specializedComponents.addAll(other.specializedComponents);
     this.semantics = other.semantics;
+    this.valueExpression = other.valueExpression;
     this.observerSemantics = other.observerSemantics;
     this.contextualization = other.contextualization;
     this.artifactType = other.artifactType;
@@ -305,7 +347,7 @@ public class ObservableImpl implements Observable {
 
   @Override
   public String codeName() {
-    return getSemantics().codeName();
+    return valueExpression == null ? getSemantics().codeName() : referenceName;
   }
 
   @Override
@@ -400,7 +442,8 @@ public class ObservableImpl implements Observable {
     ObservableImpl other = (ObservableImpl) obj;
     return contextualization == other.contextualization
         && Objects.equals(observerSemantics, other.observerSemantics)
-        && Objects.equals(urn, other.urn);
+        && Objects.equals(urn, other.urn)
+        && Objects.equals(valueExpression, other.valueExpression);
   }
 
   @Override

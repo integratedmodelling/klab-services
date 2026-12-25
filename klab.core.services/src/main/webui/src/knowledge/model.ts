@@ -34,6 +34,9 @@ export interface SemanticResponse {
   matches: SemanticMatch[]; errors: string[]; description?: string;
   currentConcept?: Concept; observable?: { semantics?: Concept; urn?: string };
   canUndo: boolean; canOpenScope: boolean; canCloseScope: boolean; acceptsValue: boolean;
+  valueExpressionVersion?: number; complete?: boolean; executable?: boolean;
+  expectation?: { operator: string; owner: string; kinds: string[]; dimension?: string;
+    bearer?: string; depth: number; close: string };
 }
 export type SemanticMode = "TOKEN" | "SELECT" | "VALUE" | "IDENTITY" | "UNDO" | "OPEN_SCOPE" | "CLOSE_SCOPE";
 export function post<T>(api: ServiceApi, path: string, body: unknown, signal?: AbortSignal): Promise<T> {

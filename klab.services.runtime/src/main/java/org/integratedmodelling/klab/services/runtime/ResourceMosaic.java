@@ -8,6 +8,8 @@ import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.knowledge.Urn;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Projection;
+import org.integratedmodelling.klab.runtime.scale.space.EnvelopeImpl;
 import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
 import org.integratedmodelling.klab.runtime.scale.space.SpaceImpl;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -56,6 +58,30 @@ final class ResourceMosaic {
 
   record Tile(Resource resource, Grid grid) {}
 
+  /** Adapters sample each date onto the requested grid. Intersect native bounds per CRS
+   * so a coverage check transforms the small request just once per distinct projection. */
+  private record Footprint(String projection, double west, double east, double south, double north,
+                           double xTolerance, double yTolerance) {
+    Footprint(Grid grid) {
+      this(grid.projection, grid.west, grid.east, grid.south, grid.north,
+          grid.dx() * 1e-6, grid.dy() * 1e-6);
+    }
+
+    Footprint intersect(Grid grid, String urn) {
+      var overlap = new Footprint(projection, Math.max(west, grid.west), Math.min(east, grid.east),
+          Math.max(south, grid.south), Math.min(north, grid.north),
+          Math.min(xTolerance, grid.dx() * 1e-6), Math.min(yTolerance, grid.dy() * 1e-6));
+      if (overlap.east <= overlap.west || overlap.north <= overlap.south)
+        throw new IllegalArgumentException("No common mosaic footprint at " + urn);
+      return overlap;
+    }
+
+    boolean contains(double minX, double maxX, double minY, double maxY) {
+      return minX >= west - xTolerance && maxX <= east + xTolerance
+          && minY >= south - yTolerance && maxY <= north + yTolerance;
+    }
+  }
+
   static final String INDEX = "resourceMosaicIndex";
 
   /** Positions reference the original invocation list. No adapter parameters or files are copied. */
@@ -63,11 +89,11 @@ final class ResourceMosaic {
   record Index(List<Sample> samples) {}
 
   private final NavigableMap<Long, List<Tile>> slices;
-  private final Grid coverage;
+  private final List<Footprint> coverage;
   private final List<Resource> members;
   private final Long restoredInstant;
 
-  private ResourceMosaic(NavigableMap<Long, List<Tile>> slices, Grid coverage,
+  private ResourceMosaic(NavigableMap<Long, List<Tile>> slices, List<Footprint> coverage,
       List<Resource> members, Long restoredInstant) {
     this.slices = Collections.unmodifiableNavigableMap(slices);
     this.coverage = coverage;
@@ -76,7 +102,6 @@ final class ResourceMosaic {
   }
 
   boolean temporal() { return restoredInstant != null || slices.size() > 1; }
-  Grid coverage() { return coverage; }
   List<Resource> resources() { return members; }
 
   private static String revision(List<Tile> tiles) {
@@ -134,16 +159,30 @@ final class ResourceMosaic {
   }
 
   void requireCoverage(Geometry geometry) {
-    if (coverage == null || geometry == null || geometry.getDimensions().isEmpty()) return;
+    if (coverage.isEmpty() || geometry == null || geometry.getDimensions().isEmpty()) return;
     var target = Grid.read(geometry);
-    if (target == null || !coverage.projection.equals(target.projection)
-        || target.west < coverage.west - coverage.dx() * 1e-6
-        || target.south < coverage.south - coverage.dy() * 1e-6
-        || target.east > coverage.east + coverage.dx() * 1e-6
-        || target.north > coverage.north + coverage.dy() * 1e-6)
-      throw new IllegalArgumentException("The requested grid is outside the mosaic or uses a different CRS");
+    if (target == null) throw new IllegalArgumentException("A spatial mosaic needs a target grid");
+    EnvelopeImpl request = null;
+    for (var area : coverage) {
+      boolean covered;
+      if (area.projection.equals(target.projection)) {
+        covered = area.contains(target.west, target.east, target.south, target.north);
+      } else {
+        if (request == null)
+          request = EnvelopeImpl.create(target.west, target.east, target.south, target.north,
+              Projection.of(target.projection));
+        var bounds = request.transform(Projection.of(area.projection), true);
+        covered = area.contains(bounds.getMinX(), bounds.getMaxX(), bounds.getMinY(), bounds.getMaxY());
+      }
+      if (!covered)
+        throw new IllegalArgumentException(
+            "The requested grid must fit the common mosaic footprint in " + area.projection
+                + " [" + area.west + " " + area.east + " " + area.south + " " + area.north + "]");
+    }
     for (var slice : slices.values()) {
       if (slice.size() == 1) continue;
+      if (!target.projection.equals(slice.getFirst().grid.projection))
+        throw new IllegalArgumentException("A tiled sample needs the requested projection for its seams");
       for (var tile : slice) {
         var grid = tile.grid;
         if (grid.east <= target.west || grid.west >= target.east
@@ -228,12 +267,19 @@ final class ResourceMosaic {
         throw new IllegalArgumentException("Unsupported mosaic dimensions at " + resource.getUrn());
       slices.computeIfAbsent(start, ignored -> new ArrayList<>()).add(new Tile(resource, grid));
     }
-    Grid coverage = union(slices.firstEntry().getValue());
-    for (var slice : slices.tailMap(slices.firstKey(), false).values())
-      if (!Objects.equals(coverage, union(slice)))
-        throw new IllegalArgumentException("Mosaic samples must cover the same aligned grid");
+    boolean spatial = slices.firstEntry().getValue().getFirst().grid != null;
+    var coverage = new LinkedHashMap<String, Footprint>();
+    for (var slice : slices.values()) {
+      var grid = union(slice);
+      if (spatial != (grid != null))
+        throw new IllegalArgumentException("Cannot mix spatial and non-spatial mosaic samples");
+      if (grid == null) continue;
+      var previous = coverage.get(grid.projection);
+      coverage.put(grid.projection, previous == null ? new Footprint(grid)
+          : previous.intersect(grid, slice.getFirst().resource.getUrn()));
+    }
     slices.replaceAll((key, tiles) -> List.copyOf(tiles));
-    return new ResourceMosaic(slices, coverage, resources, restoredInstant);
+    return new ResourceMosaic(slices, List.copyOf(coverage.values()), resources, restoredInstant);
   }
 
   private static List<Object> interpretation(Resource resource) {

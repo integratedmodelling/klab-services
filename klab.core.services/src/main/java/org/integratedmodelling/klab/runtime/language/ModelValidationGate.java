@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.runtime.language;
 
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.knowledge.Model;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -306,9 +307,33 @@ public final class ModelValidationGate {
     } catch (java.io.IOException failure) { throw new IllegalStateException("Cannot fingerprint admission source",failure); }
   }
 
+  // Source offsets are diagnostics. Re-parsing an individual port changes them, not the contract.
+  private static Object valueSignature(Observable value) {
+    var expression = value.getValueExpression();
+    return java.util.List.of(expression.version(), expression.declaration(),
+        expression.operations().stream().map(op ->
+            java.util.List.of(op.owner(), op.ordinal(), op.operator(), op.operand())).toList());
+  }
+
+  /** Verify a derived producer against its admitted output, including secondary outputs. */
+  public static boolean declaresValueOutput(ProducerSnapshot snapshot, Observable requested) {
+    if (requested == null || requested.getValueExpression() == null) return false;
+    var mapper = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    try {
+      var expected = mapper.readTree(canonicalJson(valueSignature(requested)));
+      for (var output : mapper.readTree(snapshot.content()).path("observables"))
+        if (requested.getUrn().equals(output.path("urn").asText(null))
+            && expected.equals(output.path("valueExpression"))) return true;
+      return false;
+    } catch (java.io.IOException failure) {
+      throw new IllegalStateException("Malformed producing model snapshot", failure);
+    }
+  }
+
   private static Object observableContent(Observable value) {
     var data=new java.util.LinkedHashMap<String,Object>();
     data.put("urn",value.getUrn());data.put("semantics",value.asConcept()==null?null:value.asConcept().getUrn());
+    if (value.getValueExpression() != null) data.put("valueExpression", valueSignature(value));
     data.put("observer",value.getObserverSemantics()==null?null:value.getObserverSemantics().getUrn());
     // Portable mediator beans include definition/context/distribution, never Object.toString identity.
     data.put("contextualization",value.getContextualization());data.put("unit",value.getUnit());
@@ -334,6 +359,12 @@ public final class ModelValidationGate {
       var outputs = mapper.readTree(snapshot.content()).path("observables");
       if (outputs.isEmpty() || !java.util.Objects.equals(
           outputs.get(0).path("semantics").asText(null), primary.asConcept().getUrn())) return false;
+      if (primary.getValueExpression() != null || outputs.get(0).has("valueExpression")) {
+        if (primary.getValueExpression() == null
+            || !java.util.Objects.equals(outputs.get(0).path("urn").asText(null), primary.getUrn())
+            || !mapper.readTree(canonicalJson(valueSignature(primary)))
+                .equals(outputs.get(0).path("valueExpression"))) return false;
+      }
       var declared = new java.util.HashSet<com.fasterxml.jackson.databind.JsonNode>();
       for (int index = 1; index < outputs.size(); index++) declared.add(outputs.get(index));
       var expected = mapper.readTree(canonicalJson(
@@ -435,6 +466,8 @@ public final class ModelValidationGate {
     var encoded=namespace.getMetadata().get(ResourcesService.NAMESPACE_ADMISSION_METADATA);
     if (!(encoded instanceof String text)) return null;
     try {
+      // A receipt from an older server may predate the declaration guard.
+      ValueOperatorGuard.requireExecutable(namespace);
       var admission=org.integratedmodelling.klab.utilities.Utils.Json.parseObject(text,NamespaceAdmission.class);
       var response=org.integratedmodelling.klab.utilities.Utils.Json.parseObject(admission.response(),
           org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.class);
@@ -536,9 +569,12 @@ public final class ModelValidationGate {
       KimNamespace namespace,Scope scope,long expectedRevision,boolean executable,boolean preparable,
       java.util.List<org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.PendingMemberQualityDependency> memberDependencies) {
     if (namespace == null || scope == null) throw new KlabValidationException("Model source validation is unavailable");
+    // Also protect callers with an older remote Reasoner. Check the original
+    // occurrence before a bound primary or a reused proof can replace it.
+    var session = SESSION.get();
+    if (session == null) ValueOperatorGuard.requireExecutable(namespace);
     var reasoner = scope.getService(Reasoner.class);
     if (reasoner == null) throw new KlabValidationException("Model source validation requires a reasoner");
-    var session = SESSION.get();
     if (session != null && expectedRevision < 0) {
       var semantic=semanticSnapshot(reasoner,scope);
       if(semantic!=null)expectedRevision=semantic.revision();
@@ -554,6 +590,8 @@ public final class ModelValidationGate {
     var key = session != null && expectedRevision >= 0
         ? new ValidationKey(reasoner, caller(scope), digest(request)) : null;
     var cached = key == null ? null : session.validations.get(key);
+    // An exact in-session hit has already passed this check during publication.
+    if (session != null && cached == null) ValueOperatorGuard.requireExecutable(namespace);
     if (cached == null && admittedSemantic != null && !admittedSemantic.equals(currentSemanticSnapshot(scope)))
       throw new KlabValidationException("Semantic content changed before validation");
     var response = cached == null ? reasoner.validateDocument(request, scope)
@@ -914,7 +952,8 @@ public final class ModelValidationGate {
     if (primary == null || requested == null) return false;
     var reasoner = scope.getService(Reasoner.class);
     var original = reasoner.resolveObservable(primary.getUrn());
-    if (original == null) return false;
+    if (original == null || !org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan
+        .compatible(requested, original)) return false;
     var head = reasoner.coreObservable(original);
     var requestedHead = reasoner.coreObservable(requested);
     if (head == null || requestedHead == null || !head.getUrn().equals(requestedHead.getUrn())) return false;

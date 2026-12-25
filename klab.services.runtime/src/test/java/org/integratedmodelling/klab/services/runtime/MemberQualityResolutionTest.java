@@ -102,6 +102,104 @@ class MemberQualityResolutionTest {
     assertTrue(pending.isCancelled());assertTrue(task.isCancelled());
     var secondScope=scope.within(two);verify(runtime,never()).submit(any(),eq(secondScope));
   }
+  @Test void valuationAdmissionIsScopedToSelectionAndEachMemberUsesItsOwnNativeContext() {
+    ((ConceptImpl)quality.getSemantics()).getType().add(SemanticType.MONEY);
+    ((ObservableImpl)quality).setDescriptionType(Contextualization.MEASURE);
+    ((ObservableImpl)quality).setCurrency(new org.integratedmodelling.klab.api.data.mediation.impl.CurrencyImpl("EUR@2015"));
+    when(reasoner.inherent(quality)).thenReturn(null);
+    var selection = new org.integratedmodelling.klab.runtime.language.MemberPresence(members, quality);
+    assertThrows(IllegalArgumentException.class, () -> MemberQualityResolution.preflight(request, scope));
+    var admitted = MemberQualityResolution.requireSelection(request, selection, scope);
+    var task = new MemberQualityTask<MemberQualityCollection>();
+    var view = MemberQualityResolution.resolve(runtime, request, scope, (m,v) -> query, task, admitted).join();
+    assertEquals(2, view.getEntries().size());
+    verify(reasoner).applicableObservables(quality.getSemantics());
+    verify(reasoner).is(any(), any()); // One shared native type across two distinct members.
+    var first = scope.within(one);
+    var second = scope.within(two);
+    verify(runtime).submit(any(), eq(first));
+    verify(runtime).submit(any(), eq(second));
+  }
+
+  @Test void memberSelectionRequiresApplicabilityAndScalarSupportBeforeStartingChildren() {
+    var selection = new org.integratedmodelling.klab.runtime.language.MemberPresence(members, quality);
+    when(reasoner.inherent(quality)).thenReturn(null);
+    when(reasoner.applicableObservables(quality.getSemantics())).thenReturn(List.of(region.getObservable().getSemantics()));
+    when(reasoner.is(any(),any())).thenReturn(false);
+    assertThrows(IllegalArgumentException.class, () ->
+        MemberQualityResolution.requireSelection(request, selection, scope));
+    when(reasoner.is(any(),any())).thenReturn(true);
+    var admitted = MemberQualityResolution.requireSelection(request, selection, scope);
+    one.setGeometry(Geometry.create(StorageConsumerExecutionTest.GRID));
+    var task = new MemberQualityTask<MemberQualityCollection>();
+    var failure = assertThrows(java.util.concurrent.CompletionException.class, () ->
+        MemberQualityResolution.resolve(runtime, request, scope, (m,v) -> query, task, admitted).join());
+    assertTrue(failure.getCause().getMessage().contains("reduction"));
+    verify(runtime,never()).submit(any(), any());
+  }
+
+  @Test void retainedCycleDoesNotQueryCapabilitiesForEachPrice() {
+    var hash = "semantic-content-v2:" + "a".repeat(64);
+    var pin = new org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding(
+        "semantic-cycle-v1", "reasoner", "session", 7, hash, "lease");
+    var binding = new ResolutionCycleBinding(1, "cycle", "context", "runtime", false, pin);
+    var cycle = new org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle<>(
+        "cycle", "context", false, binding, () -> {});
+    doReturn(cycle).when(scope).getResolutionCycle();
+    when(scope.getResolutionCycleBinding()).thenReturn(binding);
+    when(scope.getId()).thenReturn("context");
+    when(caps.getSemanticContentFingerprint()).thenReturn(hash);
+    when(caps.getSemanticSessionId()).thenReturn("session");
+    var witness = new SingularContextBinding(region.getId(), region.getUrn(), region.getObservable().getUrn(),
+        Geometry.forTransport(support).encode(), quality.getUrn(), "reasoner", 7, hash, "session");
+    request = new MemberQualityRequest(witness, members.getUrn(), quality.getUrn());
+    var selection = new org.integratedmodelling.klab.runtime.language.MemberPresence(members, quality);
+    var admitted = MemberQualityResolution.requireSelection(request, selection, scope);
+    var task = new MemberQualityTask<MemberQualityCollection>();
+    var view = MemberQualityResolution.resolve(runtime, request, scope, (m,v) -> query, task, admitted).join();
+    assertEquals(2, view.getEntries().size());
+    verify(reasoner, times(2)).capabilities(scope);
+    when(scope.getResolutionCycleBinding()).thenReturn(null);
+    assertThrows(IllegalStateException.class, () -> MemberQualityResolution.requireScope(view, scope));
+  }
+
+  @Test void timelessAcknowledgementRequiresTheSameVisibleSpatialContainer() {
+    var grid = StorageConsumerExecutionTest.GRID;
+    region.setEventTimestamps(List.of());
+    // An ordinary temporal request must still prove an active time slice.
+    assertFalse(SingularContextBinding.spatialMember(region));
+    region.setGeometry(Geometry.create(grid.substring(grid.indexOf("S2"))));
+    var binding = new SingularContextBinding(region.getId(), region.getUrn(), region.getObservable().getUrn(),
+        Geometry.forTransport(region.getGeometry()).encode(), quality.getUrn(), "reasoner", 7);
+    assertTrue(SingularContextBinding.spatialMember(region));
+    assertFalse(SingularContextBinding.eligible(region));
+    assertSame(region, binding.requireMemberContext(scope));
+    assertThrows(IllegalStateException.class, () -> binding.requireContext(scope));
+    when(scope.getObservation(region.getId())).thenReturn(null);
+    assertThrows(IllegalStateException.class, () -> binding.requireMemberContext(scope));
+    region.setId(-3);
+    assertFalse(SingularContextBinding.spatialMember(region));
+  }
+
+  @Test void cancellingSelectionAfterOnePricePreventsNextSubmission() {
+    var third = observation(13, "test:Stream", SemanticType.SUBJECT);
+    when(scope.getObservation(13)).thenReturn(third);
+    when(runtime.getMembers(query,scope)).thenReturn(List.of(one,two,third));
+    var pending = new CompletableFuture<Observation>();
+    var second = scope.within(two);
+    var first = scope.within(one);
+    when(runtime.submit(any(),eq(second))).thenReturn(pending);
+    var selection = new org.integratedmodelling.klab.runtime.language.MemberPresence(members, quality);
+    var admitted = MemberQualityResolution.requireSelection(request, selection, scope);
+    var task = new MemberQualityTask<MemberQualityCollection>();
+    MemberQualityResolution.resolve(runtime, request, scope, (m,v) -> query, task, admitted);
+    verify(runtime).submit(any(),eq(first));
+    assertTrue(task.cancel(true));
+    assertTrue(pending.isCancelled());
+    verify(scope,never()).within(third);
+    assertTrue(task.isCancelled());
+  }
+
   @Test void publicWrapperKeepsInvocationRegionWhileDiscoveryUsesOrdinarySubmit() {
     var service=mock(RuntimeService.class,CALLS_REAL_METHODS);
     doReturn(CompletableFuture.completedFuture(query)).when(service).submit(any(),eq(scope));

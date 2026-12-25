@@ -1,0 +1,59 @@
+// Run with VxiiSuiteProfile against the unmodified klab.staging.vxii project.
+testcase klab.staging.vxii.testsuite
+    "Checks scalar and conditional value operators on a terrestrial grid"
+    version 1.0
+    using
+        core.context as context,
+        core.inspector as inspector
+
+@test(name="Ordered elevation values on a 5 by 4 region")
+action scalar_values:
+    ctx <- context.new
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000400,200500 6000400,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    elevation <- ctx.submit({{geography:Elevation in m}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert inspector.viable(elevation !nodata)
+    before <- inspector.celltext(ctx, elevation, "D2_YX", 0)
+    first <- ctx.submit({{geography:Elevation times 0 plus 4 times 2 minus 3 in m}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert inspector.viable(first !nodata)
+    assert [first.id != elevation.id]
+    assert inspector.cellcheck(ctx, first, "D2_YX", 0, 5, 0)
+    second <- ctx.submit({{geography:Elevation times 0 plus 4 minus 3 times 2 in m}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert inspector.viable(second !nodata)
+    assert [first.id != second.id]
+    assert inspector.cellcheck(ctx, second, "D2_YX", 19, 2, 0)
+    again <- ctx.submit({{geography:Elevation times 0 plus 4 times 2 minus 3 in m}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert [first.id == again.id]
+    plain <- ctx.submit({{geography:Elevation in m}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert [plain.id == elevation.id]
+    after <- inspector.celltext(ctx, plain, "D2_YX", 0)
+    assert [before == after]
+
+@test(name="A second quality controls a strict spatial mask")
+action conditional_values:
+    ctx <- context.new
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000400,200500 6000400,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    kept <- ctx.submit({{geography:Elevation times 0 plus 4 where geography:Slope times 0 plus 0.71 > 0.7}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert inspector.viable(kept !nodata)
+    assert inspector.cellcheck(ctx, kept, "D2_YX", 0, 4, 0)
+    assert inspector.cellcheck(ctx, kept, "D2_YX", 19, 4, 0)
+    excluded <- ctx.submit({{geography:Elevation times 0 plus 4 where geography:Slope times 0 plus 0.7 > 0.7}} :within region
+        :namespace "staging.vxii.basic" :project "klab.staging.vxii")
+    assert inspector.viable(excluded)
+    assert [kept.id != excluded.id]
+    first_cell <- inspector.celltext(ctx, excluded, "D2_YX", 0)
+    last_cell <- inspector.celltext(ctx, excluded, "D2_YX", 19)
+    assert [first_cell == "null"]
+    assert [last_cell == "null"]
+    assert inspector.cellcheck(ctx, kept, "D2_YX", 0, 4, 0)

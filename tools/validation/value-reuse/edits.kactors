@@ -1,0 +1,62 @@
+// Opt-in live edit test. Run with the isolated building_revision.kim namespace and its edit driver.
+testcase klab.staging.vxii.testsuite
+    "Value result reuse in one observation context"
+    version 1.0
+    using
+        core.context as context,
+        core.console as console,
+        core.timer as timer,
+        core.inspector as inspector
+
+@test(name="Recheck a committed map after changing only a condition supplier")
+action building_edits:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_revision" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    inside <- inspector.celltext(ctx, result, "D2_YX", 22)
+    outside <- inspector.celltext(ctx, result, "D2_YX", 0)
+    assert [inside == "true"]
+    assert [outside == "false"]
+
+    again <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_revision" :project "klab.staging.vxii")
+    assert inspector.viable(again)
+    assert [again.id == result.id]
+    same <- inspector.celltext(ctx, again, "D2_YX", 22)
+    assert [same == "true"]
+
+    console.println("VXII_VALUE_EDIT_PRICE")
+    wait_price <- timer.in(25.s)
+    price <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_revision" :project "klab.staging.vxii")
+    assert inspector.viable(price)
+    assert [price.id != result.id]
+    cell_price <- inspector.celltext(ctx, price, "D2_YX", 22)
+    assert [cell_price == "false"]
+
+    console.println("VXII_VALUE_EDIT_FLOOD")
+    wait_flood <- timer.in(25.s)
+    flood <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_revision" :project "klab.staging.vxii")
+    assert inspector.viable(flood)
+    assert [flood.id != price.id]
+    cell_flood <- inspector.celltext(ctx, flood, "D2_YX", 22)
+    assert [cell_flood == "null"]
+
+    console.println("VXII_VALUE_EDIT_RESTORE")
+    wait_restore <- timer.in(25.s)
+    restore <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_revision" :project "klab.staging.vxii")
+    assert inspector.viable(restore)
+    assert [restore.id != flood.id]
+    cell_restore <- inspector.celltext(ctx, restore, "D2_YX", 22)
+    assert [cell_restore == "true"]
+
+    original <- inspector.celltext(ctx, result, "D2_YX", 22)
+    assert [original == "true"]

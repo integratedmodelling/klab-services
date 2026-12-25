@@ -219,8 +219,8 @@ public interface Observable extends Semantics, Resolvable {
     Builder withCurrency(Currency currency);
 
     /**
-     * Value operators are added in the order they are received. Any pre-existing value operator of
-     * the same type is removed and substituted in the same position.
+     * Preserve occurrence order, including repeated operations. Building an executable
+     * expression requires support for every operation.
      *
      * @param operator
      * @param valueOperand
@@ -449,6 +449,9 @@ public interface Observable extends Semantics, Resolvable {
 
   /** Typed description value, retained through transport and builder reconstruction. */
   default Object getValue() { return null; }
+
+  /** Ordered value operations outside the base OWL semantics, absent for plain observables. */
+  default ValueExpression getValueExpression() { return null; }
 
   /**
    * What to do when resolution fails, allowing to specify default values or move on with other

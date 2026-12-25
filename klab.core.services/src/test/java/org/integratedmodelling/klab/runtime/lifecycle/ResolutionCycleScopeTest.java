@@ -34,6 +34,28 @@ class ResolutionCycleScopeTest {
     assertTrue(handler.isInterrupted()); assertTrue(nested.isInterrupted()); assertTrue(membership.isInterrupted());
     assertTrue(handler.forConsequence(cause).isInterrupted(), "New nested work must see an already closed engine");
   }
+  @Test void nativeMemberRequestsKeepTheCycleAndCancellationButRejectRecursiveSelection() {
+    var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+    var root = scope().withCancellation(cancelled::get);
+    var binding = binding("context");
+    var cycle = new ResolutionCycle<>(binding.cycleId(), binding.contextId(),
+        binding.consequencesEnabled(), binding, () -> {});
+    var source = root.withResolutionCycle(cycle, binding);
+    var container = mock(org.integratedmodelling.klab.api.knowledge.observation.Observation.class);
+    var nativeScope = source.within(container).forMemberSelection("expensive buildings");
+    assertSame(container, nativeScope.getContextObservation());
+    assertSame(cycle, nativeScope.getResolutionCycle());
+    assertEquals(binding, nativeScope.getResolutionCycleBinding());
+    assertNull(nativeScope.getCurrentTransaction());
+    assertThrows(IllegalStateException.class, () ->
+        nativeScope.within(null).forMemberSelection("expensive buildings"));
+    assertDoesNotThrow(() -> source.forMemberSelection("expensive buildings"));
+    cancelled.set(true);
+    assertTrue(nativeScope.isInterrupted());
+    assertThrows(java.util.concurrent.CancellationException.class,
+        () -> nativeScope.forMemberSelection("other members"));
+  }
+
   private ServiceContextScope scope() {
     var user=mock(UserIdentity.class);when(user.getUsername()).thenReturn("tester");when(user.getId()).thenReturn("tester");
     var scope=new ServiceContextScope(new ServiceSessionScope(new ServiceUserScope(user,mock(RuntimeService.class))),

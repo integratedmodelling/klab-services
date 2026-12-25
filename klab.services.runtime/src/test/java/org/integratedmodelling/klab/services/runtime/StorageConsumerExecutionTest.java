@@ -39,8 +39,12 @@ class StorageConsumerExecutionTest {
     }
     ObservationImpl quality(long id, int splits, Data.FillCurve curve, Storage.Type type, String geometry) {
       var concept=new ConceptImpl();concept.setUrn("test:quality");concept.setName("quality");concept.getType().add(SemanticType.QUALITY);
+      return quality(id,splits,curve,type,geometry,ObservableImpl.promote(concept,null));
+    }
+    ObservationImpl quality(long id, int splits, Data.FillCurve curve, Storage.Type type, String geometry,
+        org.integratedmodelling.klab.api.knowledge.Observable observable) {
       var observation=new ObservationImpl();observation.setId(id);observation.setUrn("test:"+id);
-      observation.setObservable(ObservableImpl.promote(concept,null));observation.setGeometry(Geometry.create(geometry));
+      observation.setObservable(observable);observation.setGeometry(Geometry.create(geometry));
       var cd=new ObservationImpl.ContextualizationDataImpl();cd.setNativeShardingStrategy(new Data.ShardingStrategy(curve,splits,0,0,type));observation.setContextualizationData(cd);
       var store=spy(new StorageImpl(observation,cd.getNativeShardingStrategy(),scope,manager));
       stores.add(store);when(manager.getStorage(observation)).thenReturn(store);return observation;

@@ -140,6 +140,7 @@ public class RuntimeClient extends BaseServiceClient
 
   @Override
   public CompletableFuture<Observation> submit(Observation observation, ContextScope requestedScope) {
+    if (observation != null) org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(observation.getObservable());
 
     if (observation.getId() > 0) {
       return CompletableFuture.completedFuture(observation);

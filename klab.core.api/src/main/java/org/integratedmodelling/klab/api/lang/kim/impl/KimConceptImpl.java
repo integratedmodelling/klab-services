@@ -13,6 +13,7 @@ import org.integratedmodelling.klab.api.lang.SemanticClause;
 import org.integratedmodelling.klab.api.lang.UnarySemanticOperator;
 import org.integratedmodelling.klab.api.lang.ValueOperator;
 import org.integratedmodelling.klab.api.lang.kim.KimConcept;
+import org.integratedmodelling.klab.api.lang.kim.KimObservable;
 import org.integratedmodelling.klab.api.utils.Utils;
 
 public class KimConceptImpl extends KimStatementImpl implements KimConcept {
@@ -962,8 +963,10 @@ public class KimConceptImpl extends KimStatementImpl implements KimConcept {
     }
 
 
-    for (var operator : valueOperators) {
-      ret.append(" ").append(operator.getFirst() == ValueOperator.IS ? "is" : operator.getFirst().declaration);
+    for (int i = 0; i < valueOperators.size(); i++) {
+      if (groupBeforeOperator(i)) ret.insert(0, "(").append(")");
+      var operator = valueOperators.get(i);
+      ret.append(" ").append(operator.getFirst().declaration);
       if (operator.getSecond() != null) ret.append(" ").append(renderValue(operator.getSecond()));
     }
 
@@ -1053,7 +1056,15 @@ public class KimConceptImpl extends KimStatementImpl implements KimConcept {
     return false;
   }
 
+  // Conditions consume a whole expression. Terminate them before a sibling
+  // operator, and group any semantic clauses that precede the first operator.
+  private boolean groupBeforeOperator(int index) {
+    return index == 0 ? !about.isEmpty() || !getModifiers().isEmpty()
+        : valueOperators.get(index - 1).getSecond() instanceof KimObservable;
+  }
+
   private static String renderValue(Object value) {
+    if (value instanceof KimObservable condition) return condition.getUrn();
     if (value instanceof KimConceptImpl concept) return concept.computeUrnAndParenthesize();
     if (value instanceof org.integratedmodelling.klab.api.knowledge.Semantics semantics) return semantics.getUrn();
     if (value instanceof String text) return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
@@ -1180,7 +1191,10 @@ public class KimConceptImpl extends KimStatementImpl implements KimConcept {
       appender.append("(", LexicalRole.OPEN_PARENTHESIS);
     }
 
-    var collective = !isCollective() && observable != null && observable.isCollective();
+    for (int i = 0; i < valueOperators.size(); i++) {
+      if (groupBeforeOperator(i)) appender.append("(", LexicalRole.OPEN_PARENTHESIS);
+    }
+    var collective = isCollective() && !(semanticModifier == null && observable != null && observable.isCollective());
     if (collective) {
       appender.append("each", LexicalRole.KEYWORD);
     }
@@ -1273,7 +1287,15 @@ public class KimConceptImpl extends KimStatementImpl implements KimConcept {
       ((KimConceptImpl) target).formatParenthesized(appender, true);
     }
 
-    // TODO value operators
+    for (int i = 0; i < valueOperators.size(); i++) {
+      if (groupBeforeOperator(i)) appender.append(")", LexicalRole.CLOSED_PARENTHESIS);
+      var pair = valueOperators.get(i);
+      appender.append(pair.getFirst().declaration, LexicalRole.OPERATOR);
+      var argument = pair.getSecond();
+      if (argument instanceof KimConceptImpl concept) concept.formatParenthesized(appender, true);
+      else if (argument instanceof KimObservable nested) nested.format(appender);
+      else if (argument != null) appender.append(renderValue(argument), LexicalRole.NUMBER);
+    }
 
     for (KimConcept operand : operands) {
       appender.append(

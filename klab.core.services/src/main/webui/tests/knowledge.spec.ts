@@ -19,6 +19,60 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("composer confirms the member amount and outer flood threshold as single value edits", async ({ page }) => {
+  const tokens = ["presence of", "(", "infrastructure:Building", "whose", "economics:MarketValue", ">"];
+  const values: string[] = [];
+  const proposals = ["where", "probability of", "earth:Flood", ">"];
+  let revision = 0;
+  await page.route("**/api/v1/semanticSearch", async route => {
+    const request = route.request().postDataJSON();
+    if (request.cancelSearch) { await route.fulfill({ json: {} }); return; }
+    expect(request.valueExpressionVersion).toBe(1);
+    if (request.searchMode !== "TOKEN") expect(request.matchesRequestId).toBe(revision);
+    revision = request.requestId;
+    if (request.searchMode === "VALUE") {
+      values.push(request.queryString);
+      tokens.push(request.queryString);
+    } else if (request.searchMode === "CLOSE_SCOPE") tokens.push(")");
+    else if (request.searchMode === "SELECT") tokens.push(request.selectedMatchId);
+    const price = tokens.length === 6, flood = tokens.length === 12;
+    const complete = tokens.length === 13;
+    const next = proposals[tokens.length - 8];
+    const declaration = tokens.join(" ").replace("( ", "(").replace(" )", ")");
+    await route.fulfill({ json: {
+      searchId: 5, requestId: revision, valueExpressionVersion: 1, declaration, complete, executable: false,
+      code: tokens.map(value => ({ value, needsWhitespaceBefore: true })), errors: [],
+      canUndo: true, canCloseScope: tokens.length === 7, acceptsValue: price || flood,
+      matches: next ? [{ name: next, id: next, matchType: "CONCEPT", conceptType: [] }] : [],
+      expectation: price || flood ? { operator: ">", owner: price ? "economics:MarketValue" : "probability of earth:Flood",
+        kinds: [price ? "QUANTITY" : "NUMBER"], dimension: price ? "CURRENCY" : "PROBABILITY",
+        bearer: price ? "infrastructure:Building" : null, close: price ? "Complete the operand, then close )" : "Complete the operand" } : null,
+      observable: complete ? { urn: declaration } : null,
+    } });
+  });
+  await page.goto("/tests/knowledge.html");
+  const input = page.getByRole("combobox", { name: "Compose a concept" });
+  await input.click();
+  const status = page.locator(".semantic-composer [role=status]").first();
+  await expect(status).toContainText("2000000.EUR@2015");
+  await input.fill("2000000.EUR@2015");
+  await input.press("Enter");
+  await expect(status).toContainText("Type )");
+  await input.press(")");
+  await expect(page.locator(".semantic-expression > span")).toHaveCount(8);
+  for (const [index, proposal] of proposals.entries()) {
+    await input.fill(proposal);
+    await page.getByRole("listbox").getByRole("option").filter({ hasText: proposal }).click();
+    await expect(page.locator(".semantic-expression > span")).toHaveCount(9 + index);
+  }
+  await expect(status).toContainText("0 to 1");
+  await input.fill("0.7");
+  await input.press("Enter");
+  await expect(status).toContainText("Ready to copy");
+  expect(values).toEqual(["2000000.EUR@2015", "0.7"]);
+  await expect(page.getByRole("button", { name: "Copy to clipboard" })).toBeEnabled();
+});
+
 test("composer starts compact, selects a server proposal, colors tokens and recenters the graph", async ({ page }) => {
   const errors: string[] = []; page.on("pageerror", e => errors.push(e.message));
   await page.goto("/tests/knowledge.html");

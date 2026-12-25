@@ -140,7 +140,10 @@ public class ServiceMonitor {
         clients.put((BaseServiceClient) service, service.status());
       }
 
-      var localOnly = settings.get(Setting.LOCAL_ONLY, Boolean.class);
+      // An isolated client (e.g. the local validation runner) can narrow discovery for
+      // this process without writing the user's engine settings.
+      var localOnly = settings.get(Setting.LOCAL_ONLY, Boolean.class)
+          || Boolean.getBoolean("klab.services.localOnly");
 
       if (!localOnly) {
         for (var service : services) {

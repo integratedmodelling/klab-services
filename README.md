@@ -43,6 +43,7 @@ _observable_ syntax to express meaning. Assets written in these languages are as
 | Language | Layer and purpose |
 | --- | --- |
 | [Observable expressions](docs/OBSERVABLES.md) | Shared semantic query and asset-description syntax. inherited by all three languages |
+| [Value operators](docs/VALUE_OPERATORS.md) | Language and transport audit, resolution stages and composer acceptance tests |
 | [Worldview ontology language](docs/ONTOLOGY_LANGUAGE.md) (`.kwv`) | Defines the concepts and relationships maintained by a worldview community |
 | [k.IM](docs/KIM.md) (`.kim`) | Publishes context-explicit models, including resource annotations, algorithms with dependencies, and semantic bridges to external services and models |
 | [k.Actors](docs/AGENTS.md) (`.kactor`) | Gives observations, digital twins, users, and sessions reactive behavior, enabling agent-based models, interactive applications and monitoring systems. Also provides a k.LAB-aligned host language for scripts and unit tests. |

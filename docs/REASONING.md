@@ -161,7 +161,7 @@ worldview binding invariants, current implementation status, and development pla
 | Operation | Local | Remote | Behavior |
 | --- | --- | --- | --- |
 | `resolveConcept(definition)` | yes | yes | Resolves an atomic URN directly or parses and declares a compound k.IM concept. Results are cached. |
-| `resolveObservable(definition)` | yes | yes | Parses and declares a k.IM observable, including mediation and value operators. Results are cached. |
+| `resolveObservable(definition)` | yes | yes | Declares and caches k.IM observables with mediation. Preserves a versioned [value expression](VALUE_OPERATORS.md) with nested operand paths for conditional execution. |
 | `compose(concepts, connector)` | yes | yes | Builds an OWL union or intersection. Empty input yields `owl:Nothing`; exclusion and disjoint union are rejected. The client composes a definition and resolves it. |
 | `coreObservable(semantics)` | yes | yes | Follows `CORE_OBSERVABLE_PROPERTY` metadata transitively, with cycle protection, to the worldview core observable. |
 | `baseSubstantialType(semantics, scope)` | yes | yes | Removes all predicates, including identities and roles, and semantic modifiers. A substantial subclass defines a distinct cohort category; discovery still requires the request's native clauses, scope, geometry, observer and generation proof. |
@@ -374,16 +374,24 @@ parser and Reasoner declaration path, then OWL satisfiability. This is bounded, 
 validation, not a claim that every worldview-dependent compatibility rule has been implemented.
 
 Implemented paths include named concepts and predicate prefixes, explicit `each` qualifiers, single-operand unary operators,
-semantic clauses, binary operators, explicit groups, undo, and value operators with numeric, boolean,
-or quoted-text operands. All completed forms still depend on the current parser and lowering path:
-a form that does not resolve is rejected instead of being offered as a valid completion. Search text
+semantic clauses, binary operators, explicit groups and undo. For value operators,
+clients opt in with `valueExpressionVersion = 1`. Pending responses identify the owner,
+member bearer, valid operand kinds, dimension and closing action. The composer can build
+nested `whose` and `where` conditions and accept dated currency thresholds. A
+single numeric member comparison under presence is executable. At observation
+time the Resolver separates the [member quality request](VALUE_OPERATORS.md#member-selection-and-spatial-presence)
+from the [aligned quality conditions](VALUE_OPERATORS.md#conditional-execution-contract).
+The composer also distinguishes a grouping key from a completed numeric
+reduction. Close `(probability of earth:Flood by infrastructure:Building)`
+before selecting `averaged`. The [grouping contract](VALUE_OPERATORS.md#grouping-and-aggregation)
+defines hierarchy alignment and footprint weights. Search text
 is treated as plain prefix text, not Lucene query syntax. Shared parenthesis normalization removes
 only a group enclosing the whole expression, preserving `(A) or (B)` and quoted parentheses.
 
 Still to implement:
 
 - Multi-operand unary operators (`ratio of ... to ...`, proportion, percentage, value-over).
-- Units/currencies and distributed units; `where` conditions and richer literal editors.
+- Mediation and distributed units, member-specific conditions and richer literal editors.
 - Full trait-base conflicts and remaining worldview-sensitive rules as shared validator contracts,
   including better explanations of why a proposal was excluded. Predicate applicability and
   disjointness are already checked through the reasoner-backed support.
@@ -413,8 +421,8 @@ satisfiable expression is not necessarily submit-ready.
 | `during` requires an event | Shared `ObservableValidator` clause rule | Any broader event/process policy must first be decided in that shared contract |
 | `and` / `or` require the same fundamental operand category; `follows` requires events | `replay()` binary branch, consistent with `ObservableValidator.logicalOperatorRules()` for logical operators | Logical normalization, subsumption-aware compatibility, event ordering details |
 | A group opens only in an operand position (never directly after another opening group), closes only when complete, and must fit its enclosing operand scope | `replay()` group branches; `describe()` depth/action flags | Predicate groups and richer nested grammar contexts |
-| Value operators require a quality; `by` / `down to` currently allow class or countable operands | `replay()` value-operator branch; `ValueOperator.nArguments` | Abstract-class distinctions, unit/range compatibility, categorical operands, aggregation rules and `where` |
-| Numeric, boolean and quoted text literals cannot inject additional expression tokens | `literal()`; 256 input characters and bounded decimal expansion | Typed literal editors and detailed type/operator compatibility beyond parser rejection |
+| Value operators use the grammar's owner and operand categories. A member selection retains its bearer. | `replay()`, `ValueOperandSupport` | Contextual evaluation, grouping and reduction |
+| One numeric or quantity edit must parse under the pending operator. Currency years, probabilities and available unit annotations constrain thresholds. | `ValueOperandSupport.literal()`, 256 input characters and bounded decimal expansion | Conversion and validation of context-dependent units |
 | No completed observable until all groups/operands are complete, parsing/declaration succeeds and OWL reports satisfiable | `complete()`, `resolve()`, final `replay()` result | Full shared visitor validation and worldview-sensitive validation of the whole expression |
 | Initial result-type restrictions apply to completed root expressions; initial match-type restrictions filter proposals | Session constructor, `replay()`, `handle()` | Distinguishing requested output category from operand search filters in a richer API |
 | Raw qualities/processes need a context observation; collectives need an observer's perceived extent | `ObservableSubmission.builder()` | Additional submission policies belong here or in the host, not in concept-selection rules |

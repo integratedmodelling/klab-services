@@ -63,6 +63,17 @@ public class SyntacticMatcher {
       return false;
     }
 
+    var actual = candidate instanceof org.integratedmodelling.klab.api.knowledge.Observable o
+        ? o.getValueExpression() : null;
+    var required = pattern instanceof org.integratedmodelling.klab.api.knowledge.Observable o
+        ? o.getValueExpression() : null;
+    if (actual != null || required != null) {
+      // Only the base may specialize. Paths, ordinals and typed operands must agree.
+      return actual != null && required != null && actual.operations().equals(required.operations())
+          // A cache loader must not recursively update the same Caffeine map.
+          && doMatch(candidate.asConcept(), pattern.asConcept());
+    }
+
     if (!org.integratedmodelling.klab.services.reasoner.owl.QuantitativeContainmentSupport.sameOperands(
         candidate.asConcept(), pattern.asConcept())) return false;
     if (isAtomic(pattern.getUrn())) {
@@ -254,11 +265,6 @@ public class SyntacticMatcher {
           return false;
         }
       }
-    }
-
-    for (var valueOperator : patternObservable.getValueOperators()) {
-      // TODO match the corresponding value operator. Must enable both value equality and generic
-      //  value classifier
     }
 
     // all checks passed

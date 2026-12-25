@@ -1,0 +1,41 @@
+// Requires building_flood.kim in the staging.vxii.test source folder.
+testcase klab.staging.vxii.testsuite
+    "Checks the spatial flood condition with a supplied building presence field"
+    version 1.0
+    using
+        core.context as context,
+        core.inspector as inspector
+
+@test(name="A strict flood threshold on known building presence")
+action building_flood:
+    ctx <- context.new
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000400,200500 6000400,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    kept <- ctx.submit({{presence of infrastructure:Building where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_flood" :project "klab.staging.vxii")
+    assert inspector.viable(kept !nodata)
+    retained <- inspector.celltext(ctx, kept, "D2_YX", 0)
+    assert [retained == "true"]
+    excluded <- ctx.submit({{presence of infrastructure:Building where probability of earth:Flood > 0.71}} :within region
+        :namespace "staging.vxii.test.building_flood" :project "klab.staging.vxii")
+    assert inspector.viable(excluded)
+    assert [kept.id != excluded.id]
+    missing <- inspector.celltext(ctx, excluded, "D2_YX", 0)
+    assert [missing == "null"]
+    unchanged <- inspector.celltext(ctx, kept, "D2_YX", 19)
+    assert [unchanged == "true"]
+
+@test(name="A numeric model consumes masked presence through a named Boolean input")
+action building_flood_dependency:
+    ctx <- context.new
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6000400,200500 6000400,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    terrain <- ctx.submit({{geography:Elevation in m}} :within region
+        :namespace "staging.vxii.test.building_flood" :project "klab.staging.vxii")
+    assert inspector.viable(terrain !nodata)
+    assert inspector.cellcheck(ctx, terrain, "D2_YX", 0, 100, 0)
+    assert inspector.cellcheck(ctx, terrain, "D2_YX", 19, 100, 0)

@@ -664,6 +664,17 @@ The head must have relationship semantics in the active worldview.
 Value operators constrain or transform values. They are part of the concept
 expression and precede statement clauses such as `in unit` and `named`.
 
+**Scalar operations, aligned conditions and filtered presence can run.** Arithmetic by numbers,
+numeric comparisons, semantic category tests and quality existence checks produce
+a separate quality. A comparison keeps passing values with their units and marks
+other cells missing. `where` and `when` use a Boolean field or a tested observable
+on the same support. Known exclusions are recorded separately from unknown values.
+The composer preserves nested conditions, quantities and owner paths. Numeric
+reductions may use a class or member grouping key. A group without a reduction
+and standalone member selection remain available for preview and return
+`VALUE_OPERATOR_UNSUPPORTED` on submission.
+See the [implementation status and staged plan](VALUE_OPERATORS.md#implementation-status).
+
 ### 6.1 Comparisons
 
 ```observable
@@ -673,9 +684,9 @@ ecology:HabitatSuitability <= 0.8;
 hydrology:DischargeRate == 12.m*m*m/s;
 ```
 
-Supported comparisons are `>`, `>=`, `<=`, `<`, and `==`. The operand is a
-number or quantity; quantities join a number to a unit or currency with `.` or
-`/`.
+Ordering comparisons take a number or quantity. Both `==` and `!=` take a
+number, quantity or observable expression. Both `.` and `/` join a number
+to a unit or currency. Canonical source emits `.`.
 
 ### 6.2 Semantic and contextual filters
 
@@ -686,10 +697,35 @@ biology:Tree whose ecology:Biomass > 100.kg;
 biology:Tree without ecology:Disease;
 ```
 
-The grammar provides `is`, `where`, `when`, `whose`, `without`, `by`, and
-`down to`. Their condition operand is itself a concept expression. A grammar
-comment calls for conditions to contain a value operator, but the current
-parser rule does not enforce that restriction.
+Use `is` with a terminal concept sequence. Use `where`, `when`, `whose` and
+`without` with an observable expression. A numeric quality used as a condition
+for `where`, `when` or `whose` needs a test. Group by a class or countable
+using `by` or `down to`. A condition can consume a following operator.
+Parenthesize the owner before applying a sibling operation.
+
+```observable
+(hydrology:WaterVolume by geography:Region) averaged;
+presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015)
+    where probability of earth:Flood > 0.7;
+```
+
+Here `whose` selects buildings and `where` restricts the resulting presence.
+The monetary threshold belongs to market value. The probability threshold
+belongs to the probability of flooding. The runtime can select actual buildings
+by one scalar comparison, then compute presence wherever their footprints
+overlap a grid cell with positive area. A price of exactly two million 2015
+euros fails the strict test. A missing price remains unknown. The negative
+operator `without` selects only known nonmatches. See the
+[member selection contract](VALUE_OPERATORS.md#member-selection-and-spatial-presence).
+
+With a spatial presence field already available, the outer condition alone can execute.
+
+```observable
+presence of infrastructure:Building where probability of earth:Flood > 0.7;
+```
+
+At 0.70 the cell is excluded. At 0.71 it retains the input presence, including
+a known false value. A missing probability leaves the result unknown.
 
 ### 6.3 Aggregation and existence
 
@@ -698,10 +734,16 @@ hydrology:WaterVolume total;
 presence of biology:Tree exists;
 climate:AirTemperature averaged;
 hydrology:RunoffVolume summed;
+(probability of earth:Flood by infrastructure:Building) averaged;
 ```
 
-Applicability depends on observable type and scale. Parseability is not proof
-of semantic validity.
+Use `total` or `summed` for additive amounts and `averaged` for a weighted
+mean. A class groups cells by their semantic values. A countable groups
+cells by member footprint. Use `down to` for the first level below the
+declared hierarchy root. Close the group before adding the reduction. Each
+group's result is projected onto its contributing cells. A condition before
+the reduction changes its inputs. A condition after it filters the result.
+See [grouping and aggregation](VALUE_OPERATORS.md#grouping-and-aggregation).
 
 ### 6.4 Arithmetic transforms
 
@@ -715,9 +757,8 @@ economy:Amount over 1000;
 Use these only when rescaling is part of the requested observable. Model
 implementation math normally belongs in k.IM contextualization.
 
-The grammar also admits a bare `!=` with no operand and specialized `by` and
-`down to` forms. Treat these as provisional until validator and runtime
-contracts define their intended use.
+Transformations and repeated comparisons retain their source order. Division
+by zero is invalid. Use one reduction and at most one `exists` per owner.
 
 ## 7. References, authorities, and selectors
 
@@ -1196,9 +1237,12 @@ Check that:
 
 The grammar defines source structure; full validity requires semantic services:
 
-- `ObservableSemanticsForCondition` accepts any concept expression although its
-  comment describes a required value operator;
-- the bare `!=` form has no operand;
+- scalar operations, `where` on a spatial field, `when` on an explicit
+  interval and numeric comparisons with other observables can execute on
+  [aligned qualities](VALUE_OPERATORS.md#conditional-execution-contract).
+  Presence supports a member comparison through `whose` or `without` on a
+  single spatial slice. Numeric aggregates accept one optional grouping key.
+  Standalone member selection remains pending.
 - numeric exponents such as `m^2` are not accepted by the current `Unit` rule
   because `^` is followed by a unit element;
 - `ratio` is an expression operator, not a declaration keyword. Neither

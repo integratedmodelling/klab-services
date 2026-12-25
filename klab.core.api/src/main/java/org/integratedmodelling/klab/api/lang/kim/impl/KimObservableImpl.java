@@ -8,6 +8,7 @@ import org.integratedmodelling.klab.api.knowledge.Observable.ResolutionDirective
 import org.integratedmodelling.klab.api.lang.ValueOperator;
 import org.integratedmodelling.klab.api.lang.kim.KimConcept;
 import org.integratedmodelling.klab.api.lang.kim.KimObservable;
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
 
 import java.io.Serial;
 import java.util.*;
@@ -190,8 +191,25 @@ public class KimObservableImpl extends KimStatementImpl implements KimObservable
 
     @Override
     public Set<String> namespaces() {
-        var ret = new HashSet<String>();
-        return ret;
+        var namespaces = new LinkedHashSet<String>();
+        collectNamespaces(this, namespaces);
+        return namespaces;
+    }
+
+    private static void collectNamespaces(Object source, Set<String> namespaces) {
+        if (source instanceof KimObservable observable) {
+            collectNamespaces(observable.getSemantics(), namespaces);
+            collectNamespaces(observable.getObserverSemantics(), namespaces);
+            for (var op : observable.getValueOperators()) collectNamespaces(op.getSecond(), namespaces);
+        } else if (source instanceof KimConcept concept) {
+            ValueOperatorGuard.visit(concept, "semantics", (node, path) -> {
+                String name = node.getName();
+                if (name != null && name.indexOf(':') > 0 && !name.contains(":["))
+                    namespaces.add(name.substring(0, name.indexOf(':')));
+                for (var op : node.getValueOperators()) collectNamespaces(op.getSecond(), namespaces);
+                return false;
+            });
+        }
     }
 
     public void setSemantics(KimConcept semantics) {
@@ -330,11 +348,24 @@ public class KimObservableImpl extends KimStatementImpl implements KimObservable
     @Override
     public <T> T format(CodeAppender<T> appender) {
         this.semantics.format(appender);
+        if (unit != null || currency != null) {
+            appender.append("in", LexicalRole.KEYWORD);
+            if (unit != null) appender.append(unit, LexicalRole.UNIT);
+            else appender.append(currency, LexicalRole.CURRENCY);
+        } else if (range != null) {
+            appender.append(String.valueOf(range.getLowerBound()), LexicalRole.NUMBER);
+            appender.append("to", LexicalRole.KEYWORD);
+            appender.append(String.valueOf(range.getUpperBound()), LexicalRole.NUMBER);
+        }
+        if (optional) appender.append("optional", LexicalRole.KEYWORD);
         if (observerSemantics != null) {
             appender.append("observed as", LexicalRole.KEYWORD);
             observerSemantics.format(appender);
         }
-        // TODO unit, currency, range, given name, optional
+        if (formalName != null) {
+            appender.append("named", LexicalRole.KEYWORD);
+            appender.append(formalName, LexicalRole.EXPRESSION_CODE);
+        }
         return appender.output();
     }
 }

@@ -213,7 +213,8 @@ public class JacksonConfiguration {
     }
   }
 
-  static class PolymorphicDeserializer<T> extends JsonDeserializer<T> {
+  static class PolymorphicDeserializer<T> extends JsonDeserializer<T>
+      implements com.fasterxml.jackson.databind.deser.ContextualDeserializer {
 
     /** Class identity includes its loader; ClassValue does not retain unloaded plugin classes. */
     private static final ClassValue<Map<String, FieldMetadata>> FIELDS = new ClassValue<>() {
@@ -239,8 +240,24 @@ public class JacksonConfiguration {
 
     private final Class<?> interfaceClass;
 
+    private final JavaType pairType;
+
     public PolymorphicDeserializer(Class<?> interfaceClass) {
+      this(interfaceClass, null);
+    }
+
+    private PolymorphicDeserializer(Class<?> interfaceClass, JavaType pairType) {
       this.interfaceClass = interfaceClass;
+      this.pairType = pairType;
+    }
+
+    @Override
+    public JsonDeserializer<?> createContextual(DeserializationContext context, com.fasterxml.jackson.databind.BeanProperty property) {
+      // A Pair which is itself a bean property (e.g. a builder operation) enters here
+      // directly. Keep its enum binding just as for pairs nested in a tagged syntax tree.
+      var type = context.getContextualType();
+      return interfaceClass == Pair.class && type != null && type.hasGenericTypes()
+          ? new PolymorphicDeserializer<>(interfaceClass, type) : this;
     }
 
     FieldMetadata findField(Class<?> cls, String name) {
@@ -277,6 +294,8 @@ public class JacksonConfiguration {
           if(concrete==null || !Semantics.class.isAssignableFrom(concrete))
             throw new IllegalArgumentException("Semantic transport requires a registered semantic implementation");
         }
+        if (pairType != null && node.has(CLASS_FIELD))
+          return (T) deserializeObject(node, p, getObjectClass(node), pairType);
         return (T) deserialize(node, p, (FieldMetadata) null);
       } catch (Exception e) {
         throw new KlabIOException(e);
@@ -564,6 +583,10 @@ public class JacksonConfiguration {
     java.util.List<org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.Source> additional();
   }
 
+  // This is computed from the match and emitted as a hint for older clients.
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(value = "tokenClass", allowGetters = true)
+  private interface SemanticMatchMixin {}
+
   private interface DigitalTwinDefinitionMixin {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     TwinPublication.Content publicationDraft();
@@ -612,6 +635,8 @@ public class JacksonConfiguration {
         TwinReaderMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
         TwinReaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.reasoner.objects.SemanticMatch.class,
+        SemanticMatchMixin.class);
     addTwinDeploymentMixins(module);
     module.setSerializerModifier(new com.fasterxml.jackson.databind.ser.BeanSerializerModifier() {
       @Override public JsonSerializer<?> modifySerializer(SerializationConfig config,
@@ -878,6 +903,8 @@ public class JacksonConfiguration {
         TwinReaderMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinDelegation.Policy.class,
         TwinReaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.services.reasoner.objects.SemanticMatch.class,
+        SemanticMatchMixin.class);
     addTwinDeploymentMixins(module);
     mapper.registerModule(module);
     mapper.registerModule(new JavaTimeModule());

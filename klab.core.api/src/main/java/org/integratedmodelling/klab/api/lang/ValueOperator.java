@@ -3,7 +3,7 @@ package org.integratedmodelling.klab.api.lang;
 /**
  * All the possible value operators. Duplicated in Modifier for fixable reasons.
  * 
- * Only operators that admit suffix use without an operand are "total", "averaged" and "summed".
+ * Suffix operators with no operand are total, averaged, summed and exists.
  * 
  * @author ferdinando.villa
  *
@@ -16,7 +16,7 @@ public enum ValueOperator {
     LESS("<", "less_than", false, 1),
     GREATEREQUAL(">=", "greater_or_equal_than", false, 1),
     LESSEQUAL("<=", "less_or_equal_than", false, 1),
-    IS("=", "is", false, 1),
+    IS("is", "is", false, 1),
     SAMEAS("==", "same_as", false, 1),
     WITHOUT("without", "without", false, 1),
     TOTAL("total", "total", false, 0),
@@ -26,14 +26,18 @@ public enum ValueOperator {
     WHERE("where", "where", false, 1),
     WHOSE("whose", "whose", false, 1),
     WHEN("when", "when", false, 1),
-    NOTEQUAL("!=", "not_equal", false, 0),
+    NOTEQUAL("!=", "not_equal", false, 1),
     EXISTS("exists", "exists", false, 0),
     PLUS("plus", "plus", false, 1),
     MINUS("minus", "minus", false, 1),
     TIMES("times", "times", false, 1),
     OVER("over", "over", false, 1);
 
-    public String declaration;
+    private static final java.util.Map<String, ValueOperator> SPELLINGS =
+        java.util.Arrays.stream(values()).collect(java.util.stream.Collectors.toUnmodifiableMap(
+            operator -> operator.declaration, java.util.function.Function.identity()));
+
+    public final String declaration;
     public String textForm;
     public boolean isModifier;
     public int nArguments;
@@ -46,15 +50,8 @@ public enum ValueOperator {
     }
 
     public static ValueOperator getOperator(String valueModifier) {
-        if ("only".equals(valueModifier)) {
-            // 'is' synonym for classifications
-            valueModifier = "=";
-        }
-        for (ValueOperator m : ValueOperator.values()) {
-            if (m.declaration.equals(valueModifier)) {
-                return m;
-            }
-        }
-        return null;
+        // Legacy API aliases. Always emit the grammar spelling.
+        if ("only".equals(valueModifier) || "=".equals(valueModifier)) return IS;
+        return valueModifier == null ? null : SPELLINGS.get(valueModifier);
     }
 }

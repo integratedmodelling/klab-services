@@ -5,7 +5,12 @@ import static org.mockito.Mockito.*;
 import java.util.*;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
+import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
+import org.integratedmodelling.klab.api.data.StorageScan;
+import org.integratedmodelling.klab.api.knowledge.ValueExpression;
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
+import org.integratedmodelling.klab.api.lang.ValueOperator;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -25,6 +30,42 @@ class ComputationalClosureTest {
       child.setActuatorType(Actuator.Type.REFERENCE); plan.getChildren().add(child);
     }
     target.getMetadata().put(Scheduler.PLAN_METADATA_KEY, Utils.Json.asString(CompiledDataflow.portableOccurrencePlan(plan)));
+  }
+
+  @Test void scalarOutputIsRecomputedBetweenItsInputAndDownstreamModel() {
+    var base = OccurrenceRegistrationTest.observation("Height", SemanticType.QUALITY, 1);
+    var derived = OccurrenceRegistrationTest.observation("Height", SemanticType.QUALITY, 2);
+    var risk = OccurrenceRegistrationTest.observation("Risk", SemanticType.QUALITY, 3);
+    for (var o : List.of(base, derived, risk)) o.setParentId(10);
+    base.setInherited(true);
+    var expression = new ValueExpression(ValueExpression.VERSION, "test:Height times 2", List.of(
+        new ValueExpression.Operation("semantics", 0, ValueOperator.TIMES,
+            new ValueExpression.Operand(ValueExpression.Kind.NUMBER, "2", "2", null, null), -1, 0)));
+    ((ObservableImpl) derived.getObservable()).applyValueExpression(expression);
+    var scalar = new ActuatorImpl();
+    scalar.setActuatorType(Actuator.Type.OBSERVE);
+    scalar.setObservation(derived);
+    var child = new ActuatorImpl();
+    child.setActuatorType(Actuator.Type.REFERENCE);
+    child.setName(ValueOperatorPlan.INPUT);
+    child.setObservation(base);
+    scalar.getChildren().add(child);
+    scalar.getData().put(ValueOperatorPlan.DATA_KEY, Utils.Json.asString(new ValueOperatorPlan(
+        expression, StorageScan.semantics(base.getObservable()), StorageScan.semantics(derived.getObservable()), null)));
+    derived.getMetadata().put(Scheduler.PLAN_METADATA_KEY,
+        Utils.Json.asString(CompiledDataflow.portableOccurrencePlan(scalar)));
+    plan(risk, derived);
+    var edges = List.of(ConsequenceClosureTest.link(base, derived, ProcessPlan.PREREQUISITE, 10),
+        ConsequenceClosureTest.link(derived, risk, ProcessPlan.PREREQUISITE, 10));
+    var graph = mock(KnowledgeGraph.class);
+    var scope = mock(ContextScope.class);
+    when(graph.isObservationCurrent(any(), same(scope))).thenReturn(true);
+    when(graph.getLinks(any(), eq(GraphModel.Relationship.Direction.OUTGOING), same(scope),
+        eq(GraphModel.Relationship.AFFECTS)))
+        .thenAnswer(call -> edges.stream().filter(e -> e.source() == call.getArgument(0)).toList());
+    assertEquals(List.of(derived, risk), ComputationalClosure.inherited(List.of(base), 10, graph, scope));
+    verify(graph, times(3)).getLinks(any(), eq(GraphModel.Relationship.Direction.OUTGOING),
+        same(scope), eq(GraphModel.Relationship.AFFECTS));
   }
 
   @Test void inheritedClosureRequiresTheActualBearerAndDeduplicatesConvergingPaths() {

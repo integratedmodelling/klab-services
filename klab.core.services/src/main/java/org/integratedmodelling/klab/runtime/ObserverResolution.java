@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.runtime;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -13,7 +14,8 @@ public final class ObserverResolution {
 
   /** Negative means incompatible; zero specific (or no preference); one absolute fallback. */
   public static int preference(Observable candidate, Observable requested, ContextScope scope) {
-    if (candidate == null || requested == null) return -1;
+    if (candidate == null || requested == null
+        || !ValueOperatorPlan.compatible(requested, candidate)) return -1;
     var stated = requested.getObserverSemantics();
     var provided = candidate.getObserverSemantics();
     if (stated != null) {

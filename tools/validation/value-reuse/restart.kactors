@@ -1,0 +1,42 @@
+// Run with Run-ValueRestart.ps1. Restart only Resources at the signal.
+// The driver checks the returned ID against the accepted knowledge revisions.
+testcase klab.staging.vxii.testsuite
+    "Value result reuse in one observation context"
+    version 1.0
+    using
+        core.context as context,
+        core.console as console,
+        core.timer as timer,
+        core.inspector as inspector
+
+@test(name="Revalidate a building map across a Resources restart")
+action building_restart:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    inside <- inspector.celltext(ctx, result, "D2_YX", 22)
+    outside <- inspector.celltext(ctx, result, "D2_YX", 0)
+    assert [inside == "true"]
+    assert [outside == "false"]
+
+    console.println("VXII_VALUE_RESTART_RESOURCES")
+    wait_for_service <- timer.in(120.s)
+    again <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(again)
+    if [again.id == result.id] console.println("VXII_VALUE_REUSED")
+    if [again.id != result.id] console.println("VXII_VALUE_RECOMPUTED")
+    same <- inspector.celltext(ctx, again, "D2_YX", 22)
+    assert [same == "true"]
+    settled <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(settled)
+    assert [settled.id == again.id]
+    original <- inspector.celltext(ctx, result, "D2_YX", 22)
+    assert [original == "true"]

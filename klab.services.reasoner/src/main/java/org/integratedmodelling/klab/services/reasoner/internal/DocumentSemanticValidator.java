@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.reasoner.internal;
 
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
 import java.util.ArrayList;
 import java.util.List;
 import org.integratedmodelling.klab.api.knowledge.*;
@@ -252,6 +253,11 @@ public class DocumentSemanticValidator
 
   @Override
   public List<Notification> validateModel(KimModel model, KimObservableVisitor.Context context) {
+    try {
+      ValueOperatorGuard.requireExecutable(model);
+    } catch (org.integratedmodelling.klab.api.exceptions.KlabValidationException unsupported) {
+      return List.of(error(unsupported, model, context));
+    }
     var result = validateDependencies(model, context);
     try {
       var annotation = org.integratedmodelling.klab.api.knowledge.InstantiationResolution.annotation(model.getAnnotations());
@@ -265,7 +271,7 @@ public class DocumentSemanticValidator
       if (semantics == null || !semantics.isCollective()) continue;
       try {
         // Recheck effective aliases/derivations against the loaded worldview, not caller flags.
-        var effective = reasoner.declareConcept(semantics);
+        var effective = reasoner.declareConcept(portBase(output));
         if (effective != null && effective.is(SemanticType.CONFIGURATION))
           result.add(
               error(
@@ -353,7 +359,7 @@ public class DocumentSemanticValidator
     if (executableModels) {
       for (var output : model.getObservables().subList(1, model.getObservables().size())) {
         try {
-          var semantics = output.getSemantics();
+          var semantics = portBase(output);
           var resolved = semantics == null ? null : reasoner.declareConcept(semantics);
           if (unboundSyntax(output)
               || semantics != null
@@ -382,7 +388,7 @@ public class DocumentSemanticValidator
       return result; // Nonsemantic learners retain their contract.
     }
     try {
-      var modeled = reasoner.declareConcept(primary.getSemantics());
+      var modeled = reasoner.declareConcept(portBase(primary));
       if (modeled == null || modeled.is(SemanticType.NOTHING)) return result;
       var template =
           !executableModels
@@ -422,7 +428,7 @@ public class DocumentSemanticValidator
         var declared =
             candidate.getSemantics() == null
                 ? null
-                : reasoner.declareConcept(candidate.getSemantics());
+                : reasoner.declareConcept(portBase(candidate));
         if (i < model.getDependencies().size()
             && declared != null
             && pendingMemberQuality(model, candidate, declared, i) != null) continue;
@@ -434,7 +440,7 @@ public class DocumentSemanticValidator
                   o ->
                       o.getSemantics() != null
                           && clauses.clauseCompatibility(
-                                  reasoner.declareConcept(o.getSemantics()),
+                                  reasoner.declareConcept(portBase(o)),
                                   SemanticRole.INHERENT,
                                   nativeSubject)
                               != OWLSemanticClauseSupport.Compatibility.COMPATIBLE)) {
@@ -496,7 +502,7 @@ public class DocumentSemanticValidator
                 "generic or pattern dependency remains unbound");
           continue;
         }
-        var dependency = reasoner.declareConcept(occurrence.getSemantics());
+        var dependency = reasoner.declareConcept(portBase(occurrence));
         if (dependency == null || dependency.is(SemanticType.NOTHING)) continue;
         if (!reasoner.satisfiable(dependency)) {
           result.add(
@@ -529,7 +535,7 @@ public class DocumentSemanticValidator
               // Validate the native quality under its native bearer, never under the regional
               // consumer.
               var wrapper = new org.integratedmodelling.klab.api.lang.kim.impl.KimConceptImpl();
-              wrapper.setObservable(occurrence.getSemantics());
+              wrapper.setObservable(portBase(occurrence));
               wrapper.setType(new java.util.HashSet<>(occurrence.getSemantics().getType()));
               wrapper.setInherent(
                   reasoner
@@ -568,7 +574,7 @@ public class DocumentSemanticValidator
           // Detached expression-status projection: no identity or bearer assertion is added
           // to the dependent, its native process identity, or the shared ontology.
           var wrapper = new org.integratedmodelling.klab.api.lang.kim.impl.KimConceptImpl();
-          wrapper.setObservable(occurrence.getSemantics());
+          wrapper.setObservable(portBase(occurrence));
           wrapper.setType(new java.util.HashSet<>(occurrence.getSemantics().getType()));
           wrapper.setInherent(
               reasoner
@@ -714,7 +720,7 @@ public class DocumentSemanticValidator
     var inputs = new ArrayList<Concept>();
     for (var occurrence : occurrences) {
       if (occurrence.getSemantics() == null) continue;
-      var input = reasoner.declareConcept(occurrence.getSemantics());
+      var input = reasoner.declareConcept(portBase(occurrence));
       if (input == null || input.is(SemanticType.NOTHING) || !reasoner.satisfiable(input))
         return null;
       inputs.add(input);
@@ -798,7 +804,7 @@ public class DocumentSemanticValidator
                 && path.get(2).equals("traits");
         if (!direct && !bearer) return null;
         if (direct) {
-          var canonical = reasoner.declareConcept(source.getSemantics());
+          var canonical = reasoner.declareConcept(portBase(source));
           if (canonical == null || !canonical.is(SemanticType.QUALITY)) return null;
         }
         var owner = direct ? source.getSemantics() : source.getSemantics().getInherent();
@@ -902,8 +908,16 @@ public class DocumentSemanticValidator
   }
 
   /** Resolve the OWL node used by worldview relationships, without observable-level decoration. */
+  /** Concept validation concerns the semantic base. The port retains its full value expression. */
+  private static KimConcept portBase(KimObservable port) {
+    // The guard has already rejected nested owners. Plain ports need no second tree walk.
+    var syntax = port.getSemantics();
+    if (syntax == null || syntax.getValueOperators().isEmpty()) return syntax;
+    return org.integratedmodelling.klab.api.knowledge.ValueExpression.project(syntax).base();
+  }
+
   private Concept resolveSemantics(KimObservable observable) {
-    var semantics = observable == null ? null : observable.getSemantics();
+    var semantics = observable == null ? null : portBase(observable);
     if (semantics == null) return null;
     return semantics.getName() == null
         ? reasoner.declareConcept(semantics)
@@ -921,13 +935,22 @@ public class DocumentSemanticValidator
     return List.of();
   }
 
+  private static boolean isOperatorReference(KimConcept parent, KimConcept syntax) {
+    return parent.getValueOperators().stream().anyMatch(op -> op.getSecond() == syntax);
+  }
+
   @Override
   public List<Notification> validateConcept(
       KimConcept syntax, KimObservableVisitor.Context context) {
+    // A semantic reference (is) remains a class. A condition is visited as its own
+    // KimObservable, so validate its base here without lowering its value operations.
     // Validate each complete occurrence once, including its operands. The same URN elsewhere
     // is a different occurrence and must receive its own diagnostic.
-    if (context.getParent() != null && context.getParent().getNode() instanceof KimConcept)
-      return List.of();
+    if (context.getParent() != null && context.getParent().getNode() instanceof KimConcept parent) {
+      if (!isOperatorReference(parent, syntax)) return List.of();
+    }
+    if (ValueOperatorGuard.hasOperators(syntax))
+      syntax = org.integratedmodelling.klab.api.knowledge.ValueExpression.project(syntax).base();
     if (syntax.isPattern()) {
       semanticObligations.incomplete();
       return List.of();

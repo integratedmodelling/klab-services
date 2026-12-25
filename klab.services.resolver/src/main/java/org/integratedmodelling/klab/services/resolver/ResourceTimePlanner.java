@@ -74,7 +74,7 @@ final class ResourceTimePlanner {
     if (plans.isEmpty()) return null;
     if (plans.size() != urns.size()) throw new IllegalArgumentException("Mixed temporal declarations");
     if (plans.size() == 1) return plans.getFirst();
-    // Runtime has checked that the tiles at every sample start form the same complete grid.
+    // Runtime checks tile alignment within each date and the shared footprint across dates.
     // Keep sample dates in the binding so a restored mosaic selects the same tiles.
     var samples = new TreeMap<Long, Span>();
     for (var plan : plans) {
@@ -153,7 +153,8 @@ final class ResourceTimePlanner {
       if (!allowPartial || stages.size() != 1) {
         var remaining = new Remaining(request);
         remaining.claim(plan.selection());
-        if (!remaining.complete()) throw new IllegalArgumentException("Missing time at " + remaining.firstGap());
+        if (!remaining.complete()) throw new IllegalArgumentException(
+            "Missing resource coverage at " + java.time.Instant.ofEpochMilli(remaining.firstGap()));
       }
       if (plans == null) plans = new HashMap<>();
       plans.put(i, plan);

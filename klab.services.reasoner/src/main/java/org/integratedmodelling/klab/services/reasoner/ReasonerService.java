@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.reasoner;
 
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.collect.Sets;
@@ -4631,7 +4632,9 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
      * match. Also works with concepts in different ontologies that have the same
      * definition.
      */
-    if (inWorldview(concept, other)) {
+    // A union can carry the fundamental type of just one of its alternatives.
+    // Test its operands before ruling out a different type, e.g. Subject or Agent.
+    if (!other.is(SemanticType.UNION) && inWorldview(concept, other)) {
       var fundamentalType = SemanticType.fundamentalType(other.asConcept().getType());
       if (fundamentalType != null
           && !Sets.intersection(concept.asConcept().getType(), other.asConcept().getType())
@@ -4675,6 +4678,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           return true;
         }
       }
+    }
+    if (other.is(SemanticType.UNION)) {
+      for (Concept option : operandProvider.apply(other)) {
+        if (!option.equals(other.asConcept()) && subsumption.test(concept, option)) return true;
+      }
+      // The classifier can still prove coverage by the union as a whole.
     }
     return null;
   }
@@ -5211,6 +5220,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       specialized.setDescriptionType(resolved.getContextualization());
       specialized.setArtifactType(resolved.getArtifactType());
       specialized.setUrn(resolved.getUrn());
+      specialized.setValueExpression(resolved.getValueExpression());
       specialized.setName(resolved.getName());
       specialized.setReferenceName(resolved.getReferenceName());
       specialized.setNamespace(resolved.getNamespace());
@@ -6176,6 +6186,12 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   private Concept declare(KimConcept concept, Ontology ontology, Scope monitor) {
+    ValueOperatorGuard.requireExecutable(concept);
+    return declareChecked(concept, ontology, monitor);
+  }
+
+  /** The enclosing declaration has checked the complete syntax tree. */
+  private Concept declareChecked(KimConcept concept, Ontology ontology, Scope monitor) {
     var resolved = declareInternal(concept, ontology, monitor);
     if (resolved == null) return null;
     var result = new ConceptImpl((ConceptImpl) resolved);
@@ -6407,7 +6423,10 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     if (candidateRuntime != null && !semanticOnly)
       throw new IllegalStateException("Compiler state requires a private semantic actor");
 
+    ValueOperatorGuard.requireExecutable(concept.getObserverSemantics());
+    var projection = org.integratedmodelling.klab.api.knowledge.ValueExpression.project(concept);
     if (concept.getNonSemanticType() != null) {
+      ValueOperatorGuard.requireExecutable(concept);
       Concept nsmain =
           this.owl.getNonsemanticPeer(concept.getModelReference(), concept.getNonSemanticType());
       ObservableImpl observable = ObservableImpl.promote(nsmain, serviceScope());
@@ -6418,7 +6437,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       observable.setArtifactType(Artifact.Type.forSemantics(nsmain.getType()));
       observable.setAnnotations(AnnotationCollector.merge(concept.getAnnotations()));
       if (concept.getObserverSemantics() != null) {
-        var observer = declare(concept.getObserverSemantics(), declarationOntology, monitor);
+        var observer = declareChecked(concept.getObserverSemantics(), declarationOntology, monitor);
         if (observer == null || !observer.is(SemanticType.AGENT))
           throw new KlabValidationException(
               "OBSERVER_AGENT_REQUIRED: observed as requires a resolved Agent class");
@@ -6430,7 +6449,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       return observable;
     }
 
-    Concept main = declare(concept.getSemantics(), declarationOntology, monitor);
+    Concept main = declareChecked(projection.base(), declarationOntology, monitor);
     if (main == null) {
       return null;
     }
@@ -6440,7 +6459,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     Observable.Builder builder = SemanticsBuilder.create(observable, this, monitor);
 
     if (concept.getObserverSemantics() != null) {
-      var observer = declare(concept.getObserverSemantics(), declarationOntology, monitor);
+      var observer = declareChecked(concept.getObserverSemantics(), declarationOntology, monitor);
       if (observer == null || !observer.is(SemanticType.AGENT))
         throw new KlabValidationException(
             "OBSERVER_AGENT_REQUIRED: observed as requires a resolved Agent class");
@@ -6496,10 +6515,6 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     //            builder = builder.withResolution(Observable.Resolution.Any);
     //        }
 
-    for (var operator : concept.getValueOperators()) {
-      builder = builder.withValueOperator(operator.getFirst(), operator.getSecond());
-    }
-
     for (var annotation : AnnotationCollector.merge(concept.getAnnotations())) {
       builder = builder.withAnnotation(new AnnotationImpl(annotation));
     }
@@ -6511,6 +6526,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         ((ConceptImpl) result.getSemantics()).withObservableStatus(concept, owl::getConcept);
     semantics.setAnnotations(main.getAnnotations());
     result.setSemantics(semantics);
+    result.applyValueExpression(projection.expression());
     return result;
   }
 
@@ -6880,6 +6896,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           "buildConcept",
           new Class<?>[] {ObservableBuildStrategy.class, Scope.class},
           new Object[] {builder, scope});
+    ValueOperatorGuard.requireExecutable(builder);
     Observable.Builder ret = createSemanticBuilder(builder, scope);
     ret = defineBuilder(builder, ret);
     return ret.buildConcept();

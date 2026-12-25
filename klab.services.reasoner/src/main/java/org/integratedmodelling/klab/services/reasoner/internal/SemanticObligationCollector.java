@@ -10,7 +10,7 @@ import org.integratedmodelling.klab.services.reasoner.ReasonerService;
 /** Source-structure accounting, not certification of a selected executor's implementation.
  * Runtime must separately verify resource/function footprints and all interpreted parameters. */
 final class SemanticObligationCollector {
-  static final String CONTRACT_REVISION="source-semantic-obligations-v1";
+  static final String CONTRACT_REVISION="source-semantic-obligations-v8-value-reuse";
   private final ReasonerService reasoner;
   private final TreeSet<String> terms=new TreeSet<>();
   private boolean complete=true;
@@ -46,9 +46,24 @@ final class SemanticObligationCollector {
     if(value==null||value instanceof String||value instanceof Number||value instanceof Boolean||value instanceof Enum<?>)return;
     if(!seen.add(value))return;
     if(value instanceof Concept concept) { add(concept); return; }
-    if(value instanceof org.integratedmodelling.klab.api.knowledge.Observable observable) {add(observable.getSemantics());return;}
+    if(value instanceof org.integratedmodelling.klab.api.knowledge.Observable observable) {
+      add(observable.getSemantics());
+      // An already lowered constant has no source tree to prove the visibility of nested operands.
+      if (observable.getValueExpression() != null) incomplete();
+      return;
+    }
     if(value instanceof KimConcept syntax) {
-      try { if(syntax.isPattern())incomplete(); else add(reasoner.declareConcept(syntax)); }
+      try {
+        if (syntax.isPattern()) incomplete();
+        else {
+          var projection = ValueExpression.project(syntax);
+          add(reasoner.declareConcept(projection.base()));
+          if (projection.expression() != null) ValueOperatorGuard.visit(syntax, "semantics", (node, path) -> {
+            for (var op : node.getValueOperators()) value(op.getSecond(), model, seen);
+            return false;
+          });
+        }
+      }
       catch(RuntimeException unavailable) {incomplete();} return;
     }
     if(value instanceof KimObservable observable) {

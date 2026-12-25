@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   terms?: AuthorityTerms;
   disabled?: boolean;
   submitLabel?: string;
+  requireExecutable?: boolean;
   placeholder?: string;
 }>(), {
   authorities: () => [],
@@ -41,7 +42,27 @@ function openComposer() {
 }
 const rows = computed(() => matches.value.filter(m => filter.value === "all" ||
   (filter.value === "concepts" ? m.matchType === "CONCEPT" : m.matchType !== "CONCEPT")));
-const canSubmit = computed(() => !props.disabled && !busy.value && !uncertain.value && !query.value.trim() && !!state.value?.declaration);
+const canExport = computed(() => !props.disabled && !busy.value && !uncertain.value && !query.value.trim() && !!state.value?.declaration);
+const canSubmit = computed(() => canExport.value && (!props.requireExecutable ||
+  (state.value?.complete && state.value.executable && state.value.observable && !state.value.errors?.length)));
+const literalInput = computed(() => state.value?.acceptsValue &&
+  (!state.value.expectation?.kinds.includes("OBSERVABLE") || /^[+0-9-]/.test(query.value.trim())));
+const assistance = computed(() => {
+  const reply = state.value, expected = reply?.expectation;
+  if (expected) {
+    let hint = expected.kinds.includes("TEST") ? "Choose a comparison"
+      : expected.dimension === "CURRENCY" ? "Enter an amount like 2000000.EUR@2015"
+      : expected.dimension === "PROBABILITY" ? "Enter a probability from 0 to 1"
+      : reply?.acceptsValue ? "Enter a number or quantity"
+      : expected.kinds.includes("CONCEPT") ? "Choose a category" : "Choose an observable";
+    if (expected.kinds.includes("OBSERVABLE")) hint += " or choose an observable";
+    return expected.owner + " " + expected.operator + "  " + hint +
+      (expected.bearer ? " for " + expected.bearer : "") + ". " + expected.close + ".";
+  }
+  if (reply?.canCloseScope) return "Type ) to return to the parent expression.";
+  if (reply?.complete && !reply.executable) return "Ready to copy. This expression cannot run yet.";
+  return "";
+});
 const terms = computed(() => {
   const result = new Map<string, AuthorityTerm>();
   for (const token of state.value?.code || []) if (token.aliases?.length || token.displayLabel)
@@ -51,7 +72,7 @@ const terms = computed(() => {
 });
 const observableUrn = computed(() => formatExpression(state.value?.observable?.urn || state.value?.declaration || "", terms.value, "source"));
 const copying = ref(false), copyState = ref<"idle" | "copied" | "failed">("idle");
-const canCopy = computed(() => canSubmit.value && !!observableUrn.value && !state.value?.errors?.length);
+const canCopy = computed(() => canExport.value && !!observableUrn.value && !state.value?.errors?.length);
 watch([state, query], () => { copyState.value = "idle"; });
 async function copyObservableUrn() {
   if (!canCopy.value || copying.value || !root.value) return;
@@ -80,7 +101,7 @@ function schedule() {
 async function search() {
   const version = revision, text = query.value, authority = source.value;
   if (authority && !text.trim()) { matches.value = []; return; }
-  if (!authority && !uncertain.value && !state.value?.acceptsValue && /^[\p{L}\p{N}]$/u.test(text)) return;
+  if (!authority && !uncertain.value && !literalInput.value && /^[\p{L}\p{N}]$/u.test(text)) return;
   await enqueue("TOKEN", version, text);
   if (!authority || version !== revision || disposed || uncertain.value) return;
   busy.value = true; ready.value = false;
@@ -115,7 +136,7 @@ function enqueue(mode: SemanticMode, version = revision, text = query.value, mat
     const session = searchId;
     try {
       const response = await post<SemanticResponse>(props.api, "semanticSearch", {
-        searchId, requestId: ++requestId, searchMode: mode, queryString: text, maxResults: 25,
+        searchId, requestId: ++requestId, valueExpressionVersion: 1, searchMode: mode, queryString: text, maxResults: 25,
         selectedMatchId: match?.id, matchesRequestId: state.value?.requestId || 0,
         ...(mode === "IDENTITY" ? { authority: source.value, identityCode: match?.id } : {}),
       }, controller.signal);
@@ -169,15 +190,18 @@ function key(event: KeyboardEvent) {
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) submit();
     else if (atEnd && query.value.trim() && !busy.value && !uncertain.value) {
-      if (state.value?.acceptsValue && !source.value) void enqueue("VALUE");
+      if (literalInput.value && !source.value) {
+        clearTimeout(timer);
+        void enqueue("VALUE");
+      }
       else void choose();
     }
-  } else if (event.key === " " && atEnd && !state.value?.acceptsValue &&
+  } else if (event.key === " " && atEnd && !literalInput.value &&
     current.value && [current.value.name, current.value.id].some(s => s.toLowerCase() === query.value.toLowerCase()) && ready.value) {
     event.preventDefault(); void choose();
   } else if (event.key === "Backspace" && boundary && !query.value && state.value?.canUndo && !busy.value && !uncertain.value) {
     event.preventDefault(); revision++; clearTimeout(timer); void enqueue("UNDO");
-  } else if (!source.value && !state.value?.acceptsValue && !busy.value && !query.value &&
+  } else if (!source.value && !literalInput.value && !busy.value && !query.value &&
     ((event.key === "(" && state.value?.canOpenScope) || (event.key === ")" && state.value?.canCloseScope))) {
     event.preventDefault(); revision++; clearTimeout(timer); void enqueue(event.key === "(" ? "OPEN_SCOPE" : "CLOSE_SCOPE");
   }
@@ -214,6 +238,7 @@ defineExpose({ focus: () => input.value?.focus(), submit });
     </div>
     <div v-if="copyState !== 'idle'" role="status" :class="copyState === 'failed' ? 'knowledge-error' : 'semantic-copy-status'">{{ copyState === 'copied' ? 'Observable URN copied to clipboard.' : 'Could not copy the observable URN. Check clipboard permissions and try again.' }}</div>
     <div v-if="error" role="alert" class="knowledge-error">{{ error }}</div>
+    <div v-else-if="assistance && !busy" role="status" class="semantic-status">{{ assistance }}</div>
     <div v-if="opened" class="semantic-overlay">
       <div class="semantic-choosers">
         <label>Source <select v-model="source" :disabled="busy || disabled" @change="schedule">
@@ -224,7 +249,7 @@ defineExpose({ focus: () => input.value?.focus(), submit });
         <button type="button" aria-label="Close suggestions" @click="opened = false">×</button>
       </div>
       <div v-if="busy" role="status" class="semantic-status">Asking the Reasoner…</div>
-      <div v-else-if="!rows.length" class="semantic-status">{{ state?.acceptsValue ? 'Enter a literal value and press Enter.' : 'No matches. Type a concept name or namespace:name.' }}</div>
+      <div v-else-if="!rows.length && !assistance" class="semantic-status">{{ state?.acceptsValue ? 'Enter a literal value and press Enter.' : 'No matches. Type a concept name or namespace:name.' }}</div>
       <ul :id="`${id}-results`" role="listbox" aria-label="Semantic suggestions" class="semantic-results">
         <li v-for="(match, index) in rows" :id="`${id}-option-${index}`" :key="match.id" role="option" :aria-selected="index === selected"
           :aria-describedby="index === selected && match.matchType === 'IDENTITY' && match.description ? id + '-definition' : undefined"

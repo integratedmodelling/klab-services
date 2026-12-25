@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.reasoner.internal;
 
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
 import java.util.*;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
@@ -126,7 +127,12 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
     ret.reasoner = reasoner;
     ret.resourcesService = scope.getService(ResourcesService.class);
     var syntax =
-        ret.conceptSyntax(observable.getSemantics().getUrn());
+        ret.conceptSyntax(observable.getValueExpression() == null ? observable.getSemantics().getUrn()
+            : observable.getValueExpression().declaration());
+    if (observable.getValueExpression() != null
+        && !observable.getValueExpression().equals(
+            org.integratedmodelling.klab.api.knowledge.ValueExpression.project(syntax).expression()))
+      throw new KlabValidationException("Resources did not preserve the observable's value operators");
     ret.defaultValue = observable.getDefaultValue();
     ret.value = observable.getValue();
     ret.projectedSubjective = observable.is(SemanticType.SUBJECTIVE)
@@ -340,7 +346,7 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
 
   @Override
   public Observable.Builder withoutValueOperators() {
-    this.syntax = (KimConceptImpl) this.syntax.removeComponents(SemanticRole.VALUE_OPERATOR);
+    this.syntax = this.syntax.mapSyntax(node -> node.getValueOperators().clear());
     return this;
   }
 
@@ -526,11 +532,8 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
       }
     }
 
-    // restrict with traits and roles. Up to here we have no need for subclassing, but if we have
-    // modifiers and
-    // value operators now we need a subclass.
+    // Restrict with traits, roles and semantic modifiers.
     var modifiers = kimConcept.getModifiers();
-    var valueOperators = kimConcept.getValueOperators();
     var traits = kimConcept.getTraits();
     var roles = kimConcept.getRoles();
     var ontology = reasoner.owl().getOntology(ret.getNamespace());
@@ -544,7 +547,7 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
     var acceptedRoles = new ArrayList<Concept>();
     var appliedPredicates = new ArrayList<Concept>();
 
-    if ((valueOperators.size() + modifiers.size() + traits.size()) + roles.size() > 0
+    if ((modifiers.size() + traits.size()) + roles.size() > 0
         || kimConcept.getPortionIdentity() != null || kimConcept.getWholeIdentity() != null) {
 
       var parent = ret;
@@ -740,11 +743,6 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
               modifying, ontology);
       }
 
-      // and value ops
-      for (var valueOperator : valueOperators) {
-        addValueOperator(valueOperator, ret);
-      }
-
       ret.setDescriptionType(Contextualization.forSemantics(kimConcept));
 
       reasoner.owl().finalizeConcept(ret);
@@ -812,67 +810,6 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
     return ret;
   }
 
-  private void addValueOperator(Pair<ValueOperator, Object> valueOperator, ConceptImpl ret) {
-
-    //    ValueOperator valueOperator = op.getFirst();
-    //    Object valueOperand = op.getSecond();
-    //
-    //    ret.setUrn(ret.getUrn() + " " + valueOperator.declaration);
-    //
-    //    opId.append((opId.isEmpty()) ? "" : "_").append(valueOperator.textForm);
-    //    cdId.append((cdId.isEmpty()) ? "" : "_").append(valueOperator.textForm);
-    //
-    //    /*
-    //     * turn these into their parsed form so we have their properly computed
-    //     * reference name
-    //     */
-    //    if (valueOperand instanceof KimObservable) {
-    //      valueOperand = reasoner.declareObservable((KimObservable) valueOperand);
-    //    } else if (valueOperand instanceof KimConcept) {
-    //      valueOperand = reasoner.declareConcept((KimConcept) valueOperand);
-    //    }
-    //
-    //    if (valueOperand instanceof Concept) {
-    //
-    //      ret.setUrn(ret.getUrn() + " " + ((Concept) valueOperand).getUrn());
-    //
-    //      opId.append((opId.isEmpty()) ? "" : "_")
-    //          .append(((Concept) valueOperand).getReferenceName());
-    //      cdId.append((cdId.isEmpty()) ? "" : "_")
-    //          .append(
-    //                  ((Concept) valueOperand).displayName().replaceAll("\\-", "_").replaceAll("
-    // ", "_"));
-    //
-    //      if (name == null) {
-    //        ret.setName(
-    //                ret.getName()
-    //                        + "_"
-    //                        + ((Concept) valueOperand)
-    //                        .displayName()
-    //                        .replaceAll("\\-", "_")
-    //                        .replaceAll(" ", "_"));
-    //      }
-    //
-    //    } else if (valueOperand instanceof Observable) {
-    //
-    //      ret.setUrn(ret.getUrn() + " (" + ((Observable) valueOperand).getUrn() + ")");
-    //      opId.append((opId.isEmpty()) ? "" : "_")
-    //          .append(((Observable) valueOperand).getReferenceName());
-    //      cdId.append((cdId.isEmpty()) ? "" : "_").append(((Observable)
-    // valueOperand).displayName());
-    //
-    //    } else {
-    //
-    //      if (valueOperand != null) {
-    //
-    //        ret.setUrn(ret.getUrn() + " " + valueOperand);
-    //
-    //        opId.append((opId.isEmpty()) ? "" : "_").append(getCodeForm(valueOperand, true));
-    //        cdId.append((cdId.isEmpty()) ? "" : "_").append(getCodeForm(valueOperand, false));
-    //      }
-    //    }
-  }
-
   @Override
   public Concept buildConcept() throws KlabValidationException {
     if (completed) throw new IllegalStateException("Leased semantic builder is complete");
@@ -885,6 +822,13 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
   }
 
   private Concept buildConceptUnleased() throws KlabValidationException {
+    // Defer this until build so an explicit withoutValueOperators() still works.
+    ValueOperatorGuard.requireExecutable(syntax);
+    return buildBase(syntax);
+  }
+
+  private Concept buildBase(KimConceptImpl syntax) {
+    ValueOperatorGuard.requireExecutable(observerSyntax);
 
     if (syntax.isPattern()) {
       throw new KlabIllegalStateException("Cannot build a concept pattern: " + syntax.getUrn());
@@ -930,7 +874,8 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
 
   private Observable buildObservableUnleased() {
 
-    Concept obs = buildConceptUnleased();
+    var projection = org.integratedmodelling.klab.api.knowledge.ValueExpression.project(syntax);
+    Concept obs = buildBase((KimConceptImpl) projection.base());
 
     var ret = ObservableImpl.promote(obs, reasoner.serviceScope());
 
@@ -992,6 +937,7 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
       ret.setUrn(ret.getUrn() + " optional");
     }
 
+    ret.applyValueExpression(projection.expression());
     return ret;
   }
   @Override public void close() {

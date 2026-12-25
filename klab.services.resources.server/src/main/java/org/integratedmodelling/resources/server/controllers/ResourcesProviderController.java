@@ -84,6 +84,15 @@ public class ResourcesProviderController {
     }
   }
 
+  @GetMapping(ServicesAPI.RESOURCES.VALUE_SOURCE_REVISION)
+  public @ResponseBody org.integratedmodelling.klab.api.services.resources.ValueSourceRevision valueSourceRevision(Principal principal) {
+    if (!(principal instanceof EngineAuthorization authorization)
+        || !(authorization.getScope() instanceof UserScope scope))
+      throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.FORBIDDEN, "An authenticated user is required");
+    return resourcesServer.klabService().valueSourceRevision(scope);
+  }
+
   @PostMapping(ServicesAPI.RESOURCES.MODEL_CANDIDATES)
   public @ResponseBody org.integratedmodelling.klab.api.services.resources.ResourceSet queryModelCandidates(
       @RequestBody org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest request,

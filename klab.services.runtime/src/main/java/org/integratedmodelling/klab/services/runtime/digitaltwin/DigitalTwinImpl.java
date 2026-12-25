@@ -29,6 +29,7 @@ import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.ObservationBehavior;
 import org.integratedmodelling.klab.api.knowledge.Contextualization;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
+import org.integratedmodelling.klab.api.knowledge.ValueExpression;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
@@ -57,7 +58,20 @@ import org.jgrapht.graph.DefaultEdge;
 import org.jgrapht.graph.DirectedPseudograph;
 
 /** TODO each digital twin should have its own logger */
-public class DigitalTwinImpl implements DigitalTwin {
+public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.klab.runtime.ValueResultReuse {
+  private volatile org.integratedmodelling.klab.services.runtime.ValueResultCache valueResults;
+
+  public synchronized org.integratedmodelling.klab.services.runtime.ValueResultCache valueResults() {
+    if (valueResults == null) valueResults = new org.integratedmodelling.klab.services.runtime.ValueResultCache();
+    return valueResults;
+  }
+
+  @Override
+  public boolean currentValue(Observation request, Observation candidate, ServiceContextScope scope) {
+    var receipts = valueResults;
+    return receipts != null && receipts.current(request, candidate, scope);
+  }
+
 
   /**
    * Only an actual successful root native commit can mint this authority. Wire receipts alone
@@ -487,7 +501,9 @@ public class DigitalTwinImpl implements DigitalTwin {
           || value instanceof UUID
           || value instanceof java.time.temporal.TemporalAccessor
           || value instanceof java.time.Duration
-          || value instanceof java.time.Period) return value;
+          || value instanceof java.time.Period
+          // The operation list is frozen on construction and its records contain only scalars.
+          || value instanceof ValueExpression) return value;
       if (copies.containsKey(value)) return copies.get(value);
       // Semantic values cross service boundaries (e.g. connection endpoint subsumption).
       // Keep their concrete transport shape and URN equality while detaching every payload.
@@ -4275,6 +4291,11 @@ public class DigitalTwinImpl implements DigitalTwin {
         decorateConfigurationCommit(commit);
         decorateCessationCommit(commit);
         commit.setConsequenceCause(scope.getConsequenceCause());
+        var receipts = valueResults;
+        if (receipts != null && (!commit.getAddedObservations().isEmpty()
+            || !commit.getAddedCohorts().isEmpty() || !commit.getModifiedAssets().isEmpty()
+            || !publishedCessations.isEmpty() || !schedulerJournal.isEmpty()))
+          receipts.published(commit, stored, !publishedCessations.isEmpty() || !schedulerJournal.isEmpty());
         commitCache.put(commit.getId(), commit);
         committedChanges = commit;
         committedObserverId = activeObserver == null ? 0 : activeObserver.getId();

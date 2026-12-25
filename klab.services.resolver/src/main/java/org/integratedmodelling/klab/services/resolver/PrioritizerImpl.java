@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.resolver;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.util.*;
 import org.integratedmodelling.klab.api.knowledge.Model;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -120,7 +121,7 @@ public class PrioritizerImpl implements Prioritizer<Model> {
       int bestDistance=Integer.MAX_VALUE,bestPreference=Integer.MAX_VALUE;
       var reasoner=scope.getService(Reasoner.class);
       for(var output:outputs) {
-        if(output==null)continue;
+        if(output==null || !ValueOperatorPlan.compatible(observable, output))continue;
         int distance=reasoner.semanticDistance(output,observable,contextObservable,validatedRevision);
         if(distance<0)continue;
         int preference=0;

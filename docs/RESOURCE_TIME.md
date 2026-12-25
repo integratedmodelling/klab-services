@@ -100,7 +100,9 @@ For a [mosaic with scalar actions](KIM.md#combining-resource-snapshots-and-tiles
 the leading URN list owns the time selection. The remaining actions run on the
 selected sample at initialization and at each scheduled step. A classification
 reads the current numeric cells even when the previous stored state was a
-category. The complete sequence must cover the request.
+category. The complete sequence must cover the request. For example, a Logical
+map with an explicit end of 1 January 2024 can supply the 2023 calendar year.
+The 2024 calendar year starts at the cutoff and requires separate coverage.
 
 ## Providing temporal evidence
 
@@ -177,6 +179,33 @@ publication, HTTP contextualization, Avro bindings, exact assignment, failed
 probes, scheduled execution and restoration. The browser tests in
 `resource-catalog.spec.ts` exercise the editor. `StacParityTest` uses a local
 HTTP catalog and real TIFFs through a registered adapter.
+
+### CORINE mosaic check
+
+The 24 December 2026 check used four published CORINE accounting grids and a
+1,114 × 547 cell request in Greece. The WCS adapter read all four dates
+independently. The 2006 coverage used EPSG:3035 internally, although the
+catalog geometry was geographic. All 2,430,748 valid values had a matching
+legend entry. The remaining 6,684 cells were no-data. The Resolver selected
+CLC2018 for 2023 and rejected 2024 at its declared cutoff.
+
+A local Java 21 comparison built 2,000 mosaics per trial, checked the request,
+serialized the index and selected each date. The control gave the 2006 map
+the other maps' grid so the previous implementation could admit it. After
+one warm-up, the three-trial medians and ranges were as follows.
+
+| Input | Median | Range |
+| --- | ---: | ---: |
+| Control at `0f0191618` | 449 ms | 279–456 ms |
+| Control with footprint checks | 326 ms | 307–430 ms |
+| Four published grids with footprint checks | 366 ms | 238–385 ms |
+
+Every trial visited 8,000 members, selected 8,000 samples and encoded 744,000
+index bytes. Restoring one date retrieved one member. These timings exclude
+network reads. A separate check replaced one catalog footprint with an
+EPSG:3035 grid to exercise the coordinate conversion during coverage checks.
+The median for 1,000 checks rose from 3.7 ms to 138 ms. Runtime transforms
+the request once per distinct additional projection, outside the cell loop.
 
 ### Deployed STAC check
 

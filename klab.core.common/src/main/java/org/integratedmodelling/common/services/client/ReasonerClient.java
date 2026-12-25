@@ -1,5 +1,7 @@
 package org.integratedmodelling.common.services.client;
 
+import org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard;
+import org.integratedmodelling.common.utils.SemanticSyntax;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.collect.Lists;
@@ -216,6 +218,7 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
   }
 
   public Concept resolveConceptInternal(String definition) {
+    SemanticSyntax.requireSupportedDeclaration(definition);
     return client.postRequired(ServicesAPI.REASONER.RESOLVE_CONCEPT, definition, Concept.class);
   }
 
@@ -276,9 +279,8 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
 
   @Override
   public SemanticSearchResponse semanticSearch(SemanticSearchRequest request, Scope scope) {
-    return client
-        .withScope(scope)
-        .postRequired(ServicesAPI.REASONER.SEMANTIC_SEARCH, request, SemanticSearchResponse.class);
+    return checkSearchResult(client.withScope(scope)
+        .postRequired(ServicesAPI.REASONER.SEMANTIC_SEARCH, request, SemanticSearchResponse.class));
   }
 
   @Override
@@ -314,12 +316,18 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
   @Override
   public Observable declareObservable(
       org.integratedmodelling.klab.api.lang.kim.KimObservable syntax) {
-    return client.postRequired(ServicesAPI.REASONER.DECLARE_OBSERVABLE, syntax, Observable.class);
+    var expected = org.integratedmodelling.klab.api.knowledge.ValueExpression.project(syntax).expression();
+    var result = client.postRequired(ServicesAPI.REASONER.DECLARE_OBSERVABLE, syntax, Observable.class);
+    if (!java.util.Objects.equals(expected, result.getValueExpression()))
+      throw incompatibleDeclaration();
+    return result;
   }
 
   public Observable resolveObservableInternal(String definition) {
-    return client.postRequired(
+    var result = client.postRequired(
         ServicesAPI.REASONER.RESOLVE_OBSERVABLE, definition, Observable.class);
+    verifyDeclaration(definition, result);
+    return result;
   }
 
   @Override
@@ -918,7 +926,27 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
 
   @Override
   public SemanticSearchResponse semanticSearch(SemanticSearchRequest request) {
-    return client.post(ServicesAPI.REASONER.SEMANTIC_SEARCH, request, SemanticSearchResponse.class);
+    return checkSearchResult(client.post(ServicesAPI.REASONER.SEMANTIC_SEARCH, request, SemanticSearchResponse.class));
+  }
+
+  private static SemanticSearchResponse checkSearchResult(SemanticSearchResponse result) {
+    // A proposed operator is harmless. A completed declaration may have lost it.
+    if (result != null && result.getObservable() != null)
+      verifyDeclaration(result.getDeclaration(), result.getObservable());
+    return result;
+  }
+
+  private static void verifyDeclaration(String source, Observable result) {
+    var expression = result == null ? null : result.getValueExpression();
+    if (expression == null) SemanticSyntax.requireSupportedDeclaration(source);
+    else if (result.getUrn() == null || !result.getUrn().startsWith(expression.declaration())
+        || !SemanticSyntax.preservesOperators(source, expression))
+      throw incompatibleDeclaration();
+  }
+
+  private static org.integratedmodelling.klab.api.exceptions.KlabValidationException incompatibleDeclaration() {
+    return new org.integratedmodelling.klab.api.exceptions.KlabValidationException(
+        "VALUE_OPERATOR_UNSUPPORTED: Reasoner did not preserve the requested expression");
   }
 
   @Override
@@ -990,6 +1018,7 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
 
   @Override
   public Concept buildConcept(ObservableBuildStrategy builder, Scope scope) {
+    ValueOperatorGuard.requireExecutable(builder);
     return client.withScope(scope).post(ServicesAPI.REASONER.BUILD_CONCEPT, builder, Concept.class);
   }
 
@@ -998,6 +1027,15 @@ public class ReasonerClient extends BaseServiceClient implements Reasoner, Reaso
     try (var trace = SemanticOperationTrace.client("buildObservable")) {
       var result = semanticClient(scope, "buildObservable")
           .post(ServicesAPI.REASONER.BUILD_OBSERVABLE, builder, Observable.class);
+      var base = builder.getBaseObservable();
+      int expected = base == null || base.getValueExpression() == null ? 0
+          : base.getValueExpression().operations().size();
+      for (var op : builder.getOperations()) {
+        if (op.getType() == ObservableBuildStrategy.OperationType.WITHOUT_VALUE_OPERATORS) expected = 0;
+        if (op.getType() == ObservableBuildStrategy.OperationType.WITH_VALUE_OPERATOR) expected++;
+      }
+      if (expected > 0 && (result == null || result.getValueExpression() == null
+          || result.getValueExpression().operations().size() < expected)) throw incompatibleDeclaration();
       if (trace != null && result != null) trace.completed();
       return result;
     }

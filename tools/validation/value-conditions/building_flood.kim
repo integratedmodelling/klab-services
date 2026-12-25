@@ -1,0 +1,11 @@
+// Private suppliers for the aligned quality regression in the VXII suite.
+private namespace staging.vxii.test.building_flood
+    version 1.0;
+
+private model presence of infrastructure:Building set to [true];
+private model 0.71 as probability of earth:Flood;
+
+// Synthetic terrain for checking a Boolean input to a numeric model.
+private model geography:Elevation in m
+    observing presence of infrastructure:Building where probability of earth:Flood > 0.7 named exposed
+    set to [exposed ? 100.0 : 0.0];

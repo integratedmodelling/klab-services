@@ -1,0 +1,48 @@
+// Requires the two native building footprints in staging.vxii.test.building_prices.
+testcase klab.staging.vxii.testsuite
+    "Value result reuse in one observation context"
+    version 1.0
+    using
+        core.context as context,
+        core.inspector as inspector
+
+@test(name="Reuse a committed building map and change only one cutoff at a time")
+action building_reuse:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    inside <- inspector.celltext(ctx, result, "D2_YX", 22)
+    outside <- inspector.celltext(ctx, result, "D2_YX", 0)
+    assert [inside == "true"]
+    assert [outside == "false"]
+
+    again <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(again)
+    assert [again.id == result.id]
+    same <- inspector.celltext(ctx, again, "D2_YX", 22)
+    assert [same == "true"]
+
+    // Equal to the price leaves both buildings unselected.
+    strict_price <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000001.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(strict_price)
+    equal <- inspector.celltext(ctx, strict_price, "D2_YX", 22)
+    assert [equal == "false"]
+    assert [result.id != strict_price.id]
+
+    // Equal to the flood threshold masks the cell, leaving the first map intact.
+    strict_flood <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.71}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(strict_flood)
+    masked <- inspector.celltext(ctx, strict_flood, "D2_YX", 22)
+    assert [masked == "null"]
+    assert [result.id != strict_flood.id]
+    unchanged <- inspector.celltext(ctx, result, "D2_YX", 22)
+    assert [unchanged == "true"]

@@ -14,6 +14,15 @@ public final class ValueMediation {
   }
 
   /** Old semantic snapshots have no separate meaning field. Preserve exact-URN compatibility. */
+  static String defaultUnit(org.integratedmodelling.klab.api.knowledge.Concept concept) {
+    var unit = Units.SERVICE.getDefaultUnitFor(concept);
+    if (unit == null) return null;
+    var definition = (org.integratedmodelling.klab.api.data.mediation.impl.UnitImpl) unit;
+    if (definition.isContextual() || !definition.getAggregatedDimensions().isEmpty())
+      throw new UnsupportedOperationException("Contextual threshold requires explicit mediation");
+    return definition.getDefinition();
+  }
+
   static StorageScan.Semantics target(
       StorageScan.Semantics source, StorageScan.Semantics requested) {
     if (requested == null) return source;

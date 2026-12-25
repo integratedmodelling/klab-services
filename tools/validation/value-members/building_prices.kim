@@ -1,0 +1,17 @@
+// Deterministic native footprints for the member selection and aggregation regressions.
+private namespace staging.vxii.test.building_prices
+    version 1.0;
+
+private model each infrastructure:Building using klab.tests.fixtures.fixed(members=2);
+private model 2000001 as economics:MarketValue in EUR@2015;
+private model 0.71 as probability of earth:Flood;
+
+private model geography:Elevation in m
+    observing presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015)
+        where probability of earth:Flood > 0.7 named exposed
+    set to [exposed ? 100.0 : 0.0];
+
+// Synthetic classes partition the 30 exposed and 20 unexposed cells.
+private model type of agency:Appropriateness of earth:Terrestrial earth:Region
+    observing geography:Elevation in m named amount
+    set to [amount == 100 ? agency:Inappropriate : agency:Appropriate];

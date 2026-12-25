@@ -46,6 +46,20 @@ public class ObservationReasoner {
     List<ObservationStrategy> result = new ArrayList<>();
     // Retained scopes bind these observables on access. Share the binding across alternatives.
     var requested = com.google.common.base.Suppliers.memoize(observation::getObservable);
+    if (isResolution && requested.get().getValueExpression() != null) {
+      // Only a model declaring the full expression can supply this observation directly.
+      // Ordinary strategies are considered when resolving its undecorated input.
+      org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(requested.get());
+      var direct = new ObservationStrategyImpl();
+      direct.setUrn("klab:value-provider:" + requested.get().getUrn());
+      direct.setNamespace("klab");
+      direct.setRank(0);
+      var operation = new ObservationStrategyImpl.OperationImpl();
+      operation.setType(ObservationStrategy.Operation.Type.OBSERVE);
+      operation.setObservable(requested.get());
+      direct.getOperations().add(operation);
+      return List.of(direct);
+    }
     var context = com.google.common.base.Suppliers.memoize(() -> {
       var focused = scope.getContextObservation();
       return focused == null ? null : focused.getObservable();

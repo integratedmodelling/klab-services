@@ -735,6 +735,7 @@ public class RuntimeService extends BaseService
    */
   @Override
   public CompletableFuture<Observation> submit(Observation submitted, ContextScope scope) {
+    if (submitted != null) org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(submitted.getObservable());
     if (scope instanceof ServiceContextScope projected && projected.isProjected()) {
       if (Boolean.getBoolean("klab.federation.science.enabled") && submitted!=null && submitted.getMetadata()!=null
           && submitted.getMetadata().get(SourceValues.CALCULATION) instanceof String specification) {
@@ -1293,6 +1294,9 @@ public class RuntimeService extends BaseService
      * Doing this before register() also prevents its semantic identity checks from hiding partial
      * quality coverage.
      */
+    if (submitted.getObservable() != null && scope instanceof ServiceContextScope execution
+        && (submitted.getObservable().getValueExpression() != null || execution.isValueMemberRequest()))
+      ValueResultCache.prepare(execution);
     var existing = planner instanceof DataflowReplay.Recorded ? null : queryForSubmission(submitted, scope);
     if (existing != null && !existing.isEmpty()) {
       var requested =
@@ -1314,6 +1318,11 @@ public class RuntimeService extends BaseService
     }
 
     var observation = register(submitted, scope);
+    if (scope instanceof ServiceContextScope execution && execution.isValueMemberRequest()
+        && observation == submitted && observation.getId() < 0 && !observation.isEmpty()) {
+      observation.getMetadata().put(
+          org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST, true);
+    }
 
     /*
      * register() may return an existing member of the cohort. During collective contextualization
@@ -1727,17 +1736,18 @@ public class RuntimeService extends BaseService
                 }
                 submissionOutcome("runtime.resolutionDetails", submitted, scope, observation, null);
                 resolutionScope.fail();
+                var failed = Observation.empty(Notification.error(
+                    "Resolution of " + observation.getObservable().getUrn() + " failed: empty dataflow"));
+                // Preserve the nested operator path and the supplier that failed its proof.
+                if (observation.getObservable().getValueExpression() != null)
+                  failed.getNotifications().addAll(dataflow.getNotifications());
                 return new SubmissionResolution(
                     submissionOutcome(
                         rejectionOrigin,
                         submitted,
                         scope,
                         org.integratedmodelling.common.runtime.ResolutionOutcomeReceipt.terminal(
-                            Observation.empty(
-                                Notification.error(
-                                    "Resolution of "
-                                        + observation.getObservable().getUrn()
-                                        + " failed: empty dataflow")),
+                            failed,
                             dataflow.isEmpty()
                                 ? dataflow.getResolutionOutcome()
                                 : Dataflow.ResolutionOutcome.FAILED),
@@ -2185,16 +2195,24 @@ public class RuntimeService extends BaseService
       resolveMemberQualities(
           org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityRequest request,
           ContextScope scope) {
+    return resolveMemberQualities(request, scope, null);
+  }
+
+  CompletableFuture<org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>
+      resolveMemberQualities(
+          org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityRequest request,
+          ContextScope scope, org.integratedmodelling.klab.runtime.language.MemberPresence selection) {
     var task =
         new MemberQualityTask<
             org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>();
     try {
-      MemberQualityResolution.preflight(request, scope);
+      var admitted = selection == null
+          ? MemberQualityResolution.preflight(request, scope)
+          : MemberQualityResolution.requireSelection(request, selection, scope);
       if (!(scope instanceof ServiceContextScope serviceScope))
         throw new IllegalArgumentException(
             "Member qualities require an authorized runtime context");
-      var reasoner = scope.getService(Reasoner.class);
-      var members = reasoner.resolveObservable(request.members());
+      var members = admitted.members();
       if (members == null || !members.getSemantics().isCollective())
         throw new IllegalArgumentException("Member discovery requires collective semantics");
       var discoveryBuilder = new Observation.NaiveBuilder(members, scope);
@@ -2228,7 +2246,7 @@ public class RuntimeService extends BaseService
                     var query = queryBuilder.make();
                     return queryCollective(query, (ServiceContextScope) effective, null, view);
                   },
-                  task);
+                  task, admitted);
             } catch (Exception failure) {
               task.completeExceptionally(failure);
             }
@@ -2891,6 +2909,9 @@ public class RuntimeService extends BaseService
           .forEach(o -> ret.put(querySourceKey(o), o));
     }
     return ret.values().stream()
+        .filter(producer -> !scope.isValueMemberRequest()
+            || scope.getDigitalTwin() instanceof org.integratedmodelling.klab.runtime.ValueResultReuse owner
+                && owner.currentValue(query, producer, scope))
         .flatMap(
             producer ->
                 completedCollectiveEvidence(
@@ -3645,6 +3666,12 @@ public class RuntimeService extends BaseService
     }
 
     alignObservation(observation, scope);
+    if (observation.getObservable().is(SemanticType.QUALITY)
+        && observation.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST)) {
+      var existing = scope.getObservation(observation);
+      observation.getMetadata().remove(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST);
+      if (existing != null && existing.getId() > 0) return existing;
+    }
 
     var mayExistInCohort =
         SemanticType.isEnumerableSubstantial(observation.getObservable().getSemantics().getType())

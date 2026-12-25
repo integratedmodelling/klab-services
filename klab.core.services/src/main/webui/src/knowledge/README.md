@@ -44,6 +44,11 @@ operate on scopes when permitted. Escape closes suggestions. Confirmed tokens re
 server's colors, font styles, whitespace and documentation; the editable suffix is ordinary
 text. The overlay closes on selection, focus leaving the component, or Escape.
 
+The composer requests version 1 value expressions. Pending responses describe the
+active operand, bearer and closing action. Copy and editor insertion accept confirmed
+fragments. For an observation host use `:require-executable="true"` to restrict selection
+to complete, executable observables. The Runtime also checks eligibility on submission.
+
 All semantic requests use `POST api/v1/semanticSearch`, carry increasing request IDs,
 retain the server search ID, and serialize edits. A choice carries the exact proposal ID
 and response revision. Obsolete TOKEN matches cannot be selected, and text typed while an

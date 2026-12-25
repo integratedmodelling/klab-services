@@ -1,0 +1,146 @@
+// Stage building_prices.kim in the private staging.vxii.test source folder.
+testcase klab.staging.vxii.testsuite
+    "Native building prices under a flood probability mask"
+    version 1.0
+    using
+        core.context as context,
+        core.inspector as inspector
+
+@test(name="Buildings worth more than two million 2015 euros in exposed cells")
+action building_prices:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    inside <- inspector.celltext(ctx, result, "D2_YX", 22)
+    outside <- inspector.celltext(ctx, result, "D2_YX", 0)
+    assert [inside == "true"]
+    assert [outside == "false"]
+
+    // A repeat must preserve the evidence even when a supplier cannot attest reuse.
+    again <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(again)
+    same <- inspector.celltext(ctx, again, "D2_YX", 22)
+    again_outside <- inspector.celltext(ctx, again, "D2_YX", 0)
+    assert [same == inside]
+    assert [again_outside == outside]
+
+    // Equal to the price leaves both buildings unselected.
+    strict_price <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000001.EUR@2015) where probability of earth:Flood > 0.7}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(strict_price)
+    equal <- inspector.celltext(ctx, strict_price, "D2_YX", 22)
+    assert [equal == "false"]
+    assert [result.id != strict_price.id]
+
+    // Equal to the flood threshold masks the cell, leaving the first map intact.
+    strict_flood <- ctx.submit({{presence of (infrastructure:Building whose economics:MarketValue > 2000000.EUR@2015) where probability of earth:Flood > 0.71}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(strict_flood)
+    masked <- inspector.celltext(ctx, strict_flood, "D2_YX", 22)
+    assert [masked == "null"]
+    assert [result.id != strict_flood.id]
+    unchanged <- inspector.celltext(ctx, result, "D2_YX", 22)
+    assert [unchanged == "true"]
+
+@test(name="A numeric model consumes selected presence as a named Boolean")
+action price_dependency:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{geography:Elevation in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    assert inspector.cellcheck(ctx, result, "D2_YX", 22, 100, 0)
+    assert inspector.cellcheck(ctx, result, "D2_YX", 0, 0, 0)
+
+@test(name="Negative selection without an outer grid condition")
+action negative_selection:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    result <- ctx.submit({{presence of (infrastructure:Building without economics:MarketValue > 2000001.EUR@2015)}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(result)
+    inside <- inspector.celltext(ctx, result, "D2_YX", 22)
+    outside <- inspector.celltext(ctx, result, "D2_YX", 0)
+    assert [inside == "true"]
+    assert [outside == "false"]
+
+@test(name="Reduce the exposed cells before and after the threshold")
+action building_aggregates:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    mean <- ctx.submit({{geography:Elevation averaged in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(mean)
+    assert inspector.cellcheck(ctx, mean, "D2_YX", 0, 60, 0.00001)
+    assert inspector.cellcheck(ctx, mean, "D2_YX", 22, 60, 0.00001)
+    filtered <- ctx.submit({{geography:Elevation > 0 averaged in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(filtered)
+    assert inspector.cellcheck(ctx, filtered, "D2_YX", 22, 100, 0.00001)
+    excluded <- inspector.celltext(ctx, filtered, "D2_YX", 0)
+    assert [excluded == "null"]
+    projected <- ctx.submit({{geography:Elevation averaged > 60 in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(projected)
+    missing <- inspector.celltext(ctx, projected, "D2_YX", 22)
+    assert [missing == "null"]
+    amounts <- ctx.submit({{geography:Elevation summed in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(amounts)
+    assert inspector.cellcheck(ctx, amounts, "D2_YX", 22, 3000, 0.00001)
+    assert inspector.cellcheck(ctx, mean, "D2_YX", 22, 60, 0.00001)
+
+@test(name="Average flood probability over individual native building footprints")
+action building_groups:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    risk <- ctx.submit({{(probability of earth:Flood by infrastructure:Building) averaged}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(risk)
+    assert inspector.cellcheck(ctx, risk, "D2_YX", 20, 0.71, 0.00001)
+    assert inspector.cellcheck(ctx, risk, "D2_YX", 22, 0.71, 0.00001)
+    assert inspector.cellcheck(ctx, risk, "D2_YX", 24, 0.71, 0.00001)
+    outside <- inspector.celltext(ctx, risk, "D2_YX", 0)
+    assert [outside == "null"]
+
+@test(name="Group the synthetic exposure scores by class and by hierarchy level")
+action flood_classes:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    region <- ctx.submit({urn: "staging.storage:rectangle",
+        semantics: {{earth:Terrestrial earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    exact <- ctx.submit({{(geography:Elevation by type of agency:Appropriateness of earth:Terrestrial earth:Region) total in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(exact)
+    assert inspector.cellcheck(ctx, exact, "D2_YX", 22, 3000, 0.00001)
+    assert inspector.cellcheck(ctx, exact, "D2_YX", 0, 0, 0)
+    coarse <- ctx.submit({{(geography:Elevation down to type of agency:Appropriateness of earth:Terrestrial earth:Region) averaged in m}} :within region
+        :namespace "staging.vxii.test.building_prices" :project "klab.staging.vxii")
+    assert inspector.viable(coarse)
+    assert inspector.cellcheck(ctx, coarse, "D2_YX", 22, 100, 0.00001)
+    assert inspector.cellcheck(ctx, coarse, "D2_YX", 0, 0, 0)

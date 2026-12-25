@@ -7,6 +7,7 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Cohort;
 import org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
@@ -155,8 +156,9 @@ public final class ComputationalClosure {
         var plan = Utils.Json.parseObject(encoded.toString(), Actuator.class);
         if (plan.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION
             || plan.getActuatorType() == Actuator.Type.REFERENCE) continue;
-        boolean reduction = plan.getData().containsKey(CollectiveReductionBinding.DATA_KEY);
-        if (plan.getComputation().isEmpty() && !reduction) continue;
+        if (plan.getComputation().isEmpty()
+            && !plan.getData().containsKey(CollectiveReductionBinding.DATA_KEY)
+            && !plan.getData().containsKey(ValueOperatorPlan.DATA_KEY)) continue;
         if (source instanceof Cohort cohort) {
           requireCollectiveInput(cohort, edge, plan, scope);
         } else if (plan.getChildren().stream()

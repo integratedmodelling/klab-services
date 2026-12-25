@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.resolver;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -165,6 +166,8 @@ public class ResolutionCompiler {
   private final ResolverService resolver;
   private final java.util.Set<String> activeContextBindings = new java.util.HashSet<>();
   private final java.util.Set<String> activeClassifierDependencies = new java.util.HashSet<>();
+  private final Set<String> activeValues = new java.util.LinkedHashSet<>();
+  private ValueOperandPlanner valueOperands;
   private boolean automaticClassifiersAllowed = true;
   private boolean strictTierZeroOnly;
   private boolean profileCharacterization;
@@ -366,6 +369,8 @@ public class ResolutionCompiler {
    * @return
    */
   public ResolutionGraph resolve(Observation observation, ContextScope scope) {
+    notifications.clear();
+    if (observation != null) org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(observation.getObservable());
     strictTierZeroOnly = isTierZeroMember(observation, scope);
     profileCharacterization = PROFILE_CHARACTERIZATION && observation.getObservable() != null
         && observation.getObservable().getContextualization() == Contextualization.CHARACTERIZATION;
@@ -377,6 +382,8 @@ public class ResolutionCompiler {
       return resolveAttempt(observation, scope);
     } finally {
       temporalSelections.clear();
+      valueOperands = null;
+      activeValues.clear();
       long elapsed = System.nanoTime() - started;
       if (profileCharacterization || elapsed >= java.util.concurrent.TimeUnit.SECONDS.toNanos(1)) {
         var semanticEnd = org.integratedmodelling.common.services.client.SemanticCycleFacade.metrics();
@@ -559,6 +566,7 @@ public class ResolutionCompiler {
       ContextScope scope,
       ResolutionGraph parentGraph,
       QueryMatch suppliedQuery) {
+    org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(observation.getObservable());
 
     if (observation.getId() > 0
         && !org.integratedmodelling.klab.runtime.consequence.ConfigurationExplanation.requested(
@@ -579,8 +587,19 @@ public class ResolutionCompiler {
         suppliedQuery == null
             ? GeometryRepository.INSTANCE.scale(resolutionGeometry, scope)
             : suppliedQuery.requestedScale();
-    var query =
-        suppliedQuery == null ? query(observation.getObservable(), scale, scope) : suppliedQuery;
+    var query = suppliedQuery;
+    if (query == null && observation.getMetadata() != null
+        && Boolean.TRUE.equals(observation.getMetadata().get(ValueOperatorPlan.INPUT_REQUEST))) {
+      // The owning Runtime already rejected a previous discovery. A remote graph query
+      // has no receipt and must not reintroduce the old cohort or member quality.
+      query = new QueryMatch(null, null, scale, null, Coverage.create(scale, 0));
+    }
+    if (query == null) {
+      var observable = observation.getObservable();
+      query = observable.getValueExpression() == null
+          ? query(observable, scale, scope)
+          : query(observable, scale, scope, observation.getMetadata().get(ValueOperatorPlan.RATE_KEY));
+    }
     if (query.hasCoverage() && query.coverage().isComplete()) {
       ScheduleNegotiationSupport.checkReuse(
           query.reference(), parentGraph.scheduleRequest, scale.getTime(), scope);
@@ -589,6 +608,21 @@ public class ResolutionCompiler {
       return ret;
     }
 
+    var requested = observation.getObservable();
+    boolean derived = requested.getValueExpression() != null;
+    if (derived && (activeValues.size() >= org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.MAX_DEPTH
+        || !activeValues.add(requested.getUrn())))
+      return valueFailure("Cycle or excessive nesting in " + activeValues + " -> " + requested.getUrn());
+    try {
+      return resolveUncovered(observation, scope, parentGraph, suppliedQuery, scale, query, derived);
+    } finally {
+      if (derived) activeValues.remove(requested.getUrn());
+    }
+  }
+
+  private ResolutionGraph resolveUncovered(
+      Observation observation, ContextScope scope, ResolutionGraph parentGraph,
+      QueryMatch suppliedQuery, Scale scale, QueryMatch query, boolean derived) {
     var scaleToResolve = scale;
     if (query.hasCoverage()) {
       scaleToResolve = missingScale(scale, query.coveredScale());
@@ -670,6 +704,10 @@ public class ResolutionCompiler {
             !strictTierZeroOnly && inheritedBudget && ret.getResolvedCoverage() == 0;
         for (ObservationStrategy strategy : strategies) {
           if (phase == 0 && strategy.getRank() > 0) continue;
+          if (derived && (strategy.getOperations().size() != 1
+              || strategy.getOperations().getFirst().getType() != ObservationStrategy.Operation.Type.OBSERVE
+              || !ValueOperatorPlan.compatible(observation.getObservable(),
+                  strategy.getOperations().getFirst().getObservable()))) continue;
           var strategyResolution =
               resolve(
                   strategy,
@@ -679,7 +717,7 @@ public class ResolutionCompiler {
                   observation,
                   query.deferredAbsolute() && phase == 0 ? query : null);
           var cov = ret.checkCoverage(strategyResolution);
-          if (!cov.isRelevant()) continue;
+          if (!cov.isRelevant() || derived && !cov.isComplete()) continue;
           strategyGraphs.add(strategyResolution);
           ret.merge(strategyResolution);
           if (cov.isComplete()) return ret;
@@ -699,7 +737,49 @@ public class ResolutionCompiler {
       strictTierZeroOnly = inheritedStrictTier;
     }
 
+    if (derived) return resolveValueInput(observation, scale, ret, scope);
     return ResolutionGraph.empty();
+  }
+
+  private ResolutionGraph valueFailure(String message) {
+    var diagnostic = new Notification();
+    diagnostic.setMessage(message);
+    diagnostic.setLevel(org.integratedmodelling.klab.common.data.Level.WARNING);
+    notifications.add(diagnostic);
+    return ResolutionGraph.empty();
+  }
+
+  private ResolutionGraph resolveValueInput(
+      Observation target, Scale scale, ResolutionGraph result, ContextScope scope) {
+    var output = target.getObservable();
+    var input = org.integratedmodelling.common.knowledge.ObservableImpl.valueInput(output);
+    var strategy = new org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl();
+    strategy.setNamespace("klab");
+    strategy.setUrn("klab:value-input:" + output.getUrn());
+    var transform = result.createChild(strategy, scale);
+    if (output.getValueExpression().reduction() != null
+        || output.getValueExpression().operations().stream().anyMatch(op ->
+        op.operand().kind() == ValueExpression.Kind.OBSERVABLE)) {
+      if (valueOperands == null) valueOperands = new ValueOperandPlanner();
+      try {
+        transform.valuePlan = valueOperands.plan(target, input, scale, transform, scope,
+            strictTierZeroOnly, field -> resolve(field, scale, transform, scope));
+        if (transform.valuePlan.selection() != null) transform.acceptMemberPresence(scale);
+      } catch (org.integratedmodelling.klab.api.exceptions.KlabValidationException
+          | IllegalArgumentException | UnsupportedOperationException rejected) {
+        return valueFailure(output.getUrn() + " -> " + rejected.getMessage());
+      }
+    } else {
+      var source = resolve(input, scale, transform, scope);
+      if (source.isEmpty() || !source.getCoverage().isComplete()) return ResolutionGraph.empty();
+      transform.valuePlan = new ValueOperatorPlan(
+          output.getValueExpression(), org.integratedmodelling.klab.api.data.StorageScan.semantics(input),
+          org.integratedmodelling.klab.api.data.StorageScan.semantics(output),
+          org.integratedmodelling.klab.runtime.storage.StorageReads.valueOperatorRate(target));
+      transform.merge(source, ValueOperatorPlan.INPUT);
+    }
+    result.merge(transform);
+    return result;
   }
 
   ResolutionGraph resolve(
@@ -1897,6 +1977,15 @@ public class ResolutionCompiler {
   private ResolutionGraph resolve(
       Observable observable, Scale scaleToCover, ResolutionGraph graph, ContextScope scope) {
 
+    if (!activeValues.isEmpty()) {
+      if (valueOperands != null) valueOperands.enter(scope, observable.getUrn());
+      if (graph.hasValueAncestor(observable.getUrn()))
+        return valueFailure("Cyclic value dependency " + activeValues + " -> " + observable.getUrn());
+      if (valueOperands != null) {
+        var input = valueOperands.groupingInput(observable, scaleToCover, graph, scope);
+        if (input != null) return input;
+      }
+    }
     if (activeSelectionNative != null
         && activeSelectionDomain != null
         && org.integratedmodelling.klab.runtime.language.DependencyContract.matches(
@@ -1945,19 +2034,32 @@ public class ResolutionCompiler {
 
   /** Query the runtime without changing its state and normalize the result for resolution. */
   QueryMatch query(Observable observable, Scale requestedScale, ContextScope scope) {
+    return query(observable, requestedScale, scope, null);
+  }
+
+  private QueryMatch query(Observable observable, Scale requestedScale, ContextScope scope,
+      Object operandQuote) {
 
     if (observable.is(SemanticType.QUALITY) || observable.is(SemanticType.PROCESS)) {
+      // Registration at the owning Runtime checks existing native inputs against its retained
+      // receipt. Avoid a remote graph query that could only return an unverified observation.
+      if (!activeValues.isEmpty() && scope instanceof org.integratedmodelling.klab.services.scopes.ServiceContextScope)
+        return new QueryMatch(null, null, requestedScale, null, Coverage.create(requestedScale, 0));
       var probe = new Observation.NaiveBuilder(observable, scope);
       probe.geometry(requestedScale.as(Geometry.class));
-      var existing = scope.getObservation(probe.make());
+      var request = probe.make();
+      if (operandQuote != null) request.getMetadata().put(ValueOperatorPlan.RATE_KEY, operandQuote);
+      var existing = scope.getObservation(request);
       var coverage =
           org.integratedmodelling.klab.runtime.ObserverReuseSupport.coverage(
               existing, requestedScale);
       if (existing == null
           || existing.isEmpty()
           || existing.getId() <= 0
+          || !ValueOperatorPlan.reusable(request, existing)
           || coverage == null
-          || coverage.isEmpty())
+          || coverage.isEmpty()
+          || observable.getValueExpression() != null && !coverage.isComplete())
         return new QueryMatch(
             existing, null, requestedScale, null, Coverage.create(requestedScale, 0));
       var covered =
@@ -2083,6 +2185,9 @@ public class ResolutionCompiler {
     modelQueries++;
     // The provider supplies syntax, not semantic eligibility. Repeat the catalog's coarse core
     // lookup with this workflow's retained Reasoner before preparing any contextualizers.
+    // Discard incompatible outputs before admitting the model or querying semantic distance.
+    ret.removeIf(model -> !model.getObservables().isEmpty() && model.getObservables().stream()
+        .noneMatch(output -> ValueOperatorPlan.compatible(observable, output)));
     var sourceCandidates = ret.stream().filter(model ->
         model.getMetadata() != null && model.getMetadata().containsKey(
             org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE)).toList();
@@ -2253,7 +2358,14 @@ public class ResolutionCompiler {
      * negative, the observation will be resolved.
      */
     var candidateScope = observable.getSemantics().isCollective() ? scope.within(null) : scope;
-    var ret = candidateScope.observation(observable).geometry(geometry).register();
+    var builder = candidateScope.observation(observable).geometry(geometry);
+    if (!activeValues.isEmpty() && observable.is(SemanticType.QUALITY)
+        && scope instanceof org.integratedmodelling.klab.services.scopes.ServiceContextScope)
+      builder.metadata(ValueOperatorPlan.INPUT_REQUEST,
+          org.integratedmodelling.klab.runtime.ValueResultReuse.visibility(candidateScope));
+    var ret = builder.register();
+    if (!ret.isEmpty() && !ValueOperatorPlan.compatible(observable, ret.getObservable()))
+      throw new KlabIllegalStateException("Registration changed the requested value expression");
     if (ret.getId() > 0 || ret.isEmpty()) {
       return ret;
     }

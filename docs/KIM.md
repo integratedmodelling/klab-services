@@ -282,12 +282,15 @@ that it `affects X`. The quality's saved computation selects the assigned sample
 interval start. The context grid determines when to run. The list determines which
 resources can supply the values. A later change request can reuse that writer.
 
+Maps from different dates can have different native resolutions, bounds and
+projections. Runtime checks that the request fits each source footprint in its
+own coordinates. The adapter samples each selected map on the requested grid.
+Missing cells in a sample stay missing.
+
 Several maps at the same date can tile a rectangular area. For a purely spatial
-mosaic, omit time from every resource. The tiles need a common projection, matching
-cell sizes and aligned boundaries. They must fill the whole rectangle without gaps or
-overlaps. Each date must cover the same grid. Request a grid inside this area in the
-same projection, with tile seams on output cell boundaries. Missing cells in a sample
-stay missing.
+mosaic, omit time from every resource. Tiles at one date need the requested projection,
+matching cell sizes and aligned boundaries. They must fill a rectangle without gaps or overlaps.
+Tile seams inside the request must fall on output cell boundaries.
 
 Use numeric catalog resources with a common adapter, units, codelists and interpretation.
 Runtime checks declared fields and geometry during resolution. At each scheduled interval

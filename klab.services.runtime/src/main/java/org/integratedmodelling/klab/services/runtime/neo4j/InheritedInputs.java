@@ -5,6 +5,7 @@ import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.knowledge.DefaultObserver;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationRequest;
@@ -45,7 +46,7 @@ public final class InheritedInputs {
         || plan == null || plan.getActuatorType() == Actuator.Type.REFERENCE
         || plan.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION
         || plan.getObservation() == null || plan.getObservation().getId() != target.getId()
-        || plan.getComputation().isEmpty()
+        || (plan.getComputation().isEmpty() && !plan.getData().containsKey(ValueOperatorPlan.DATA_KEY))
         || plan.getChildren().stream().noneMatch(a -> a.getObservation() != null
             && a.getObservation().getId() == input.getId()))
       throw new IllegalArgumentException("Expected a compiled quality prerequisite from this parent");

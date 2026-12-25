@@ -130,7 +130,8 @@ public class KimStyle {
 
     @Override
     public void append(String token, KlabStatement.LexicalRole role, Object... parameters) {
-      if (lastRole != null && lastRole != KlabStatement.LexicalRole.OPEN_PARENTHESIS) {
+      if (lastRole != null && lastRole != KlabStatement.LexicalRole.OPEN_PARENTHESIS
+          && role != KlabStatement.LexicalRole.CLOSED_PARENTHESIS) {
         sb.append(" ");
       }
       sb.append(token);
@@ -162,7 +163,8 @@ public class KimStyle {
     @Override
     public void append(String token, KlabStatement.LexicalRole role, Object... parameters) {
 
-      if (lastRole != null && lastRole != KlabStatement.LexicalRole.OPEN_PARENTHESIS) {
+      if (lastRole != null && lastRole != KlabStatement.LexicalRole.OPEN_PARENTHESIS
+          && role != KlabStatement.LexicalRole.CLOSED_PARENTHESIS) {
         output.add(" ");
       }
       switch (role) {

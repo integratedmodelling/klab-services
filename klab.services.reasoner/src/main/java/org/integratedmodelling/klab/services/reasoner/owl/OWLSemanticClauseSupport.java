@@ -1077,6 +1077,20 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
     if (owl.hasReasoner()
         && entails(owl.manager.getOWLDataFactory().getOWLSubClassOfAxiom(candidate, bound)))
       return true;
+    // k.IM gives a composed union its own name. OWL.getUnion records the
+    // disjunction as a superclass of that name, so entailment in the reverse
+    // direction alone cannot prove a native bearer. Only expand actual k.IM
+    // union expressions, never arbitrary named classes bounded by a union.
+    if (visited.isEmpty() && bound instanceof OWLClass named) {
+      var concept = owl.getConceptFor(named);
+      if (concept != null && concept.is(SemanticType.UNION)) {
+        for (var option : owl.getOperands(concept)) {
+          var branch = owl.getOWLClass(option);
+          if (branch != null && !named.equals(branch)
+              && specializes(candidate, branch, new HashSet<>(Set.of(named)), checkpoint)) return true;
+        }
+      }
+    }
     // During worldview loading, the DL reasoner may not yet exist. Check asserted
     // inheritance without weakening unions or multiple independent restrictions.
     if (bound instanceof OWLObjectUnionOf union)

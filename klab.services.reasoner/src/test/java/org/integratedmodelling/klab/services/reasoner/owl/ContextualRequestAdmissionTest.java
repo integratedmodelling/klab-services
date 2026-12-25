@@ -72,6 +72,25 @@ class ContextualRequestAdmissionTest {
     contains("Region", "Stream"); contains("Region", "Basin");
     assertFalse(admits("Joint", "Region"));
   }
+  @Test void marketValueDescribesEitherANativeSubjectOrAnAgent() {
+    var f = owl.manager.getOWLDataFactory();
+    graph.define(List.of(
+        Axiom.ClassAssertion("MarketValue", EnumSet.of(SemanticType.QUALITY, SemanticType.MONEY, SemanticType.OBSERVABLE)),
+        Axiom.ClassAssertion("Building", EnumSet.of(SemanticType.SUBJECT, SemanticType.OBSERVABLE)),
+        Axiom.ClassAssertion("Agent", EnumSet.of(SemanticType.AGENT, SemanticType.OBSERVABLE)),
+        Axiom.ClassAssertion("Flood", EnumSet.of(SemanticType.EVENT, SemanticType.OBSERVABLE))));
+    parent("Building", "Region");
+    var either = owl.getUnion(List.of(c("Agent"), c("Region")), graph, c("Agent").getType());
+    var property = owl.getProperty("odo:isInherentTo").getOWLEntity().asOWLObjectProperty();
+    owl.manager.addAxiom(graph.getOWLOntology(), f.getOWLSubClassOfAxiom(
+        owl.getOWLClass(c("MarketValue")), f.getOWLObjectSomeValuesFrom(property, owl.getOWLClass(either))));
+    assertTrue(admits("MarketValue", "Building"));
+    assertTrue(admits("MarketValue", "Agent"));
+    assertFalse(admits("MarketValue", "Flood"));
+    bearer("MarketValue", "Basin");
+    assertFalse(admits("MarketValue", "Building"), "Independent bearer restrictions are conjunctive");
+  }
+
   @Test void booleanBoundsRequireOneNamedWitnessForTheCompleteConjunction() {
     var f = owl.manager.getOWLDataFactory();
     var property = owl.getProperty("odo:isInherentTo").getOWLEntity().asOWLObjectProperty();

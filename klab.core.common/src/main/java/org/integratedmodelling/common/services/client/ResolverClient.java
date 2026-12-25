@@ -38,6 +38,7 @@ public class ResolverClient extends BaseServiceClient implements Resolver {
 
   @Override
   public CompletableFuture<Dataflow> resolve(Observation observation, ContextScope contextScope) {
+    if (observation != null) org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(observation.getObservable());
     ResolutionRequest request = new ResolutionRequest();
     request.setObservation(Observation.forTransport(observation));
     request.setResolutionConstraints(scopeForTransport(contextScope));

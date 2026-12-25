@@ -1,9 +1,11 @@
 package org.integratedmodelling.klab.runtime.scale.space;
 
+import org.geotools.api.referencing.FactoryException;
 import org.geotools.api.referencing.operation.TransformException;
 import org.geotools.geometry.jts.ReferencedEnvelope;
+import org.geotools.referencing.CRS;
 import org.integratedmodelling.klab.api.collections.Pair;
-import org.integratedmodelling.klab.api.exceptions.KlabUnimplementedException;
+import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Envelope;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Projection;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Shape;
@@ -168,11 +170,31 @@ public class EnvelopeImpl implements Envelope {
 
   @Override
   public Envelope transform(Projection projection, boolean lenient) {
+    if (projection == null || this.projection == null) {
+      throw new KlabValidationException("Cannot transform an envelope with unspecified projection");
+    }
     if (projection.equals(this.projection)) {
       return this;
     }
-    throw new KlabUnimplementedException("Envelope::transform");
-    //		return null;
+    try {
+      var source = xyProjection(this.projection);
+      var target = xyProjection(ProjectionImpl.promote(projection));
+      var original = source == this.projection ? envelope : new ReferencedEnvelope(envelope, source.getCRS());
+      var bounds = original.transform(target.getCRS(), lenient);
+      if (bounds.isNull() || !Double.isFinite(bounds.getMinX()) || !Double.isFinite(bounds.getMaxX())
+          || !Double.isFinite(bounds.getMinY()) || !Double.isFinite(bounds.getMaxY()))
+        throw new KlabValidationException("Invalid envelope after transformation to " + target.getCode());
+      return create(bounds, target);
+    } catch (FactoryException | TransformException e) {
+      throw new KlabValidationException(e);
+    }
+  }
+
+  // k.LAB bounds are always x/y. GeoTools honors north-first axis order for an OGC URI
+  // even when the equivalent short EPSG code is decoded with longitude first.
+  private static ProjectionImpl xyProjection(ProjectionImpl projection) throws FactoryException {
+    if (CRS.getAxisOrder(projection.getCRS()) != CRS.AxisOrder.NORTH_EAST) return projection;
+    return new ProjectionImpl(CRS.decode(projection.getCode(), true), projection.getCode());
   }
 
   public static EnvelopeImpl create(

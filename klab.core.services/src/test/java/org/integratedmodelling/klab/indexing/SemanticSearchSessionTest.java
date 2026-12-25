@@ -1,6 +1,7 @@
 package org.integratedmodelling.klab.indexing;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.integratedmodelling.klab.api.knowledge.ValueExpression;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import java.util.*;
@@ -155,7 +156,24 @@ class SemanticSearchSessionTest {
     when(reasoner.resolveObservable(anyString())).thenAnswer(call -> valid.get(call.getArgument(0)));
     when(reasoner.satisfiable(any())).thenReturn(true);
     session = new SemanticSearchSession(reasoner, (text, scope, limit) -> candidates,
-        new SemanticSearchRequest());
+        versioned());
+  }
+
+  private static SemanticSearchRequest versioned() {
+    var request = new SemanticSearchRequest();
+    request.setValueExpressionVersion(1);
+    return request;
+  }
+
+  @Test void legacyClientsDoNotReceiveOperatorProposals() {
+    concept("test:Height", SemanticType.OBSERVABLE, SemanticType.QUALITY);
+    candidates.add(new SemanticMatch(ValueOperator.GREATER));
+    var legacy = new SemanticSearchSession(reasoner, (text, scope, limit) -> candidates, new SemanticSearchRequest());
+    var first = legacy.handle(request(SemanticSearchRequest.Mode.TOKEN), 42);
+    var head = request(SemanticSearchRequest.Mode.SELECT);
+    head.setSelectedMatchId("test:Height");
+    head.setMatchesRequestId(first.getRequestId());
+    assertTrue(legacy.handle(head, 42).getMatches().stream().noneMatch(m -> m.getValueOperator() != null));
   }
 
   @Test void queryingDoesNotEditAndSelectionRequiresCurrentProposalList() {
@@ -212,7 +230,12 @@ class SemanticSearchSessionTest {
   @Test void valueOperatorsRequireAValueAndRejectInjectedExpressions() {
     concept("test:Height", SemanticType.OBSERVABLE, SemanticType.QUALITY);
     candidates.add(new SemanticMatch(ValueOperator.GREATER));
-    valid.put("test:Height > 5", valid.get("test:Height"));
+    var filtered = mock(Observable.class, org.mockito.AdditionalAnswers.delegatesTo(valid.get("test:Height")));
+    var operand = new ValueExpression.Operand(ValueExpression.Kind.NUMBER, "5", "5", null, null);
+    var expression = new ValueExpression(ValueExpression.VERSION, "test:Height > 5", List.of(
+        new ValueExpression.Operation("semantics", 0, ValueOperator.GREATER, operand, 0, 0)));
+    doReturn(expression).when(filtered).getValueExpression();
+    valid.put("test:Height > 5", filtered);
     call(SemanticSearchRequest.Mode.TOKEN); select("test:Height");
     var operator = select(">"); assertTrue(operator.isAcceptsValue()); assertNull(operator.getObservable());
     var bad = request(SemanticSearchRequest.Mode.VALUE); bad.setQueryString("5 of test:Tree");
@@ -616,7 +639,7 @@ class SemanticSearchSessionTest {
         throw new IllegalStateException("Old query was not cancelled");
       }
       return candidates;
-    }, new SemanticSearchRequest());
+    }, versioned());
     var initial = concurrent.handle(request(SemanticSearchRequest.Mode.TOKEN), 42);
     var head = request(SemanticSearchRequest.Mode.SELECT);
     head.setSelectedMatchId("test:Height"); head.setMatchesRequestId(initial.getRequestId());
@@ -655,7 +678,7 @@ class SemanticSearchSessionTest {
         }
       }
       return candidates;
-    }, new SemanticSearchRequest());
+    }, versioned());
     var initial = concurrent.handle(request(SemanticSearchRequest.Mode.TOKEN), 42);
     var select = request(SemanticSearchRequest.Mode.SELECT);
     select.setSelectedMatchId("test:Height"); select.setMatchesRequestId(initial.getRequestId());
@@ -793,7 +816,8 @@ class SemanticSearchSessionTest {
     return concept;
   }
   private SemanticSearchRequest request(SemanticSearchRequest.Mode mode) {
-    var request = new SemanticSearchRequest(); request.setRequestId(++sequence); request.setSearchMode(mode);
+    var request = versioned(); request.setRequestId(++sequence); request.setSearchMode(mode);
+    request.setMatchesRequestId(sequence - 1);
     return request;
   }
   private SemanticSearchResponse call(SemanticSearchRequest.Mode mode) {

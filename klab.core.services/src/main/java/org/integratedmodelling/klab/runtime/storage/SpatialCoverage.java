@@ -42,6 +42,10 @@ final class SpatialCoverage {
         || space.getParameters().get("shape") == null) return null;
     var support =
         new Support(encoding, ShapeImpl.create(space.getParameters().get("shape").toString()));
+    // A single irregular polygon is the support of one native value. It has
+    // no grid cell centres to mask. Remapping still requires a regular grid.
+    if (!space.isRegular() && !space.isGeneric() && space.size() == 1
+        && !support.polygon.isEmpty()) return null;
     // Rectangles that contain every centre require no predicate, wrapper, or new descriptor
     // version.
     if (support.rectangle

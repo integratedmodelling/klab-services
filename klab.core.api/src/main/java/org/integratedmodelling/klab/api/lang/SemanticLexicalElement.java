@@ -38,7 +38,7 @@ public enum SemanticLexicalElement {
     LESS(null, "<", null, null),
     GREATEREQUAL(null, ">=", null, null),
     LESSEQUAL(null, "<=", null, null),
-    IS(null, "=", null, null),
+    IS(null, "is", null, null),
     SAMEAS(null, "==", null, null),
     WITHOUT(null, "without", null, null),
     WHERE(null, "where", null, null),

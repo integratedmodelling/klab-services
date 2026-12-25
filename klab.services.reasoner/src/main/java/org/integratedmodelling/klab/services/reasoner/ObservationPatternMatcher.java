@@ -54,7 +54,16 @@ final class ObservationPatternMatcher {
       }
       return p.getMode() == PatternBooleanMode.ALL;
     }
-    if (pattern instanceof ScalarPattern p) return Objects.equals(scalar(p.getValue()), value);
+    if (pattern instanceof ValueOperatorPattern p) return operator(p, value, captures);
+    if (pattern instanceof ScalarPattern p) {
+      var literal = scalar(p.getValue());
+      if (value instanceof ValueExpression.Operand operand) {
+        if (literal instanceof Number n && operand.kind() == ValueExpression.Kind.NUMBER)
+          return new java.math.BigDecimal(n.toString()).compareTo(new java.math.BigDecimal(operand.number())) == 0;
+        return Objects.equals(unquote(String.valueOf(literal)), operand.source());
+      }
+      return Objects.equals(literal, value);
+    }
     if (pattern instanceof CollectionPattern p) {
       if (!(value instanceof Collection<?> collection)) return false;
       for (var element : collection) {
@@ -66,7 +75,19 @@ final class ObservationPatternMatcher {
     }
     if (pattern instanceof ExactCollectionPattern p) {
       if (!(value instanceof Collection<?> c) || c.size() != p.getElements().size()) return false;
+      if (c instanceof List<?> list && !list.isEmpty() && list.getFirst() instanceof ValueExpression.Operation) {
+        for (int i = 0; i < list.size(); i++)
+          if (!match(p.getElements().get(i), list.get(i), captures)) return false;
+        return true;
+      }
       return unordered(p.getElements(), new ArrayList<>(c), 0, captures, null);
+    }
+    if (value instanceof ValueExpression.Operand operand) {
+      value = switch (operand.kind()) {
+        case CONCEPT -> reasoner.resolveConcept(operand.source());
+        case OBSERVABLE -> reasoner.resolveObservable(operand.source());
+        default -> null;
+      };
     }
     if (!(value instanceof Semantics semantics)) return false;
     if (pattern instanceof SemanticPatternTest p) {
@@ -92,6 +113,26 @@ final class ObservationPatternMatcher {
       return remainder(p, operands.subList(p.getOperands().size(), operands.size()), captures);
     }
     throw new UnsupportedOperationException("Pattern " + pattern.getClass().getSimpleName());
+  }
+
+  private static String unquote(String token) {
+    return token.length() > 1 && token.startsWith("\"") && token.endsWith("\"")
+        ? token.substring(1, token.length() - 1) : token;
+  }
+
+  private boolean operator(ValueOperatorPattern pattern, Object value, Map<String, Object> captures) {
+    var type = org.integratedmodelling.klab.api.lang.ValueOperator.getOperator(unquote(pattern.getOperator()));
+    if (type == null) throw new UnsupportedOperationException("Unknown value operator " + pattern.getOperator());
+    OperatorSlotName slot = switch (type) {
+      case WHERE, WHEN, WHOSE, WITHOUT -> OperatorSlotName.CONDITION;
+      case GREATER, GREATEREQUAL, LESS, LESSEQUAL, IS, SAMEAS, NOTEQUAL -> OperatorSlotName.COMPARISON;
+      default -> OperatorSlotName.OPERAND;
+    };
+    var slots = pattern.getSlots();
+    if (slots.size() > type.nArguments || !slots.isEmpty() && slots.getFirst().getSlot() != slot)
+      throw new UnsupportedOperationException("Invalid slot for " + type.declaration);
+    if (!(value instanceof ValueExpression.Operation operation) || operation.operator() != type) return false;
+    return slots.isEmpty() || match(slots.getFirst().getPattern(), operation.operand(), captures);
   }
 
   private boolean unordered(List<PatternExpression> patterns, List<Object> remaining, int index,
@@ -138,6 +179,13 @@ final class ObservationPatternMatcher {
     if (field instanceof ChildPatternField f) {
       Object child = switch (f.getChild()) {
         case HEAD -> reasoner.coreObservable(semantics);
+        case VALUE_OPERATORS -> {
+          if (!(semantics instanceof Observable observable))
+            throw new UnsupportedOperationException("Value operators require observable syntax");
+          var expression = observable.getValueExpression();
+          yield expression == null ? List.of() : expression.operations().stream()
+              .filter(op -> op.owner().equals("semantics")).toList();
+        }
         case PREDICATES -> reasoner.directTraits(semantics);
         case ROLES -> reasoner.directRoles(semantics);
         case INHERENT -> reasoner.directInherent(semantics);

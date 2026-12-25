@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.runtime;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import com.google.common.collect.ImmutableList;
 import java.util.*;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
@@ -1225,7 +1226,7 @@ public class CompiledDataflow {
         if (!scheduler.executeDependency(input, input.getGeometry(), event, execution)) return false;
       }
     }
-    return inline.getComputation().isEmpty()
+    return (inline.getComputation().isEmpty() && !inline.getData().containsKey(ValueOperatorPlan.DATA_KEY))
         || operations.get(inline).run(target.getGeometry(), event, execution);
   }
 
@@ -1233,7 +1234,43 @@ public class CompiledDataflow {
    * Reject unsupported update kinds throughout the tree before observation allocation or storage
    * preparation. Classification dispatch uses the explicit operation contract.
    */
+  private static ValueOperatorPlan valuePlan(Actuator actuator) {
+    var encoded = actuator.getData().get(ValueOperatorPlan.DATA_KEY);
+    return encoded == null ? null : org.integratedmodelling.klab.utilities.Utils.Json.parseObject(
+        encoded.toString(), ValueOperatorPlan.class);
+  }
+
+  private static void validateValuePlan(Actuator actuator) {
+    var output = actuator.getObservation() == null ? null : actuator.getObservation().getObservable();
+    var plan = valuePlan(actuator);
+    if (plan == null && (output == null || output.getValueExpression() == null)) return;
+    org.integratedmodelling.klab.api.lang.kim.ValueOperatorGuard.requireExecutable(output);
+    if (plan == null) {
+      if (actuator.getActuatorType() == Actuator.Type.REFERENCE
+          || actuator.getData().get(Actuator.PRODUCING_MODELS_KEY) instanceof List<?> models
+              && !models.isEmpty()) return;
+      throw new IllegalArgumentException("Derived output needs a value plan or an exact provider");
+    }
+    if (output == null || actuator.getActuatorType() != Actuator.Type.OBSERVE
+        || actuator.getChildren().size() != plan.inputs().size() || !actuator.getComputation().isEmpty()
+        || actuator.getData().containsKey(Actuator.PRODUCING_MODELS_KEY)
+        || collectiveReduction(actuator) != null
+        || !plan.expression().equals(output.getValueExpression())
+        || !plan.result().equals(org.integratedmodelling.klab.api.data.StorageScan.semantics(output))
+        || !java.util.Objects.equals(plan.rate(),
+            org.integratedmodelling.klab.runtime.storage.StorageReads.valueOperatorRate(actuator.getObservation())))
+      throw new IllegalArgumentException("Invalid value operator result or competing computation");
+    var fields = new HashMap<String, Observation>();
+    for (var child : actuator.getChildren()) {
+      if (child.getObservation() == null || child.getId() == actuator.getId()
+          || fields.put(child.getName(), child.getObservation()) != null)
+        throw new IllegalArgumentException("Invalid value operator input " + child.getName());
+    }
+    ValueOperatorExecutor.validateFields(plan, actuator.getObservation(), fields);
+  }
+
   static void validateSupportedPlan(Actuator actuator) {
+    validateValuePlan(actuator);
     if (actuator.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE
         && !SampledResource.directQuality(actuator))
       throw new IllegalArgumentException("Sampled resources must directly supply one quality");
@@ -1520,7 +1557,7 @@ public class CompiledDataflow {
     validateRestorableOccurrence(plan);
     validateSupportedPlan(plan);
     this.rootActuator = plan;
-    bindRestoredOccurrence(plan);
+    bindRestoredOccurrence(plan, new ValueResultCache.Replay(scope));
     validateSupportedPlan(plan);
     if (event != null && event.hasTime() && event.getType() != Scheduler.Event.Type.INITIALIZATION
         && plan.getExecutionRole() == Actuator.ExecutionRole.SAMPLED_RESOURCE) {
@@ -1545,7 +1582,8 @@ public class CompiledDataflow {
     return operations.get(plan);
   }
 
-  private void bindRestoredOccurrence(Actuator plan) {
+  private void bindRestoredOccurrence(Actuator plan, ValueResultCache.Replay replay) {
+    replay.check(plan);
     var observation = scope.getObservation(plan.getObservation().getId());
     if (observation == null || observation.getId() <= 0)
       throw new KlabInternalErrorException("Missing durable occurrence input " + plan.getName());
@@ -1554,7 +1592,7 @@ public class CompiledDataflow {
             org.integratedmodelling.klab.runtime.storage.StorageReads.binding(
                 observation, plan.getObservation()));
     actuatorObservations.put(plan, observation);
-    for (var child : plan.getChildren()) bindRestoredOccurrence(child);
+    for (var child : plan.getChildren()) bindRestoredOccurrence(child, replay);
   }
 
   private void compileRestoredOccurrence(Actuator plan) {
@@ -1570,6 +1608,7 @@ public class CompiledDataflow {
   /** Recompile an already-bound leaf without allocating observations or changing native storage. */
   public DigitalTwin.Executor restoreLeafExecutor(Actuator actuator) {
     validateSupportedPlan(actuator);
+    new ValueResultCache.Replay(scope).check(actuator);
     if (!actuator.getChildren().isEmpty()
         || actuator.getChildrenCount() > 0
         || actuator.getObservation() == null
@@ -1962,6 +2001,10 @@ public class CompiledDataflow {
             || !Objects.equals(admission.executableHash(), frozen.executableHash()))
           throw new IllegalStateException(
               "Producing-model snapshot differs from its admission: " + urn);
+        if (actuator.getObservation() != null
+            && actuator.getObservation().getObservable().getValueExpression() != null
+            && !ModelValidationGate.declaresValueOutput(frozen, actuator.getObservation().getObservable()))
+          throw new IllegalStateException("Provider does not declare this value expression: " + urn);
         requireMemberInputPlans(actuator, admission, invocationScope, coveredMemberPorts);
       }
     }
@@ -2326,6 +2369,7 @@ public class CompiledDataflow {
       }
     }
 
+    boolean valuePlan = scope.isValueMemberRequest();
     var snapshots = new ArrayList<Runnable>();
     for (var actuator : dependencyGraph.vertexSet()) {
       if (inline != null && (actuator == rootActuator || actuator == inline)) {
@@ -2339,6 +2383,8 @@ public class CompiledDataflow {
       if (actuator instanceof ActuatorImpl implementation
           && actuatorObservations.containsKey(actuator)) {
         var bound = actuatorObservations.get(actuator);
+        if (!valuePlan && (bound.getObservable() != null && bound.getObservable().getValueExpression() != null
+            || bound.getMetadata() != null && bound.getMetadata().containsKey(ValueOperatorPlan.PROTECTED))) valuePlan = true;
         if (bound.getId() == Observation.QUERY_ID && bound.getObservable().is(SemanticType.QUALITY))
           bound = org.integratedmodelling.klab.runtime.storage.StorageReads.source(bound, scope);
         implementation.setObservation(
@@ -2375,6 +2421,7 @@ public class CompiledDataflow {
             });
       }
       if (actuator.getData().containsKey(TableObservation.PLAN)
+          || actuator.getData().containsKey(ValueOperatorPlan.DATA_KEY)
           || !actuator.getComputation().isEmpty()
           || collectiveReduction(actuator) != null
           || Boolean.TRUE.equals(actuator.getData().get(InstantiationPlanning.ACKNOWLEDGMENT))
@@ -2559,6 +2606,7 @@ public class CompiledDataflow {
     }
 
     // Process bearer rewrites must precede snapshots of any enclosing computation closure.
+    if (valuePlan) ValueResultCache.bind(actuatorObservations, scope, transaction);
     snapshots.forEach(transaction::beforeCommit);
 
     return true;
@@ -2754,6 +2802,12 @@ public class CompiledDataflow {
             || !ModelValidationGate.declaresInitializationOutputs(snapshot, observation.getObservable(),
                 initializationOutputs.ports().values()))
           throw new IllegalArgumentException("Secondary outputs differ from the admitted model");
+      }
+      var values = valuePlan(actuator);
+      if (values != null) {
+        executors.add(new ValueOperatorExecutor(
+            values, observation, scope, localReferences, runtimeService.shardExecution(), runtimeService));
+        return true;
       }
       var reduction = collectiveReduction(actuator);
       if (reduction != null) {

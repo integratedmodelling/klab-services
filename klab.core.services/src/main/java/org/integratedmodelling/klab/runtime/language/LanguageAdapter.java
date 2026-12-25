@@ -1394,16 +1394,10 @@ public class LanguageAdapter {
 
   private org.integratedmodelling.klab.api.lang.ValueOperator adaptValueOperator(
       SemanticSyntax.ValueOperator operator) {
-    return org.integratedmodelling.klab.api.lang.ValueOperator.valueOf(
-        switch (operator) {
-          case GT -> "GREATER";
-          case GE -> "GREATEREQUAL";
-          case LT -> "LESS";
-          case LE -> "LESSEQUAL";
-          case EQUALS -> "SAMEAS";
-          case NOT_EQUAL -> "NOTEQUAL";
-          default -> operator.name();
-        });
+    var value = org.integratedmodelling.klab.api.lang.ValueOperator.getOperator(operator.kim());
+    if (value == null || value.nArguments != operator.arity())
+      throw new IllegalStateException("Incompatible value operator definition for " + operator.kim());
+    return value;
   }
 
   private Set<SemanticType> adaptSemanticType(SemanticSyntax.Type type) {
@@ -1574,7 +1568,12 @@ public class LanguageAdapter {
                   SemanticType.QUANTIFIABLE,
                   SemanticType.QUALITY,
                   SemanticType.VISCOSITY);
-          case MONETARY_VALUE -> null;
+          case MONETARY_VALUE ->
+              EnumSet.of(
+                  SemanticType.OBSERVABLE,
+                  SemanticType.QUANTIFIABLE,
+                  SemanticType.QUALITY,
+                  SemanticType.MONETARY_VALUE);
           case VOLUME ->
               EnumSet.of(
                   SemanticType.OBSERVABLE,

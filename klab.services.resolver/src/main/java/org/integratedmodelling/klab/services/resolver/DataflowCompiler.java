@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.services.resolver;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.util.*;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.common.lang.ServiceCallImpl;
@@ -287,6 +288,9 @@ public class DataflowCompiler {
         }
         actuator.setStrategyUrn(observationStrategy.getUrn());
         actuator.setContextBinding(observationStrategy.getContextBinding());
+        if (edge.valuePlan != null)
+          actuator.getData().put(ValueOperatorPlan.DATA_KEY,
+              org.integratedmodelling.klab.utilities.Utils.Json.asString(edge.valuePlan));
         compileStrategy(actuator, observation, childCoverage, observationStrategy);
         if (!edge.resourcePlans.isEmpty()) {
           var direct = observationStrategy.getOperations().getFirst().getContextualizables().getFirst();
@@ -416,7 +420,8 @@ public class DataflowCompiler {
         observationActuator
             .getChildren()
             .add(compileReference(source, referenceSupport, edge.localName, edge.scheduleRequest));
-        if (observationStrategy.getCollectiveReduction() == null)
+        if (observationStrategy.getCollectiveReduction() == null
+            && !observationActuator.getData().containsKey(ValueOperatorPlan.DATA_KEY))
           addObserverContribution(
               observationActuator,
               new ObserverContribution(
@@ -568,7 +573,8 @@ public class DataflowCompiler {
           model.getObservables().stream()
               .filter(
                   candidate ->
-                      Objects.equals(
+                      ValueOperatorPlan.compatible(observation.getObservable(), candidate)
+                          && Objects.equals(
                               candidate.asConcept().getUrn(),
                               observation.getObservable().asConcept().getUrn())
                           && org.integratedmodelling.klab.runtime.ObserverResolution.preference(
@@ -861,11 +867,13 @@ public class DataflowCompiler {
 
   private boolean isMainObservable(Observable observable, Model model) {
     for (int i = 0; i < model.getObservables().size(); i++) {
-      if (observable.getSemantics().equals(model.getObservables().get(i).getSemantics())) {
+      if (ValueOperatorPlan.compatible(observable, model.getObservables().get(i))
+          && observable.getSemantics().equals(model.getObservables().get(i).getSemantics())) {
         return i == 0;
       }
     }
-    if (model.getObservables().isEmpty()) return false;
+    if (model.getObservables().isEmpty()
+        || !ValueOperatorPlan.compatible(observable, model.getObservables().getFirst())) return false;
     var reasoner = scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class);
     return reasoner != null
         && reasoner.resolves(

@@ -35,6 +35,21 @@ public class SemanticSearchResponse {
     private boolean canOpenScope;
     private boolean canCloseScope;
     private boolean acceptsValue;
+    public record ValueExpectation(String operator, String owner, List<String> kinds,
+            String dimension, String bearer, int depth, String close) {}
+    private ValueExpectation expectation;
+    private int valueExpressionVersion;
+    private boolean complete;
+    private boolean executable;
+
+    public ValueExpectation getExpectation() { return expectation; }
+    public void setExpectation(ValueExpectation value) { expectation = value; }
+    public int getValueExpressionVersion() { return valueExpressionVersion; }
+    public void setValueExpressionVersion(int version) { valueExpressionVersion = version; }
+    public boolean isComplete() { return complete; }
+    public void setComplete(boolean value) { complete = value; }
+    public boolean isExecutable() { return executable; }
+    public void setExecutable(boolean value) { executable = value; }
 
     public String getDeclaration() { return declaration; }
     public void setDeclaration(String value) { declaration = value; }

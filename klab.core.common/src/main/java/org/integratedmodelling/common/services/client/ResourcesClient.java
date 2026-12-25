@@ -105,6 +105,12 @@ public class ResourcesClient extends BaseServiceClient implements ResourcesServi
     return super.query(query, assetClass, infoClass, scope);
   }
 
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.ValueSourceRevision valueSourceRevision(UserScope scope) {
+    return client.withResourceSupplierScope(scope).withTimeout(candidateTimeoutSeconds())
+        .accepting(List.of("application/json")).get(ServicesAPI.RESOURCES.VALUE_SOURCE_REVISION, org.integratedmodelling.klab.api.services.resources.ValueSourceRevision.class);
+  }
+
   protected int candidateTimeoutSeconds() {
     return Math.max(1, Math.min(300, Integer.getInteger("klab.resources.candidateTimeoutSeconds", 10)));
   }

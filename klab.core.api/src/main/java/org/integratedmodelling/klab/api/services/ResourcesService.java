@@ -371,6 +371,11 @@ public interface ResourcesService extends KlabService {
    */
   <T extends KlabAsset> T retrieve(String urn, Class<T> assetClass, UserScope scope);
 
+  /** A digest of readable sources only. Older providers cannot attest existing value results. */
+  default org.integratedmodelling.klab.api.services.resources.ValueSourceRevision valueSourceRevision(UserScope scope) {
+    return null;
+  }
+
   /** Read the current manifest with the same project READ permission as normal retrieval. */
   default Project.Manifest retrieveProjectManifest(String urn, UserScope scope) {
     var project = retrieve(urn, Project.class, scope);

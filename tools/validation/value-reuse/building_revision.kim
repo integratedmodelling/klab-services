@@ -1,0 +1,7 @@
+// Deterministic native footprints for the member selection and aggregation regressions.
+private namespace staging.vxii.test.building_revision
+    version 1.0;
+
+private model each infrastructure:Building using klab.tests.fixtures.fixed(members=2);
+private model 2000001 as economics:MarketValue in EUR@2015;
+private model 0.71 as probability of earth:Flood;

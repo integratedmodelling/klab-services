@@ -2755,6 +2755,19 @@ public class ResourcesProvider extends BaseService implements ResourcesService, 
     return workspaceManager.getConfiguration().getServiceId();
   }
 
+  @Override
+  public org.integratedmodelling.klab.api.services.resources.ValueSourceRevision valueSourceRevision(UserScope scope) {
+    // Same visibility as list(KimNamespace.class, scope), with one access check per project
+    // for this caller and this request. Never retain a project grant across cycles.
+    var readable = new java.util.HashMap<String, Boolean>();
+    var sources = workspaceManager.getNamespaces().stream()
+        .filter(ns -> readable.computeIfAbsent(ns.getProjectName(),
+            project -> canProjectOperation(project, CRUDOperation.READ, scope)))
+        .toList();
+    return org.integratedmodelling.klab.api.services.resources.ValueSourceRevision.capture(
+        serviceId(), sources);
+  }
+
   /** Supply authorized syntactic sources without accessing the requesting graph or semantic actor. */
   public ResourceSet modelCandidates(
       org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest request, UserScope scope) {

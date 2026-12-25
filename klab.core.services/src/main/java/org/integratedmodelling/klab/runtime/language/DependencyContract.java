@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.runtime.language;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -12,6 +13,7 @@ public final class DependencyContract {
   public static boolean matches(Observable expected, Observable selected) {
     if (expected == null || selected == null || expected.getSemantics() == null
         || selected.getSemantics() == null
+        || !ValueOperatorPlan.compatible(expected, selected)
         || !expected.getSemantics().equals(selected.getSemantics())
         || !java.util.Objects.equals(expected.getObserverSemantics(), selected.getObserverSemantics())
         || !new HashSet<>(expected.getGenericComponents()).equals(new HashSet<>(selected.getGenericComponents()))

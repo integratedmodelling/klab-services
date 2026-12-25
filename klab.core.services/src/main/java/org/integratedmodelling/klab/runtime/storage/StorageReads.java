@@ -29,6 +29,35 @@ public final class StorageReads {
                 Boolean.class));
   }
 
+  /** A mask uses the native support. The usual permission to resample a model input cannot
+   * prove a cell-by-cell test or the equivalence of two time intervals. */
+  public static void requireValueSupport(
+      org.integratedmodelling.klab.api.knowledge.ValueExpression expression, Geometry support) {
+    if (support == null || support.isEmpty())
+      throw new IllegalArgumentException("A value condition requires explicit support");
+    for (var op : expression.operations()) {
+      switch (op.operator()) {
+        case WHERE, WHOSE, WITHOUT -> {
+          if (support.dimension(Geometry.Dimension.Type.SPACE) == null)
+            throw new IllegalArgumentException("where requires spatial support at " + op.operandOwner());
+        }
+        case WHEN -> {
+          var time = org.integratedmodelling.common.knowledge.GeometryRepository.INSTANCE.scale(support).getTime();
+          if (time == null || time.getStart() == null || time.getEnd() == null
+              || time.getStart().getMilliseconds() >= time.getEnd().getMilliseconds())
+            throw new IllegalArgumentException("when requires an explicit interval at " + op.operandOwner());
+        }
+        default -> { }
+      }
+    }
+  }
+
+  public static void requireAligned(Geometry support, Observation field, String path) {
+    if (field == null || field.getGeometry() == null || support == null
+        || !Geometry.forTransport(support).encode().equals(Geometry.forTransport(field.getGeometry()).encode()))
+      throw new IllegalArgumentException("Value input requires identical native support at " + path);
+  }
+
   public static final String RATE = "im:storage-currency-rate";
   public static final String BINDING_SOURCE = "im:storage-binding-source";
 
@@ -82,7 +111,17 @@ public final class StorageReads {
 
   public static org.integratedmodelling.klab.api.services.CurrencyService.Rate rate(
       Observation observation) {
-    Object value = observation.getMetadata().get(RATE);
+    return rate(observation, RATE);
+  }
+
+  public static org.integratedmodelling.klab.api.services.CurrencyService.Rate valueOperatorRate(
+      Observation observation) {
+    return rate(observation, org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.RATE_KEY);
+  }
+
+  private static org.integratedmodelling.klab.api.services.CurrencyService.Rate rate(
+      Observation observation, String key) {
+    Object value = observation.getMetadata().get(key);
     return value == null
         ? null
         : org.integratedmodelling.klab.utilities.Utils.Json.parseObject(

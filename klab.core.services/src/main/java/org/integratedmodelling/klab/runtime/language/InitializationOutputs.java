@@ -1,5 +1,6 @@
 package org.integratedmodelling.klab.runtime.language;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.integratedmodelling.klab.api.knowledge.Observable;
@@ -16,6 +17,7 @@ public record InitializationOutputs(String model, Map<String, Observable> ports)
     var declared = model.getObservables();
     if (declared.size() < 2 || model.getNamespace() == null || model.getNamespace().isBlank()
         || model.getComputation().size() != 1
+        || !ValueOperatorPlan.compatible(target, declared.getFirst())
         || !declared.getFirst().getSemantics().equals(target.getSemantics())
         || prototype.listOutputs().stream().noneMatch(port -> Dataflow.SELF_ID.equals(port.getName())))
       throw new IllegalArgumentException(

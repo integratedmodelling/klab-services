@@ -1,5 +1,6 @@
 package org.integratedmodelling.common.services.client.scope;
 
+import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import java.net.URL;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -698,7 +699,10 @@ public class ClientContextScope extends ClientSessionScope implements ContextSco
 
     var ret = query.run(this);
 
-    return ret.isEmpty() ? null : ret.getFirst();
+    for (var candidate : ret)
+      if (ValueOperatorPlan.reusable(observation, candidate))
+        return candidate;
+    return null;
   }
 
   @Override

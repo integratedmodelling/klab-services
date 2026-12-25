@@ -29,6 +29,16 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
   }
 
   public static boolean eligible(Observation context) {
+    return eligible(context, false);
+  }
+
+  /** A timeless acknowledged region has no event ledger. Its identity is verified
+   * again in the actual scope before native discovery and before consumption. */
+  public static boolean spatialMember(Observation context) {
+    return eligible(context, true);
+  }
+
+  private static boolean eligible(Observation context, boolean spatial) {
     return context != null && context.getId() > 0 && !context.isEmpty()
         && context.getUrn() != null && !context.getUrn().isBlank() && context.getObservable() != null
         && context.getObservable().getSemantics() != null
@@ -36,7 +46,9 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
         && (context.getObservable().is(SemanticType.SUBJECT)
             || context.getObservable().is(SemanticType.AGENT))
         && context.getGeometry() != null && !context.getGeometry().isEmpty()
-        && context.getEventTimestamps() != null && !context.getEventTimestamps().isEmpty();
+        && (context.getEventTimestamps() != null && !context.getEventTimestamps().isEmpty()
+            || spatial && context.getGeometry().dimension(Geometry.Dimension.Type.TIME) == null
+                && context.getGeometry().dimension(Geometry.Dimension.Type.SPACE) != null);
   }
 
   /** Fail closed before any lookup, link or execution against a different context/revision. */
@@ -50,21 +62,15 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
 
   /** Verify only the stable context/revision witness; callers must prove their own result semantics. */
   public Observation requireContext(ContextScope scope) {
-    if (scope == null || scope.isInterrupted()) throw new IllegalStateException("Interrupted context binding");
-    if (scope.getCurrentTransaction() != null && scope.getCurrentTransaction().isFailed())
-      throw new IllegalStateException("Failed singular binding attempt");
-    var current = scope.getContextObservation();
-    if (!eligible(current) || current.getId() != contextId
-        || !Objects.equals(contextUrn, current.getUrn())
-        || !Objects.equals(contextObservable, current.getObservable().getUrn())
-        || !Objects.equals(contextSupport, Geometry.forTransport(current.getGeometry()).encode()))
-      throw new IllegalStateException("Stale or incompatible singular context binding");
-    var actual = scope.getObservation(contextId);
-    if (!eligible(actual) || actual.getId() != contextId
-        || !Objects.equals(contextUrn, actual.getUrn())
-        || !Objects.equals(contextObservable, actual.getObservable().getUrn())
-        || !Objects.equals(contextSupport, Geometry.forTransport(actual.getGeometry()).encode()))
-      throw new IllegalStateException("Inaccessible singular context binding");
+    return requireContext(scope, false);
+  }
+
+  public Observation requireMemberContext(ContextScope scope) {
+    return requireContext(scope, true);
+  }
+
+  private Observation requireContext(ContextScope scope, boolean spatial) {
+    var actual = requireIdentity(scope, spatial);
     var reasoner = scope.getService(Reasoner.class);
     var capabilities = reasoner == null ? null : reasoner.capabilities(scope);
     if (!(capabilities instanceof Reasoner.Capabilities semantic)
@@ -73,6 +79,37 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
         || !Objects.equals(semanticFingerprint, semantic.getSemanticContentFingerprint())
         || !Objects.equals(semanticSessionId, semantic.getSemanticSessionId()))
       throw new IllegalStateException("Singular binding semantic revision is unavailable or changed");
+    return actual;
+  }
+
+  /** For a locally retained cycle only. The caller must establish ownership of
+   * the active cycle. A transported scope header alone does not establish it. */
+  public Observation requireRetainedMemberContext(ContextScope scope,
+      org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding pin) {
+    if (pin == null || !Objects.equals(reasonerId, pin.reasonerServiceId())
+        || knowledgeRevision != pin.knowledgeRevision()
+        || !Objects.equals(semanticFingerprint, pin.semanticFingerprint())
+        || !Objects.equals(semanticSessionId, pin.reasonerSessionId()))
+      throw new IllegalStateException("Member context semantic revision changed");
+    return requireIdentity(scope, true);
+  }
+
+  private Observation requireIdentity(ContextScope scope, boolean spatial) {
+    if (scope == null || scope.isInterrupted()) throw new IllegalStateException("Interrupted context binding");
+    if (scope.getCurrentTransaction() != null && scope.getCurrentTransaction().isFailed())
+      throw new IllegalStateException("Failed singular binding attempt");
+    var current = scope.getContextObservation();
+    if (!eligible(current, spatial) || current.getId() != contextId
+        || !Objects.equals(contextUrn, current.getUrn())
+        || !Objects.equals(contextObservable, current.getObservable().getUrn())
+        || !Objects.equals(contextSupport, Geometry.forTransport(current.getGeometry()).encode()))
+      throw new IllegalStateException("Stale or incompatible singular context binding");
+    var actual = scope.getObservation(contextId);
+    if (!eligible(actual, spatial) || actual.getId() != contextId
+        || !Objects.equals(contextUrn, actual.getUrn())
+        || !Objects.equals(contextObservable, actual.getObservable().getUrn())
+        || !Objects.equals(contextSupport, Geometry.forTransport(actual.getGeometry()).encode()))
+      throw new IllegalStateException("Inaccessible singular context binding");
     return actual;
   }
 }

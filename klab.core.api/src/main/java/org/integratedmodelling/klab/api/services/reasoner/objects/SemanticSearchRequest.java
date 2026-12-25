@@ -23,6 +23,11 @@ public class SemanticSearchRequest {
         TOKEN, UNDO, OPEN_SCOPE, CLOSE_SCOPE, SELECT, VALUE, IDENTITY
     }
 
+    // Zero is the legacy client, which cannot preserve derived observables.
+    private int valueExpressionVersion;
+    public int getValueExpressionVersion() { return valueExpressionVersion; }
+    public void setValueExpressionVersion(int version) { valueExpressionVersion = version; }
+
     private String queryString;
     private int searchId;
     private int requestId;

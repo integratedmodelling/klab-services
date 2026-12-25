@@ -232,7 +232,9 @@ public final class StorageScan {
         dimensions,
         observable.getSemantics() == null
             ? Objects.toString(observable.getUrn(), "")
-            : observable.getSemantics().getUrn()
+            : (observable.getValueExpression() == null
+                ? observable.getSemantics().getUrn()
+                : observable.getValueExpression().declaration())
                 + "|"
                 + observable.getContextualization()
                 + "|"

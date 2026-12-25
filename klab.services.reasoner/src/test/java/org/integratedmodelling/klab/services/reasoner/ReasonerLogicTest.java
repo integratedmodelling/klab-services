@@ -55,6 +55,28 @@ class ReasonerLogicTest {
             Object::equals));
   }
 
+  @Test
+  void buildingAndAgentAreBothAcceptedByMarketValueBearerUnion() {
+    var subject = logical("Subject", SemanticType.SUBJECT);
+    var agent = logical("Agent", SemanticType.AGENT);
+    var building = logical("Building", SemanticType.SUBJECT);
+    var flood = logical("Flood", SemanticType.EVENT);
+    var bearer = logical("SubjectOrAgent", SemanticType.UNION);
+    bearer.getType().add(SemanticType.AGENT);
+    for (Concept candidate : List.of(building, agent, flood)) {
+      var proven = ReasonerService.logicalSubsumption(candidate, bearer,
+          target -> {
+            org.junit.jupiter.api.Assertions.assertSame(bearer, target);
+            return List.of(agent, subject);
+          },
+          (a, b) -> a.equals(b) || a.equals(building) && b.equals(subject));
+      if (candidate == flood) org.junit.jupiter.api.Assertions.assertNull(proven);
+      else assertTrue(proven);
+    }
+    org.junit.jupiter.api.Assertions.assertNull(ReasonerService.logicalSubsumption(
+        building, subject, target -> { throw new AssertionError("Atomic target"); }, Object::equals));
+  }
+
   private static Concept logical(String name, SemanticType type) {
     Concept ret = concept(name);
     ret.getType().add(type);
