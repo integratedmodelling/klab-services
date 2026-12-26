@@ -13,6 +13,7 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.scope.Persistence;
+import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.common.data.impl.ShardImpl;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
@@ -110,6 +111,57 @@ class KeyedStorageTest {
     }
     assertEquals(0,key.code(null));assertNull(key.lookup(0));assertThrows(IllegalStateException.class,()->key.lookup(100));
     assertThrows(UnsupportedOperationException.class,()->key.readOnly().include(a));
+  }
+
+  @Test void exactAuthorityCategorySurvivesKeyedStorageAndImport() {
+    var reasoner = mock(Reasoner.class);
+    var category = concept("LAND:[entry1:forest]", false);
+    category.getType().addAll(Set.of(SemanticType.AUTHORITY_IDENTITY, SemanticType.IDENTITY,
+        SemanticType.PREDICATE));
+    category.getMetadata().put(Authority.HIERARCHY_STATUS, Authority.HierarchyStatus.COMPLETE.name());
+    category.getMetadata().put("klab:authorityId", "LAND");
+    when(reasoner.resolveConcept(category.getUrn())).thenReturn(category);
+    when(reasoner.is(category, category)).thenReturn(true);
+    var key = new ConceptDataKey(reasoner, category, WORLD, () -> {});
+    for (int i = 0; i < 10_000; i++) assertEquals(1, key.code(category));
+    assertEquals(0, key.code(null));
+    verify(reasoner).resolveConcept(category.getUrn());
+    verify(reasoner).is(category, category);
+
+    var restored = new ConceptDataKey(reasoner, category, WORLD, () -> {});
+    restored.restore(key.snapshot());
+    assertSame(category, restored.lookup(1));
+    assertSame(category, restored.prepare(List.of(category.getUrn()))[1]);
+
+    var scope = mock(ServiceContextScope.class);
+    var observable = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(observable.is(SemanticType.CLASS)).thenReturn(true);
+    when(reasoner.describedType(observable)).thenReturn(category);
+    Storage.KeyScanner<Concept> writer = mock();
+    ResourceConcepts.writer(writer, List.of(category.getUrn()), observable, scope).accept(1);
+    verify(writer).add(category);
+  }
+
+  @Test void exactRootsAndUnverifiedSourceFlagsCannotEnterTheDictionary() {
+    var reasoner = mock(Reasoner.class);
+    var source = concept("test:Land", false);
+    source.getType().addAll(Set.of(SemanticType.IDENTITY, SemanticType.AUTHORITY_IDENTITY));
+    source.getMetadata().put(Authority.HIERARCHY_STATUS, Authority.HierarchyStatus.COMPLETE.name());
+    var ordinary = concept(source.getUrn(), false);
+    var pending = concept(source.getUrn(), false);
+    pending.getType().addAll(source.getType());
+    pending.getMetadata().put(Authority.HIERARCHY_STATUS, Authority.HierarchyStatus.DEFERRED.name());
+    when(reasoner.is(any(), any())).thenReturn(true);
+    for (var canonical : List.of(ordinary, pending)) {
+      when(reasoner.resolveConcept(source.getUrn())).thenReturn(canonical);
+      var key = new ConceptDataKey(reasoner, source, WORLD, () -> {});
+      assertThrows(IllegalArgumentException.class, () -> key.code(source));
+      assertEquals(1, key.size());
+    }
+    when(reasoner.resolveConcept(ordinary.getUrn())).thenReturn(ordinary);
+    var key = new ConceptDataKey(reasoner, ordinary, WORLD, () -> {});
+    assertThrows(IllegalArgumentException.class, () -> key.code(ordinary));
   }
 
   @Test void incomingDictionariesAreValidatedBeforeWritingAndTranslatedByUrn(@TempDir Path directory) {

@@ -38,9 +38,7 @@ public final class ResourceConcepts {
         int i = 0;
         for (String urn : terms) {
           var concept = reasoner.resolveConcept(QualityData.checkUrn(urn));
-          if (concept == null || !urn.equals(concept.getUrn()) || concept.isAbstract()
-              || concept.isGeneric() || concept.is(SemanticType.NOTHING)
-              || urn.equals(root.getUrn()) || !reasoner.is(concept,root))
+          if (!ConceptDataKey.accepts(reasoner, root, urn, concept))
             throw new IllegalArgumentException("Invalid concept quality member at position " + (i+1));
           values[++i] = concept;
         }

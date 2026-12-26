@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.mediation.impl.NumericRangeImpl;
 import org.integratedmodelling.klab.api.knowledge.Artifact;
 import org.integratedmodelling.klab.api.knowledge.Concept;
+import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.impl.CodelistImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
@@ -407,6 +408,80 @@ class CompiledValueMappingTest {
     var output = new ArrayKeyScanner(null, null, null);
     assertTrue(computation.execute(Map.of("self", output), null, scope));
     assertEquals(java.util.Collections.nCopies(3, matchesHigh ? high : null), output.written);
+  }
+
+  @Test
+  void transportedRestrictionSelectsOriginalIdentitiesOncePerDistinctValue() throws Exception {
+    var reasoner = mock(Reasoner.class);
+    var scope = mock(ContextScope.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    var requested = mock(Concept.class);
+    when(requested.getUrn()).thenReturn("LAND:Trees");
+    when(requested.is(SemanticType.AUTHORITY_IDENTITY)).thenReturn(true);
+    var observable = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    var type = mock(Concept.class);
+    when(observable.getSemantics()).thenReturn(type);
+    when(reasoner.describedType(type)).thenReturn(requested);
+    var forest = mock(Concept.class);
+    var urban = mock(Concept.class);
+    when(forest.getUrn()).thenReturn("LAND:311");
+    when(urban.getUrn()).thenReturn("LAND:111");
+    when(reasoner.resolveConcept("LAND:311")).thenReturn(forest);
+    when(reasoner.resolveConcept("LAND:111")).thenReturn(urban);
+    when(reasoner.is(forest, requested)).thenReturn(true);
+    var codes = new CodelistImpl();
+    codes.setUrn("test:corine");
+    for (long key : new long[] {1, 111, 23, 311, 1}) {
+      String id = key == 23 || key == 311 || codes.getEntries().size() == 4 ? "LAND:311" : "LAND:111";
+      codes.getEntries().add(new CodelistImpl.Entry("legend", key, concept(id), id, key > 100));
+    }
+    var call = new ServiceCallImpl(RuntimeService.CoreFunctor.LUT_RESOLVER.getServiceCallName(),
+        "accordingTo", "legend", "codelist", codes,
+        CompiledValueMapping.REQUESTED_CATEGORY, requested.getUrn());
+    var json = org.integratedmodelling.common.data.jackson.JacksonConfiguration.newObjectMapper();
+    var restored = json.readValue(json.writeValueAsBytes(call), org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    var target = (ObservationImpl) observation(Storage.Type.KEYED);
+    target.setObservable(observable);
+    var builder = ScalarComputationGroovy.builder(target, scope, mock(Actuator.class), Map.of());
+    assertTrue(builder.add(restored));
+    var executable = builder.build();
+    assertNotNull(executable, target.getNotifications().toString());
+    var out = new ArrayKeyScanner(new Concept[8]);
+    assertTrue(executable.execute(Map.of("self", out, "__prior_self",
+        new ArrayDoubleScanner(1, 111, 23, 311, 311, 23.5, 0, Double.NaN)), null, scope));
+    assertEquals(java.util.Arrays.asList(null, null, forest, forest, forest, null, null, null), out.written);
+    org.mockito.Mockito.verify(reasoner).is(urban, requested);
+    org.mockito.Mockito.verify(reasoner).is(forest, requested);
+    var unfiltered = CompiledValueMapping.compile(codes, "legend", scope);
+    assertEquals(urban, unfiltered.lookup(new Object[] {1}, scope));
+    assertEquals(forest, unfiltered.lookup(new Object[] {311}, scope));
+    var empty = CompiledValueMapping.compile(codes, "legend", "self", scope, mock(Concept.class));
+    assertEquals(null, empty.lookup(new Object[] {311}, scope));
+    when(reasoner.describedType(type)).thenReturn(urban);
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        () -> ScalarComputationGroovy.builder(target, scope, mock(Actuator.class), Map.of()).add(restored));
+  }
+
+  @Test
+  void rejectingFirstClassificationResultDoesNotExposeAFallback() {
+    var reasoner = mock(Reasoner.class);
+    var scope = mock(ContextScope.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    var wanted = mock(Concept.class);
+    var first = mock(Concept.class);
+    var second = mock(Concept.class);
+    when(first.getUrn()).thenReturn("test:First");
+    when(second.getUrn()).thenReturn("test:Second");
+    when(reasoner.resolveConcept("test:First")).thenReturn(first);
+    when(reasoner.resolveConcept("test:Second")).thenReturn(second);
+    when(reasoner.is(second, wanted)).thenReturn(true);
+    var classification = new KimClassificationImpl();
+    classification.setClassifiers(new ArrayList<>(List.of(
+        new PairImpl<>(concept("test:First"), interval(0.0, 0.5, true, true)),
+        new PairImpl<>(concept("test:Second"), interval(0.0, 1.0, true, true)))));
+    var mapping = CompiledValueMapping.compile(classification, scope, 8, wanted);
+    assertEquals(null, mapping.lookup(new Object[] {0.25}, scope));
+    assertEquals(second, mapping.lookup(new Object[] {0.75}, scope));
   }
 
   private static Observation numericObservation() {

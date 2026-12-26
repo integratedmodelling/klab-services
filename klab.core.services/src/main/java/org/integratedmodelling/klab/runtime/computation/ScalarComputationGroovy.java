@@ -15,13 +15,16 @@ import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
+import org.integratedmodelling.klab.api.knowledge.Concept;
 import org.integratedmodelling.klab.api.knowledge.Expression;
+import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.lang.ExpressionCode;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.lang.kim.KimClassification;
 import org.integratedmodelling.klab.api.lang.kim.KimLookupTable;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
@@ -137,15 +140,26 @@ public class ScalarComputationGroovy implements ScalarComputation {
         var codelist =
             contextualizable.getParameters().get(
                 "codelist", org.integratedmodelling.klab.api.knowledge.Codelist.class);
+        Concept restriction = null;
+        if (contextualizable.getParameters().containsKey(CompiledValueMapping.REQUESTED_CATEGORY)) {
+          var expected = contextualizable.getParameters().get(
+              CompiledValueMapping.REQUESTED_CATEGORY, String.class);
+          restriction = scope.getService(Reasoner.class).describedType(target.getObservable().getSemantics());
+          if (restriction == null || !restriction.is(SemanticType.AUTHORITY_IDENTITY)
+              || restriction.is(SemanticType.NOTHING) || !restriction.getUrn().equals(expected))
+            throw new IllegalArgumentException("Classification request changed during resolution");
+        }
         if (classification != null) {
-          step.valueMapping = CompiledValueMapping.compile(classification, scope);
+          step.valueMapping = CompiledValueMapping.compile(
+              classification, scope, CompiledValueMapping.configuredCacheSize(), restriction);
         } else if (lookup != null) {
-          step.valueMapping = CompiledValueMapping.compile(lookup, scope);
+          step.valueMapping = CompiledValueMapping.compile(
+              lookup, scope, CompiledValueMapping.configuredCacheSize(), restriction);
         } else if (codelist != null) {
           String name = contextualizable.getParameters().get("mappingInput",String.class);
           step.valueMapping = CompiledValueMapping.compile(codelist,
               contextualizable.getParameters().get("accordingTo", String.class),
-              name == null ? Dataflow.SELF_ID : name, scope);
+              name == null ? Dataflow.SELF_ID : name, scope, restriction);
           if (name != null) {
             var palette = contextualizable.getParameters().get("mappingPalette",String.class);
             var key = org.integratedmodelling.klab.api.services.resources.MappingProjection.PALETTE;

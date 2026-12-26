@@ -5,6 +5,7 @@ import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.data.mediation.classification.*;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.lang.KlabLanguage;
+import org.integratedmodelling.klab.api.services.Authority;
 import org.integratedmodelling.klab.api.services.Reasoner;
 
 /**
@@ -123,22 +124,32 @@ final class ConceptDataKey implements DataKey {
   private Concept validateTerm(String urn) {
     if (urn == null || rejected.contains(urn)) throw invalid(urn);
     var canonical = reasoner.resolveConcept(urn);
-    if (canonical == null
-        || !urn.equals(canonical.getUrn())
-        || canonical.isAbstract()
-        || canonical.isGeneric()
-        || canonical.is(SemanticType.NOTHING)
-        || canonical.getUrn().equals(target.getUrn())
-        || !reasoner.is(canonical, target)) {
+    if (!accepts(reasoner, target, urn, canonical)) {
       rejected.add(urn);
       throw invalid(urn);
     }
     return canonical;
   }
 
+  /** Both local and imported dictionaries validate the Reasoner's canonical value. */
+  static boolean accepts(Reasoner reasoner, Concept target, String urn, Concept canonical) {
+    if (canonical == null || !urn.equals(canonical.getUrn()) || canonical.isAbstract()
+        || canonical.isGeneric() || canonical.is(SemanticType.NOTHING)) return false;
+    // A concrete authority category can itself be the requested class. Ordinary
+    // classification roots still require a strict subclass. Never trust a source flag.
+    if (urn.equals(target.getUrn())
+        && (!target.is(SemanticType.AUTHORITY_IDENTITY)
+            || !canonical.is(SemanticType.AUTHORITY_IDENTITY)
+            || !canonical.is(SemanticType.IDENTITY)
+            || canonical.isCollective() || canonical.getQualifier() != null
+            || !Authority.HierarchyStatus.COMPLETE.name().equals(
+                canonical.getMetadata().get(Authority.HIERARCHY_STATUS)))) return false;
+    return reasoner.is(canonical, target);
+  }
+
   private IllegalArgumentException invalid(String urn) {
     return new IllegalArgumentException(
-        "Keyed value " + urn + " must be a concrete subclass of " + target.getUrn());
+        "Keyed value " + urn + " must be a concrete category of " + target.getUrn());
   }
 
   synchronized void restore(KeyedData.Dictionary dictionary) {

@@ -2199,6 +2199,8 @@ public class ResolutionCompiler {
           org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE)
           && (!filter.test(model) || !candidateSpaceMatches(model, scale)));
     }
+    if (observable.is(SemanticType.CLASS) && !ret.isEmpty())
+      ret.removeIf(ClassificationProjection.supported(observable, scope).negate());
     matchedModels += ret.size();
     // Catalog PREPARABLE results have no executable/ranking grant. Preserve the original
     // source snapshot while the existing Runtime path prepares components/resources under

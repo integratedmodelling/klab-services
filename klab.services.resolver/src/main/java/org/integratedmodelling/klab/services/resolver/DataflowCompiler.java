@@ -772,9 +772,12 @@ public class DataflowCompiler {
             .getOccurrenceSchedules()
             .put(observationActuator.getComputation().size(), occurrenceSchedule);
       }
-      observationActuator
-          .getComputation()
-          .add(adaptContextualizer(contextualizer, overriddenParameters, model));
+      var compiledCall = adaptContextualizer(contextualizer, overriddenParameters, model);
+      if (observation != null && stage == model.getComputation().size() - 1) {
+        compiledCall = ClassificationProjection.bind(
+            compiledCall, model, observation.getObservable(), scope);
+      }
+      observationActuator.getComputation().add(compiledCall);
       stage++;
     }
 

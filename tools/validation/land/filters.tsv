@@ -1,0 +1,50 @@
+request	accepted	codes	2000	2006	2012	2018	membership	resolveConcept
+DEP-AgriculturalMosaic	1	[242]	0	4	0	0	44	44
+DEP-ArtificialChange	1	[133]	10	12	0	0	44	44
+DEP-ArtificialSurface	5	[111, 112, 121, 123, 124]	2440	3994	2453	2453	44	44
+DEP-BarrierEnclosedWater	1	[521]	0	0	0	0	44	44
+DEP-BroadleavedTrees	1	[311]	0	0	0	0	44	44
+DEP-ConiferTrees	1	[312]	0	0	0	0	44	44
+DEP-CropParcels	5	[211, 212, 221, 222, 223]	0	0	0	0	44	44
+DEP-Cropland	6	[211, 212, 213, 221, 222, 223]	0	0	0	0	44	44
+DEP-Cryptogams	0	[]	0	0	0	0	44	44
+DEP-DenseTallTrees	0	[]	0	0	0	0	44	44
+DEP-DominantTrees	3	[311, 312, 313]	0	0	0	0	44	44
+DEP-ExposedMineral	2	[331, 332]	0	0	0	0	44	44
+DEP-FarmAndNaturalMosaic	1	[243]	19	43	19	19	44	44
+DEP-FloodExposureCycle	2	[213, 423]	0	0	0	0	44	44
+DEP-Graminoids	1	[231]	0	0	0	0	44	44
+DEP-HerbaceousCover	3	[231, 321, 411]	0	0	0	0	44	44
+DEP-ImpoundedWater	1	[422]	0	0	0	0	44	44
+DEP-LowVegetationMineral	2	[331, 332]	0	0	0	0	44	44
+DEP-MaterialCut	1	[131]	0	0	0	0	44	44
+DEP-MixedCropParcel	1	[241]	0	0	0	0	44	44
+DEP-NaturalHerbs	1	[321]	0	0	0	0	44	44
+DEP-NaturalShrubs	0	[]	0	0	0	0	44	44
+DEP-NaturalVegetation	1	[321]	0	0	0	0	44	44
+DEP-Peat	1	[412]	0	0	0	0	44	44
+DEP-PerennialCropParcels	3	[221, 222, 223]	0	0	0	0	44	44
+DEP-PerennialSnowOrIce	1	[335]	0	0	0	0	44	44
+DEP-PermanentInundation	0	[]	0	0	0	0	44	44
+DEP-PersistentWaterBody	1	[512]	0	0	0	0	44	44
+DEP-RecreationSite	1	[142]	129	231	129	129	44	44
+DEP-ResidentialSealing	2	[111, 112]	1706	2846	1719	1719	44	44
+DEP-SaltTolerantVegetation	1	[421]	0	0	0	0	44	44
+DEP-SealedSurface	2	[111, 112]	1706	2846	1719	1719	44	44
+DEP-Shrubs	2	[322, 323]	0	0	0	0	44	44
+DEP-SnowOrIce	1	[335]	0	0	0	0	44	44
+DEP-Structures	2	[123, 124]	59	103	59	59	44	44
+DEP-SurfaceWater	2	[512, 523]	0	0	0	0	44	44
+DEP-TidalExposureCycle	1	[423]	0	0	0	0	44	44
+DEP-TransportNetwork	1	[122]	68	97	68	68	44	44
+DEP-Trees	3	[311, 312, 313]	0	0	0	0	44	44
+DEP-TreesAboveFarms	1	[244]	0	0	0	0	44	44
+DEP-TreesAtLeast10	0	[]	0	0	0	0	44	44
+DEP-Vegetation	11	[141, 231, 311, 312, 313, 321, 322, 323, 333, 411, 421]	71	108	68	68	44	44
+DEP-WasteAccumulation	1	[132]	0	0	0	0	44	44
+DEP-WaterChannel	2	[511, 522]	177	268	177	177	44	44
+DEP-WetGround	2	[213, 411]	0	0	0	0	44	44
+DEP-WetHerbaceousCover	1	[411]	0	0	0	0	44	44
+DEP-WoodyChange	2	[324, 334]	0	0	0	0	44	44
+DEP-WoodyCover	5	[311, 312, 313, 322, 323]	0	0	0	0	44	44
+ROOT	44	[111, 112, 121, 122, 123, 124, 131, 132, 133, 141, 142, 211, 212, 213, 221, 222, 223, 231, 241, 242, 243, 244, 311, 312, 313, 321, 322, 323, 324, 331, 332, 333, 334, 335, 411, 412, 421, 422, 423, 511, 512, 521, 522, 523]	2914	4757	2914	2914	0	44

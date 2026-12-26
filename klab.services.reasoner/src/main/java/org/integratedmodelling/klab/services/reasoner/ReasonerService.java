@@ -2849,6 +2849,29 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
       return ret;
     }
 
+    if (base.is(SemanticType.CLASS) && !concept.isCollective() && concept.getQualifier() == null
+        && authorityIdentityResolver != null) {
+      // Only a direct single classification operand can be filtered at execution.
+      // Keep the declared bearer, including its absence. Do not combine this
+      // widening with the ordinary generalization of the bearer below.
+      var operands = owl.getDirectRestrictedClasses(base, owl.getProperty(NS.DESCRIBES_OBSERVABLE_PROPERTY));
+      if (operands.size() == 1) {
+        var root = authorityIdentityResolver.classificationRoot(operands.iterator().next());
+        if (root != null) {
+          var classification = owl.makeType(root);
+          if (inherent == null) ret.add(classification);
+          else {
+            var builder = SemanticsBuilder.create(classification, this, serviceScope());
+            builder.of(inherent);
+            if (candidates == null || builder.canBuildResolutionHead(candidates)) {
+              var head = builder.buildConcept();
+              if (!head.is(SemanticType.NOTHING)) ret.add(head);
+            }
+          }
+        }
+      }
+    }
+
     if (inherent != null) {
       for (var parent : allParents(inherent.singular())) {
         var builder = SemanticsBuilder.create(base, this, serviceScope());

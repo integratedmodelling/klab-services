@@ -1,0 +1,227 @@
+{
+  "purpose": "CORINE discovery and class selection in a local candidate. No running service deployment.",
+  "date": "2026-12-26",
+  "sourceRevisions": {
+    "klab-services": "b541d6a24d842e04437bed422e5c5347884a8729",
+    "imp.data.land.eu": "a41fdc34ee3fea2cac73654ecb6d2d937dcf9008",
+    "imod": "a2306af3ee7fa7db28030f8a9dfd58497194d362",
+    "klab.authority.land": "d0a7faa06ba62a39d0181091968bc17f581857aa"
+  },
+  "localServicesSHA256": {
+    "klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/computation/CompiledValueMapping.java": "99f81c3edb65ac272a4119053afdaa733a23f01e27cf5c7aaf95bc9c01486df0",
+    "klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/computation/ScalarComputationGroovy.java": "073b6d054f1feee489c6aabd1ca39c298825587a5ca5553b5b12ad708d62ff6b",
+    "klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/ConceptDataKey.java": "d53760956fd94ea1907efe3113a86be53d68699d5b2ce1be6131609f1f734184",
+    "klab.core.services/src/main/java/org/integratedmodelling/klab/runtime/storage/ResourceConcepts.java": "2ea8072756238860573df2c7bf60b98a7aa90098eba439fb888867d643aea7f2",
+    "klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/computation/CompiledValueMappingTest.java": "64b0621f1ab4e51575e40fcf2a44af7b92a312d1090848e71e1bcba340dd4c5a",
+    "klab.core.services/src/test/java/org/integratedmodelling/klab/runtime/storage/KeyedStorageTest.java": "0c9e89e167c9039e02093e93c229bb90a457080ccd7a8083fb1bd458d39fb74a",
+    "klab.services.reasoner/src/main/java/org/integratedmodelling/klab/services/reasoner/ReasonerService.java": "823bd393d17cfd8a41e3c90ef9e2598284f22e028610699f8d28bd9607288869",
+    "klab.services.reasoner/src/main/java/org/integratedmodelling/klab/services/reasoner/internal/AuthorityIdentityResolver.java": "7a067f20fba4d7a55f743cdce5cd8bbefc94cae3199047bc2d4f41560dd28865",
+    "klab.services.reasoner/src/test/java/org/integratedmodelling/klab/services/reasoner/ResolutionCandidatesTest.java": "35f611cccbfe12e4a2c389c510097f2ce8df044b3d42f9cf21389b1a0cdf15b6",
+    "klab.services.reasoner/src/test/java/org/integratedmodelling/klab/services/reasoner/owl/AuthorityLexicalRootTest.java": "918950909ac26ff3419aff4419e5aa2ef38750252d7c0e815c8c3906c55665ed",
+    "klab.services.resolver/src/main/java/org/integratedmodelling/klab/services/resolver/DataflowCompiler.java": "840e50620d6cd808bd10ad00de31ada99cd01b78c7641c0a611a6a34ae09a759",
+    "klab.services.resolver/src/main/java/org/integratedmodelling/klab/services/resolver/ResolutionCompiler.java": "9d4cd570a33e0da7b3ad5df840fca52fea33e23b1c40515ca6effe5a60ba75e4",
+    "klab.services.resolver/src/main/java/org/integratedmodelling/klab/services/resolver/ClassificationProjection.java": "71675e0f744f3998c5d7cf7de51ecc75231ec91328024f2b0e0534d442fc771a",
+    "klab.services.resolver/src/test/java/org/integratedmodelling/klab/services/resolver/ClassificationProjectionTest.java": "713e85ab908ed71e71de7d082d0dd831c3900d9daa4a3a5ba4dd6b0f4f64ab15"
+  },
+  "fixture": {
+    "projectTestSHA256": "2c650cf90979ff99dde9f3c6035f3cf3183c4d6ec1a2ae14195ce9badbc0a127",
+    "source": {
+      "corine.kim": "21f5f982fbf12b7c60c56a32269560ad2895092633708ebd4faf7677bc142490",
+      "mapping.json": "3d0d39cdc5170665201c0254c34bac7b5d6025b6de3a87b096d9072c62039819",
+      "published.json": "40a87044bcc56e55f18dc5a02101aad3fcd87492da681215ef214416f7eb57e1",
+      "coverage.tsv": "70438768299595c534a63137a276b9c83b2be5a3abe0959786c6e49c190c112c",
+      "mapped-discovery.tsv": "0b25577425e4b25f6f9c706d1771ec449b545075212616837dc8a6e5f5491495",
+      "2000.tif": "7a86dc0d9ae3fd5deabe90eb24666b426f66c4d816948ca75da9af7ca8d9935c",
+      "2006.tif": "3d8c28b9500db974f1425ce0529230b969a5533806172ad4a40521c842385687",
+      "2012.tif": "82eb6231351b744ce3e89e302060312029fce5d63f13065a48c116212282b931",
+      "2018.tif": "82eb6231351b744ce3e89e302060312029fce5d63f13065a48c116212282b931"
+    },
+    "legendRevision": "571f60388c4d02f63d9f21ee8f455a6d0ebdb1dd771b7f3e8f45d010acc3801c",
+    "remoteRecheck": "Resources revision and four WCS class-count reports matched the previous capture byte for byte.",
+    "ontologySHA256": "97d63d4a92a87d3063f14a537de58fe5d99146729665d538b8979181b169e9eb",
+    "providerSHA256": "9d5eed201afe82e347e1b05b7fec048cf5c3e9db8dd6c2fd41fb630c17ec2f53",
+    "aliasCommit": "7f0bc9e76457e2f8e3eb3a48e0d9a9b8dcba8941"
+  },
+  "classificationControl": {
+    "orderedCells": 19600,
+    "unchangedFromStage8": true,
+    "strictGatePassed": true,
+    "matrixSHA256": "029283ea13c95f7509cf11f6bf721a8884369a0767378878a527671ba22b5646"
+  },
+  "checks": {
+    "modulesCompiled": 9,
+    "standaloneJUnit": {
+      "selectedClasses": 14,
+      "passed": 171,
+      "skipped": [
+        "mappingScale",
+        "resourceScale"
+      ],
+      "failed": 0
+    },
+    "surefireRerun": "Passed 12 suites after transient classpath failure. Both additional Reasoner classes passed in standalone JUnit."
+  },
+  "installation": "Installed producer passed. The installed stack returned an empty observation with errors for SealedSurface after the first four project checks passed. The deployment has not been upgraded.",
+  "candidate": {
+    "discovery": {
+      "bareSharedPreviouslyChecked": [
+        "ArtificialSurface",
+        "DominantTrees",
+        "HerbaceousCover",
+        "Trees",
+        "Vegetation"
+      ],
+      "previousKeysMatched": 0,
+      "nowKeysMatched": 5,
+      "acceptedBareShared": 48,
+      "genericRetained": true,
+      "rejectedContextMismatches": [
+        "ROOT.location",
+        "Trees.location"
+      ],
+      "indexCallsPerWarmPass": {
+        "concepts": 161,
+        "heads": 51
+      },
+      "indexWarmMedianNs": 40861600,
+      "indexWarmNs": [
+        54038800,
+        40861600,
+        39364800,
+        28710900,
+        49501000
+      ]
+    },
+    "resultChecks": {
+      "pixelMisses": 618193,
+      "samples": 13499,
+      "pixelHits": 29759,
+      "officialAdmitted": 89,
+      "repeatedGridKeys": 44,
+      "noCorineSupplier": 5
+    },
+    "withNoCorineSupplier": [
+      "Cryptogams",
+      "DenseTallTrees",
+      "NaturalShrubs",
+      "PermanentInundation",
+      "TreesAtLeast10"
+    ],
+    "benchmarkDescription": "One warm-up and five measured runs for 51 coarse lookups and each compile/scan pair. Calls counted on the Reasoner interface. Compilation and pixel scans measured separately in nanoseconds. Contended developer machine, no performance guarantee.",
+    "benchmark": {
+      "DEP-ArtificialSurface": {
+        "executeNs": [
+          18348000,
+          4051900,
+          3029700,
+          4646800,
+          4098100
+        ],
+        "membership": 44,
+        "resolveConcept": 44,
+        "medianCompileNs": 59304200,
+        "compileNs": [
+          62892900,
+          59938100,
+          59304200,
+          59238600,
+          58210800
+        ],
+        "matches": 11340,
+        "medianExecuteNs": 4098100
+      },
+      "DEP-Trees": {
+        "executeNs": [
+          3757700,
+          4883400,
+          3187600,
+          7724300,
+          8978200
+        ],
+        "membership": 44,
+        "resolveConcept": 44,
+        "medianCompileNs": 57227800,
+        "compileNs": [
+          57159100,
+          55204100,
+          57227800,
+          69581800,
+          91044200
+        ],
+        "matches": 0,
+        "medianExecuteNs": 4883400
+      },
+      "ROOT": {
+        "executeNs": [
+          4174900,
+          3001100,
+          4794500,
+          4584300,
+          4440300
+        ],
+        "membership": 0,
+        "resolveConcept": 44,
+        "medianCompileNs": 305300,
+        "compileNs": [
+          305300,
+          301400,
+          190600,
+          405400,
+          402900
+        ],
+        "matches": 13499,
+        "medianExecuteNs": 4440300
+      }
+    },
+    "generatedScan": {
+      "inputsPerRequest": 3002,
+      "composition": "88 legend keys and 2,914 2018 Lyon cells, compared to original canonical source identities or no data.",
+      "matchesIncludingLegendKeys": {
+        "DEP-ArtificialSurface": 2463,
+        "DEP-RecreationSite": 131,
+        "DEP-SealedSurface": 1723,
+        "DEP-Trees": 6,
+        "DEP-WasteAccumulation": 2,
+        "ROOT": 3002
+      }
+    },
+    "actor": {
+      "producer": {
+        "output": "type of land:LandCover",
+        "model": "data.land.eu.corine.corine_accounting-categorizer",
+        "operations": 2
+      },
+      "knowledgeRevision": 2,
+      "repositoryRevision": "26e8a601b86cd0472af3a5f376ad332f1c1ff6fd2cbbff5394b7077699141391",
+      "checks": {
+        "all expected documents adapted": true,
+        "staged candidate jar sha": true,
+        "7 repository revisions": true,
+        "5 configured snapshots": true,
+        "candidate passes persistent validation": true,
+        "supported TAXA": true,
+        "supported CHEM": true,
+        "supported ECOSYSTEM": true,
+        "supported WRB": true,
+        "supported UN.M49": true,
+        "supported UN.ICC": true,
+        "supported LAND": true,
+        "bean VALID": true,
+        "logical VALID": true,
+        "OWL consistent": true,
+        "zero unsatisfiable named classes": true,
+        "classification replay complete": true,
+        "zero network attempts": true
+      },
+      "diagnostics": [],
+      "unsatisfiable": [],
+      "portableProbe": true
+    },
+    "reportSHA256": "57e16672c65e20a32a7439ec26f46be7f524b4f0d35ef546eb9fbb5c12801377"
+  },
+  "evidenceSHA256": {
+    "CorineClassificationChecks.java": "ff5dfc1f590366a72d22f902e0eb0564bb633a4db35f52308167c728f5f78f64",
+    "discovery.tsv": "3d8e98bede3d3edd1381ea2e0a00f80be216b09074fda64a9885d962b0e5e4a7",
+    "filters.tsv": "9761c1afebcbffb729db406fcef5a543cb399bca4d046098c1ac7b62cba23e20"
+  }
+}

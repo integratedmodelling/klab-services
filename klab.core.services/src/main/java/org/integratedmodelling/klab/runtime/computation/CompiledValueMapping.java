@@ -23,6 +23,8 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 /** Immutable, thread-safe executable form of a transported classification or lookup table. */
 public final class CompiledValueMapping {
 
+  /** Set on a private copy of the final mapping call when resolving a broader classification. */
+  public static final String REQUESTED_CATEGORY = "requestedCategory";
   public static final String CACHE_SIZE_PROPERTY = "klab.runtime.valueMapping.cache.maxSize";
   public static final long DEFAULT_CACHE_SIZE = 16_384;
   private static final int NO_MATCH = -1;
@@ -95,8 +97,13 @@ public final class CompiledValueMapping {
 
   static CompiledValueMapping compile(
       KimClassification classification, ContextScope scope, long cacheSize) {
+    return compile(classification, scope, cacheSize, null);
+  }
+
+  static CompiledValueMapping compile(
+      KimClassification classification, ContextScope scope, long cacheSize, Concept restriction) {
     Objects.requireNonNull(classification, "classification");
-    var compiler = new Compiler(scope, List.of("self"));
+    var compiler = new Compiler(scope, List.of("self"), restriction);
     var rules = new ArrayList<Rule>();
     for (var pair : classification.getClassifiers()) {
       rules.add(
@@ -120,10 +127,16 @@ public final class CompiledValueMapping {
   /** Exact signed keys. Going through the tuple cache would alias adjacent longs above 2^53. */
   public static CompiledValueMapping compile(
       Codelist codelist, String authorityId, String input, ContextScope scope) {
+    return compile(codelist, authorityId, input, scope, null);
+  }
+
+  /** Keep original source values that supply the requested category. Rejected keys yield no data. */
+  public static CompiledValueMapping compile(
+      Codelist codelist, String authorityId, String input, ContextScope scope, Concept restriction) {
     Objects.requireNonNull(codelist, "codelist");
     if (authorityId == null || authorityId.isBlank())
       throw new KlabIllegalArgumentException("A codelist authority is required");
-    var compiler = new Compiler(scope, List.of(input));
+    var compiler = new Compiler(scope, List.of(input), restriction);
     var concepts = new java.util.HashMap<String,Concept>();
     var index = new java.util.HashMap<Long,Concept>();
     java.util.function.BiConsumer<Object,Object> add = (code, value) -> {
@@ -142,10 +155,17 @@ public final class CompiledValueMapping {
       for (var code : codelist.codes(authorityId)) add.accept(code,codelist.value(authorityId,code));
     }
     if (index.isEmpty()) throw new KlabIllegalArgumentException("No codes for " + authorityId);
+    // Select after putIfAbsent. Removing a failed first row must not expose a later duplicate.
+    if (restriction != null) index.values().removeIf(value -> !compiler.accepts(value));
     return new CompiledValueMapping(input,index);
   }
 
   static CompiledValueMapping compile(KimLookupTable lookup, ContextScope scope, long cacheSize) {
+    return compile(lookup, scope, cacheSize, null);
+  }
+
+  static CompiledValueMapping compile(
+      KimLookupTable lookup, ContextScope scope, long cacheSize, Concept restriction) {
     Objects.requireNonNull(lookup, "lookup");
     var names = new ArrayList<String>();
     var columns = new ArrayList<Integer>();
@@ -164,7 +184,7 @@ public final class CompiledValueMapping {
       names.add(argument.id);
       columns.add(i);
     }
-    var compiler = new Compiler(scope, names);
+    var compiler = new Compiler(scope, names, restriction);
     var rules = new ArrayList<Rule>();
     if (lookup.isTwoWay()) {
       if (names.size() != 2 || rowDimension < 0 || columnDimension < 0) {
@@ -244,7 +264,7 @@ public final class CompiledValueMapping {
     return NO_MATCH;
   }
 
-  private static long configuredCacheSize() {
+  static long configuredCacheSize() {
     return Math.max(0, Long.getLong(CACHE_SIZE_PROPERTY, DEFAULT_CACHE_SIZE));
   }
 
@@ -253,7 +273,12 @@ public final class CompiledValueMapping {
     private final Reasoner reasoner;
     private final List<String> inputNames;
 
-    private Compiler(ContextScope scope, List<String> inputNames) {
+    private final Concept restriction;
+    private final java.util.Map<String, Boolean> membership;
+
+    private Compiler(ContextScope scope, List<String> inputNames, Concept restriction) {
+      this.restriction = restriction;
+      this.membership = restriction == null ? null : new java.util.HashMap<>();
       this.scope = scope;
       this.reasoner = scope == null ? null : scope.getService(Reasoner.class);
       this.inputNames = inputNames;
@@ -337,13 +362,30 @@ public final class CompiledValueMapping {
           : matcher;
     }
 
+    // Local to this compilation and its admission snapshot. No cross-user, cross-generation
+    // or per-pixel semantic calls. Input classifiers still use the original unrestricted terms.
+    private boolean accepts(Concept candidate) {
+      return restriction == null || membership.computeIfAbsent(candidate.getUrn(),
+          ignored -> reasoner(scope).is(candidate, restriction));
+    }
+
+    private Result constant(Object value) {
+      if (restriction != null && value != null) {
+        if (!(value instanceof Concept concept))
+          throw new KlabIllegalArgumentException("Expected a concept in a restricted classification");
+        if (!accepts(concept)) return (inputs, context) -> null;
+      }
+      return (inputs, context) -> value;
+    }
+
     private Result resultForConcept(KimConcept concept) {
-      Concept resolved = resolve(concept);
-      return (inputs, context) -> resolved;
+      return constant(resolve(concept));
     }
 
     private Result result(KimClassifier classifier) {
       if (classifier.getExpressionMatch() != null) {
+        if (restriction != null)
+          throw new KlabIllegalArgumentException("A restricted lookup requires fixed concept results");
         Expression expression =
             new GroovyProcessor()
                 .analyze(
@@ -360,8 +402,7 @@ public final class CompiledValueMapping {
           return expression.eval(context, parameters);
         };
       }
-      Object value = literal(classifier);
-      return (inputs, context) -> value;
+      return constant(literal(classifier));
     }
 
     private Object literal(KimClassifier classifier) {

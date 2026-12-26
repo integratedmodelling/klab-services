@@ -82,11 +82,53 @@ class AuthorityLexicalRootTest {
 
   static ReasonerService service(OWL owl, AuthorityIdentityResolver resolver) throws Exception {
     var service = mock(ReasonerService.class, CALLS_REAL_METHODS);
-    for (var entry : Map.of("owl", (Object) owl, "authorityIdentityResolver", resolver).entrySet()) {
+    // CALLS_REAL_METHODS omits instance initializers. Keep the same empty
+    // declaration and bootstrap state as a newly loaded Reasoner.
+    for (var entry : Map.of("owl", (Object) owl, "authorityIdentityResolver", resolver,
+        "enclosedPredicateRoots", new java.util.concurrent.ConcurrentHashMap<>(),
+        "bootstrapSnapshots", Map.of()).entrySet()) {
       var field = ReasonerService.class.getDeclaredField(entry.getKey());
       field.setAccessible(true); field.set(service, entry.getValue());
     }
     return service;
+  }
+
+  @Test void onlyAdmittedExecutableRulesCanUseTheConfiguredClassificationRoot() throws Exception {
+    for (String mode : List.of("ENTRY_ONLY", "RULES")) {
+      var t = new Fixture();
+      t.bindings.clear();
+      var parameters = new HashMap<>(t.request.parameters());
+      parameters.put("mode", mode);
+      t.bindings.configure(new Authority.ConfigurationRequest(
+          "worldview", "TAXA", "biology:Species", parameters), t.provider);
+      var complete = identity("Cat", false);
+      when(t.provider.resolveIdentity("bridge", "Cat")).thenReturn(complete);
+      var cat = t.cat();
+      assertNull(t.resolver.classificationRoot(t.anchor));
+      assertNull(t.resolver.classificationRoot(cat.collective()));
+      assertNull(new AuthorityIdentityResolver(t.owl, t.bindings).classificationRoot(cat),
+          "An ontology retained for replay is insufficient without live admission");
+      clearInvocations(t.provider);
+      if (mode.equals("ENTRY_ONLY")) {
+        assertNull(t.resolver.classificationRoot(cat));
+        verifyNoInteractions(t.provider);
+      } else {
+        when(t.provider.subsumption("bridge", "Cat", "Cat"))
+            .thenThrow(new IllegalStateException("temporarily unavailable"))
+            .thenReturn(Authority.Subsumption.UNSUPPORTED, Authority.Subsumption.UNKNOWN,
+                Authority.Subsumption.INCOMPATIBLE, Authority.Subsumption.SUBSUMES);
+        assertThrows(IllegalStateException.class, () -> t.resolver.classificationRoot(cat));
+        assertNull(t.resolver.classificationRoot(cat));
+        assertNull(t.resolver.classificationRoot(cat));
+        assertNull(t.resolver.classificationRoot(cat));
+        assertSame(t.anchor, t.resolver.classificationRoot(cat));
+        var negated = new ConceptImpl((ConceptImpl) cat);
+        negated.getMetadata().put(CoreOntology.NS.IS_NEGATION_OF, cat.getUrn());
+        assertNull(t.resolver.classificationRoot(negated));
+        t.bindings.clear();
+        assertNull(t.resolver.classificationRoot(cat));
+      }
+    }
   }
 
   @Test void explicitBindingWinsOverNestedAndMappedParentsWithoutExpandingHierarchy() throws Exception {

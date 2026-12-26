@@ -192,6 +192,34 @@ public final class AuthorityIdentityResolver {
         ? reference : null;
   }
 
+  /**
+   * A general classification model can supply values for a single admitted rule. An
+   * ENTRY_ONLY binding, a copied namespace, or a lexical boundary alone is insufficient.
+   * Check the current binding and the provider's strict operation once per cold head,
+   * without walking the catalog or resolving any more identities.
+   */
+  public synchronized Concept classificationRoot(Concept identity) {
+    if (identity == null || !identity.is(SemanticType.AUTHORITY_IDENTITY)
+        || !identity.is(SemanticType.IDENTITY) || identity.isCollective()
+        || identity.getQualifier() != null || identity.is(SemanticType.NOTHING)
+        || identity.getMetadata().get(CoreOntology.NS.IS_NEGATION_OF) != null) return null;
+    var reference = references.get(identity.getUrn());
+    if (reference == null) return null;
+    var binding = bindings.get(reference[0]);
+    if (binding == null || !"RULES".equals(binding.request().parameters().get("mode"))) return null;
+    var active = resolved.get(binding);
+    var admitted = active == null ? null : active.get(reference[1]);
+    if (admitted == null || !admitted.getUrn().equals(identity.getUrn())
+        || !Authority.HierarchyStatus.COMPLETE.name().equals(
+            admitted.getMetadata().get(Authority.HIERARCHY_STATUS))) return null;
+    var root = lexicalRoot(identity);
+    if (root == null) return null;
+    // A provider failure must escape the head-cache loader so a later lookup
+    // can retry. Only a completed proof admits the general classification.
+    return binding.provider().subsumption(binding.id(), reference[1], reference[1])
+        == Authority.Subsumption.SUBSUMES ? root : null;
+  }
+
   /** Explicit parent inspection or authority-to-authority subsumption may request enrichment. */
   public synchronized void ensureHierarchy(Concept concept) {
     concept = concept.singular();

@@ -33,6 +33,59 @@ class ResolutionCandidatesTest {
     verify(reasoner).matchingResolutionHeads(requested, Set.of("test:General", "test:Unrelated"));
   }
 
+  @Test void ruleClassificationsDiscoverOneRootWithTheSameContextAndCacheTheExpansion() throws Exception {
+    var reasoner = reasoner();
+    var owl = mock(org.integratedmodelling.klab.services.reasoner.owl.OWL.class);
+    var identities = mock(org.integratedmodelling.klab.services.reasoner.internal.AuthorityIdentityResolver.class);
+    for (var entry : java.util.Map.of("owl", (Object) owl, "authorityIdentityResolver", identities).entrySet()) {
+      var field = ReasonerService.class.getDeclaredField(entry.getKey());
+      field.setAccessible(true);
+      field.set(reasoner, entry.getValue());
+    }
+    var rule = concept("MAP:[Trees]", SemanticType.AUTHORITY_IDENTITY);
+    rule.getType().add(SemanticType.IDENTITY);
+    var root = concept("cover:Cover", SemanticType.IDENTITY);
+    var place = concept("earth:Location", SemanticType.SUBJECT);
+    var request = concept("type of MAP:[Trees]", SemanticType.CLASS);
+    var offered = concept("type of cover:Cover", SemanticType.CLASS);
+    var located = concept(request.getUrn() + " of earth:Location", SemanticType.CLASS);
+    var locatedRoot = concept(offered.getUrn() + " of earth:Location", SemanticType.CLASS);
+    doReturn(null).when(reasoner).serviceScope();
+    doReturn(null).when(reasoner).directInherent(request);
+    doReturn(place).when(reasoner).directInherent(located);
+    doReturn(List.of()).when(reasoner).allParents(place);
+    when(owl.getDirectRestrictedClasses(eq(request), any())).thenReturn(Set.of(rule));
+    when(identities.classificationRoot(rule)).thenReturn(root);
+    when(owl.makeType(root)).thenReturn(offered);
+    var stripping = mock(SemanticsBuilder.class, RETURNS_SELF);
+    var restoring = mock(SemanticsBuilder.class, RETURNS_SELF);
+    when(stripping.buildConcept()).thenReturn(request);
+    when(restoring.buildConcept()).thenReturn(locatedRoot);
+    when(restoring.canBuildResolutionHead(any())).thenReturn(true);
+    try (var builders = mockStatic(SemanticsBuilder.class)) {
+      builders.when(() -> SemanticsBuilder.create(request, reasoner, null)).thenReturn(stripping);
+      builders.when(() -> SemanticsBuilder.create(located, reasoner, null)).thenReturn(stripping);
+      builders.when(() -> SemanticsBuilder.create(offered, reasoner, null)).thenReturn(restoring);
+      var both = Set.of(offered.getUrn(), locatedRoot.getUrn());
+      for (int repeat = 0; repeat < 13; repeat++) {
+        assertEquals(Set.of(request, offered), Set.copyOf(reasoner.resolving(request)));
+        assertEquals(Set.of(offered.getUrn()), reasoner.matchingResolutionHeads(request, both));
+        assertEquals(Set.of(locatedRoot.getUrn()), reasoner.matchingResolutionHeads(located, both));
+      }
+      verify(identities, times(2)).classificationRoot(rule);
+      verify(restoring).of(place);
+      assertEquals(Set.of(located, locatedRoot), Set.copyOf(reasoner.resolving(located)));
+
+      // An active revision can withdraw a rule. Multiple operands must never
+      // choose an arbitrary classification family or reuse the earlier match.
+      when(owl.getDirectRestrictedClasses(eq(request), any())).thenReturn(Set.of(rule, root));
+      reasoner.derivedRefinementsChanged();
+      assertEquals(Set.of(), reasoner.matchingResolutionHeads(request, both));
+      assertEquals(Set.of(request), Set.copyOf(reasoner.resolving(request)));
+      verify(identities, times(3)).classificationRoot(rule);
+    }
+  }
+
   @Test void ordinaryQualityBuildsOnlyGeneralizationsThatCanMatchAnOfferedOutput() {
     var reasoner = reasoner();
     var base = concept("test:Weight", SemanticType.QUALITY);
