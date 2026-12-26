@@ -109,6 +109,34 @@ For a deployable server distribution, use `.\mvnw.cmd -Pwebui clean install` to 
 
 No release is available yet, but the artifacts are deployed as SNAPSHOTs in the Maven Central snapshot repository.
 
+### Recovering a faulty language snapshot
+
+The Resources build checks the resolved language JARs for Eclipse compiler error
+stubs, including when tests are skipped. A stub in `SemanticSyntax$ConceptData`
+can abort workspace loading as soon as an unnamed model needs a generated name.
+The build diagnostic identifies the JAR and class.
+
+Rebuild the matching `klab-languages` revision in a clean checkout with JDK 17.
+Keep the build output separate from any active IDE compilation. For an affected
+Observable JAR, run this from the language repository root.
+
+```powershell
+.\mvnw.cmd -pl org.integratedmodelling.languages.observable.target,org.integratedmodelling.languages.observable -am clean install
+```
+
+Check the rebuilt JAR before publication. With the two repositories side by
+side, run the same check from the language repository root.
+
+```powershell
+java ..\klab-services\tools\validation\CheckLanguageBinaries.java .\org.integratedmodelling.languages.observable\target\org.integratedmodelling.languages.observable-1.0.0-SNAPSHOT.jar
+```
+
+For local recovery, rebuild the services with JDK 21 and `-nsu` to keep Maven
+from refreshing the faulty snapshot. For a shared deployment, publish the
+corrected **Maven** snapshot to the repository used by CI. Updating the Eclipse
+p2 site alone leaves the service dependency unchanged. Once the new snapshot
+is available, use `-U` to refresh it when rebuilding the service images.
+
 ## Documentation
 
 - [Semantic context pack](llm/README.md): human and MCP reading paths, semantic contracts, and domain-ontology proposal reference and schema

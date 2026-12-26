@@ -10,6 +10,35 @@
     <name>k.LAB resources service</name>
     <build>
         <plugins>
+            <!-- Tycho snapshots can contain ECJ error stubs even when the JAR resolves.
+                 Check the actual language binaries before packaging, including -DskipTests builds. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.6.3</version>
+                <executions>
+                    <execution>
+                        <id>check-language-binaries</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>exec</goal></goals>
+                        <configuration>
+                            <executable>${java.home}/bin/java</executable>
+                            <arguments>
+                                <argument>${project.basedir}/../tools/validation/CheckLanguageBinaries.java</argument>
+                                <classpath>
+                                    <dependencies>
+                                        <dependency>org.integratedmodelling:org.integratedmodelling.languages.observable</dependency>
+                                        <dependency>org.integratedmodelling:org.integratedmodelling.languages.observation</dependency>
+                                        <dependency>org.integratedmodelling:org.integratedmodelling.languages.worldview</dependency>
+                                        <dependency>org.integratedmodelling:org.integratedmodelling.languages.kim</dependency>
+                                        <dependency>org.integratedmodelling:org.integratedmodelling.languages.kactors</dependency>
+                                    </dependencies>
+                                </classpath>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>com.google.cloud.tools</groupId>
                 <artifactId>jib-maven-plugin</artifactId>
