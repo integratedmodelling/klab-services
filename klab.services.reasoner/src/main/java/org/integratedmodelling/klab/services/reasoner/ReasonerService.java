@@ -107,7 +107,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 @Service
-public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin, DependencyProvider {
+public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin, DependencyProvider, AttributionPredeclaration {
 
   @Override public TwinDelegation.Kind dependencyKind() {
     return TwinDelegation.Kind.AUTHORITY;
@@ -6936,6 +6936,30 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     ret = defineBuilder(builder, ret);
     return ret.buildObservable();
   }
+
+  @Override
+  public int predeclareAttributions(List<Observable.Builder> builders) {
+    // Do not forward to a leased deployment, or write to an already sealed candidate.
+    if (!isSemanticExecution() || candidateRuntime != null || semanticContentFingerprint != null)
+      return 0;
+    var prepared = new ArrayList<SemanticsBuilder>();
+    for (var builder : builders) {
+      if (!(builder instanceof ObservableBuildStrategy strategy)
+          || strategy.getClass() != ObservableBuildStrategy.class
+          || strategy.getBaseObservable() == null || strategy.getBaseConcept() != null
+          || strategy.getOperations().size() != 1
+          || strategy.getOperations().getFirst().getType() != ObservableBuildStrategy.OperationType.WITH_TRAITS)
+        continue;
+      // Build private copies through the same replay as buildObservable. Finish resolving
+      // the syntax of every member before starting any writes to the buffering reasoner.
+      var copy = defineBuilder(strategy, createSemanticBuilder(strategy, serviceScope()));
+      if (copy instanceof SemanticsBuilder semantic) prepared.add(semantic);
+    }
+    int count = 0;
+    for (var builder : prepared) if (builder.predeclareAttribution()) count++;
+    return count;
+  }
+
 
   private Observable.Builder createSemanticBuilder(ObservableBuildStrategy builder, Scope scope) {
     // Retained semantic cycles carry transport identity separately from the actor's scope.

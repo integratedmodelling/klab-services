@@ -180,6 +180,7 @@ public final class IdentityRequirementSupport {
     private long retained = -1, hits, computations, indexBuilds, contributorBuilds;
     private BoundAxiomIndex assertedIndex;
     private List<OWLClass> contributors;
+    private List<OWLClass> evidenceOwners;
     private Boolean hasRequirements;
     private final Map<OWLClass, StructuralClosure> answers =
         new LinkedHashMap<>(32, .75f, true) {
@@ -202,6 +203,7 @@ public final class IdentityRequirementSupport {
       answers.clear();
       assertedIndex = null;
       contributors = null;
+      evidenceOwners = null;
       hasRequirements = null;
       retained = -1;
       changed();
@@ -236,6 +238,7 @@ public final class IdentityRequirementSupport {
         answers.clear();
         assertedIndex = null;
         contributors = null;
+        evidenceOwners = null;
         hasRequirements = null;
         retained = now;
       }
@@ -295,6 +298,24 @@ public final class IdentityRequirementSupport {
         contributorBuilds++;
       }
       return contributors;
+    }
+
+    // Bearer evidence includes union branches and subproperties. The structural contributors
+    // above answer a different question and cannot safely serve as this list.
+    List<OWLClass> evidenceOwners(
+        OWL owl, BoundAxiomIndex index, java.util.function.Predicate<OWLClass> contributes) {
+      if (!Thread.holdsLock(owl))
+        throw new IllegalStateException("Identity evidence requires the OWL monitor");
+      long before = prepare(owl);
+      if (assertedIndex != index)
+        throw new ConcurrentModificationException("Identity assertions changed before owner discovery");
+      if (evidenceOwners == null) {
+        var built = owl.reasonerClassSignature().stream().filter(contributes).toList();
+        if (before != prepare(owl))
+          throw new ConcurrentModificationException("Identity evidence changed during owner discovery");
+        evidenceOwners = built;
+      }
+      return evidenceOwners;
     }
 
     StructuralClosure resolve(
@@ -486,16 +507,42 @@ public final class IdentityRequirementSupport {
   }
 
   private boolean satisfiesBearer(OWLClassExpression bearer, Set<OWLClassExpression> requirements) {
-    // Prevent vacuous subclass proofs from inconsistent bearer intersections.
-    if (!owl.isSatisfiable(bearer)) return false;
     var evidence = new LinkedHashSet<OWLClassExpression>();
-    var visited = new HashSet<OWLClass>();
-    collectIdentityEvidence(bearer, evidence, visited);
-    var necessary = new LinkedHashSet<>(owl.getSuperClasses(bearer, false).getFlattened());
-    necessary.addAll(owl.getEquivalentClasses(bearer).getEntities());
-    for (var parent : necessary)
-      if (!parent.isOWLThing() && !parent.isOWLNothing())
-        collectIdentityEvidence(parent, evidence, visited);
+    synchronized (owl) {
+      // Prevent vacuous subclass proofs from inconsistent bearer intersections.
+      if (!owl.isSatisfiable(bearer)) return false;
+      var visited = new HashSet<OWLClass>();
+      var cache = owl.identityRequirementCache();
+      long generation = cache.prepare(owl);
+      var index = cache.assertedIndex(owl);
+      var properties = new HashMap<OWLObjectPropertyExpression, Boolean>();
+      collectIdentityEvidence(bearer, evidence, visited, index, properties);
+      if (owl.hasPinnedBufferingReasoner()
+          && owl.structuralReasonerIdentity() instanceof org.semanticweb.HermiT.Reasoner dl
+          && dl.getPendingChanges().isEmpty()
+          && !owl.isPrecomputed(org.semanticweb.owlapi.reasoner.InferenceType.CLASS_HIERARCHY)) {
+        // A visible named owner is a superclass or equivalent exactly when bearer <= owner.
+        // Query only owners whose full asserted walk can supply a candidate filler. Keep the
+        // actual existential proof below on the entire bearer, never on a candidate owner.
+        var owners = cache.evidenceOwners(owl, index, owner -> {
+          var found = new HashSet<OWLClassExpression>();
+          collectIdentityEvidence(owner, found, new HashSet<>(), index, properties);
+          return !found.isEmpty();
+        });
+        for (var owner : owners)
+          if (!owner.isOWLThing() && !owner.isOWLNothing() && !visited.contains(owner)
+              && entailed(bearer, owner))
+            collectIdentityEvidence(owner, evidence, visited, index, properties);
+      } else {
+        var necessary = new LinkedHashSet<>(owl.getSuperClasses(bearer, false).getFlattened());
+        necessary.addAll(owl.getEquivalentClasses(bearer).getEntities());
+        for (var parent : necessary)
+          if (!parent.isOWLThing() && !parent.isOWLNothing())
+            collectIdentityEvidence(parent, evidence, visited, index, properties);
+      }
+      if (generation != cache.prepare(owl))
+        throw new ConcurrentModificationException("Identity assertions changed during bearer discovery");
+    }
     var categories = new LinkedHashSet<Concept>();
     for (var filler : evidence)
       for (var named : filler.getClassesInSignature()) {
@@ -526,24 +573,20 @@ public final class IdentityRequirementSupport {
   }
 
   private void collectIdentityEvidence(
-      OWLClassExpression expression, Set<OWLClassExpression> evidence, Set<OWLClass> visited) {
+      OWLClassExpression expression, Set<OWLClassExpression> evidence, Set<OWLClass> visited,
+      BoundAxiomIndex index, Map<OWLObjectPropertyExpression, Boolean> properties) {
     if (expression instanceof OWLClass named) {
       if (!visited.add(named)) return;
-      for (var ontology : owl.manager.getOntologies()) {
-        for (var axiom : ontology.getSubClassAxiomsForSubClass(named))
-          collectIdentityEvidence(axiom.getSuperClass(), evidence, visited);
-        for (var axiom : ontology.getEquivalentClassesAxioms(named))
-          for (var equivalent : axiom.getClassExpressionsMinus(named))
-            collectIdentityEvidence(equivalent, evidence, visited);
-      }
+      for (var edge : index.parents(named))
+        collectIdentityEvidence(edge.parent(), evidence, visited, index, properties);
     } else if (expression instanceof OWLNaryBooleanClassExpression logical) {
       // These are candidate admission categories, not flattened proof. The final
       // existential entailment must still hold for the COMPLETE bearer expression.
-      for (var branch : logical.getOperands()) collectIdentityEvidence(branch, evidence, visited);
+      for (var branch : logical.getOperands())
+        collectIdentityEvidence(branch, evidence, visited, index, properties);
     } else if (expression instanceof OWLObjectSomeValuesFrom some
-        && (some.getProperty().equals(identityProperty())
-            || new OWLSemanticClauseSupport(owl)
-                .subPropertyOf(some.getProperty(), identityProperty())))
+        && properties.computeIfAbsent(some.getProperty(), p -> p.equals(identityProperty())
+            || new OWLSemanticClauseSupport(owl).subPropertyOf(p, identityProperty())))
       evidence.add(some.getFiller());
   }
 

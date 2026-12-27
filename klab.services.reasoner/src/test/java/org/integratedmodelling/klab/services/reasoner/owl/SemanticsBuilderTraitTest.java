@@ -106,8 +106,14 @@ class SemanticsBuilderTraitTest {
     assertEquals("test:Region", ontology.getConcept("Region").getUrn());
   }
 
-  @Test void lexicalRootHandlesMissingConceptsAndCyclesWithoutHidingReachableRoots() {
+  @Test void lexicalRootHandlesMissingConceptsAndCyclesWithoutHidingReachableRoots()
+      throws ReflectiveOperationException {
     var reasoner = mock(ReasonerService.class);
+    // Mockito bypasses the actor's field initializers. Start with the same empty family map.
+    var enclosed = new java.util.concurrent.ConcurrentHashMap<String, Concept>();
+    var field = ReasonerService.class.getDeclaredField("enclosedPredicateRoots");
+    field.setAccessible(true);
+    field.set(reasoner, enclosed);
     var owl = mock(OWL.class);
     when(reasoner.owl()).thenReturn(owl);
     when(reasoner.lexicalRoot(any())).thenCallRealMethod();
@@ -119,6 +125,12 @@ class SemanticsBuilderTraitTest {
     when(owl.getParents(second)).thenReturn(List.of(first));
     assertNull(reasoner.lexicalRoot(first));
     when(owl.getParents(second)).thenReturn(List.of(first, root));
+    assertSame(root, reasoner.lexicalRoot(first));
+    var classifier = concept("Classifier");
+    classifier.getMetadata().put(CoreOntology.NS.BASE_DECLARATION, "true");
+    enclosed.put(first.getUrn(), classifier);
+    assertSame(classifier, reasoner.lexicalRoot(first), "The enclosing family takes precedence over additional parents");
+    enclosed.clear();
     assertSame(root, reasoner.lexicalRoot(first));
     verify(reasoner, never()).parents(any());
     first.getType().add(SemanticType.NOTHING);

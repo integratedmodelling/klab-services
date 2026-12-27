@@ -448,6 +448,65 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
     return this;
   }
 
+  /**
+   * Install only the axioms the ordinary builder will write for this narrow shape. The authority
+   * replays every builder after all such writes, so one flush sees the completed conjunctions.
+   * Keep the path free of DL calls, including expression-status projection in resolveConcept.
+   */
+  public boolean predeclareAttribution() {
+    if (completed || readEnvironment != null || !reasoner.isSemanticExecution()
+        || reasoner.candidateRuntime() != null || reasoner.semanticContentFingerprint() != null
+        || observerSyntax != null || defaultValue != null || value != null
+        || syntax.getUrn() == null || !syntax.getUrn().contains(" ")
+        || !bareName(syntax) || syntax.getTraits().isEmpty() || !syntax.getRoles().isEmpty())
+      return false;
+    var owl = reasoner.owl();
+    var head = owl.existingMeaning(syntax.getName());
+    if (head == null || !head.is(SemanticType.SUBJECT) || head.is(SemanticType.NOTHING)
+        || !head.getUrn().equals(syntax.getName())) return false;
+
+    var traits = new ArrayList<Concept>();
+    var families = new HashSet<Concept>();
+    for (var term : syntax.getTraits()) {
+      if (!bareName(term) || !term.getTraits().isEmpty() || !term.getRoles().isEmpty()
+          || !term.getName().equals(term.getUrn())) return false;
+      var trait = owl.existingMeaning(term.getName());
+      if (trait == null || !term.getName().equals(trait.getUrn())
+          || trait.is(SemanticType.NOTHING) || trait.is(SemanticType.AUTHORITY_IDENTITY)
+          || trait.is(SemanticType.ROLE) || trait.getMetadata().get(CoreOntology.NS.IS_NEGATION_OF) != null
+          || !(trait.is(SemanticType.ATTRIBUTE) || trait.is(SemanticType.REALM)
+              || trait.is(SemanticType.IDENTITY))) return false;
+      var family = reasoner.lexicalRoot(trait);
+      if (family == null || !families.add(family)) return false;
+      traits.add(trait);
+    }
+
+    // One filler per family means addTrait writes exactly the same existential restrictions
+    // as the grouped call in buildConcept. No conflicts or applicability checks run here.
+    var ontology = owl.getOntology(head.getNamespace());
+    var joint = (ConceptImpl) owl.makeSubclass(head, syntax.getUrn());
+    owl.recordAssertedPredicates(joint, traits);
+    for (var trait : traits) owl.addTrait(joint, trait, ontology);
+    owl.setDisplayLabel(joint,
+        org.integratedmodelling.common.knowledge.SemanticLabels.describe(syntax, owl::existingMeaning, false));
+    owl.setConceptUrn(joint, syntax.getUrn());
+    return true;
+  }
+
+  private static boolean bareName(KimConcept node) {
+    return node.getName() != null && Urn.isAtomicConcept(node.getName())
+        && node.getObservable() == null && !node.isCollective() && !node.isNegated()
+        && !node.isPattern() && node.getPatternVariables().isEmpty()
+        && node.getAuthority() == null && node.getAuthorityTerm() == null
+        && node.getSemanticModifier() == null && node.getComparisonConcept() == null
+        && node.getChangedFrom() == null && node.getChangedTo() == null
+        && node.getPortionIdentity() == null && node.getWholeIdentity() == null
+        && node.getAbout().isEmpty() && node.getModifiers().isEmpty()
+        && (node.getExpressionType() == null || node.getExpressionType() == KimConcept.Expression.SINGLETON)
+        && node.getOperands().isEmpty() && node.getValueOperators().isEmpty()
+        && !node.is(SemanticType.ANY) && !node.is(SemanticType.ALL) && !node.is(SemanticType.NONE);
+  }
+
   private Concept buildConcept(KimConcept kimConcept) {
 
     if (kimConcept == null) {
