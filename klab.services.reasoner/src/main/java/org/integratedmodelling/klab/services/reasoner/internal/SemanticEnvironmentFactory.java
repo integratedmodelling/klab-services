@@ -801,16 +801,16 @@ public final class SemanticEnvironmentFactory
                   ::hasDeferredValues))
         status = CandidatePublicationCoordinator.LogicalStatus.UNRESOLVED;
       if (status == CandidatePublicationCoordinator.LogicalStatus.VALID) {
-        String content =
-            SemanticContentFingerprint.compute(
+        var inputs =
+            SemanticContentFingerprint.inputs(
                 snapshot,
                 core,
                 documentLocators,
                 CONFIGURATION_REVISION + ":" + SemanticObligationCollector.CONTRACT_REVISION,
-                org.integratedmodelling.klab.services.reasoner.OperandGuards.CONTRACT_REVISION,
-                authorities.semanticRecipe(snapshot),
-                actor.semanticCodelists());
-        actor.sealSemanticContent(content);
+                org.integratedmodelling.klab.services.reasoner.OperandGuards.CONTRACT_REVISION);
+        var recipe = authorities.semanticRecipe(snapshot);
+        var codelists = actor.semanticCodelists();
+        actor.sealSemanticContent(inputs.compute(recipe, codelists), inputs.previews(authorities, codelists));
       }
       var result =
           new CandidatePublicationCoordinator.Result<>(

@@ -19,6 +19,8 @@ import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest;
+import org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBeginResult;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleInvocation;
@@ -134,7 +136,7 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
         throw new IllegalStateException("Semantic cycle has already been released");
       if (deploymentServiceId == null)
         throw new IllegalStateException("Semantic cycles require deployed service identity");
-      var accepted = coordinator.accepted();
+      var accepted = coordinator.pin();
       if (accepted.isEmpty()) {
         var result =
             new SemanticCycleBeginResult(
@@ -790,12 +792,64 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
   }
 
   public CandidatePublicationCoordinator<Worldview, SemanticEnvironment>.Lease lease() {
+    return lease(false);
+  }
+
+  private CandidatePublicationCoordinator<Worldview, SemanticEnvironment>.Lease lease(boolean idlePin) {
     synchronized (lifecycle) {
       requireOpen();
-      return coordinator
-          .accepted()
+      return (idlePin ? coordinator.pin() : coordinator.accepted())
           .orElseThrow(
               () -> new IllegalStateException("Accepted semantic knowledge is unavailable"));
+    }
+  }
+
+  private Thread previewWorker;
+  private long warmedGeneration;
+
+  /** Invoked by the operational service tick. Never run provider code on that thread. */
+  public void warmAuthorityPreviews(long generation) {
+    synchronized (lifecycle) {
+      if (closed || generation <= warmedGeneration || previewWorker != null
+          || "false".equalsIgnoreCase(System.getProperty("klab.reasoner.warmAuthorityPreviews"))) return;
+      previewWorker = Thread.ofPlatform().daemon().priority(Thread.MIN_PRIORITY)
+          .inheritInheritableThreadLocals(false).name("reasoner-preview-warmup")
+          .start(() -> warmGeneration(generation));
+    }
+  }
+
+  private void warmGeneration(long generation) {
+    boolean finished = false;
+    try {
+      while (!closed) {
+        long pause = 250;
+        try (var lease = coordinator.acceptedForWarmup(generation).orElse(null)) {
+          if (lease == null) return;
+          if (!lease.shouldYield()) {
+            var started = System.nanoTime();
+            // The provider resumes the current page on the next step. Never interrupt OWL.
+            finished = lease.state().actor().warmAuthorityPreviews(() -> closed || lease.shouldYield());
+            if (finished) return;
+            if (!lease.shouldYield()) {
+              long millis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+              pause = Math.clamp(2 * millis, 20, 500);
+            }
+          }
+        }
+        // No generation pinned while sleeping. A subsequent tick can start a replacement.
+        Thread.sleep(pause);
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException | LinkageError error) {
+      finished = true;
+      org.integratedmodelling.common.logging.Logging.INSTANCE.warn(
+          "Preview warm-up stopped (" + error.getClass().getSimpleName() + ")");
+    } finally {
+      synchronized (lifecycle) {
+        if (finished) warmedGeneration = generation;
+        previewWorker = null;
+      }
     }
   }
 
@@ -1145,6 +1199,23 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
     return response;
   }
 
+  /** Catalog names use the accepted actor's authorized, synchronized binding directory.
+   * They need neither an observer nor the OWL monitor held by document validation.
+   * Searches that may resolve an identity retain the complete semantic dispatch path. */
+  public AuthoritySearchResponse searchAuthority(AuthoritySearchRequest request, Scope scope) {
+    if (!AuthorityBindings.catalogDiscovery(request))
+      return invoke("searchAuthority", new Class<?>[] {AuthoritySearchRequest.class, Scope.class},
+          new Object[] {request, scope});
+    try (var lease = lease()) {
+      var answer = lease.state().actor().searchAuthority(request, scope);
+      requireOpen();
+      if (coordinator.status().acceptedGeneration() != lease.generation())
+        throw new IllegalStateException(
+            "Accepted semantic generation changed during authority discovery; replan the request");
+      return (AuthoritySearchResponse) copy(answer);
+    }
+  }
+
   public <T> T invoke(String name, Class<?>[] signature, Object[] supplied) {
     long started = org.integratedmodelling.common.diagnostics.SemanticOperationTrace.enabled(name)
         ? System.nanoTime() : 0;
@@ -1223,7 +1294,7 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
       expired.getErrors().add("This search has expired. Start a new expression.");
       return expired;
     }
-    var persistent = existing == null ? lease() : existing.lease();
+    var persistent = existing == null ? lease(true) : existing.lease();
     boolean retained = existing != null;
     try (var operation = persistent.retain()) {
       var preparedScope = existing == null ? (Scope) prepareScopes(originalScope) : null;

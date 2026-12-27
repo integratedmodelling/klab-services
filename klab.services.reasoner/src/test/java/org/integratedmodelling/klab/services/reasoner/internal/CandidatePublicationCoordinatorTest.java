@@ -91,6 +91,68 @@ class CandidatePublicationCoordinatorTest {
     assertEquals(1, first.closed.get());
   }
 
+  @Test void warmupYieldsToForegroundOperationsButNotIdlePins() throws Exception {
+    var state = new State("one");
+    try (var coordinator = new CandidatePublicationCoordinator<String, State>(
+        (i, c) -> valid(state), i -> true)) {
+      assertTrue(coordinator.acceptedForWarmup(0).isEmpty());
+      coordinator.submit(input("one")); idle(coordinator);
+      try (var pin = coordinator.pin().orElseThrow();
+           var user = coordinator.accepted().orElseThrow();
+           var warm = coordinator.acceptedForWarmup(pin.generation()).orElseThrow()) {
+        assertTrue(warm.shouldYield());
+        try (var operation = pin.retain()) {
+          user.close();
+          user.close();
+          assertTrue(warm.shouldYield());
+        }
+        assertFalse(warm.shouldYield());
+        try (var userAgain = coordinator.accepted().orElseThrow()) {
+          assertTrue(warm.shouldYield());
+        }
+        assertFalse(warm.shouldYield());
+        warm.close();
+        assertTrue(warm.shouldYield());
+        assertSame(state, pin.state());
+      }
+      assertEquals(0, state.closed.get());
+    }
+    assertEquals(1, state.closed.get());
+  }
+
+  @Test void warmupStopsOnInvalidationReplacementAndShutdownWithoutEarlyDisposal() throws Exception {
+    var first = new State("first"); var next = new State("next");
+    try (var coordinator = new CandidatePublicationCoordinator<String, State>(
+        (i, c) -> valid(i.payload().equals("first") ? first : next), i -> true)) {
+      coordinator.submit(input("first")); idle(coordinator);
+      try (var pin = coordinator.pin().orElseThrow();
+           var warm = coordinator.acceptedForWarmup(1).orElseThrow()) {
+        coordinator.invalidate();
+        assertTrue(warm.shouldYield());
+        assertTrue(coordinator.acceptedForWarmup(1).isEmpty());
+        coordinator.submit(input("next")); idle(coordinator);
+        assertTrue(warm.shouldYield());
+        assertTrue(coordinator.acceptedForWarmup(1).isEmpty());
+        assertEquals(0, first.closed.get());
+        try (var current = coordinator.acceptedForWarmup(2).orElseThrow()) {
+          assertFalse(current.shouldYield());
+          try (var oldCycle = pin.retain()) {
+            assertTrue(current.shouldYield());
+          }
+          assertFalse(current.shouldYield());
+          coordinator.close();
+          assertTrue(current.shouldYield());
+          assertTrue(coordinator.acceptedForWarmup(2).isEmpty());
+          assertTrue(coordinator.pin().isEmpty());
+          assertEquals(0, next.closed.get());
+        }
+        assertEquals(1, next.closed.get());
+      }
+      assertEquals(1, first.closed.get());
+    }
+    assertEquals(1, next.closed.get());
+  }
+
   @Test void pendingCandidateDoesNotBlockAcceptedReadsAndRetirementWaitsForLease() throws Exception {
     var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
     var first = new State("first"); var second = new State("second");

@@ -191,16 +191,40 @@ public final class CapturedAuthorityCatalog {
   /** Typed semantic projection. Admission rights, TTLs and installation bookkeeping stay
    * independently enforced, but do not redefine unchanged semantic content. */
   Object semanticContent(Worldview worldview) {
+    return semanticContent(worldview.getAuthorityBindings(), null);
+  }
+
+  /** Only a preview may substitute its own independently keyed rule inputs. All other
+   * bindings contribute exactly the same fields as in the accepted static recipe. */
+  Map<String,Object> previewRecipe(Collection<Worldview.AuthorityBinding> bindings, String providerUrn) {
+    return semanticContent(bindings, Objects.requireNonNull(providerUrn));
+  }
+
+  private static Authority.ConfigurationRequest previewRequest(Authority.ConfigurationRequest request) {
+    var parameters = new LinkedHashMap<>(request.parameters());
+    parameters.remove("repositoryEntryDefinitions");
+    return new Authority.ConfigurationRequest(request.worldview(), request.name(), request.rootIdentity(), parameters);
+  }
+
+  private Map<String,Object> semanticContent(Collection<Worldview.AuthorityBinding> bindings, String previewProvider) {
     var result = new TreeMap<String,Object>();
-    for (var binding : worldview.getAuthorityBindings().stream()
+    for (var binding : bindings.stream()
         .sorted(Comparator.comparing(Worldview.AuthorityBinding::localId)).toList()) {
       var p = providers.get(binding.provider().urn());
       if (!supports(binding)) throw unresolved("unproved fingerprint provider " + binding.localId());
       try {
         var request = JSON.readValue(validatedRequests.get(binding.localId()), Authority.ConfigurationRequest.class);
-        var snapshot = configuredSnapshots.get(binding.localId());
-        Object frozen = snapshot == null ? null : Arrays.asList(snapshot.snapshot().format(),
-            snapshot.snapshot().providerUrn(), snapshot.snapshot().request(), digest(snapshot.snapshot().state()));
+        var stored = configuredSnapshots.get(binding.localId());
+        var snapshot = stored == null ? null : stored.snapshot();
+        boolean own = p.providerUrn().equals(previewProvider);
+        Object frozen = snapshot == null ? null : Arrays.asList(snapshot.format(), snapshot.providerUrn(),
+            own ? previewRequest(snapshot.request()) : snapshot.request(), own ? null : digest(snapshot.state()));
+        var fields = new ArrayList<Object>(Arrays.asList(p.providerUrn(), p.className(), p.implementation(),
+            digest(p.archive()), p.boundaries().stream().sorted().toList(),
+            JSON.readValue(p.capabilities(), Object.class), JSON.readValue(p.seeds(), Object.class),
+            p.policy().revision(), own ? previewRequest(request) : request, frozen));
+        result.put(binding.localId(), fields);
+        if (previewProvider != null) continue; // Static recipes always exclude mutable answer corpora.
         var responses = new TreeMap<String,Object>();
         String fingerprint = digest(bytes(List.of("authority-cache-v2", request.worldview(), request.name(),
             request.rootIdentity(), request.parameters(), binding.provider().urn(), p.implementation(), p.policy())));
@@ -210,10 +234,7 @@ public final class CapturedAuthorityCatalog {
           if (!leaf.matches("[a-f0-9]{64}\\.json")) throw unresolved("invalid fingerprint response leaf");
           responses.put(leaf, JSON.convertValue(JSON.readTree(response.getValue()).get("value"), Object.class));
         }
-        result.put(binding.localId(), Arrays.asList(p.providerUrn(), p.className(), p.implementation(),
-            digest(p.archive()), p.boundaries().stream().sorted().toList(),
-            JSON.readValue(p.capabilities(), Object.class), JSON.readValue(p.seeds(), Object.class),
-            p.policy().revision(), request, frozen, responses));
+        fields.add(responses);
       } catch (IOException error) { throw new IllegalArgumentException("Invalid captured semantic authority content", error); }
     }
     return result;

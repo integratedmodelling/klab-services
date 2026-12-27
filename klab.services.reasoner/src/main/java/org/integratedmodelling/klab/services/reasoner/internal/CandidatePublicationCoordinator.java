@@ -101,7 +101,7 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
     final Input<I> input;
     final long generation;
     int readers;
-    boolean retired;
+    volatile boolean retired;
     boolean disposed;
     Slot(S state, Input<I> input, long generation) {
       this.state = state; this.input = input; this.generation = generation;
@@ -110,8 +110,20 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
 
   public final class Lease implements AutoCloseable {
     private final Slot slot;
+    private final boolean foreground;
     private final AtomicBoolean released = new AtomicBoolean();
-    private Lease(Slot slot) { this.slot = slot; }
+
+    // All acquisitions and releases update the counters under the coordinator monitor.
+    private Lease(Slot slot, boolean foreground) {
+      this.slot = slot;
+      this.foreground = foreground;
+      slot.readers++;
+      if (foreground) foregroundReaders++;
+    }
+    /** Cooperative checkpoint for background work. Never take the publication lock per cell. */
+    boolean shouldYield() {
+      return released.get() || foregroundReaders != 0 || logicalStatus != LogicalStatus.VALID || slot.retired;
+    }
     public S state() {
       if (released.get()) throw new IllegalStateException("Accepted-state lease is closed");
       return slot.state;
@@ -122,13 +134,14 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
     public Lease retain() {
       synchronized (CandidatePublicationCoordinator.this) {
         if (released.get() || slot.disposed) throw new IllegalStateException("Accepted-state lease is closed");
-        slot.readers++; return new Lease(slot);
+        return new Lease(slot, true);
       }
     }
     @Override public void close() {
       if (!released.compareAndSet(false, true)) return;
       S dispose = null;
       synchronized (CandidatePublicationCoordinator.this) {
+        if (foreground) foregroundReaders--;
         slot.readers--;
         if (slot.retired && slot.readers == 0 && !slot.disposed) {
           slot.disposed = true; dispose = slot.state;
@@ -162,7 +175,9 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
   private long generation;
   private long acceptedGeneration;
   private Input<I> currentInput;
-  private LogicalStatus logicalStatus = LogicalStatus.UNAVAILABLE;
+  private volatile LogicalStatus logicalStatus = LogicalStatus.UNAVAILABLE;
+  // Operations on retained older generations also take priority over background work.
+  private volatile int foregroundReaders;
   private List<String> diagnostics = List.of();
   private List<CandidateDiagnostic> sourceDiagnostics = List.of();
   private Slot accepted;
@@ -264,8 +279,20 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
   /** Pin one accepted generation for the entire semantic read, not one accessor at a time. */
   public synchronized Optional<Lease> accepted() {
     if (closed || accepted == null) return Optional.empty();
-    accepted.readers++;
-    return Optional.of(new Lease(accepted));
+    return Optional.of(new Lease(accepted, true));
+  }
+
+  /** Idle cycle and search pins keep the state alive. Each retain() marks an active operation. */
+  synchronized Optional<Lease> pin() {
+    if (closed || accepted == null) return Optional.empty();
+    return Optional.of(new Lease(accepted, false));
+  }
+
+  /** Only the current, fully validated generation can start a background slice. */
+  synchronized Optional<Lease> acceptedForWarmup(long generation) {
+    if (closed || logicalStatus != LogicalStatus.VALID || accepted == null
+        || accepted.retired || accepted.generation != generation) return Optional.empty();
+    return Optional.of(new Lease(accepted, false));
   }
 
   private synchronized boolean cancelled(Job<I> job) {
@@ -347,14 +374,15 @@ public final class CandidatePublicationCoordinator<I, S extends AutoCloseable>
                 accepted = new Slot(result.state(), job.input(), acceptedGeneration);
                 publishedStates.add(new IdentityReference<>(result.state(), identityQueue));
                 discard = null;
-                logicalStatus = LogicalStatus.VALID; diagnostics = result.diagnostics();
-                sourceDiagnostics = result.sourceDiagnostics();
                 if (previous != null) {
                   previous.retired = true;
                   if (previous.readers == 0 && !previous.disposed) {
                     previous.disposed = true; retire = previous.state;
                   }
                 }
+                // Signal readiness after retiring the old slot for lock-free warmup checks.
+                logicalStatus = LogicalStatus.VALID; diagnostics = result.diagnostics();
+                sourceDiagnostics = result.sourceDiagnostics();
               }
             }
           }

@@ -55,6 +55,91 @@ class CapturedConfiguredAuthorityTest {
   private CapturedAuthorityCatalog capture(Fixture f)throws Exception{
     return CapturedAuthorityCatalog.captureRecorded(f.data,f.source,Map.of("UN.M49",0L),CapturedAuthorityCatalog.captureProviderEvidence(f.data),f.hashes);
   }
+
+  private CapturedAuthorityCatalog changedCapture(Fixture f, Map<String,Object> extra, String state)
+      throws Exception {
+    var parameters = new LinkedHashMap<>(f.request.parameters());
+    parameters.putAll(extra);
+    var request = new Authority.ConfigurationRequest("w", "UN.M49", "w:Identity", parameters);
+    ((KimConceptStatementImpl) f.source.allConceptStatements().getFirst()).setAuthorityParameters(parameters);
+    var snapshot = new ConfiguredAuthoritySnapshot("fixture-v1", "test.snapshot",
+        AuthorityBindings.providerRequest(request), state.getBytes(StandardCharsets.UTF_8));
+    Files.write(f.state, json.writeValueAsBytes(snapshot));
+    return capture(new Fixture(f.data, f.archive, f.state, f.source, f.binding, request,
+        Map.of("UN.M49", digest(Files.readAllBytes(f.state)))));
+  }
+
+  @Test void onlyReadyInteractiveActorsOfferPreviewFingerprints() throws Exception {
+    var actor = org.mockito.Mockito.mock(ReasonerService.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    var state = new SemanticValidationState();
+    var consistent = new java.util.concurrent.atomic.AtomicBoolean(true);
+    for (var entry : Map.of("semanticOnly", true, "knowledgeReady", true,
+        "semanticValidationState", state, "consistent", consistent).entrySet()) {
+      var field = ReasonerService.class.getDeclaredField(entry.getKey());
+      field.setAccessible(true);
+      field.set(actor, entry.getValue());
+    }
+    String provider = "test.snapshot";
+    String seal = "semantic-content-v2:" + "0".repeat(64);
+    String preview = "authority-preview-v1:" + "1".repeat(64);
+    var requests = new java.util.concurrent.atomic.AtomicInteger();
+    actor.sealSemanticContent(seal, urn -> {
+      requests.incrementAndGet();
+      return provider.equals(urn) ? preview : null;
+    });
+    state.settle(1, true);
+    assertNull(actor.authorityPreviewFingerprint(provider)); // Candidate compilation
+    actor.enableInteractiveAuthorities();
+    state.begin(2);
+    assertNull(actor.authorityPreviewFingerprint(provider));
+    state.settle(2, true);
+    consistent.set(false);
+    assertNull(actor.authorityPreviewFingerprint(provider));
+    assertEquals(0, requests.get());
+    consistent.set(true);
+    assertEquals(preview, actor.authorityPreviewFingerprint(provider));
+    assertEquals(seal, actor.semanticContentFingerprint());
+    actor.sealSemanticContent(seal);
+    assertNull(actor.authorityPreviewFingerprint(provider));
+    assertEquals(1, requests.get());
+  }
+
+  @Test void previewKeySeparatesRuleInputsFromAcceptedContentAndOtherProviders() throws Exception {
+    var f = fixture();
+    ((KimOntologyImpl) f.source.getOntologies().getFirst()).setSourceCode("ontology w;");
+    var core = Map.of("odo.owl", new byte[]{1});
+    var inputs = SemanticContentFingerprint.inputs(f.source, core, Map.of(), "compiler", "operands");
+    var original = capture(f);
+    var lists = Map.of("UN.M49", "first mapping", "OTHER", "external mapping");
+    var context = inputs.previews(original, lists);
+    assertNull(context.authorityPreviewFingerprint("unbound"));
+    var key = context.authorityPreviewFingerprint("test.snapshot");
+    assertTrue(key.matches("authority-preview-v1:[0-9a-f]{64}"));
+    assertSame(key, context.authorityPreviewFingerprint("test.snapshot"));
+    assertEquals(key, inputs.previews(capture(f), lists).authorityPreviewFingerprint("test.snapshot"));
+
+    var full = inputs.compute(original.semanticRecipe(f.source), lists);
+    var changed = changedCapture(f, Map.of("repositoryEntryDefinitions", Map.of("class", "new rule")),
+        "new frozen rules");
+    assertNotEquals(full, inputs.compute(changed.semanticRecipe(f.source), lists));
+    assertEquals(key, inputs.previews(changed, Map.of("UN.M49", "updated", "OTHER", "external mapping"))
+        .authorityPreviewFingerprint("test.snapshot"));
+    assertNotEquals(key, inputs.previews(original, Map.of("UN.M49", "first mapping", "OTHER", "changed"))
+        .authorityPreviewFingerprint("test.snapshot"));
+    // The same inputs remain fully significant in any other provider's preview.
+    assertEquals(changed.semanticRecipe(f.source), changed.previewRecipe(inputs.bindings(), "other.provider"));
+    assertNotEquals(original.previewRecipe(inputs.bindings(), "other.provider"),
+        changed.previewRecipe(inputs.bindings(), "other.provider"));
+
+    var policy = changedCapture(f, Map.of("policy", Map.of("repositoryEntryDefinitions", "retain nested field")),
+        "new frozen rules");
+    assertNotEquals(key, inputs.previews(policy, lists).authorityPreviewFingerprint("test.snapshot"));
+    assertNotEquals(key, SemanticContentFingerprint.inputs(f.source, core, Map.of(), "next compiler", "operands")
+        .previews(original, lists).authorityPreviewFingerprint("test.snapshot"));
+    ((KimOntologyImpl) f.source.getOntologies().getFirst()).setSourceCode("ontology changed;");
+    assertNotEquals(key, SemanticContentFingerprint.inputs(f.source, core, Map.of(), "compiler", "operands")
+        .previews(original, lists).authorityPreviewFingerprint("test.snapshot"));
+  }
   @Test void delegatedAuthorityChecksTheFrozenDatasetAndCurrentComponentRightsTwice() throws Exception {
     var f = fixture();
     var catalog = capture(f);

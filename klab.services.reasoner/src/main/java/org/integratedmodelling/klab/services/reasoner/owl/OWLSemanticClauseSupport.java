@@ -462,6 +462,8 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
     final OWLOntology root;
     final BoundAxiomIndex index;
     private final Map<OWLClass, List<Bound>> walks = new HashMap<>();
+    private Map<OWLClass, Set<OWLClassExpression>> applications;
+    private final Map<OWLClass, List<OWLClassExpression>> applicationWalks = new HashMap<>();
     private List<OWLEntity> propertyKeys;
     private int records;
 
@@ -481,6 +483,8 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
       keys.add(applies == null ? null : applies.getOWLEntity());
       if (!keys.equals(propertyKeys)) {
         walks.clear();
+        applications = null;
+        applicationWalks.clear();
         records = 0;
         propertyKeys = keys;
       }
@@ -965,14 +969,7 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
         var visited = new HashSet<OWLClass>();
         var root = owl.getOWLClass(owner);
         applicationBounds(root, visited, required);
-        if (owl.hasReasoner()) {
-          owl.flushReasoner();
-          var necessary = new LinkedHashSet<>(owl.getSuperClasses(root, false).getFlattened());
-          necessary.addAll(owl.getEquivalentClasses(root).getEntities());
-          for (var parent : necessary)
-            if (!parent.isOWLThing() && !parent.isOWLNothing())
-              applicationBounds(parent, visited, required);
-        }
+        if (owl.hasReasoner()) inferredApplicationBounds(root, visited, required);
       } else {
         bounds(owner).stream()
             .filter(b -> constrains(b, owner, role))
@@ -986,6 +983,130 @@ public final class OWLSemanticClauseSupport extends SemanticClauseSupport {
       return required.stream().allMatch(bound -> specializes(candidate, bound, new HashSet<>()))
           ? Compatibility.COMPATIBLE
           : Compatibility.UNRESOLVED;
+    }
+  }
+
+  /**
+   * Only a name that contributes an application restriction can add a new test. Asking HermiT
+   * for every superclass after each speculative concept forces a global classification. For
+   * an unclassified, pinned backend, prove inheritance of just the contributing names instead.
+   * Keep the ordinary traversal for other backends and already classified hierarchies.
+   */
+  private void inferredApplicationBounds(OWLClass root, Set<OWLClass> visited,
+      Set<OWLClassExpression> required) {
+    owl.flushReasoner();
+    if (!owl.isPrecomputed(InferenceType.CLASS_HIERARCHY) && owl.hasPinnedBufferingReasoner()) {
+      var previous = propertyMemos.get();
+      try (var properties = new BoundPropertyMemo(owl)) {
+        propertyMemos.set(properties);
+        var outside = outsideReasonerScope(properties, NO_CHECKPOINT);
+        if (outside != null) {
+          var graph = owl.boundGraph(properties.root, NO_CHECKPOINT, properties::verifyUnchanged);
+          graph.bindProperties(properties);
+          // A predicate has the same required bounds for every candidate bearer.
+          // Reuse the complete walk, never the compatibility decision for a bearer.
+          var known = graph.applicationWalks.get(root);
+          if (known != null) {
+            required.addAll(known);
+            properties.verifyUnchanged();
+            return;
+          }
+          if (graph.applications == null) {
+            var contributions = applicationContributions(properties, outside);
+            properties.verifyUnchanged();
+            graph.applications = contributions;
+          }
+          var candidates = new ArrayList<OWLClass>();
+          graph.applications.forEach((owner, bounds) -> {
+            if (!visited.contains(owner) && !required.containsAll(bounds)) candidates.add(owner);
+          });
+          proveApplications(root, graph.applications, candidates, required);
+          properties.verifyUnchanged();
+          if (graph.applicationWalks.size() < 4096 && graph.records + required.size() <= 16384) {
+            graph.applicationWalks.put(root, List.copyOf(required));
+            graph.records += required.size();
+          }
+          return;
+        }
+      } finally {
+        if (previous == null) propertyMemos.remove();
+        else propertyMemos.set(previous);
+      }
+    }
+    var necessary = new LinkedHashSet<>(owl.getSuperClasses(root, false).getFlattened());
+    necessary.addAll(owl.getEquivalentClasses(root).getEntities());
+    for (var parent : necessary)
+      if (!parent.isOWLThing() && !parent.isOWLNothing())
+        applicationBounds(parent, visited, required);
+  }
+
+  // A negative union proof excludes every owner in the batch. A positive proof does
+  // not identify an owner. Split positive batches so one inferred restriction cannot
+  // force individual DL queries for every unrelated declaration in the worldview.
+  private void proveApplications(OWLClass root, Map<OWLClass, Set<OWLClassExpression>> contributions,
+      List<OWLClass> owners, Set<OWLClassExpression> required) {
+    var factory = owl.manager.getOWLDataFactory();
+    if (owners.size() >= 8) {
+      if (owners.stream().allMatch(owner -> required.containsAll(contributions.get(owner)))) return;
+      var union = factory.getOWLObjectUnionOf(owners);
+      if (!entails(factory.getOWLSubClassOfAxiom(root, union))) return;
+      int mid = owners.size() / 2;
+      proveApplications(root, contributions, owners.subList(0, mid), required);
+      proveApplications(root, contributions, owners.subList(mid, owners.size()), required);
+      return;
+    }
+    for (var owner : owners) {
+      var bounds = contributions.get(owner);
+      if (!required.containsAll(bounds) && entails(factory.getOWLSubClassOfAxiom(root, owner)))
+        required.addAll(bounds);
+    }
+  }
+
+  private Map<OWLClass, Set<OWLClassExpression>> applicationContributions(
+      BoundPropertyMemo properties, Set<OWLClass> outside) {
+    var visible = new HashSet<>(owl.reasonerClassSignature());
+    visible.removeIf(c -> c.isOWLThing() || c.isOWLNothing());
+    var result = new LinkedHashMap<OWLClass, Set<OWLClassExpression>>();
+    var factory = owl.manager.getOWLDataFactory();
+    for (var ontology : properties.ontologies) {
+      for (var axiom : ontology.getAxioms(AxiomType.ANNOTATION_ASSERTION)) {
+        if (axiom.getProperty().getIRI().equals(AUTHORED_BEARER)
+            && axiom.getSubject() instanceof IRI subject && axiom.getValue() instanceof IRI iri) {
+          var owner = factory.getOWLClass(subject);
+          if (visible.contains(owner))
+            result.computeIfAbsent(owner, k -> new LinkedHashSet<>()).add(factory.getOWLClass(iri));
+        }
+      }
+      for (var axiom : ontology.getAxioms(AxiomType.SUBCLASS_OF)) {
+        if (axiom.getSubClass() instanceof OWLClass owner && visible.contains(owner)
+            && !descriptionBearer(axiom))
+          addApplicationEdge(owner, axiom.getSuperClass(), outside, visible, result);
+      }
+      for (var axiom : ontology.getAxioms(AxiomType.EQUIVALENT_CLASSES)) {
+        if (descriptionBearer(axiom)) continue;
+        for (var expression : axiom.getClassExpressions())
+          if (expression instanceof OWLClass owner && visible.contains(owner))
+            for (var other : axiom.getClassExpressionsMinus(owner))
+              addApplicationEdge(owner, other, outside, visible, result);
+      }
+    }
+    return result;
+  }
+
+  private void addApplicationEdge(OWLClass owner, OWLClassExpression parent,
+      Set<OWLClass> outside, Set<OWLClass> visible,
+      Map<OWLClass, Set<OWLClassExpression>> result) {
+    // For imported edges root <= owner implies root <= each named conjunct. Test their
+    // contributions directly. At the imports boundary the asserted walk also sees
+    // manager-only axioms, so retain its complete result on the last visible owner.
+    if (parent instanceof OWLObjectIntersectionOf intersection) {
+      for (var operand : intersection.getOperands())
+        addApplicationEdge(owner, operand, outside, visible, result);
+    } else if (parent instanceof OWLQuantifiedRestriction<?>
+        || parent instanceof OWLClass named && (outside.contains(owner) || !visible.contains(named))) {
+      var bounds = new LinkedHashSet<OWLClassExpression>();
+      applicationBounds(parent, new HashSet<>(), bounds);
+      if (!bounds.isEmpty()) result.computeIfAbsent(owner, k -> new LinkedHashSet<>()).addAll(bounds);
     }
   }
 

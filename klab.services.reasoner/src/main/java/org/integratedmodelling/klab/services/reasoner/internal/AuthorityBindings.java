@@ -189,6 +189,13 @@ public final class AuthorityBindings {
         request.rootIdentity(), parameters);
   }
 
+  // Keep the accepted-runtime fast path limited to catalog discovery. Filters may
+  // require live identities and must follow normal semantic evaluation.
+  static boolean catalogDiscovery(
+      org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest request) {
+    return request.query().isBlank() && request.filter() == null && request.catalog() == null;
+  }
+
   /** Search only exact bindings. Dotted filter aliases must be supplied as explicit filters. */
   public synchronized org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse search(
       org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest request) {
@@ -197,18 +204,18 @@ public final class AuthorityBindings {
     if (binding == null) return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse
         .failure(status, "Authority is not configured");
     try {
-      var capabilities = binding.provider().getCapabilities();
       var lists = codelists.get(request.authority());
       var catalogNames = request.includeCodelists() ? lists.searchCatalogNames() : Map.<String, String>of();
       var listNames = request.includeCodelists() ? lists.namespaces().stream().sorted().toList() : List.<String>of();
       boolean browse = request.query().isBlank();
       boolean catalogFilter = request.catalog() != null;
-      if (browse && request.filter() == null && !catalogFilter)
+      if (catalogDiscovery(request))
         return new AuthoritySearchResponse(AuthoritySearchResponse.Status.OK, List.of(), 0, -1,
             List.of(), catalogNames, listNames, Map.of());
       if (catalogFilter && !catalogNames.containsKey(request.catalog()))
         return AuthoritySearchResponse.failure(AuthoritySearchResponse.Status.UNSUPPORTED,
             "The catalog is unavailable in this authority binding");
+      var capabilities = binding.provider().getCapabilities();
       boolean searchable = capabilities != null && capabilities.isSearchable();
       if (!searchable && catalogNames.isEmpty() && (lists == null || lists.namespaces().isEmpty()))
         return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse.failure(

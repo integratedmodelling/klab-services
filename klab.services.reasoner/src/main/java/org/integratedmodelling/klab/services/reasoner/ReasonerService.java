@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,6 +53,7 @@ import org.integratedmodelling.klab.api.scope.Scope;
 import org.integratedmodelling.klab.api.scope.ServiceScope;
 import org.integratedmodelling.klab.api.scope.UserScope;
 import org.integratedmodelling.klab.api.services.Authority;
+import org.integratedmodelling.klab.api.services.AuthorityPreviewContext;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.reasoner.objects.ConsequenceRuleQuery;
@@ -107,7 +110,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 @Service
-public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin, DependencyProvider, AttributionPredeclaration {
+public class ReasonerService extends BaseService implements Reasoner, Reasoner.Admin, DependencyProvider, AttributionPredeclaration, AuthorityPreviewContext {
 
   @Override public TwinDelegation.Kind dependencyKind() {
     return TwinDelegation.Kind.AUTHORITY;
@@ -418,7 +421,11 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     if (binding == null) throw new java.util.NoSuchElementException("Authority is not configured");
     if (semanticOnly && !authorityBootstrapActor) enableInteractiveAuthorities();
     Authority.PreviewData published = null;
-    if (binding.request().parameters().containsKey("repository")) {
+    // Status belongs only to the authorized accepted binding. Polling must never read
+    // the repository, resolve a published profile or scan the worldview.
+    boolean auditStatus = "audit-status".equals(page)
+        && "klab.authority.land".equals(binding.request().parameters().get("urn"));
+    if (!auditStatus && binding.request().parameters().containsKey("repository")) {
       if (repositories == null) throw new IllegalStateException("The live authority repository is unavailable");
       // Named profiles and any native definition overrides they pin must stay on the
       // same accepted revision. A rejected or not-yet-validated Git edit cannot alter this preview.
@@ -473,21 +480,23 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   @Override
-  public synchronized org.integratedmodelling.klab.api.services.reasoner.objects
+  public org.integratedmodelling.klab.api.services.reasoner.objects
           .AuthoritySearchResponse
       searchAuthority(
           org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest request,
           Scope scope) {
-    if (candidateRuntime != null && !semanticOnly)
-      return candidateRuntime.invoke(
-          "searchAuthority",
-          new Class<?>[] {
-            org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest.class,
-            Scope.class
-          },
-          new Object[] {request, scope});
+    // Waiting on the accepted actor must not hold checkWorldview's service monitor.
+    var runtime = candidateRuntime;
+    if (runtime != null && !semanticOnly) return runtime.searchAuthority(request, scope);
+    return localAuthoritySearch(request, scope);
+  }
+
+  private synchronized org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse
+      localAuthoritySearch(
+          org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchRequest request,
+          Scope scope) {
     try {
-      var definition = authorizedAuthority(request.authority(), scope);
+      authorizedAuthority(request.authority(), scope);
       return authorityBindings.search(request);
     } catch (java.util.NoSuchElementException e) {
       return org.integratedmodelling.klab.api.services.reasoner.objects.AuthoritySearchResponse
@@ -499,10 +508,15 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   @Override
-  public synchronized AuthorityMatchRequest.Result matchAuthorityIdentities(AuthorityMatchRequest request, Scope scope) {
-    if (candidateRuntime != null && !semanticOnly)
-      return candidateRuntime.invoke("matchAuthorityIdentities", new Class<?>[] {AuthorityMatchRequest.class, Scope.class},
+  public AuthorityMatchRequest.Result matchAuthorityIdentities(AuthorityMatchRequest request, Scope scope) {
+    var runtime = candidateRuntime;
+    if (runtime != null && !semanticOnly)
+      return runtime.invoke("matchAuthorityIdentities", new Class<?>[] {AuthorityMatchRequest.class, Scope.class},
           new Object[] {request, scope});
+    return localAuthorityMatch(request, scope);
+  }
+
+  private synchronized AuthorityMatchRequest.Result localAuthorityMatch(AuthorityMatchRequest request, Scope scope) {
     String local = request.authority();
     int rank = local.lastIndexOf('.');
     if (rank > 0 && authorityBindings.get(local) == null) local = local.substring(0, rank);
@@ -802,12 +816,71 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   private final OWL owl;
   private final boolean semanticOnly;
   private volatile String semanticContentFingerprint;
+  private volatile AuthorityPreviewContext previewContext;
+
+  // Registered during private validation, consumed by a single worker only after publication.
+  private final LinkedHashMap<String, Predicate<BooleanSupplier>> previewWarmups = new LinkedHashMap<>();
+  private volatile Thread previewWorker;
+
+  @Override
+  public void registerAuthorityPreviewWarmup(String binding, Predicate<BooleanSupplier> step) {
+    tryRegisterAuthorityPreviewWarmup(binding, step);
+  }
+
+  @Override
+  public boolean tryRegisterAuthorityPreviewWarmup(String binding, Predicate<BooleanSupplier> step) {
+    if (!semanticOnly || authorityBootstrapActor || semanticContentFingerprint != null
+        || "false".equalsIgnoreCase(System.getProperty("klab.reasoner.warmAuthorityPreviews"))) return false;
+    previewWarmups.put(binding, step);
+    return true;
+  }
+
+  /** The accepted runtime holds a lease, without taking the actor or environment monitor. */
+  public boolean warmAuthorityPreviews(BooleanSupplier yieldRequested) {
+    if (semanticContentFingerprint == null || previewContext == null || previewWarmups.isEmpty())
+      return true;
+    if (yieldRequested.getAsBoolean()) return false;
+    var task = previewWarmups.pollFirstEntry();
+    previewWorker = Thread.currentThread();
+    try {
+      long started = System.nanoTime();
+      if (!task.getValue().test(
+          () -> yieldRequested.getAsBoolean() || System.nanoTime() - started >= 25_000_000L))
+        previewWarmups.putLast(task.getKey(), task.getValue());
+    } catch (RuntimeException | LinkageError error) {
+      Logging.INSTANCE.warn("Skipping preview warm-up for " + task.getKey() + " (" + error.getClass().getSimpleName() + ")");
+    } finally {
+      previewWorker = null;
+    }
+    return previewWarmups.isEmpty();
+  }
 
   /** Factory seal of the accepted input; editor/private mutations must never stamp receipts. */
   public void sealSemanticContent(String fingerprint) {
+    sealSemanticContent(fingerprint, null);
+  }
+
+  public void sealSemanticContent(String fingerprint, AuthorityPreviewContext context) {
     if (!semanticOnly)
       throw new IllegalStateException("Only private captured actors have content identity");
+    previewContext = context;
     semanticContentFingerprint = fingerprint;
+  }
+
+  @Override
+  public String authorityPreviewFingerprint(String providerUrn) {
+    var seal = semanticContentFingerprint;
+    var context = previewContext;
+    if (!semanticOnly || authorityBootstrapActor
+        || (!interactiveAuthoritiesEnabled && previewWorker != Thread.currentThread())
+        || !knowledgeReady || !semanticValidationState.ready() || !consistent.get()
+        || seal == null || context == null) return null;
+    try {
+      String key = context.authorityPreviewFingerprint(providerUrn);
+      return context == previewContext && seal.equals(semanticContentFingerprint) ? key : null;
+    } catch (RuntimeException unavailable) {
+      return null; // Optional dashboard reuse must never prevent a live comparison.
+    }
   }
 
   public String semanticContentFingerprint() {
@@ -1770,6 +1843,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
 
   public void disposeSemanticEnvironment() {
     if (!semanticOnly) throw new IllegalStateException("Not a private semantic environment");
+    previewContext = null;
+    previewWarmups.clear();
     try {
       if (authorityBootstrapActor && getComponentRegistry() != null) {
         try {
@@ -1859,7 +1934,11 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
               else Logging.INSTANCE.warn(diagnostic);
             }
           }
-          case VALID -> lastCandidateDiagnostic = null;
+          case VALID -> {
+            lastCandidateDiagnostic = null;
+            if (isInitialized() && isOperational() && !serviceScope().isBusy())
+              candidateRuntime.warmAuthorityPreviews(status.acceptedGeneration());
+          }
           default -> {}
         }
       }
