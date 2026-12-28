@@ -143,6 +143,9 @@ separation, failure paths and cycles. `ValueOperatorExecutionTest` executes the
 transported plan with Boolean and double storage, checks the table above and
 exercises nested conditions with repeated references and different shard layouts.
 The member query below builds the presence field from actual footprints.
+For individual measurements use [Q of each S](DISTRIBUTED_QUALITY_RESOLUTION.md).
+That request returns native observations. A presence test produces a decision
+on the outer support, and grouping aggregates a field already available there.
 
 ### Member selection and spatial presence
 

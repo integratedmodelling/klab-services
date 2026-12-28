@@ -109,16 +109,22 @@ class ContainedTierZeroAcceptanceTest {
       data.put("__RESOLUTION_GRAPH__", ResolutionGraph.create(scope)); when(scope.getData()).thenReturn(data);
       // Admission and strategy matching run in the actual compiled semantic actor.
       var direct = actor.computeObservationStrategies(request, scope);
-      assertEquals(1, direct.size()); assertEquals(0, direct.getFirst().getRank());
+      assertEquals(2, direct.size());
+      assertEquals(0, direct.getFirst().getRank());
+      assertEquals(1, direct.getLast().getRank());
+      assertTrue(direct.getLast().getDistributedQuality().contained());
+      assertEquals(target.getUrn(), direct.getLast().getDistributedQuality().quality());
       var mapper = JacksonConfiguration.newObjectMapper();
       var listType = mapper.getTypeFactory().constructCollectionType(List.class, ObservationStrategy.class);
       List<ObservationStrategy> transported = mapper.readValue(mapper.writerFor(listType).writeValueAsBytes(direct), listType);
+      assertEquals(direct.getLast().getDistributedQuality(), transported.getLast().getDistributedQuality());
       var later = mock(ObservationStrategy.class);
       when(later.getRank()).thenReturn(1);
       when(later.getUrn()).thenReturn("fixture:discovery.must.not.run");
       when(later.getContextBinding()).thenThrow(new AssertionError("Tier-1 binding touched despite complete Tier-0"));
       // Deliberately supply the expensive candidate first: production Resolver must order tiers.
-      when(reasonerClient.computeObservationStrategies(request, scope)).thenReturn(List.of(later, transported.getFirst()));
+      when(reasonerClient.computeObservationStrategies(request, scope))
+          .thenReturn(List.of(later, transported.getLast(), transported.getFirst()));
       when(scope.getService(Reasoner.class)).thenReturn(reasonerClient);
       var runtime = mock(RuntimeService.class); when(scope.getService(RuntimeService.class)).thenReturn(runtime);
       var computation = constant;

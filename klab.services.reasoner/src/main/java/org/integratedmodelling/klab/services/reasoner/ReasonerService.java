@@ -99,6 +99,7 @@ import org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironme
 import org.integratedmodelling.klab.services.reasoner.internal.WorldviewSources;
 import org.integratedmodelling.klab.services.reasoner.owl.WorldviewDocumentation;
 import org.integratedmodelling.klab.services.reasoner.owl.ConsequenceRuleIndex;
+import org.integratedmodelling.klab.services.reasoner.owl.ContextualRequestAdmission;
 import org.integratedmodelling.klab.services.reasoner.owl.OWL;
 import org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport;
 import org.integratedmodelling.klab.services.reasoner.owl.Ontology;
@@ -2907,23 +2908,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         if (!head.is(SemanticType.PREDICATE) || CoreOntology.isCore(head)) continue;
         if (inherent == null) ret.add(head);
         else
-          for (var bearer : bearers) {
-            // Worldview aliases such as imod:Quality resolve to foundational observables
-            // (odo:Quality). Keep these bearers so generic predicate models remain discoverable,
-            // but omit structural OWL ancestors that have no observable semantics.
-            if (bearer.is(SemanticType.NOTHING)
-                || CoreOntology.isCore(bearer) && !bearer.is(SemanticType.OBSERVABLE)) continue;
-            try {
-              var builder = SemanticsBuilder.create(head, this, serviceScope());
-              builder.of(inherent.isCollective() ? bearer.collective() : bearer);
-              if (candidates != null && !builder.canBuildResolutionHead(candidates)) continue;
-              var candidate = builder.buildConcept();
-              if (candidate != null && !candidate.is(SemanticType.NOTHING)) ret.add(candidate);
-            } catch (KlabValidationException incompatibleGeneralization) {
-              // A valid predicate application need not remain valid for every ancestor of
-              // its bearer (e.g. an applies-to constraint). Reject only that candidate.
-            }
-          }
+          for (var bearer : bearers)
+            addResolutionHead(ret, head, bearer, inherent.isCollective(), candidates);
       }
       return ret;
     }
@@ -2952,18 +2938,31 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     }
 
     if (inherent != null) {
-      for (var parent : allParents(inherent.singular())) {
-        var builder = SemanticsBuilder.create(base, this, serviceScope());
-        builder.of(inherent.isCollective() ? parent.collective() : parent);
-        if (candidates == null || builder.canBuildResolutionHead(candidates))
-          ret.add(builder.buildConcept());
-      }
+      for (var parent : allParents(inherent.singular()))
+        addResolutionHead(ret, base, parent, inherent.isCollective(), candidates);
     }
 
     // TODO do the same with the clauses
     for (var role : SemanticClause.values()) {}
 
     return ret;
+  }
+
+  private void addResolutionHead(Set<Concept> heads, Concept base, Concept bearer,
+      boolean collective, Set<String> candidates) {
+    // Keep foundational observables such as odo:Quality, but structural OWL ancestors
+    // such as odo:Countable cannot serve as bearers of predicates or qualities.
+    if (bearer.is(SemanticType.NOTHING)
+        || CoreOntology.isCore(bearer) && !bearer.is(SemanticType.OBSERVABLE)) return;
+    try {
+      var builder = SemanticsBuilder.create(base, this, serviceScope());
+      builder.of(collective ? bearer.collective() : bearer);
+      if (candidates != null && !builder.canBuildResolutionHead(candidates)) return;
+      var candidate = builder.buildConcept();
+      if (candidate != null && !candidate.is(SemanticType.NOTHING)) heads.add(candidate);
+    } catch (KlabValidationException incompatibleGeneralization) {
+      // The exact application may be valid even when one ancestor violates an applies-to rule.
+    }
   }
 
   @Override
@@ -6915,16 +6914,87 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
           new Class<?>[] {Observation.class, ContextScope.class},
           new Object[] {observation, scope});
     var context = scope.getContextObservation();
-    if (!org.integratedmodelling.klab.services.reasoner.owl.ContextualRequestAdmission.admits(
-        owl(),
-        observation.getObservable().getSemantics(),
-        context == null ? null : context.getObservable().getSemantics())) {
+    var target = observation.getObservable();
+    var request = target.getSemantics();
+    var activity = target.getContextualization();
+    var measured = activity == Contextualization.MEASURE || activity == Contextualization.QUANTIFICATION;
+    var admission = ContextualRequestAdmission.evaluate(
+        owl(), request, context == null ? null : context.getObservable().getSemantics(), measured);
+    if (!admission.admitted()) {
       scope.warn(
           "CONTEXTUAL_REQUEST_INCOMPATIBLE: no native bearer or authored containment proof for "
-              + observation.getObservable().getUrn());
+              + target.getUrn());
       return List.of();
     }
-    return observationReasoner.computeMatchingStrategies(observation, scope, true);
+    var strategies = observationReasoner.computeMatchingStrategies(observation, scope, true);
+    // The string test is a negative fast path only. Resolve the actual authored
+    // inherent before offering distribution, never infer a member from the spelling.
+    if (!measured || !request.is(SemanticType.QUALITY)
+        || admission.contained() == null && (request.getUrn() == null || !request.getUrn().contains("each "))
+        || target.isAbstract() || target.isGeneric() || target.is(SemanticType.NOTHING)
+        || target.getValueExpression() != null || target.getRange() != null
+        || target.getCurrency() != null || target.getObserverSemantics() != null
+        || observation.getGeometry() == null || observation.getGeometry().isEmpty()) return strategies;
+    var binding = distributedQuality(target, admission.contained());
+    if (binding == null) return strategies;
+    var result = new ArrayList<>(strategies);
+    // The usual dependent.direct guard requires an observation as context. A concrete
+    // collective inherent also permits an exact provider on the request geometry alone.
+    if (context == null && !binding.contained() && target.getGenericComponents().isEmpty()
+        && strategies.stream().noneMatch(s -> s.getRank() == 0 && s.getOperations().stream()
+            .anyMatch(op -> op.getType() == ObservationStrategy.Operation.Type.OBSERVE
+                && target.getUrn().equals(op.getObservable().getUrn())))) {
+      var direct = new org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl();
+      direct.setUrn(DistributedQualityBinding.DIRECT_PROVIDER);
+      direct.setNamespace("klab");
+      direct.setRank(0);
+      var operation = new org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl.OperationImpl();
+      operation.setType(ObservationStrategy.Operation.Type.OBSERVE);
+      operation.setObservable(target);
+      direct.getOperations().add(operation);
+      result.add(direct);
+    }
+    var strategy = new org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl();
+    strategy.setNamespace("klab");
+    strategy.setUrn(binding.contained() ? "klab:contained-quality" : "klab:distributed-quality");
+    strategy.setRank(1);
+    strategy.setDistributedQuality(binding);
+    result.add(strategy);
+    return result;
+  }
+
+  /** No catalog, discovery or member calls. Bind the native measurement once
+   * for this request, leaving all execution and observer checks to the owning attempt. */
+  private DistributedQualityBinding distributedQuality(Observable target, Concept contained) {
+    var inherent = explicitInherent(target);
+    if (inherent == null) {
+      if (contained == null || !concreteMember(contained)) return null;
+      return new DistributedQualityBinding(contained.collective().getUrn(), target.getUrn(), true);
+    }
+    if (!inherent.isCollective() || !concreteMember(inherent)) return null;
+    var member = inherent.singular();
+    var clauses = new OWLSemanticClauseSupport(owl());
+    if (clauses.clauseCompatibility(target.getSemantics(), SemanticRole.INHERENT, member)
+        != OWLSemanticClauseSupport.Compatibility.COMPATIBLE) return null;
+    // Apply the predicate to membership. Preserve the native model's ordinary
+    // head when it already accepts this bearer, otherwise use a singular clause.
+    var nativeQuality = SemanticsBuilder.create(target, this, serviceScope())
+        .without(SemanticRole.INHERENT).buildObservable();
+    if (nativeQuality.isAbstract() || inherent(nativeQuality) == null
+        || clauses.clauseCompatibility(nativeQuality.getSemantics(), SemanticRole.INHERENT, member)
+            != OWLSemanticClauseSupport.Compatibility.COMPATIBLE) {
+      nativeQuality = SemanticsBuilder.create(target, this, serviceScope()).of(member).buildObservable();
+    }
+    if (nativeQuality.isAbstract() || nativeQuality.isGeneric() || nativeQuality.is(SemanticType.NOTHING)
+        || nativeQuality.getContextualization() != target.getContextualization()
+        || Objects.equals(nativeQuality.getUrn(), target.getUrn())) return null;
+    return new DistributedQualityBinding(inherent.getUrn(), nativeQuality.getUrn(), false);
+  }
+
+  private static boolean concreteMember(Concept member) {
+    return (member.is(SemanticType.SUBJECT) || member.is(SemanticType.AGENT))
+        && !member.isAbstract() && !member.isGeneric() && !member.is(SemanticType.NOTHING)
+        && !member.is(SemanticType.UNION) && !member.is(SemanticType.INTERSECTION);
   }
 
   @Override

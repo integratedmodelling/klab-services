@@ -1,0 +1,18 @@
+private namespace staging.vxii.test.distributed_elevation
+    version 1.0;
+
+// Elevation requires Terrestrial. The unselected Freshwater row must
+// never receive a measurement or an Erosion process.
+private model each earth:Region
+    using klab.tests.fixtures.fixed(members=3);
+
+private model earth:PhysicalEnvironment of each earth:Region
+    using klab.tests.fixtures.classify(result=earth:Terrestrial, alternate=earth:Freshwater);
+
+private model geography:Elevation
+    using klab.tests.fixtures.measure();
+
+@time(step=1.month)
+private model earth:Erosion
+    observing geography:Elevation named elevation
+    set elevation to [elevation - 1];

@@ -1,5 +1,11 @@
 # Provenance and the lifecycle of knowledge
 
+For [distributed measurements](DISTRIBUTED_QUALITY_RESOLUTION.md), follow each
+entry to the actual member and its native quality for execution provenance.
+The virtual query owns no new quality storage. A mapped container output has
+its own producing model, and typed `AFFECTS` links identify the cohort,
+candidate observations and native measurements used by the projection.
+
 The science that addresses the life cycle of scientific artifacts from their source through their transformation, analysis, and interpretation is named **provenance**, and provides a useful starting point to clarify the rationale of semantic modeling. The provenance conceptual model (our reference is the [Open Provenance Model - OPM](http://openprovenance.org)) provides terminology to refer to this process, such as _entity_ for any scientific artifact that can be stored and communicated, and _activity_ for any process that produces an entity from zero or more others. Semantic modeling builds on provenance to enable a scientific process that hinges on the _meaning_ associated with every scientific entity and activity. We argue that the re-elaboration of the scientific process made in semantic modeling meets, _by design_, all the [FAIR](http://go-fair.org) (Findable, Accessible, Interoperable and Reusable) principles, and can greatly enhance the return of investment of science by easing communication across disciplines and societal sectors, and ensuring the longest useful life for its products, beyond the original rationale for their production.
 
 As described more formally in the [k.LAB core ontology (ODO-IM)](https://github.com/integratedmodelling/odo-im) and its [documentation](ODO_IM.md), semantic modeling extends the terms of the Open Provenance Model as follows:

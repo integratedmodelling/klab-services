@@ -789,15 +789,31 @@ public final class ModelValidationGate {
 
   /** Return only the atomic leaf of an explicitly authored `of`, allowing transparent parser wrappers. */
   public static KimConcept explicitAtomicInherent(KimObservable source) {
+    return atomicInherent(source, false);
+  }
+
+  /** Accept a saved, explicitly collective member port without modifying its authored syntax. */
+  public static KimConcept explicitMemberInherent(KimObservable source) {
+    return atomicInherent(source, true);
+  }
+
+  private static KimConcept atomicInherent(KimObservable source, boolean memberPort) {
     var node=source==null || source.getSemantics()==null?null:source.getSemantics().getInherent();
     var seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<KimConcept,Boolean>());
     while(node!=null && seen.add(node)) {
-      if(node.isCollective() || node.isNegated() || node.isPattern() || node.getSemanticModifier()!=null
+      if(node.isCollective() && !memberPort || node.isNegated() || node.isPattern() || node.getSemanticModifier()!=null
           || !node.getOperands().isEmpty() || !node.getTraits().isEmpty() || !node.getRoles().isEmpty()
           || !node.getModifiers().isEmpty() || !node.getAbout().isEmpty() || !node.getValueOperators().isEmpty()
           || node.getComparisonConcept()!=null || node.getParent()!=null
           || node.getExpressionType()!=null && node.getExpressionType()!=KimConcept.Expression.SINGLETON)return null;
-      if(node.getName()!=null)return node.getObservable()==null?node:null;
+      if(node.getName()!=null) {
+        if (node.getObservable()!=null) return null;
+        if (!node.isCollective()) return node;
+        if (!(node instanceof org.integratedmodelling.klab.api.lang.kim.impl.KimConceptImpl syntax)) return null;
+        var singular = syntax.mapSyntax(c -> c.setCollective(false));
+        singular.finalizeDefinition();
+        return singular;
+      }
       node=node.getObservable();
     }
     return null;
@@ -838,7 +854,7 @@ public final class ModelValidationGate {
       if(obligation.dependencyIndex()<0 || obligation.dependencyIndex()>=model.getDependencies().size())return false;
       if(model.getDependencies().stream().filter(o->java.util.Objects.equals(obligation.port(),o.getFormalName())).count()!=1)return false;
       var occurrence=model.getDependencies().get(obligation.dependencyIndex());
-      if(explicitAtomicInherent(occurrence)==null
+      if(explicitMemberInherent(occurrence)==null
           || !java.util.Objects.equals(obligation.modelUrn(),model.getUrn())
           || !java.util.Objects.equals(obligation.sourceObservable(),occurrence.getUrn())
           || !java.util.Objects.equals(obligation.port(),occurrence.getFormalName()))return false;

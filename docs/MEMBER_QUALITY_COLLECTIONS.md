@@ -3,6 +3,14 @@
 This reference describes the bounded native collection contract and its execution limits.
 See [Admission](ADMISSION.md) for the surrounding supplier, preparation and execution gates.
 
+The [distributed quality extension](DISTRIBUTED_QUALITY_RESOLUTION.md) also uses
+these entries for measured qualities. `Q of each S` can return a paged view
+without an enclosing observation. A container model can explicitly request
+`Q of each S named parts` to map native measurements into its own Q output.
+Those routes require a Reasoner strategy and separate support validation.
+The restrictions below still apply to standalone collection requests and
+ordinary singular typed ports.
+
 ## Three distinct bindings
 
 A request has an existing invocation container (for example a Region), a discovered set

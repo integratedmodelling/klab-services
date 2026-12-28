@@ -37,6 +37,12 @@ class ModeledMembershipCountTest {
   @Override public void error(Object... messages){if(failures!=null)for(var value:messages)if(value instanceof Throwable failure)failures.add(failure);super.error(messages);}
  }
  static class Graph extends ModeledCessationPersistenceTest.Graph {
+  int spatialHullQueries;
+  @Override public org.locationtech.jts.geom.Geometry getCohortMembersConvexHull(
+      long id, org.integratedmodelling.klab.api.scope.ContextScope scope) {
+   spatialHullQueries++;
+   return super.getCohortMembersConvexHull(id, scope);
+  }
   Graph(){super("a");}
   void bind(org.integratedmodelling.klab.api.scope.UserScope scope){userScope=scope;serviceId="runtime";klab=getOrCreateAgent("k.LAB","AI");user=getOrCreateAgent(scope.getUser().getUsername(),"USER");}
  }
@@ -170,6 +176,7 @@ class ModeledMembershipCountTest {
     assertNull(next.scope().getObservation(memberId),"Next explicit cycle starts only after cessation and its native callback drain");
    }
    System.out.println("MEMBERSHIP_PROPAGATION "+membershipOutcomes);
+   assertEquals(0,graph.spatialHullQueries,"The committed membership receipt already supplies count support");
    assertEquals(List.of(Scheduler.MembershipPropagationOutcome.APPLIED),membershipOutcomes,"The actual private callback must execute the scalar consumer");
    var currentCount=scope.getObservation(count.getId());
    var readAtCurrentTime=new StorageScan.Slice(Scheduler.Event.Type.INPUT_CHANGE,"read-only-current-membership",2000,2000).event();

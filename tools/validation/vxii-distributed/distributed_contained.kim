@@ -1,0 +1,14 @@
+private namespace staging.vxii.test.distributed_contained
+    version 1.0;
+
+private model each hydrology:SurfaceCatchment
+    using klab.tests.fixtures.fixed(members=3);
+
+private model hydrology:CatchmentArea of hydrology:SurfaceCatchment
+    using klab.tests.fixtures.measure();
+
+// A synthetic, explicit mapping. The maximum is a test oracle for these
+// three measurements and makes no claim about hydrological aggregation.
+private model hydrology:CatchmentArea
+    observing hydrology:CatchmentArea of each hydrology:SurfaceCatchment named measurements
+    using klab.tests.fixtures.projectmax();

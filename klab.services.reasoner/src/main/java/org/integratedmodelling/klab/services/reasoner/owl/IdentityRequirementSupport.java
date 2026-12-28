@@ -448,6 +448,8 @@ public final class IdentityRequirementSupport {
         || syntax.is(SemanticType.NONE)) return null;
     // Use the entire compiled expression, including boolean alternatives, roles,
     // attributes and other restrictions. Never replace it with its atomic head.
+    if (syntax.isCollective())
+      syntax = org.integratedmodelling.klab.services.reasoner.internal.SemanticsBuilder.memberSyntax(syntax);
     var materialized = owl.getMaterializedClass(syntax.getUrn());
     if (materialized != null) return materialized;
     if (syntax.getUrn() != null)

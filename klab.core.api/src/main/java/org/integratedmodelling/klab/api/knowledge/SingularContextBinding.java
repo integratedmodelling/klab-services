@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.api.knowledge;
 
 import java.util.Objects;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.geometry.impl.GeometryImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
@@ -39,16 +40,42 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
   }
 
   private static boolean eligible(Observation context, boolean spatial) {
+    return identified(context)
+        && (context.getEventTimestamps() != null && !context.getEventTimestamps().isEmpty()
+            || spatial && context.getGeometry().dimension(Geometry.Dimension.Type.TIME) == null
+                && context.getGeometry().dimension(Geometry.Dimension.Type.SPACE) != null);
+  }
+
+  /**
+   * Only for members of a completed native discovery. A generated individual
+   * with no model of its own can have a bounded lifetime and no scheduler
+   * events yet. The caller must verify membership and the exact support.
+   * This never establishes a standalone request context.
+   */
+  public static boolean discoveredMember(Observation member) {
+    if (!identified(member)) return false;
+    if (member.getEventTimestamps() != null && !member.getEventTimestamps().isEmpty()) return true;
+    var geometry = member.getGeometry();
+    if (geometry.dimension(Geometry.Dimension.Type.SPACE) == null) return false;
+    var time = geometry.dimension(Geometry.Dimension.Type.TIME);
+    if (time == null) return true;
+    if (time instanceof org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time extent)
+      return extent.getStart() != null && extent.getEnd() != null
+          && extent.getStart().getMilliseconds() < extent.getEnd().getMilliseconds();
+    var parameters = time.getParameters();
+    var start = parameters.get(GeometryImpl.PARAMETER_TIME_START, Long.class);
+    var end = parameters.get(GeometryImpl.PARAMETER_TIME_END, Long.class);
+    return start != null && end != null && start < end;
+  }
+
+  private static boolean identified(Observation context) {
     return context != null && context.getId() > 0 && !context.isEmpty()
         && context.getUrn() != null && !context.getUrn().isBlank() && context.getObservable() != null
         && context.getObservable().getSemantics() != null
         && !context.getObservable().getSemantics().isCollective()
         && (context.getObservable().is(SemanticType.SUBJECT)
             || context.getObservable().is(SemanticType.AGENT))
-        && context.getGeometry() != null && !context.getGeometry().isEmpty()
-        && (context.getEventTimestamps() != null && !context.getEventTimestamps().isEmpty()
-            || spatial && context.getGeometry().dimension(Geometry.Dimension.Type.TIME) == null
-                && context.getGeometry().dimension(Geometry.Dimension.Type.SPACE) != null);
+        && context.getGeometry() != null && !context.getGeometry().isEmpty();
   }
 
   /** Fail closed before any lookup, link or execution against a different context/revision. */

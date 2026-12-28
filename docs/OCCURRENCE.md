@@ -46,6 +46,13 @@ acceptance includes rollback and retry, numerical effects, and live client behav
 
 ## Schedule negotiation and geometry defaults
 
+[Contained quality projections](DISTRIBUTED_QUALITY_RESOLUTION.md#change-tracking)
+subscribe to the discovery cohort, candidate observations and contributing
+native qualities. A scheduled update rechecks the affected input set before
+running the same mapper. Time and other nonspatial dimensions must match.
+Unscheduled changes invalidate reuse and take effect on fresh resolution.
+The paged result of a quality of each individual captures membership at submission.
+
 Precedence is dependency observable `@time`, then model `@time`, then Java `@Contextualizer`, then geometry fallback. A higher-precedence request replaces the entire schedule, rather than merging individual fields. Every downstream declared lock and inclusive `minStep`/`maxStep` range still applies; incompatible candidates are rejected so resolution can try alternatives. Model and portable Java metadata use the same native time units and constraints.
 
 Dependency annotations are lexical to that dependency edge and retain requester/model/observable provenance. They do not leak into siblings or unrelated dependency resolution. A dependency schedule is sufficient even when the selected implementation declares no schedule of its own.

@@ -20,8 +20,12 @@ class ClassificationPersistenceTest {
   static Neo4j database;
   static Driver driver;
   @BeforeAll static void start() {
-    database = Neo4jBuilders.newInProcessBuilder().withDisabledServer()
-        .withConfig(org.neo4j.configuration.connectors.BoltConnector.enabled, false).build();
+    connect(Neo4jBuilders.newInProcessBuilder().withDisabledServer()
+        .withConfig(org.neo4j.configuration.connectors.BoltConnector.enabled, false).build());
+  }
+
+  static void connect(Neo4j embedded) {
+    database = embedded;
     // Thin driver adapter: execute the production transaction logic against real embedded Cypher,
     // without the application's conflicting Netty/Bolt runtime dependencies.
     driver = mock(Driver.class);

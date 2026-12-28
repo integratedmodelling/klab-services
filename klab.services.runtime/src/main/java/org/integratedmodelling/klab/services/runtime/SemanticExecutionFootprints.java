@@ -3,7 +3,12 @@ package org.integratedmodelling.klab.services.runtime;
 import java.lang.reflect.Method;
 import java.util.Set;
 import org.integratedmodelling.common.runtime.SubmissionDiagnostics;
+import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.runtime.language.AuditedSemanticFootprints;
 import org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures;
@@ -119,6 +124,32 @@ final class SemanticExecutionFootprints {
     if (actual == null || call == null || !exactReceiver(actual, receiver)) {
       trace(scope, actual, receiver, call, false, null);
       return false;
+    }
+    // The test measurement reads only its own member's fixed index. The active context
+    // is part of the execution evidence and the fixture still checks its private permit.
+    if (actual.getDeclaringClass() == NativeTestFixtures.class
+        && ("measure".equals(actual.getName()) || "klab.tests.fixtures.measure".equals(call.getUrn()))) {
+      if (!"measure".equals(actual.getName()) || !"klab.tests.fixtures.measure".equals(call.getUrn())
+          || actual.getReturnType() != void.class || !java.lang.reflect.Modifier.isStatic(actual.getModifiers())
+          || !java.util.Arrays.equals(actual.getParameterTypes(),
+              new Class<?>[] {Storage.Scanner.class, ContextScope.class})) return false;
+      var output = actual.getParameters()[0].getAnnotation(KlabFunction.Output.class);
+      return output != null && !output.optional() && "self".equals(output.name());
+    }
+    // CompiledDataflow also accounts for the actual discovery and measurement sources
+    // before invoking this exact fixture. A typed parameter alone cannot establish that proof.
+    if (actual.getDeclaringClass() == NativeTestFixtures.class
+        && ("projectmax".equals(actual.getName()) || "klab.tests.fixtures.projectmax".equals(call.getUrn()))) {
+      if (!"projectmax".equals(actual.getName()) || !"klab.tests.fixtures.projectmax".equals(call.getUrn())
+          || actual.getReturnType() != void.class || !java.lang.reflect.Modifier.isStatic(actual.getModifiers())
+          || !java.util.Arrays.equals(actual.getParameterTypes(), new Class<?>[] {
+              MemberQualityCollection.class, Storage.Scanner.class, Scheduler.Event.class, ContextScope.class
+          })) return false;
+      var parameters = actual.getParameters();
+      var input = parameters[0].getAnnotation(KlabFunction.Input.class);
+      var output = parameters[1].getAnnotation(KlabFunction.Output.class);
+      return input != null && !input.optional() && "measurements".equals(input.name())
+          && output != null && !output.optional() && "self".equals(output.name());
     }
     if (actual.getDeclaringClass() == NativeTestFixtures.class
         && Set.of("empty", "classify", "discoverAfter", "failClassifier", "failConsumer")

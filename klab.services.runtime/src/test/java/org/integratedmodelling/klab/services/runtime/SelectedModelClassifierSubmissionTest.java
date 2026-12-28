@@ -265,11 +265,14 @@ class SelectedModelClassifierSubmissionTest {
       });
       when(nativeTx.captureClassificationMembers(10)).thenAnswer(i->memberReadSet());
       doAnswer(i->{if(!memberReadSet().equals(i.getArgument(0)))throw new IllegalStateException("Native classifier membership or inputs changed");return null;}).when(nativeTx).validateClassificationMembers(any());
+      // The public decoder delegates to a package-visible property reader. A partial
+      // Mockito stub on the public method alone returns null from that nested call.
+      var decoder = mock(KnowledgeGraphNeo4j.class, CALLS_REAL_METHODS);
       when(graph.materializeClassificationMember(any(),any())).thenAnswer(i->{
         var snapshot=(KnowledgeGraph.ClassificationMemberSnapshot)i.getArgument(0);
         // The fixture Resources transport must retain the authored native observable syntax.
         remember(observable(semantic.resources.declareConcept(snapshot.observable())));
-        return i.callRealMethod();
+        return decoder.materializeClassificationMember(snapshot, i.getArgument(1));
       });
       doAnswer(i->{var asset=(RuntimeAsset)i.getArgument(0);if(asset instanceof ObservationImpl o){if(o.getId()<0)o.setId(ids.incrementAndGet());durable.put(o.getId(),o);}else if(asset instanceof ActivityImpl a){a.setId(ids.incrementAndGet());if(a.getType()==Activity.Type.SUBMISSION)rootCommits.incrementAndGet();}else if(asset instanceof ActuatorImpl a)a.setId(ids.incrementAndGet());else if(asset instanceof CohortImpl c)c.setId(ids.incrementAndGet());else if(asset instanceof org.integratedmodelling.klab.common.data.impl.ShardImpl shard)shard.setId(ids.incrementAndGet());else {producerEvidence.add("Unpersisted fixture asset "+asset.getClass()+" id="+asset.getId());throw new IllegalStateException("Unpersisted fixture asset "+asset.getClass()+" id="+asset.getId());}return null;}).when(nativeTx).store(any());
 

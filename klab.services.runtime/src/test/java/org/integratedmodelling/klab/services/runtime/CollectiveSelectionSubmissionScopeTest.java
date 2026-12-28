@@ -41,10 +41,6 @@ class CollectiveSelectionSubmissionScopeTest {
     return base.withObserver(observer);
   }
 
-  private void nativeMaterialization(SelectedModelClassifierSubmissionTest.Fixture f) {
-    doCallRealMethod().when(f.graph).materializeClassificationMember(any(),any());
-  }
-
   private org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j nativeEmptyCatalogue(
       SelectedModelClassifierSubmissionTest.Fixture f,
       org.integratedmodelling.klab.services.runtime.neo4j.NativeFamilyRecovery backend) throws Exception {
@@ -106,7 +102,6 @@ class CollectiveSelectionSubmissionScopeTest {
 
   @Test void publicSubmitReturnsVirtualReceiptBoundToItsActualFocusedContext() throws Exception {
     try(var f=new SelectedModelClassifierSubmissionTest.Fixture();var permit=f.useGatedEmptyProducer()) {
-      nativeMaterialization(f);
       var request=selection(f,true);
       var result=f.runtime.submit(request,f.scope).get(45,TimeUnit.SECONDS);
       assertFalse(result.isEmpty(),result.getNotifications()+" "+f.failures());
@@ -117,6 +112,87 @@ class CollectiveSelectionSubmissionScopeTest {
       assertNotNull(proof.context(),"The public boundary must not erase the native focus");
       assertEquals(CollectiveSelectionBinding.context(f.scope),proof.context());
       assertTrue(proof.selectedIds().contains(f.region.getId()));assertTrue(f.rootCommits.get()>0);
+    }
+  }
+
+  private void installNativeClassifier(SelectedModelClassifierSubmissionTest.Fixture f) throws Exception {
+    // Classification evidence requires an audited implementation. Use the same permitted
+    // core fixture as a native test case, including its actual member invocation counter.
+    var model = (org.integratedmodelling.klab.api.lang.kim.KimModel) f.sources.values().stream()
+        .filter(ns -> "classifier".equals(ns.getSourceCode())).findFirst().orElseThrow()
+        .getStatements().getFirst();
+    var call = new ContextualizableImpl();
+    call.setServiceCall(new ServiceCallImpl("klab.tests.fixtures.classify", "result", "audit:Concrete"));
+    model.getContextualization().clear();
+    model.getContextualization().add(call);
+    var registry = f.runtime.getComponentRegistry();
+    var descriptor = new org.integratedmodelling.klab.api.services.runtime.extension.Extensions.FunctionDescriptor();
+    descriptor.staticMethod = true;
+    descriptor.serviceInfo = new org.integratedmodelling.common.lang.ServiceInfoImpl();
+    var implementation = new org.integratedmodelling.klab.components.ComponentRegistry.ServiceImplementation();
+    implementation.method = org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures.class
+        .getMethod("classify", Observable.class, ContextScope.class, org.integratedmodelling.klab.api.lang.ServiceCall.class);
+    when(registry.implementation(descriptor)).thenReturn(implementation);
+    when(registry.getFunctionDescriptor(argThat(c -> c != null && "klab.tests.fixtures.classify".equals(c.getUrn())),
+        any(org.integratedmodelling.klab.api.scope.Scope.class))).thenReturn(List.of(descriptor));
+  }
+
+  @Test void geometryOnlyQualitySubmissionUsesTheQualifiedRegionAsNativeParent() throws Exception {
+    try (var f = new SelectedModelClassifierSubmissionTest.Fixture();
+         var permit = f.useGatedEmptyProducer();
+         var backend = new org.integratedmodelling.klab.services.runtime.neo4j.NativeFamilyRecovery()) {
+      // Re-reading the selection in the native measurement cycle needs durable provenance.
+      installNativeClassifier(f);
+      f.remember(f.observable(f.semantic.register(f.semantic.named("Concrete"))));
+      f.region.setObservable(f.reasoner.declareObservable(f.observable(f.semantic.named("Region"))));
+      f.region.setEventTimestamps(List.of(1000L));
+      f.region.setResolvedCoverage(1);
+      var graph = nativeEmptyCatalogue(f, backend);
+      try (var tx = graph.createTransaction(f.scope)) {
+        tx.link(f.cohort, f.region, GraphModel.Relationship.HAS_MEMBER);
+      }
+      when(f.scope.getUser().getId()).thenReturn("fixture-principal");
+      when(f.scope.getUser().getData()).thenReturn(org.integratedmodelling.klab.api.collections.Parameters.create());
+      SelectedModelClassifierSubmissionTest.field(f.resolver,
+          org.integratedmodelling.klab.services.resolver.ResolverService.class,
+          "candidateCatalogs", new org.integratedmodelling.common.knowledge.ModelCandidateSources.SharedCatalogs());
+      when(f.twin.valueResults()).thenCallRealMethod();
+      when(f.twin.currentValue(any(), any(), any())).thenCallRealMethod();
+      var selected = selection(f, true);
+      var syntax = f.semantic.request("Input",
+          f.observables.get(selected.getObservable().getUrn()).getSemantics());
+      f.remember(syntax);
+      var nativeInput = f.observable(f.semantic.register(f.semantic.named("Input")));
+      f.remember(nativeInput);
+      f.model("native_input", nativeInput, List.of(), f.expression("3"));
+      var request = new ObservationImpl();
+      request.setObservable(f.reasoner.declareObservable(syntax));
+      request.setGeometry(f.geometry);
+      var scope = f.scope.within(null);
+      // The shared fixture ordinarily stubs the service with only its rank-zero matcher.
+      // Exercise the real Reasoner decomposition as well as native discovery here.
+      var matcher = new org.integratedmodelling.klab.services.reasoner.ObservationReasoner(
+          f.reasoner, f.reasoner::declareObservable);
+      var document = SelectedModelClassifierSubmissionTest.strategies();
+      document.getStatements().stream()
+          .filter(strategy -> strategy.getRank() == 0).forEach(matcher::registerStrategy);
+      matcher.initializeStrategies();
+      SelectedModelClassifierSubmissionTest.field(f.reasoner,
+          org.integratedmodelling.klab.services.reasoner.ReasonerService.class,
+          "observationReasoner", matcher);
+      doCallRealMethod().when(f.reasoner).computeObservationStrategies(any(), any());
+      var result = f.runtime.submit(request, scope).get(60, TimeUnit.SECONDS);
+      assertFalse(result.isEmpty(), () -> result.getNotifications() + " " + f.failures() + " models=" + f.modelQueries);
+      var view = DistributedQualityView.from(result);
+      assertEquals(1, org.integratedmodelling.klab.runtime.libraries.CoreActorLibrary.Inspector
+          .fixturecount(f.gatedOwner, scope, "classification"));
+      assertEquals(1, java.util.Collections.frequency(f.modelQueries, syntax.getUrn()),
+          "A missing direct provider must be queried once before fallback");
+      assertEquals(1, view.size());
+      var entry = view.page(scope, 0, 1).getFirst();
+      assertEquals(f.region.getId(), entry.getMember().getId());
+      assertEquals(f.region.getId(), entry.getQuality().getParentId());
+      assertEquals(nativeInput.getUrn(), entry.getQuality().getObservable().getUrn());
     }
   }
 
@@ -217,7 +293,6 @@ class CollectiveSelectionSubmissionScopeTest {
 
   @Test void publicFullObservableTierZeroProducerRetainsPriorityAndRealOwnership() throws Exception {
     try(var f=new SelectedModelClassifierSubmissionTest.Fixture()) {
-      nativeMaterialization(f);
       var request=selection(f,true);
       var syntax=f.observables.get(request.getObservable().getUrn());
       assertNotNull(syntax);

@@ -56,7 +56,6 @@ import org.integratedmodelling.klab.api.utils.Utils.CamelCase;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.services.reasoner.internal.CoreOntology;
 import org.integratedmodelling.klab.services.reasoner.internal.CoreOntology.NS;
-import org.semanticweb.HermiT.Reasoner;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.*;
 import org.semanticweb.owlapi.reasoner.*;
@@ -279,6 +278,8 @@ public class OWL {
 
   public Map<String, Map<String, Long>> inferenceCacheMetrics() {
     var result = new LinkedHashMap<String, Map<String, Long>>();
+    if (reasoner instanceof IncrementalHierarchyReasoner backend)
+      result.put("classification", backend.hierarchyMetrics());
     Map.of("entailments", entailments, "satisfiability", satisfiability,
         "hierarchy", hierarchyAnswers, "equivalence", equivalenceAnswers,
         "specialization", specializationAnswers, "specializationParents", specializationParents,
@@ -626,8 +627,7 @@ public class OWL {
     // monitor);
     // }
     if (privateKnowledgeDirectory != null || ServiceConfiguration.INSTANCE.useReasoner()) {
-      this.reasoner =
-          new Reasoner.ReasonerFactory().createReasoner(mergedReasonerOntology.getOWLOntology());
+      this.reasoner = new IncrementalHierarchyReasoner(mergedReasonerOntology.getOWLOntology());
       reasonerCreations++;
       reasonerActive = true;
     }

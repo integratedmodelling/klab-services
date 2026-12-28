@@ -137,6 +137,119 @@ class ValueResultCacheTest {
     action.get().run();
   }
 
+  private void useNativeCache() {
+    var local = mock(DigitalTwinImpl.class);
+    when(scope.getDigitalTwin()).thenReturn(local);
+    when(local.getKnowledgeGraph()).thenReturn(graph);
+    when(local.valueResults()).thenReturn(cache);
+  }
+
+  private static ActuatorImpl affected(Observation quality) {
+    var reference = new ActuatorImpl();
+    reference.setName("elevation");
+    reference.setActuatorType(Actuator.Type.REFERENCE);
+    reference.setObservation(quality);
+    return reference;
+  }
+
+  @Test void affectedNativeReferencesKeepTheCheckedCatalogAcrossPortableReplay() throws Exception {
+    useNativeCache();
+    var targets = new java.util.ArrayList<ActuatorImpl>();
+    for (int i = 0; i < 13; i++) {
+      var nativeInput = observation(17 + i, observable("geography:Elevation", SemanticType.LENGTH));
+      commit(nativeInput, true);
+      targets.add(affected(nativeInput));
+    }
+    var digest = ValueSourceRevision.capture("resources", List.of(prices, risk)).digest();
+    cycle("process", "session");
+    for (var target : targets) {
+      ValueResultCache.bindAffectedReference(target, target.getObservation(), scope);
+      assertEquals(digest, target.getData().get(ValueResultCache.PLAN_REVISION));
+    }
+    verify(resources, times(2)).valueSourceRevision(scope); // one read per admitted cycle
+    var reference = targets.getFirst();
+    var quality = reference.getObservation();
+    var mapper = JacksonConfiguration.newObjectMapper();
+    var portable = CompiledDataflow.portableOccurrencePlan(reference);
+    var restored = mapper.readValue(mapper.writerFor(Actuator.class).writeValueAsBytes(portable),
+        Actuator.class);
+    assertEquals(Actuator.Type.REFERENCE, restored.getActuatorType());
+    assertEquals(quality.getId(), restored.getObservation().getId());
+    assertEquals(digest, restored.getData().get(ValueResultCache.PLAN_REVISION));
+    var replay = new ValueResultCache.Replay(scope);
+    replay.check(restored);
+    replay.check(restored);
+    verify(resources, times(3)).valueSourceRevision(scope);
+
+    risk.setSourceCode(risk.getSourceCode().replace("0.71", "0.70"));
+    cycle("changed", "session");
+    var fresh = affected(quality);
+    var stale = assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(fresh, quality, scope));
+    assertTrue(stale.getMessage().contains("VALUE_OPERATOR_REPLAN"));
+    assertFalse(fresh.getData().containsKey(ValueResultCache.PLAN_REVISION));
+    assertThrows(IllegalStateException.class, () -> new ValueResultCache.Replay(scope).check(restored));
+    verify(resources, times(5)).valueSourceRevision(scope);
+  }
+
+  @Test void unknownDerivedOrInvalidatedProcessTargetsCannotAcquireACatalogKey() {
+    useNativeCache();
+    var quality = observation(17, observable("geography:Elevation", SemanticType.LENGTH));
+    var reference = affected(quality);
+    assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(reference, quality, scope));
+    verifyNoInteractions(resources);
+    commit(quality, false);
+    assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(reference, quality, scope));
+    cache.changed(List.of(quality.getId()));
+    commit(quality, true);
+    cache.changed(List.of(quality.getId()));
+    assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(reference, quality, scope));
+    assertFalse(reference.getData().containsKey(ValueResultCache.PLAN_REVISION));
+    verify(resources).valueSourceRevision(scope);
+  }
+
+  @Test void nativeProcessTargetNeedsBothTheOriginalCatalogAndAnActiveCycle() {
+    useNativeCache();
+    var quality = observation(17, observable("geography:Elevation", SemanticType.LENGTH));
+    var reference = affected(quality);
+    commit(quality, true);
+    doReturn(null).when(scope).getResolutionCycle();
+    assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(reference, quality, scope));
+    cycle("unknown", "session");
+    when(resources.valueSourceRevision(scope)).thenReturn(null);
+    var unavailable = observation(18, observable("geography:Elevation", SemanticType.LENGTH));
+    commit(unavailable, true);
+    var missing = affected(unavailable);
+    assertThrows(IllegalStateException.class, () ->
+        ValueResultCache.bindAffectedReference(missing, unavailable, scope));
+    assertFalse(missing.getData().containsKey(ValueResultCache.PLAN_REVISION));
+    verify(resources, times(2)).valueSourceRevision(scope);
+  }
+
+  @Test void distributedLeafRetainsItsReceiptUntilPublicationInvalidatesInputs() {
+    useNativeCache();
+    var output = observation(17, observable("test:Projection", SemanticType.QUALITY));
+    var plan = new ActuatorImpl();
+    plan.setActuatorType(Actuator.Type.OBSERVE);
+    plan.setObservation(output);
+    plan.getData().put(org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding.DATA_KEY,
+        "{\"members\":\"each test:Region\",\"quality\":\"test:Flow\",\"contained\":true}");
+    var tx = mock(DigitalTwin.Transaction.class);
+    var action = new AtomicReference<Runnable>();
+    doAnswer(call -> { action.set(call.getArgument(0)); return null; }).when(tx).afterCommit(any());
+    ValueResultCache.bind(java.util.Map.of(plan, output), scope, tx);
+    assertFalse(cache.current(output, output, scope));
+    action.get().run();
+    for (int i = 0; i < 10; i++) assertTrue(cache.current(output, output, scope));
+    verify(resources, times(1)).valueSourceRevision(scope);
+    cache.changed(List.of(23L));
+    assertFalse(cache.current(output, output, scope));
+  }
+
   @Test void noOpSaveAndSupplierRestartRetainResultsButEitherConditionModelInvalidates() {
     var output = map(13, "2000000", "0.7");
     var request = map(-2, "2000000", "0.7");

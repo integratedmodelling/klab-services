@@ -751,7 +751,7 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
                   .bearerId();
       }
       var consequences =
-          ComputationalClosure.ordered(observation, bearer, geometry, knowledgeGraph, scope);
+          ComputationalClosure.dispatch(observation, bearer, geometry, knowledgeGraph, scope);
       var writes =
           new org.integratedmodelling.klab.runtime.storage.LocalTemporalWriteSet(event, scope);
       if (runOccurrence) {
@@ -765,26 +765,8 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
           throw new IllegalStateException(
               "Temporal contextualization failed for " + observation.getUrn());
       }
-      for (var consequence : consequences) {
-        boolean triggered =
-            knowledgeGraph
-                .getLinks(
-                    consequence,
-                    GraphModel.Relationship.Direction.INCOMING,
-                    scope,
-                    GraphModel.Relationship.AFFECTS)
-                .stream()
-                .anyMatch(
-                    link ->
-                        org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.PREREQUISITE
-                                .equals(
-                                    link.properties()
-                                        .get(
-                                            org.integratedmodelling.klab.api.digitaltwin.ProcessPlan
-                                                .EDGE_ROLE))
-                            && link.source() instanceof Observation input
-                            && (writes.changed(input) || input.getId() == observation.getId()));
-        if (!triggered) continue;
+      for (var consequence : consequences.order()) {
+        if (!consequences.triggered(consequence, observation, writes::changed)) continue;
         var consequenceScope = scope.of(consequence);
         var executor = restoreExecutor(consequence, consequenceScope);
         var support =
@@ -1143,15 +1125,14 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
 
     // follow the dependency chain first, then execute self
     Map<Integer, List<Callable<Boolean>>> tasks = new HashMap<>();
-    for (var affecting :
-        scope
-            .getDigitalTwin()
-            .getKnowledgeGraph()
-            .getLinks(
-                observation,
-                GraphModel.Relationship.Direction.INCOMING,
-                scope,
-                GraphModel.Relationship.AFFECTS)) {
+    var graph = scope.getDigitalTwin().getKnowledgeGraph();
+    var prerequisites =
+        observation.getMetadata().containsKey(DistributedQualityDependencies.INPUTS)
+            && graph instanceof org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j neo
+            ? neo.projectionPrerequisites(observation, scope)
+            : graph.getLinks(observation, GraphModel.Relationship.Direction.INCOMING,
+                scope, GraphModel.Relationship.AFFECTS);
+    for (var affecting : prerequisites) {
 
       var role =
           affecting
@@ -1182,6 +1163,14 @@ public class SchedulerImpl implements Scheduler, AutoCloseable {
         ComputationalClosure.requireCollectiveInput(cohort, affecting, plan, scope);
         // The actual consumer executes its completed collective query. Ordinary producer
         // observations retain their separate prerequisite edges and normal execution path.
+        continue;
+      }
+
+      if (affecting.source() instanceof Observation
+          && affecting.properties().containsKey(DistributedQualityDependencies.EDGE)
+          && org.integratedmodelling.klab.api.digitaltwin.ProcessPlan.PREREQUISITE.equals(role)) {
+        // A mapper re-admits the native inventory. Executing a member in the outer
+        // observation's support would change both its bearer and its geometry.
         continue;
       }
 

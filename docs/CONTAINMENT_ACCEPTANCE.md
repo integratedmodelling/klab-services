@@ -42,11 +42,12 @@ StreambedGradient is unitless; `degree_angle` is wrong. General canonical-unit
 validation and geometry-dependent distribution remain separate implementation
 work; this test must not be read as proving a new unit validator.
 
-Height-of-Tree discovery, per-Tree resolution and regional redistribution likewise
-remain future work. Native ownership, actual member binding, geometry/support,
-quality-specific redistribution, gaps/overlaps and provenance need explicit
-contracts. Tree need not declare Region containment merely to be instantiated by
-an appropriate geometry-bound strategy. No-data never supplies zero or absence.
+The [distributed quality extension](DISTRIBUTED_QUALITY_RESOLUTION.md) adds
+discovery and native execution for a quality of each Tree. Tree need not declare
+Region containment to be instantiated by a geometry-bound strategy. Mapping
+to one regional output requires a compatible containment declaration and an
+explicit typed mapper responsible for gaps and overlaps. No-data never supplies
+zero or absence.
 
 See [singular context binding](SINGULAR_CONTEXT_BINDING.md),
 [collective completion](COLLECTIVE_COMPLETION.md) and

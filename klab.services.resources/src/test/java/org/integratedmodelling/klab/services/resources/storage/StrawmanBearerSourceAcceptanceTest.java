@@ -19,18 +19,29 @@ import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.resource.impl.ResourceImpl;
 import org.eclipse.xtext.parser.IParser;
+import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.knowledge.SemanticRole;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.lang.kim.KimConceptStatement;
 import org.integratedmodelling.klab.api.lang.kim.KimObservationStrategyDocument;
 import org.integratedmodelling.klab.api.lang.kim.KimOntology;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimModelImpl;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimNamespaceImpl;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimObservableImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.runtime.language.LanguageAdapter;
+import org.integratedmodelling.klab.runtime.language.KimObservableVisitor;
 import org.integratedmodelling.klab.runtime.language.WorldviewValidationScope;
 import org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator;
+import org.integratedmodelling.klab.services.reasoner.internal.DocumentSemanticValidator;
 import org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironmentFactory;
+import org.integratedmodelling.klab.services.reasoner.owl.ContextualRequestAdmission;
+import org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport;
 import org.integratedmodelling.languages.ObservationStandaloneSetup;
 import org.integratedmodelling.languages.ObservationSyntaxAdapter;
 import org.integratedmodelling.languages.api.ObservationSyntax;
@@ -253,6 +264,157 @@ class StrawmanBearerSourceAcceptanceTest {
     for (var ontology : loaded.ontologies())
       ((org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl) ontology)
           .setStatements(ontology.getStatements().stream().filter(selected::contains).toList());
+  }
+
+  /** Strategy and bearer evidence only. No catalog, Runtime or model output is assumed. */
+  @Test void distributedQualityAndContainmentStrategies() throws Exception {
+    var loaded = load();
+    var observations = strategies(loaded);
+    var evidence = new ArrayList<>(loaded.evidence());
+    selectSourceClosure(loaded, new LinkedHashSet<>(List.of("earth:Region", "earth:Freshwater",
+        "earth:PhysicalEnvironment", "earth:Location", "geography:Elevation",
+        "hydrology:SurfaceCatchment", "hydrology:CatchmentArea")), evidence);
+    var world = new WorldviewImpl();
+    world.setUrn("imod");
+    world.setWorldviewId("imod");
+    world.setEmpty(false);
+    world.setOntologies(loaded.ontologies());
+    world.setObservationStrategies(List.of(observations));
+    var factory = new SemanticEnvironmentFactory(directory.resolve("actors"), capturedCore());
+    var captured = factory.capture(world);
+    assertEquals(CandidatePublicationCoordinator.BeanStatus.VALID, captured.beanStatus(), captured.diagnostics().toString());
+    var compiled = factory.build(captured, () -> false);
+    assertEquals(CandidatePublicationCoordinator.LogicalStatus.VALID, compiled.logicalStatus(), compiled.diagnostics().toString());
+    try (var state = compiled.state()) {
+      var actor = state.actor();
+      actor.owl().flushReasoner();
+      var clauses = new OWLSemanticClauseSupport(actor.owl());
+      var geometry = Geometry.create("S2(2,2){bbox=[0.0 2.0 0.0 2.0],proj=EPSG:4326}");
+      var scope = mock(ContextScope.class);
+      when(scope.getId()).thenReturn("imod-subset");
+      when(scope.getService(Reasoner.class)).thenReturn(actor);
+      when(scope.getService(ResourcesService.class)).thenReturn(actor.serviceScope().getService(ResourcesService.class));
+      var region = new ObservationImpl();
+      region.setObservable(actor.resolveObservable("earth:Region"));
+      region.setId(5L);
+      region.setUrn("fixture:region");
+      region.setGeometry(geometry);
+
+      var family = actor.lexicalRoot(actor.resolveConcept("earth:Freshwater"));
+      assertEquals("earth:PhysicalEnvironment", family.getUrn());
+      assertTrue(family.isAbstract());
+      var selected = "each earth:Freshwater earth:Region";
+      var classification = family.getUrn() + " of each earth:Region";
+      var elevation = actor.resolveObservable("geography:Elevation of " + selected);
+      var diagnostics = elevation.getSemantics().getNotifications();
+      evidence.add(elevation.getUrn() + " " + diagnostics);
+      // This IMOD definition describes a configuration restricted to Terrestrial Regions.
+      assertTrue(elevation.is(SemanticType.NOTHING), diagnostics.toString());
+      assertTrue(diagnostics.stream().anyMatch(n -> n.getMessage().contains("earth:Terrestrial earth:Region")),
+          diagnostics.toString());
+
+      var area = actor.resolveObservable("hydrology:CatchmentArea").getSemantics();
+      var catchment = actor.resolveConcept("hydrology:SurfaceCatchment");
+      var container = region.getObservable().getSemantics();
+      assertEquals(OWLSemanticClauseSupport.Compatibility.COMPATIBLE,
+          clauses.clauseCompatibility(area, SemanticRole.INHERENT, catchment));
+      assertNotEquals(OWLSemanticClauseSupport.Compatibility.COMPATIBLE,
+          clauses.clauseCompatibility(area, SemanticRole.INHERENT, container));
+      assertTrue(ContextualRequestAdmission.admits(actor.owl(), area, container));
+
+      var distributedArea = "hydrology:CatchmentArea of each hydrology:SurfaceCatchment";
+      // Check both the saved port with its alias and the detached executable
+      // port. The installed functor's input type is checked separately by the gate.
+      var resources = actor.serviceScope().getService(ResourcesService.class);
+      var model = new KimModelImpl();
+      model.setUrn("audit.mapper");
+      model.getObservables().add(resources.declareObservable("hydrology:CatchmentArea"));
+      model.getDependencies().add(resources.declareObservable(distributedArea + " named parts"));
+      var lexical = mock(KimObservableVisitor.Context.class);
+      doReturn(new KimNamespaceImpl()).when(lexical).getDocument();
+      var validator = new DocumentSemanticValidator(actor);
+      assertTrue(validator.validateModel(model, lexical).isEmpty());
+      var pending = validator.getPendingMemberQualityDependencies();
+      assertEquals(1, pending.size());
+      assertEquals(distributedArea, pending.getFirst().quality());
+      assertEquals(catchment.getUrn(), pending.getFirst().nativeBearer());
+      var port = new KimObservableImpl((KimObservableImpl) resources.declareObservable(distributedArea));
+      port.setFormalName("parts");
+      model.getDependencies().set(0, port);
+      var executable = new DocumentSemanticValidator(actor, true, true, container.getUrn(), pending);
+      assertTrue(executable.validateModel(model, lexical).isEmpty());
+      assertEquals(pending, executable.getPendingMemberQualityDependencies());
+      var selectedArea = "hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment";
+      var terrestrial = "geography:Elevation of each earth:Terrestrial earth:Region";
+      var distributed = Set.of(terrestrial, distributedArea, selectedArea);
+      for (var expression : List.of(selected, classification,
+          "geography:Elevation of earth:Terrestrial earth:Region",
+          terrestrial,
+          "hydrology:CatchmentArea", "hydrology:CatchmentArea of hydrology:SurfaceCatchment",
+          distributedArea, selectedArea)) {
+        var request = new ObservationImpl();
+        var observable = actor.resolveObservable(expression);
+        request.setObservable(observable);
+        request.setGeometry(geometry);
+        assertFalse(observable.is(SemanticType.NOTHING),
+            () -> expression + " " + observable.getSemantics().getNotifications());
+        if (distributed.contains(expression)) {
+          assertFalse(observable.isAbstract(), expression);
+          assertTrue(actor.directInherent(observable).isCollective());
+        }
+        if (selectedArea.equals(expression)) {
+          // A mixed candidate batch forces bearer generalization even with an exact hit.
+          // The structural ancestors of SurfaceCatchment are not observable bearers.
+          var singular = actor.resolveConcept("hydrology:CatchmentArea of hydrology:SurfaceCatchment");
+          assertEquals(Set.of(2), actor.matchingCandidateOutputs(observable.asConcept(),
+              List.of(List.of(area), List.of(singular), List.of(observable.asConcept()))));
+        } else if (terrestrial.equals(expression)) {
+          // Generalizing Terrestrial Region to Region violates Elevation's native restriction.
+          assertTrue(actor.matchingResolutionHeads(observable,
+              Set.of("geography:Elevation of each earth:Region")).isEmpty());
+        }
+        for (boolean focused : List.of(true, false)) {
+          when(scope.getContextObservation()).thenReturn(focused ? region : null);
+          var alternatives = actor.computeObservationStrategies(request, scope);
+          evidence.add(expression + " abstract=" + observable.isAbstract() + " regionFocus=" + focused
+              + " strategies=" + alternatives.stream().map(s -> s.getRank() + "/" + s.getUrn()).toList());
+          if (selected.equals(expression)) {
+            var selection = alternatives.stream().filter(s -> s.getCollectiveSelection() != null)
+                .findFirst().orElseThrow().getCollectiveSelection();
+            assertEquals("each earth:Region", selection.nativeMembers());
+            assertEquals(List.of(classification), selection.directives());
+          } else if (classification.equals(expression)) {
+            assertTrue(alternatives.stream().anyMatch(s -> s.getUrn().endsWith("classification.members")));
+          } else if (focused && ("hydrology:CatchmentArea".equals(expression) || distributedArea.equals(expression))) {
+            assertTrue(alternatives.stream().anyMatch(s -> s.getRank() == 0 && s.getUrn().endsWith("dependent.direct")));
+          }
+          var routes = alternatives.stream().filter(s -> s.getDistributedQuality() != null).toList();
+          boolean contained = focused && "hydrology:CatchmentArea".equals(expression);
+          if (contained || distributed.contains(expression)) {
+            assertEquals(1, alternatives.stream().filter(s -> s.getRank() == 0
+                && s.getOperations().stream().anyMatch(op -> op.getType()
+                    == org.integratedmodelling.klab.api.knowledge.ObservationStrategy.Operation.Type.OBSERVE
+                    && observable.getUrn().equals(op.getObservable().getUrn()))).count(),
+                () -> "One direct attempt for " + expression + " regionFocus=" + focused);
+            assertEquals(1, routes.size(), () -> expression + " regionFocus=" + focused);
+            assertEquals(1, routes.getFirst().getRank());
+            var binding = routes.getFirst().getDistributedQuality();
+            assertEquals(contained, binding.contained());
+            assertEquals(contained ? "each hydrology:SurfaceCatchment" : actor.directInherent(observable).getUrn(),
+                binding.members());
+            if (terrestrial.equals(expression)) {
+              assertEquals("geography:Elevation", binding.quality());
+              assertFalse(actor.inherent(actor.resolveObservable(binding.quality())).isCollective());
+            } else assertEquals("hydrology:CatchmentArea", binding.quality());
+          } else {
+            assertTrue(routes.isEmpty(), expression);
+          }
+        }
+      }
+      var report = Path.of("target/distributed-quality-strategies.txt");
+      Files.createDirectories(report.getParent());
+      Files.write(report, evidence);
+    }
   }
 
   /** Exact parsed declaration closure, with no selected clause rewritten or authority waived. */

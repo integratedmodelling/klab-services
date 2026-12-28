@@ -9,6 +9,7 @@ import org.integratedmodelling.klab.api.data.RuntimeAsset;
 import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.ValueExpression;
 import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
@@ -202,6 +203,19 @@ public final class ValueResultCache {
     }
   }
 
+  /** Preserve the original protected input's catalog fence without staging a new output.
+   * Never certify a detached reference by copying the current catalog revision onto it. */
+  static void bindAffectedReference(Actuator reference, Observation quality, ServiceContextScope scope) {
+    if (!(scope.getDigitalTwin() instanceof DigitalTwinImpl twin))
+      throw new IllegalStateException("Missing native owner of a protected process target");
+    var cache = twin.valueResults();
+    var receipt = cache.results.getIfPresent(quality.getId());
+    if (receipt == null || !receipt.nativeInput() || receipt.domain().source().catalog() == null
+        || !receipt.domain().source().equals(cache.source(scope)))
+      throw new IllegalStateException("VALUE_OPERATOR_REPLAN: Missing or stale native process input");
+    reference.getData().put(PLAN_REVISION, receipt.domain().source().catalog().digest());
+  }
+
   /** Cover both the native inputs and plain model outputs whose computations consume a value. */
   static void bind(Map<Actuator, Observation> outputs, ServiceContextScope scope, DigitalTwin.Transaction tx) {
     if (!(scope.getDigitalTwin() instanceof DigitalTwinImpl twin)) return;
@@ -216,8 +230,10 @@ public final class ValueResultCache {
       if (output == null || output.getObservable() == null
           || plan.getActuatorType() == Actuator.Type.REFERENCE || output.getId() == Observation.QUERY_ID)
         continue;
+      // A projection's inputs are discovered at execution, not listed as static child actuators.
+      // Unlike native leaves it must expire when cohort membership or any contributing input changes.
       boolean nativeInput = output.getObservable().getValueExpression() == null
-          && plan.getChildren().isEmpty();
+          && plan.getChildren().isEmpty() && !plan.getData().containsKey(DistributedQualityBinding.DATA_KEY);
       cache.stage(output, nativeInput, scope, tx);
     }
   }

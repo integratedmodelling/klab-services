@@ -51,6 +51,12 @@ class MemberQualityParentPipelineTest {
  }
  @BeforeAll static void configure(){CollectiveCompletionQueryTest.configure();}
  @Test @Timeout(60) void oneCompiledParentPreparesActualNativeStorageThenInvokesExplicitMaximum() throws Exception {
+  executeParent(false);
+ }
+ @Test @Timeout(60) void containedProjectionUsesTheSameQuantityAndPublishesOnlyTheMappedParent() throws Exception {
+  executeParent(true);
+ }
+ private void executeParent(boolean projection) throws Exception {
   var graph=new CollectiveCompletionQueryTest();graph.setup();sequence.clear();
   try(var parentStorage=new StorageConsumerExecutionTest.Fixture();var first=new StorageConsumerExecutionTest.Fixture();var second=new StorageConsumerExecutionTest.Fixture()) {
    var scope=graph.scope;var runtime=graph.runtime;
@@ -63,6 +69,19 @@ class MemberQualityParentPipelineTest {
    quality.setStatedName("gradients");quality.setDescriptionType(Contextualization.QUANTIFICATION);((ConceptImpl)quality.asConcept()).setDescriptionType(Contextualization.QUANTIFICATION);((ConceptImpl)quality.asConcept()).getType().add(SemanticType.RATIO);
    var output=parentStorage.quality(-100,1,Data.FillCurve.D1_LINEAR,Storage.Type.DOUBLE,region.getGeometry().encode());
    var summary=MemberQualityScalarPipelineTest.observable("test:MaximumGradient of test:Region",SemanticType.QUALITY);summary.setDescriptionType(Contextualization.QUANTIFICATION);((ConceptImpl)summary.asConcept()).setDescriptionType(Contextualization.QUANTIFICATION);((ConceptImpl)summary.asConcept()).getType().add(SemanticType.RATIO);output.setObservable(summary);output.setParentId(region.getId());
+   if (projection) {
+     // This mapper compares two native measurements for the same interval.
+     one.setGeometry(region.getGeometry());
+     two.setGeometry(region.getGeometry());
+     quality.setUrn("test:StreamGradient");
+     ((ConceptImpl) quality.asConcept()).setUrn("test:StreamGradient");
+     output.setObservable(quality);
+   }
+   var inputQuality = projection
+       ? MemberQualityScalarPipelineTest.observable("test:StreamGradient of each test:Stream", SemanticType.QUALITY)
+       : quality;
+   inputQuality.setStatedName("gradients");
+   inputQuality.setDescriptionType(Contextualization.QUANTIFICATION);
    var visible=new HashMap<Long,Observation>();for(var value:List.of(region,one,two,output))visible.put(value.getId(),value);
    when(scope.getContextObservation()).thenReturn(region);when(scope.getObservation(anyLong())).thenAnswer(call->visible.get(call.getArgument(0,Long.class)));
    when(graph.twin.getStorageManager()).thenReturn(parentStorage.manager);
@@ -80,12 +99,35 @@ class MemberQualityParentPipelineTest {
    // Without an installed explicit mapper this cross-bearer dependency must not silently sample
    // native values or synthesize a Region field. The source/port is otherwise unchanged.
    when(registry.getFunctionDescriptor(any(org.integratedmodelling.klab.api.lang.ServiceCall.class))).thenReturn(List.of());
-   assertThrows(AssertionError.class,()->MemberQualityParentPlanningFixture.plan(output,query.getObservable(),quality,scope,reasoner));
+   assertThrows(AssertionError.class,()->MemberQualityParentPlanningFixture.plan(output,query.getObservable(),inputQuality,scope,reasoner));
    assertTrue(sequence.isEmpty());
    when(registry.getFunctionDescriptor(any(org.integratedmodelling.klab.api.lang.ServiceCall.class))).thenReturn(List.of(descriptor));
-   var planned=MemberQualityParentPlanningFixture.plan(output,query.getObservable(),quality,scope,reasoner);
+   var planned=MemberQualityParentPlanningFixture.plan(output,query.getObservable(),inputQuality,scope,reasoner);
+   assertEquals(projection, planned.actuator().getData().containsKey(DistributedQualityBinding.DATA_KEY));
    var fixtures=List.of(first,second);var members=List.of(one,two);var values=List.of(.2,.4);
    when(runtime.getMembers(query,scope)).thenReturn(List.of(one,two));
+   if (projection) {
+     when(reasoner.resolveObservable(inputQuality.getUrn())).thenReturn(inputQuality);
+     when(reasoner.directInherent(inputQuality)).thenReturn(query.getObservable().asConcept());
+     when(scope.forMemberSelection(anyString())).thenReturn(scope);
+     query.getMetadata().put(Metadata.IM_QUERY_COHORT_ID, 70L);
+     query.setResolvedCoverage(1);
+     query.setId(Observation.QUERY_ID);
+     var cohort = graph.cohort;
+     cohort.setId(70L);
+     cohort.setObservable(one.getObservable());
+     when(reasoner.resolveObservable("test:Stream")).thenReturn(one.getObservable());
+     when(reasoner.baseSubstantialType(any(), any())).thenReturn(one.getObservable().asConcept());
+     doReturn(cohort).when(graph.graph).cohortHeader(eq(70L), any());
+     doReturn(query).when(runtime).queryCollective(any(), eq(scope), isNull(), any(MemberQualityCollection.class));
+     doReturn(List.of(one,two)).when(runtime).getMembers(query,scope);
+     query.getMetadata().put(Metadata.IM_QUERY_COVERAGE, 1.0);
+     query.getMetadata().put(Metadata.IM_QUERY_GEOMETRY, region.getGeometry().encode());
+     doAnswer(call -> {
+       sequence.add("prepare-collection");
+       return CompletableFuture.completedFuture(query);
+     }).when(runtime).submit(any(),eq(scope));
+   }
    for(int i=0;i<2;i++) {
     var f=fixtures.get(i);var member=members.get(i);var number=values.get(i);when(scope.within(member)).thenReturn(f.scope);when(f.scope.getContextObservation()).thenReturn(member);
     doAnswer(call->{Observation submitted=call.getArgument(0);sequence.add("native:"+member.getId());
@@ -103,7 +145,15 @@ class MemberQualityParentPipelineTest {
    doAnswer(call->{var activity=call.getArgument(0,Activity.class);var executing=mock(ServiceContextScope.class,org.mockito.AdditionalAnswers.delegatesTo(scope));var tx=graph.root.getChild(activity,executing,(Object[])call.getRawArguments()[1]);when(executing.getCurrentTransaction()).thenReturn(tx);when(executing.getActivity()).thenReturn(activity);when(executing.commit()).thenAnswer(ignored->tx.commit());doAnswer(error->{failure.set(error.getArgument(0));tx.fail(error.getArgument(0));return null;}).when(executing).fail(any(Throwable.class));return executing;}).when(scope).executing(any(Activity.class),any(Object[].class));
    var plan=org.integratedmodelling.klab.utilities.Utils.Json.parseObject(org.integratedmodelling.klab.utilities.Utils.Json.asString(planned.actuator()),Actuator.class);
    var compiled=new CompiledDataflow(runtime,output,scope);assertTrue(compiled.compile(plan));assertTrue(sequence.isEmpty(),"Preallocation validation must not execute native submissions");
-   assertTrue(compiled.executeRoot(output.getGeometry(),Scheduler.Event.initialization(),scope),()->String.valueOf(failure.get())+sequence);
+   var completed = compiled.executeRoot(output.getGeometry(), Scheduler.Event.initialization(), scope);
+   if (!completed) {
+     for (var call : mockingDetails(scope).getInvocations())
+       if ("error".equals(call.getMethod().getName()))
+         for (var error : call.getArguments())
+           if (error instanceof Throwable cause)
+             throw new AssertionError("Native input failed at " + sequence, cause);
+   }
+   assertTrue(completed, () -> String.valueOf(failure.get()) + sequence);
    assertEquals(List.of("prepare-collection","native:31","native:32","mapper"),sequence);
    try(var read=StorageReads.open(output,parentStorage.scope,null,Data.FillCurve.D1_LINEAR,Storage.DoubleScanner.class)){var scanner=read.scanners().getFirst();assertEquals(1,scanner.size());assertTrue(scanner.isValid());assertEquals(.4,scanner.get(),1e-12);}
    assertEquals(region.getId(),output.getParentId());assertEquals(3,visible.values().stream().filter(o->o.getObservable().is(SemanticType.QUALITY)).count(),"Two native outputs plus only explicitly mapped parent output");

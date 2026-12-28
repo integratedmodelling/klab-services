@@ -8,12 +8,16 @@ import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ModelImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
+import org.integratedmodelling.klab.api.data.KnowledgeGraph;
+import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
+import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollectionImpl;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -79,6 +83,78 @@ class SemanticExecutionEvidenceTest {
     assertFalse(CompiledDataflow.sameConsumedInputs(Optional.of(List.of(before)),Optional.empty()));
   }
 
+  @Test void projectionInheritsDiscoveryAndActualMeasurementProofAndRejectsFailedSource() {
+    var discovery = new ObservationImpl();
+    discovery.setId(Observation.QUERY_ID);
+    discovery.setObservable(observable("test:AllMembers"));
+    var selection = new SemanticExecutionEvidence.Collector();
+    selection.term("test:ExcludedCandidate");
+    SemanticExecutionEvidence.issue(discovery, selection.finish(scope), scope);
+    var member = new ObservationImpl();
+    member.setId(19);
+    var quality = new ObservationImpl();
+    quality.setId(20);
+    quality.setParentId(19);
+    var meaning = observable("test:Measurement");
+    meaning.setDescriptionType(Contextualization.MEASURE);
+    quality.setObservable(meaning);
+    var actual = mock(DistributedMemberQualityCollection.class);
+    when(actual.binding()).thenReturn(new DistributedQualityBinding("test:AllMembers", "test:Measurement", true));
+    when(actual.discovery()).thenReturn(discovery);
+    when(actual.getEntries()).thenReturn(List.of(new MemberQualityCollectionImpl.EntryImpl(member, quality)));
+
+    var inputs = new ArrayList<Observation>();
+    var seen = Collections.newSetFromMap(new IdentityHashMap<Observation, Boolean>());
+    assertTrue(CompiledDataflow.collectProjectionInputs(actual, seen, inputs));
+    assertTrue(CompiledDataflow.collectProjectionInputs(actual, seen, inputs));
+    assertEquals(2, inputs.size());
+    assertSame(discovery, inputs.getFirst());
+    assertSame(quality, inputs.getLast());
+    verify(scope, never()).getDigitalTwin();
+    var proof = new SemanticExecutionEvidence.Collector();
+    proof.term("test:NativeProducer");
+    var activity = Activity.of(Activity.Type.MEASURE, Activity.Outcome.SUCCESS);
+    activity.setId(35);
+    activity.getMetadata().put(SemanticExecutionEvidence.DATA_KEY, Utils.Json.asString(proof.finish(scope)));
+    var twin = mock(DigitalTwin.class);
+    var graph = mock(KnowledgeGraph.class);
+    KnowledgeGraph.Query<Activity> query = mock(KnowledgeGraph.Query.class, RETURNS_SELF);
+    when(scope.getDigitalTwin()).thenReturn(twin);
+    when(twin.getKnowledgeGraph()).thenReturn(graph);
+    when(graph.query(Activity.class, scope)).thenReturn(query);
+    when(query.run(scope)).thenReturn(List.of(activity));
+    var collector = new SemanticExecutionEvidence.Collector();
+    collector.inputs(null, inputs, scope);
+    var combined = collector.finish(scope);
+    assertTrue(combined.complete());
+    assertTrue(combined.obligations().containsAll(List.of("test:NativeProducer",
+        "test:Measurement", "test:AllMembers", "test:ExcludedCandidate")));
+    verify(query).target(quality);
+    verify(query).along(GraphModel.Relationship.MEASURED);
+    verify(query).run(scope);
+    activity.setOutcome(Activity.Outcome.FAILURE);
+    var failed = new SemanticExecutionEvidence.Collector();
+    failed.inputs(null, inputs, scope);
+    assertFalse(failed.finish(scope).complete());
+    assertFalse(CompiledDataflow.collectProjectionInputs(new MemberQualityCollectionImpl(), seen, inputs));
+    quality.setParentId(21);
+    assertFalse(CompiledDataflow.collectProjectionInputs(actual, seen, inputs));
+  }
+
+  @Test void largeProjectionAcceptsOnlyTheOriginalInputIdentitiesInAnyOrder() {
+    List<Observation> original = new ArrayList<>();
+    for (int i = 0; i < 128; i++) {
+      var quality = new ObservationImpl();
+      quality.setId(i + 1);
+      original.add(quality);
+    }
+    var reordered = new ArrayList<>(original);
+    Collections.reverse(reordered);
+    assertTrue(CompiledDataflow.sameConsumedInputs(Optional.of(original), Optional.of(reordered)));
+    reordered.set(0, Observation.forTransport(reordered.getFirst()));
+    assertFalse(CompiledDataflow.sameConsumedInputs(Optional.of(original), Optional.of(reordered)));
+  }
+
   @Test void humanFallbackDoesNotNeedAuthorityFreshnessButSpecificMatchingDoes() {
     when(scope.getId()).thenReturn("test");
     var observer=new ObservationImpl();observer.setId(7);observer.setUrn("observer:7");
@@ -117,6 +193,35 @@ class SemanticExecutionEvidenceTest {
     }
   }
   static final String RESOURCE = "klab:random:objects:polygons#fraction=1&xdivs=3&ydivs=3";
+
+  @Test void classifierAccountsForBothPredicateAlternativesAndTheirAuthorities() {
+    var primary = observable("earth:Terrestrial");
+    var alternate = observable("earth:Freshwater");
+    when(reasoner.resolveObservable(primary.getUrn())).thenReturn(primary);
+    when(reasoner.resolveObservable(alternate.getUrn())).thenReturn(alternate);
+    var collector = new SemanticExecutionEvidence.Collector();
+    collector.parameters(new org.integratedmodelling.common.lang.ServiceCallImpl(
+        "klab.tests.fixtures.classify", "result", primary.getUrn(), "alternate", alternate.getUrn()), scope);
+    var proof = collector.finish(scope);
+    assertTrue(proof.complete());
+    assertTrue(proof.obligations().containsAll(List.of(primary.getUrn(), alternate.getUrn())));
+    verify(reasoner).resolveObservable(primary.getUrn());
+    verify(reasoner).resolveObservable(alternate.getUrn());
+
+    when(reasoner.resolveObservable("authority:Mutable")).thenReturn(observable("authority:Mutable"));
+    var affected = new SemanticExecutionEvidence.Collector();
+    affected.parameters(new org.integratedmodelling.common.lang.ServiceCallImpl(
+        "klab.tests.fixtures.classify", "result", primary.getUrn(), "alternate", "authority:Mutable"), scope);
+    assertFalse(SemanticExecutionEvidence.completeWitness(affected.finish(scope).witness()));
+    var unavailable = new SemanticExecutionEvidence.Collector();
+    unavailable.parameters(new org.integratedmodelling.common.lang.ServiceCallImpl(
+        "klab.tests.fixtures.classify", "alternate", "unknown:Missing"), scope);
+    assertFalse(unavailable.finish(scope).complete());
+    var unrelated = new SemanticExecutionEvidence.Collector();
+    unrelated.parameters(new org.integratedmodelling.common.lang.ServiceCallImpl(
+        "untrusted.classify", "alternate", alternate.getUrn()), scope);
+    assertFalse(unrelated.finish(scope).complete());
+  }
 
   SemanticEvidenceBinding parameterEvidence(String function,Object identifiers) {
     var collector=new SemanticExecutionEvidence.Collector();

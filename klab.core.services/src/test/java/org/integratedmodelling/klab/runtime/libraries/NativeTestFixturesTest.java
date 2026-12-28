@@ -10,20 +10,28 @@ import java.util.Map;
 import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.Data;
+import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.data.StorageScan;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Concept;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityView;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.Semantics;
 import org.integratedmodelling.klab.api.knowledge.Cohort;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollectionImpl;
 import org.integratedmodelling.klab.runtime.kactors.TestCaseBase;
+import org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle;
+import org.integratedmodelling.klab.runtime.storage.StorageReads;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.junit.jupiter.api.Test;
 
 class NativeTestFixturesTest {
@@ -35,18 +43,52 @@ class NativeTestFixturesTest {
     org.integratedmodelling.klab.configuration.ServiceConfiguration.injectInstantiators();
   }
   static class Fixture {
-    final ContextScope context = mock(ContextScope.class);
-    final DigitalTwin twin = mock(DigitalTwin.class);
+    final ContextScope context;
+    final DigitalTwin twin;
     final RuntimeService runtime = mock(RuntimeService.class, withSettings().extraInterfaces(RuntimeService.Testing.class, NativeCatalogAccess.class));
     final TestCaseBase agent = mock(TestCaseBase.class);
     final TestCaseBase.TestCaseScope owner = new TestCaseBase.TestCaseScope(agent, null, null);
     final Parameters<String> data = Parameters.create();
-    Fixture() {
+    Fixture() { this(mock(ContextScope.class), mock(DigitalTwin.class)); }
+    Fixture(ContextScope context, DigitalTwin twin) {
+      this.context = context;
+      this.twin = twin;
       when(context.getId()).thenReturn("native-fixture");when(context.getDigitalTwin()).thenReturn(twin);
       when(context.getData()).thenReturn(data);when(context.getService(RuntimeService.class)).thenReturn(runtime);
       when(agent.status()).thenReturn("running");owner.registerContext(context);
     }
     void grant() { assertTrue(NativeTestFixtures.grant(owner, context)); }
+  }
+
+  private static Fixture pendingFixture() {
+    return new Fixture(mock(ServiceContextScope.class),
+        mock(DigitalTwin.class, withSettings().extraInterfaces(NativeTestFixtures.PendingResolution.class)));
+  }
+
+  @Test void awaitCyclesRejectsUnpermittedAndSelfBlockingWaits() {
+    var f = pendingFixture();
+    var local = (ServiceContextScope) f.context;
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.awaitcycles(f.owner, local));
+    f.grant();
+    doReturn(mock(ResolutionCycle.class)).when(local).getResolutionCycle();
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.awaitcycles(f.owner, local));
+    doReturn(null).when(local).getResolutionCycle();
+    when(local.getCurrentTransaction()).thenReturn(mock(DigitalTwin.Transaction.class));
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.awaitcycles(f.owner, local));
+    verify((NativeTestFixtures.PendingResolution) f.twin, never()).awaitPendingResolution();
+  }
+
+  @Test void awaitCyclesUsesTheOwnedTwinOnceAndPropagatesTimeout() {
+    var f = pendingFixture();
+    f.grant();
+    var barrier = (NativeTestFixtures.PendingResolution) f.twin;
+    assertTrue(CoreActorLibrary.Inspector.awaitcycles(f.owner, f.context));
+    verify(barrier).awaitPendingResolution();
+    var timeout = new IllegalStateException("Context cycle did not drain", new java.util.concurrent.TimeoutException());
+    doThrow(timeout).when(barrier).awaitPendingResolution();
+    assertSame(timeout, assertThrows(IllegalStateException.class,
+        () -> CoreActorLibrary.Inspector.awaitcycles(f.owner, f.context)));
+    verify(barrier, times(2)).awaitPendingResolution();
   }
 
   @Test void eventBoundaryCheckRejectsFailedSubmissionsBeforeEnumeratingMembers() {
@@ -99,6 +141,12 @@ class NativeTestFixturesTest {
     f.data.put(NativeTestFixtures.class.getName() + ".permit", Map.of("test", true, "owner", "fake"));
     assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.empty(mock(Data.Builder.class), Geometry.UNIVERSAL, null, f.context));
     assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.classify(null, f.context, null));
+    assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.measure(null, f.context));
+    assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.projectmax(null, null, null, f.context));
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.distributed(f.owner, f.context, null, 0, 0));
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.projected(f.owner, f.context, null, 0));
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.distributedmember(f.owner, f.context, null, 0));
+    assertThrows(IllegalArgumentException.class, () -> CoreActorLibrary.Inspector.distributedquality(f.owner, f.context, null, 0));
     assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.discoverAfter(null, null, null, f.context, null));
     when(f.context.getService(RuntimeService.class)).thenReturn(mock(RuntimeService.class));
     assertThrows(IllegalArgumentException.class, () -> NativeTestFixtures.grant(f.owner, f.context));
@@ -247,6 +295,103 @@ class NativeTestFixturesTest {
     }
     void stage() { when(reasoner.directTraits(memberMeaning)).thenReturn(List.of(concrete)); }
     void discover() { NativeTestFixtures.discoverAfter(builder, geometry, target, context, discovery); }
+  }
+
+  @Test void alternatingClassificationAndMeasurementUseActualMemberIndexAndCountOnlyFirstShard() {
+    var f = new OrderedFixture();
+    var alternate = mock(Concept.class);
+    when(alternate.getUrn()).thenReturn("test:Alternate");
+    when(alternate.is(SemanticType.PREDICATE)).thenReturn(true);
+    when(f.reasoner.resolveConcept("test:Alternate")).thenReturn(alternate);
+    when(f.reasoner.satisfiable(alternate)).thenReturn(true);
+    when(f.reasoner.lexicalRoot(alternate)).thenReturn(f.family);
+    when(f.classification.getParameters()).thenReturn(Parameters.create("result", f.concrete, "alternate", alternate));
+    when(f.context.getContextObservation()).thenReturn(f.member);
+    f.member.setName("fixed_member_1");
+    assertSame(alternate, NativeTestFixtures.classify(f.memberMeaning, f.context, f.classification));
+    f.member.setName("fixed_member_2");
+    assertSame(f.concrete, NativeTestFixtures.classify(f.memberMeaning, f.context, f.classification));
+    assertEquals(2, NativeTestFixtures.count(f.owner, f.context, "classification"));
+    var output = mock(Storage.FloatScanner.class);
+    var shard = mock(Storage.Shard.class);
+    when(output.shard()).thenReturn(shard);
+    when(shard.getShardIndex()).thenReturn(0, 1);
+    when(output.hasNext()).thenReturn(true, true, false, true, false);
+    NativeTestFixtures.measure(output, f.context);
+    NativeTestFixtures.measure(output, f.context);
+    verify(output, times(3)).add(30f);
+    assertEquals(1, NativeTestFixtures.count(f.owner, f.context, "measured"));
+  }
+
+  private static ObservationImpl fixtureObservation(long id, SemanticType type) {
+    var observation = new ObservationImpl();
+    var observable = mock(Observable.class);
+    when(observable.is(type)).thenReturn(true);
+    when(observable.getSemantics()).thenReturn(mock(Concept.class));
+    when(observable.getUrn()).thenReturn("test:" + type);
+    observation.setObservable(observable);
+    observation.setId(id);
+    observation.setUrn("test:native:" + id);
+    observation.setGeometry(Geometry.create("T0(1){tstart=0,tend=100,ttype=PHYSICAL}"));
+    observation.setEventTimestamps(List.of(0L));
+    observation.setResolvedCoverage(1);
+    return observation;
+  }
+
+  private static StorageScan.Session<Storage.DoubleScanner> cells(double value) {
+    StorageScan.Session<Storage.DoubleScanner> session = mock(StorageScan.Session.class);
+    var scanner = mock(Storage.DoubleScanner.class);
+    when(session.scanners()).thenReturn(List.of(scanner));
+    when(scanner.hasNext()).thenReturn(true, true, false);
+    when(scanner.get()).thenReturn(value);
+    return session;
+  }
+
+  @Test void permittedProjectionConsumesEveryRealMeasurementOnceAndInspectorUsesActualView() {
+    var f = new Fixture();
+    f.grant();
+    var measurements = new MemberQualityCollectionImpl();
+    for (int index : List.of(0, 2)) {
+      var member = fixtureObservation(11 + index, SemanticType.SUBJECT);
+      member.setName("fixed_member_" + index);
+      var quality = fixtureObservation(21 + index, SemanticType.QUALITY);
+      quality.setParentId(member.getId());
+      measurements.getEntries().add(new MemberQualityCollectionImpl.EntryImpl(member, quality));
+      when(f.context.getObservation(member.getId())).thenReturn(member);
+      when(f.context.getObservation(quality.getId())).thenReturn(quality);
+    }
+    var target = fixtureObservation(35, SemanticType.QUALITY);
+    var result = DistributedQualityView.create(target, measurements, f.context);
+    assertEquals(13, CoreActorLibrary.Inspector.distributedmember(f.owner, f.context, result, 1).getId());
+    assertEquals(23, CoreActorLibrary.Inspector.distributedquality(f.owner, f.context, result, 1).getId());
+    var output = mock(Storage.DoubleScanner.class);
+    when(output.shard()).thenReturn(mock(Storage.Shard.class));
+    when(output.hasNext()).thenReturn(true, true, false);
+    var event = Scheduler.Event.initialization();
+    var first = cells(41);
+    var second = cells(37);
+    var low = cells(10);
+    var high = cells(30);
+    var projected = cells(41);
+    try (var scans = mockStatic(StorageReads.class)) {
+      scans.when(() -> StorageReads.open(any(), eq(f.context), any(),
+          eq(Data.FillCurve.UNSPECIFIED), eq(Storage.DoubleScanner.class)))
+          .thenReturn(first, second, low, high, projected);
+      NativeTestFixtures.projectmax(measurements, output, event, f.context);
+      verify(output, times(2)).add(41);
+      verify(first).close();
+      verify(second).close();
+      for (var entry : measurements.getEntries()) {
+        scans.verify(() -> StorageReads.open(entry.getQuality(), f.context, event,
+            Data.FillCurve.UNSPECIFIED, Storage.DoubleScanner.class));
+      }
+      assertEquals(1, NativeTestFixtures.count(f.owner, f.context, "projected"));
+      assertEquals(2, NativeTestFixtures.count(f.owner, f.context, "projectedMembers"));
+      assertTrue(CoreActorLibrary.Inspector.distributed(f.owner, f.context, result, 2, 30));
+      assertFalse(CoreActorLibrary.Inspector.distributed(f.owner, f.context, result, 3, 30));
+      assertTrue(CoreActorLibrary.Inspector.projected(f.owner, f.context, target, 41));
+      assertFalse(CoreActorLibrary.Inspector.projected(f.owner, f.context, result, 41));
+    }
   }
 
   @Test void orderedDiscoveryNeedsActualEarlierInvocationAndStagedResultBeforeNormalObjectEmission() {

@@ -26,6 +26,8 @@ import org.integratedmodelling.klab.utilities.Utils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Corrupt durable evidence after a real scheduler/storage commit; never certify by timestamps alone. */
 class TemporalInspectorIntegrityTest {
@@ -304,6 +306,58 @@ class TemporalInspectorIntegrityTest {
       assertThrows(IllegalStateException.class, () -> TemporalInspector.provenanceCheck(f.root, f.process));
       activity.getMetadata().put(Metadata.IM_OBSERVER_SELECTION_ID, original);
       assertTrue(schedule(f));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void onlyDirectResolutionCanInheritAnAgreedSubmissionObserver(boolean observed) throws Exception {
+    try (var f = registered("elevation - 10", observed)) {
+      // RuntimeService stages two additional CREATED edges when the process itself is submitted.
+      var submission = Activity.of(Activity.Type.SUBMISSION);
+      submission.setId(f.keys.incrementAndGet());
+      submission.setOutcome(Activity.Outcome.SUCCESS);
+      ObserverProvenance.recordSelection(submission, f.observer);
+      if (observed) f.activityObservers.put(submission.getId(), List.of(f.observer));
+      var resolution = Activity.of(Activity.Type.RESOLUTION);
+      resolution.setId(f.keys.incrementAndGet());
+      resolution.setOutcome(Activity.Outcome.SUCCESS);
+      var creators = f.creators.get(f.process.getId());
+      creators.add(submission);
+      creators.add(resolution);
+      f.activityParents.put(resolution.getId(), List.of(submission));
+      assertTrue(TemporalInspector.provenanceCheck(f.root, f.process));
+
+      f.activityParents.remove(resolution.getId());
+      assertThrows(IllegalStateException.class, () -> TemporalInspector.provenanceCheck(f.root, f.process));
+      f.activityParents.put(resolution.getId(), List.of(submission));
+      resolution.setOutcome(null);
+      assertFalse(TemporalInspector.provenanceCheck(f.root, f.process));
+      resolution.setOutcome(Activity.Outcome.SUCCESS);
+      resolution.setSchedulerTime(List.of(1L));
+      assertFalse(TemporalInspector.provenanceCheck(f.root, f.process));
+      resolution.setSchedulerTime(List.of());
+      resolution.getMetadata().put(Metadata.IM_EXECUTION_GEOMETRY, f.process.getGeometry().encode());
+      assertFalse(TemporalInspector.provenanceCheck(f.root, f.process));
+      resolution.getMetadata().remove(Metadata.IM_EXECUTION_GEOMETRY);
+      assertTrue(TemporalInspector.provenanceCheck(f.root, f.process));
+
+      var init = creators.stream().filter(a -> a.getType() == Activity.Type.INITIALIZATION)
+          .findFirst().orElseThrow();
+      for (var execution : List.of(init, simulations(f).getFirst())) {
+        f.activityParents.put(execution.getId(), List.of(resolution));
+        execution.getMetadata().remove(Metadata.IM_OBSERVER_SELECTION_ID);
+        f.activityObservers.remove(execution.getId());
+        assertTrue(ObserverProvenance.recover(f.root, f.process).known());
+        assertFalse(TemporalInspector.provenanceCheck(f.root, f.process),
+            "Execution and existence records need their own explicit observer selection");
+        ObserverProvenance.recordSelection(execution, f.observer);
+        if (observed) f.activityObservers.put(execution.getId(), List.of(f.observer));
+      }
+      assertTrue(TemporalInspector.provenanceCheck(f.root, f.process));
+      submission.getMetadata().remove(Metadata.IM_OBSERVER_SELECTION_ID);
+      if (observed) assertFalse(TemporalInspector.provenanceCheck(f.root, f.process));
+      else assertThrows(IllegalStateException.class, () -> TemporalInspector.provenanceCheck(f.root, f.process));
     }
   }
 

@@ -1,0 +1,266 @@
+testcase klab.staging.vxii.distributed_quality
+    "Direct, native, selected and mapped measurements on a fixed grid"
+    version 1.0
+    using
+        core.context as context,
+        core.inspector as inspector
+
+action init:
+    def rectangle {
+        namespace: "staging.distributed"
+        name: "region"
+        semantics: {{earth:Region}}
+        space: {
+            shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))"
+            grid: "100 m"
+        }
+    }
+
+    // Keep the grid provider out of the Region cohort being classified.
+    def grid_observer {
+        namespace: "staging.distributed"
+        name: "grid_observer"
+        semantics: {{agency:Volitional society:HumanIndividual}}
+        space: {
+            shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))"
+            grid: "100 m"
+        }
+    }
+
+    def monthly_observer {
+        namespace: "staging.distributed"
+        name: "monthly"
+        semantics: {{agency:Volitional society:HumanIndividual}}
+        space: {
+            shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))"
+            grid: "100 m"
+        }
+        time: {year: 2014, step: 1.month}
+    }
+
+@test(name="A direct Region measurement skips catchment discovery")
+action direct_quality:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(rectangle !observer)
+    assert inspector.viable(region)
+    field <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_direct" :project "klab.staging.vxii")
+    assert inspector.viable(field)
+    assert inspector.cellcheck(ctx, field, "D2_YX", 22, 77, 0)
+    discovered <- inspector.fixturecount(ctx, "discovery")
+    assert [discovered == 0]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="A direct provider of the complete request wins on geometry alone")
+action direct_distribution:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(rectangle !observer)
+    assert inspector.viable(region)
+    support <- region.geometry
+    field <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_direct" :project "klab.staging.vxii")
+    assert inspector.viable(field)
+    assert inspector.cellcheck(ctx, field, "D2_YX", 22, 88, 0)
+    discovered <- inspector.fixturecount(ctx, "discovery")
+    assert [discovered == 0]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="A native catchment uses its own producer without a projection")
+action native_quality:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    catchment <- ctx.submit({namespace: "staging.distributed", name: "fixed_member_0",
+        semantics: {{hydrology:SurfaceCatchment}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(catchment)
+    field <- ctx.submit({{hydrology:CatchmentArea}} :within catchment
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.viable(field)
+    assert inspector.cellcheck(ctx, field, "D2_YX", 22, 10, 0)
+    measured <- inspector.fixturecount(ctx, "measured")
+    projected <- inspector.fixturecount(ctx, "projected")
+    discovered <- inspector.fixturecount(ctx, "discovery")
+    assert [measured == 1]
+    assert [projected == 0]
+    assert [discovered == 0]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="Classify bare catchments on explicit geometry and measure only Freshwater members")
+action distributed_members:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(rectangle !observer)
+    assert inspector.viable(region)
+    support <- region.geometry
+    result <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, result, 2, 30)
+    discovered <- inspector.fixturecount(ctx, "discovery")
+    classified <- inspector.fixturecount(ctx, "classification")
+    measured <- inspector.fixturecount(ctx, "measured")
+    assert [discovered == 3]
+    assert [classified == 3]
+    assert [measured == 2]
+    repeated <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, repeated, 2, 30)
+    after_discovery <- inspector.fixturecount(ctx, "discovery")
+    after_classification <- inspector.fixturecount(ctx, "classification")
+    after_measurement <- inspector.fixturecount(ctx, "measured")
+    assert [after_discovery == discovered]
+    assert [after_classification == classified]
+    assert [after_measurement == measured]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="Elevation is restricted to the two Terrestrial Regions")
+action distributed_elevation:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    observer <- ctx.submit(grid_observer !observer)
+    assert inspector.viable(observer)
+    support <- observer.geometry
+    result <- ctx.submit({{geography:Elevation of each earth:Terrestrial earth:Region}}, support :observer observer
+        :namespace "staging.vxii.test.distributed_elevation" :project "klab.staging.vxii")
+    base_scope <- ctx.scope
+    selection <- [base_scope.withObserver(observer)]
+    assert inspector.distributed(selection, result, 2, 30)
+    classified <- inspector.fixturecount(ctx, "classification")
+    measured <- inspector.fixturecount(ctx, "measured")
+    assert [classified == 3]
+    assert [measured == 2]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="A typed mapper reads all three native measurements and projects their maximum")
+action contained_quality:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(rectangle !observer)
+    assert inspector.viable(region)
+    field <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.viable(field)
+    assert inspector.projected(ctx, field, 30)
+    assert inspector.cellcheck(ctx, field, "D2_YX", 0, 30, 0)
+    assert inspector.cellcheck(ctx, field, "D2_YX", 49, 30, 0)
+    discovered <- inspector.fixturecount(ctx, "discovery")
+    measured <- inspector.fixturecount(ctx, "measured")
+    projected <- inspector.fixturecount(ctx, "projected")
+    contributors <- inspector.fixturecount(ctx, "projectedMembers")
+    assert [discovered == 3]
+    assert [measured == 3]
+    assert [projected == 1]
+    assert [contributors == 3]
+    repeated <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.cellcheck(ctx, repeated, "D2_YX", 22, 30, 0)
+    assert [repeated.id == field.id]
+    after_projection <- inspector.fixturecount(ctx, "projected")
+    assert [after_projection == projected]
+    assert inspector.awaitcycles(ctx)
+
+@test(name="Changing consequence policy invalidates discovery and projection once")
+action changed_constraints:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit(rectangle !observer)
+    assert inspector.viable(region)
+    support <- region.geometry
+    selected <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, selected, 2, 30)
+    field <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.cellcheck(ctx, field, "D2_YX", 22, 30, 0)
+
+    // Same meanings, support and observer. Only the request constraints change.
+    reopened <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer !consequences
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, reopened, 2, 30)
+    again <- ctx.submit({{hydrology:CatchmentArea}} :within region !consequences
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.projected(ctx, again, 30)
+    assert [again.id != field.id]
+    settled <- ctx.submit({{hydrology:CatchmentArea}} :within region !consequences
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.cellcheck(ctx, settled, "D2_YX", 22, 30, 0)
+    assert [settled.id == again.id]
+    assert inspector.distributed(ctx, selected, 2, 30)
+    assert inspector.projected(ctx, field, 30)
+    assert inspector.awaitcycles(ctx)
+
+@test(name="Twelve monthly Erosion commits update one selected member's Elevation")
+action monthly_members:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    observer <- ctx.submit(monthly_observer !observer)
+    assert inspector.viable(observer)
+    support <- observer.geometry
+    // Observe the whole support first. Expanding perceived space during the
+    // native measurements would invalidate earlier member receipts.
+    field <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support :observer observer
+        :namespace "staging.vxii.test.distributed_direct" :project "klab.staging.vxii")
+    assert inspector.viable(field)
+    result <- ctx.submit({{geography:Elevation of each earth:Terrestrial earth:Region}}, support :observer observer
+        :namespace "staging.vxii.test.distributed_elevation" :project "klab.staging.vxii")
+    base_scope <- ctx.scope
+    selection <- [base_scope.withObserver(observer)]
+    assert inspector.distributed(selection, result, 2, 30)
+    member <- inspector.distributedmember(selection, result, 0)
+    initial <- inspector.distributedquality(selection, result, 0)
+    before_process <- inspector.fixturecount(ctx, "measured")
+    assert [before_process == 2]
+    process <- ctx.submit({{earth:Erosion}} :within member :observer observer
+        :namespace "staging.vxii.test.distributed_elevation" :project "klab.staging.vxii")
+    simulation <- [base_scope.withObserver(observer).within(member)]
+    assert inspector.present(process)
+    assert inspector.schedulecheck(simulation, process, 1, "MONTH",
+        "2014-01-01T00:00:00Z", "2015-01-01T00:00:00Z", 12)
+    updated <- inspector.distributedquality(selection, result, 0)
+    assert [updated.id == initial.id]
+    after_process <- inspector.fixturecount(ctx, "measured")
+    assert [after_process == before_process]
+    assert inspector.relativecheck(simulation, process, updated, 12, -1, 0.00000001)
+    assert inspector.processprovenance(simulation, process)
+    // Let optional change observations finish before closing the observer's semantic cycle.
+    assert inspector.awaitcycles(ctx)
+
+@test(name="Geometry only, twelve monthly Erosion commits update one selected member's Elevation")
+action monthly_direct:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    observer <- ctx.submit(monthly_observer !observer)
+    assert inspector.viable(observer)
+    support <- observer.geometry
+    result <- ctx.submit({{geography:Elevation of each earth:Terrestrial earth:Region}}, support !observer
+        :namespace "staging.vxii.test.distributed_elevation" :project "klab.staging.vxii")
+    base_scope <- ctx.scope
+    selection <- ctx.scope
+    assert inspector.distributed(selection, result, 2, 30)
+    member <- inspector.distributedmember(selection, result, 0)
+    initial <- inspector.distributedquality(selection, result, 0)
+    before_process <- inspector.fixturecount(ctx, "measured")
+    assert [before_process == 2]
+    process <- ctx.submit({{earth:Erosion}} :within member !observer
+        :namespace "staging.vxii.test.distributed_elevation" :project "klab.staging.vxii")
+    simulation <- [base_scope.within(member)]
+    assert inspector.present(process)
+    assert inspector.schedulecheck(simulation, process, 1, "MONTH",
+        "2014-01-01T00:00:00Z", "2015-01-01T00:00:00Z", 12)
+    updated <- inspector.distributedquality(selection, result, 0)
+    assert [updated.id == initial.id]
+    after_process <- inspector.fixturecount(ctx, "measured")
+    assert [after_process == before_process]
+    assert inspector.relativecheck(simulation, process, updated, 12, -1, 0.00000001)
+    assert inspector.processprovenance(simulation, process)
+    assert inspector.awaitcycles(ctx)

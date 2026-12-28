@@ -55,7 +55,11 @@ public final class ObservationalContainmentSupport {
     var property = owl.getProperty(PROPERTY);
     if (property == null) return Set.of();
     var propertyIri = property.getOWLEntity().asOWLObjectProperty().getIRI();
-    ontology.axioms(AxiomType.SUBCLASS_OF).filter(axiom ->
+    // Restrict the scan to the indexed property references, even on a large
+    // worldview with only a handful of authored containment declarations.
+    ontology.referencingAxioms(property.getOWLEntity())
+        .filter(OWLSubClassOfAxiom.class::isInstance)
+        .map(OWLSubClassOfAxiom.class::cast).filter(axiom ->
         axiom.annotations().anyMatch(annotation -> annotation.getProperty().getIRI().equals(DECLARATION)
             && annotation.getValue().equals(ontology.getOWLOntologyManager().getOWLDataFactory()
                 .getOWLLiteral("ADDITIVE_DECLARATION"))))

@@ -259,8 +259,14 @@ public final class LocalTemporalWriteSet implements TemporalWriteSet {
   }
 
   @Override
-  public synchronized boolean changed(Observation observation) {
-    return views.containsKey(observation.getId()) && views.get(observation.getId()).changed();
+  public boolean changed(Observation observation) {
+    return changed(observation.getId());
+  }
+
+  /** Test a scheduler input already identified by a validated graph edge. */
+  public synchronized boolean changed(long observationId) {
+    var view = views.get(observationId);
+    return view != null && view.changed();
   }
 
   @Override

@@ -5,15 +5,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.EnumSet;
 import java.util.List;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
+import org.integratedmodelling.common.knowledge.ModelCandidateSources;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
+import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding;
+import org.integratedmodelling.klab.api.knowledge.KlabAsset;
 import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
@@ -22,6 +31,8 @@ import org.integratedmodelling.klab.api.services.resolver.objects.ObservationStr
 import org.integratedmodelling.klab.api.knowledge.ObservationStrategy;
 import org.integratedmodelling.klab.api.knowledge.Model;
 import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.klab.api.geometry.Geometry;
@@ -37,6 +48,53 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class ResolutionCompilerQueryTest {
+  @Test void onlyMemberDiscoveryForTheActiveNativeSelectionSendsVisibility() throws Exception {
+    var scope = mock(ContextScope.class);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    var members = new ConceptImpl();
+    members.setType(EnumSet.of(SemanticType.SUBJECT, SemanticType.COUNTABLE, SemanticType.OBSERVABLE));
+    members.setCollective(true);
+    members.setUrn("each test:Stream");
+    var nativeMembers = ObservableImpl.promote(members, null);
+    var selection = new CollectiveSelectionBinding("each test:Freshwater test:Stream",
+        nativeMembers.getUrn(), List.of("test:Freshwater"), List.of("test:Salinity"),
+        List.of("test:Salinity of each test:Stream"), "reasoner", 1, scale.encode(),
+        null, null, "selection", null, null);
+    var root = observation(nativeMembers, -12, scale);
+    var builder = mock(Observation.Builder.class, org.mockito.Mockito.RETURNS_SELF);
+    when(scope.observation(nativeMembers)).thenReturn(builder);
+    when(builder.submit()).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+    var compiler = new ResolutionCompiler(mock(ResolverService.class));
+    var request = ResolutionCompiler.class.getDeclaredField("rootRequest");
+    request.setAccessible(true);
+    request.set(compiler, root);
+    var active = ResolutionCompiler.class.getDeclaredField("activeSelectionQuery");
+    active.setAccessible(true);
+    active.set(compiler, selection);
+    compiler.query(nativeMembers, scale, scope);
+    verify(builder).metadata(eq(CollectiveSelectionBinding.DATA_KEY), any());
+    verify(builder, never()).metadata(eq(ValueOperatorPlan.INPUT_REQUEST), any());
+    verify(scope, never()).getResolutionConstraints();
+
+    root.getMetadata().put(ValueOperatorPlan.INPUT_REQUEST, true);
+    active.set(compiler, null);
+    compiler.query(nativeMembers, scale, scope);
+    verify(scope, never()).getResolutionConstraints();
+
+    active.set(compiler, selection);
+    var invocation = mock(ContextScope.class);
+    var visibility = List.of(
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, "staging.native"),
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "staging"));
+    when(scope.getResolutionConstraints()).thenReturn(visibility);
+    when(invocation.getResolutionConstraints()).thenReturn(visibility);
+    compiler.query(nativeMembers, scale, scope);
+    verify(scope).getResolutionConstraints();
+    verify(builder).metadata(ValueOperatorPlan.INPUT_REQUEST,
+        org.integratedmodelling.klab.runtime.ValueResultReuse.visibility(invocation));
+    verify(builder, times(3)).submit();
+  }
+
   private static ObservableImpl height(int factor) {
     var concept = new ConceptImpl();
     concept.setName("Height");
@@ -184,6 +242,149 @@ class ResolutionCompilerQueryTest {
     concept.setReferenceName(name.replace(' ', '_'));
     concept.getType().addAll(List.of(SemanticType.QUALITY, type));
     return ObservableImpl.promote(concept, null);
+  }
+
+  private static final String AREA = "hydrology:CatchmentArea";
+  private static final String CATCHMENT = "hydrology:SurfaceCatchment";
+  private static final String DISTRIBUTED = AREA + " of each earth:Freshwater " + CATCHMENT;
+
+  private static ConceptImpl bearer(String urn) {
+    var result = new ConceptImpl();
+    result.setUrn(urn);
+    result.setType(EnumSet.of(SemanticType.SUBJECT, SemanticType.COUNTABLE));
+    return result;
+  }
+
+  private static Model measurement(Observable... outputs) {
+    var model = mock(Model.class);
+    var metadata = Metadata.create();
+    metadata.put(ModelCandidateSources.SOURCE, "source");
+    when(model.getMetadata()).thenReturn(metadata);
+    when(model.getNamespace()).thenReturn("measurements");
+    when(model.getObservables()).thenReturn(List.of(outputs));
+    return model;
+  }
+
+  /** Exercise real catalog filtering and stop at admission, before preparing any prerequisites. */
+  private static ResolutionCompiler measurementCandidates(ContextScope scope, List<Model> candidates) {
+    var resources = mock(ResourcesService.class);
+    when(scope.getService(ResourcesService.class)).thenReturn(resources);
+    when(resources.query(any(), eq(KlabAsset.KnowledgeClass.MODEL), eq(ResourceSet.class), same(scope)))
+        .thenReturn(List.of(ResourceSet.empty()));
+    var resolver = mock(ResolverService.class);
+    when(resolver.ingestResources(any(), same(scope), eq(Model.class), eq(true))).thenReturn(candidates);
+    var compiler = org.mockito.Mockito.spy(new ResolutionCompiler(resolver, true, true));
+    doReturn(false).when(compiler).prepareCandidate(any(), any(), same(scope));
+    return compiler;
+  }
+
+  @Test void directDistributionChecksOnlyTheWholeDeclarationBeforeAdmission() {
+    var scope = mock(ContextScope.class);
+    when(scope.withResolutionConstraints(any(ResolutionConstraint[].class))).thenReturn(scope);
+    var reasoner = mock(Reasoner.class);
+    semanticSnapshot(scope, reasoner);
+    var state = org.integratedmodelling.klab.api.collections.Parameters.<String>create();
+    state.put("__RESOLUTION_GRAPH__", ResolutionGraph.create(scope));
+    when(scope.getData()).thenReturn(state);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    var requested = quality(DISTRIBUTED, SemanticType.AREA);
+    var target = observation(requested, -12, scale);
+    var direct = (ObservationStrategyImpl) directProvider(requested);
+    direct.setUrn(DistributedQualityBinding.DIRECT_PROVIDER);
+    when(reasoner.computeObservationStrategies(target, scope)).thenReturn(List.of(direct));
+    var exact = measurement(quality(DISTRIBUTED, SemanticType.AREA));
+    var plain = measurement(quality(AREA, SemanticType.AREA));
+    var unqualified = measurement(quality(AREA + " of each " + CATCHMENT, SemanticType.AREA));
+    var subjective = measurement(quality(DISTRIBUTED, SemanticType.SUBJECTIVE));
+    var learned = measurement(quality(DISTRIBUTED, SemanticType.AREA));
+    when(learned.isLearningModel()).thenReturn(true);
+    var compiler = measurementCandidates(scope, List.of(plain, unqualified, exact, subjective, learned));
+
+    assertTrue(compiler.resolve(target, scope).isEmpty());
+    verify(compiler).prepareCandidate(exact, requested, scope);
+    verify(compiler).prepareCandidate(any(), any(), same(scope));
+    verify(reasoner, never()).matchingCandidateOutputs(any(), any());
+    verify(reasoner, never()).matchingResolutionHeads(any(), any());
+    verify(reasoner, never()).coreObservable(any());
+    verify(reasoner, never()).inherent(any());
+    verify(reasoner, never()).is(any(), any());
+  }
+
+  @Test void explicitMeasurementOnlyReachesAdmissionInItsOwnSingularBearer() {
+    var scope = mock(ContextScope.class);
+    var reasoner = mock(Reasoner.class);
+    semanticSnapshot(scope, reasoner);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    var requested = quality(AREA, SemanticType.AREA);
+    var nativeOutput = quality(AREA + " of " + CATCHMENT, SemanticType.AREA);
+    var nativeModel = measurement(nativeOutput);
+    var compiler = measurementCandidates(scope, List.of(nativeModel));
+    var catchment = bearer(CATCHMENT);
+    var region = bearer("earth:Region");
+    // The ordinary head index has no match for the explicit declaration.
+    when(reasoner.matchingCandidateOutputs(any(), any())).thenReturn(java.util.Set.of());
+    for (var context : List.of(region, catchment.collective(), catchment)) {
+      when(scope.getContextObservation()).thenReturn(observation(ObservableImpl.promote(context, null), 50, scale));
+      assertTrue(compiler.queryModels(requested, context, scope, scale).isEmpty());
+      verify(compiler, times(context == catchment ? 1 : 0))
+          .prepareCandidate(nativeModel, requested, scope);
+    }
+    verify(reasoner, times(3)).matchingCandidateOutputs(
+        requested.asConcept(), List.of(List.of(nativeOutput.asConcept())));
+    verify(reasoner, never()).inherent(any());
+    verify(reasoner, never()).is(any(), any());
+  }
+
+  @Test void classifiedBearerRequiresOneNativeProofAcrossAllModelsAndPorts() {
+    var requested = quality(AREA, SemanticType.AREA);
+    var nativeOutput = quality(AREA + " of " + CATCHMENT, SemanticType.AREA);
+    var other = quality(AREA + " of earth:Region", SemanticType.AREA);
+    var nativeBearer = bearer(CATCHMENT);
+    var classified = bearer("earth:Freshwater " + CATCHMENT);
+    var region = bearer("earth:Freshwater earth:Region");
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    for (var context : List.of(classified, region)) {
+      var scope = mock(ContextScope.class);
+      var reasoner = mock(Reasoner.class);
+      semanticSnapshot(scope, reasoner);
+      when(scope.getContextObservation()).thenReturn(observation(ObservableImpl.promote(context, null), 50, scale));
+      when(reasoner.matchingCandidateOutputs(any(), any())).thenReturn(java.util.Set.of());
+      when(reasoner.inherent(requested)).thenReturn(nativeBearer);
+      when(reasoner.is(classified, nativeBearer)).thenReturn(true);
+      var first = measurement(other, nativeOutput);
+      var second = measurement(nativeOutput, other);
+      var unrelated = measurement(other);
+      var compiler = measurementCandidates(scope, List.of(first, unrelated, second));
+
+      assertTrue(compiler.queryModels(requested, context, scope, scale).isEmpty());
+      verify(reasoner).matchingCandidateOutputs(any(), any());
+      verify(reasoner).inherent(requested);
+      verify(reasoner).inherent(any());
+      verify(reasoner).is(context, nativeBearer);
+      verify(reasoner).is(any(), any());
+      verify(compiler, never()).prepareCandidate(unrelated, requested, scope);
+      verify(compiler, times(context == classified ? 1 : 0)).prepareCandidate(first, requested, scope);
+      verify(compiler, times(context == classified ? 1 : 0)).prepareCandidate(second, requested, scope);
+    }
+  }
+
+  @Test void classifiedContextAloneDoesNotTriggerNativeProof() {
+    var scope = mock(ContextScope.class);
+    var reasoner = mock(Reasoner.class);
+    semanticSnapshot(scope, reasoner);
+    var context = bearer("earth:Freshwater " + CATCHMENT);
+    var scale = GeometryRepository.INSTANCE.scale(Geometry.create("T0(1){tend=10,tstart=0,ttype=PHYSICAL}"));
+    when(scope.getContextObservation()).thenReturn(observation(ObservableImpl.promote(context, null), 50, scale));
+    when(reasoner.matchingCandidateOutputs(any(), any())).thenReturn(java.util.Set.of());
+    var plain = quality(AREA, SemanticType.AREA);
+    var other = quality("geography:Elevation of " + CATCHMENT, SemanticType.LENGTH);
+    var compiler = measurementCandidates(scope, List.of(measurement(plain, other)));
+    for (var requested : List.of(plain, quality(DISTRIBUTED, SemanticType.AREA), height(2))) {
+      assertTrue(compiler.queryModels(requested, context, scope, scale).isEmpty());
+    }
+    verify(compiler, never()).prepareCandidate(any(), any(), same(scope));
+    verify(reasoner, never()).inherent(any());
+    verify(reasoner, never()).is(any(), any());
   }
 
   private static ValueExpression.Operation threshold(String owner) {

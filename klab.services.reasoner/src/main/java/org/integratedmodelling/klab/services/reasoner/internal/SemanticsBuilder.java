@@ -513,6 +513,16 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
       return null;
     }
 
+    // Collectivity is an observation property. Materializing a second OWL subclass
+    // for a qualified member loses entailment against its singular application
+    // bound. Keep the public collective projection, including its qualified URN.
+    if (kimConcept.isCollective() && kimConcept.getSemanticModifier() == null
+        && (kimConcept.is(SemanticType.SUBJECT) || kimConcept.is(SemanticType.AGENT))
+        && (!kimConcept.getTraits().isEmpty() || !kimConcept.getRoles().isEmpty()
+            || kimConcept.getObservable() != null || !kimConcept.getModifiers().isEmpty())) {
+      return buildConcept(memberSyntax(kimConcept)).collective();
+    }
+
     String definition = kimConcept.getSemanticModifier() == UnarySemanticOperator.RATE
             || kimConcept.getSemanticModifier() == UnarySemanticOperator.RATIO
             || kimConcept.getSemanticModifier() == UnarySemanticOperator.CHANGED
@@ -867,6 +877,19 @@ public class SemanticsBuilder implements Observable.Builder, AutoCloseable {
     reasoner.owl().monotoneRefinements().register(ret, kimConcept, reasoner);
 
     return ret;
+  }
+
+  /** Remove only the distribution flag and transparent copies of it on a grouped head. */
+  public static KimConcept memberSyntax(KimConcept syntax) {
+    if (!syntax.isCollective()) return syntax;
+    var member = (KimConceptImpl) ((KimConceptImpl) syntax).removeComponents();
+    member.setCollective(false);
+    if (member.getObservable() != null && member.getSemanticModifier() == null
+        && member.getObservable().isCollective()) {
+      member.setObservable(memberSyntax(member.getObservable()));
+    }
+    member.resetDefinition();
+    return member;
   }
 
   @Override

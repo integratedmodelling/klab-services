@@ -1,0 +1,12 @@
+private namespace staging.vxii.test.distributed_members
+    version 1.0;
+
+// Bare discovery only. Classifying all three members selects rows 0 and 2.
+private model each hydrology:SurfaceCatchment
+    using klab.tests.fixtures.fixed(members=3);
+
+private model earth:PhysicalEnvironment of each hydrology:SurfaceCatchment
+    using klab.tests.fixtures.classify(result=earth:Freshwater, alternate=earth:Terrestrial);
+
+private model hydrology:CatchmentArea
+    using klab.tests.fixtures.measure();

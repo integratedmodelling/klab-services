@@ -1341,9 +1341,17 @@ to avoid an unintended `Region of StreamConnection is Network` expression.
 
 ## Observational containment declarations
 
+For a quality, `of each` binds the collective in the inherent position.
+`hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment`
+requests native areas keyed by the selected individuals. Plain
+`hydrology:CatchmentArea` requested in a Region asks for one outer result.
+Neither expression declares CatchmentArea inherent to that Region.
+See [distributed qualities](DISTRIBUTED_QUALITY_RESOLUTION.md) for admission,
+the geometry-only case and the explicit mapping contract.
+
 The bounded [Tier-0 acceptance fixture](CONTAINMENT_ACCEPTANCE.md) exercises
 precomputed StreambedGradient selection in a Region while retaining Stream as its
-native bearer, and describes the still-unimplemented recursive mapping boundary.
+native bearer. The fixture verifies that direct success skips the mapping strategy.
 
 **Containment here is an observational contract, not spatial enclosure or physical
 parthood.** It declares which collective observation can realize an authored

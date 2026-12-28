@@ -1,5 +1,10 @@
 # Testing k.LAB with k.Actors
 
+The [distributed quality checks](DISTRIBUTED_QUALITY_RESOLUTION.md#verification)
+exercise the JVM submission and storage contracts. The guide includes an
+opt-in IMOD strategy probe, the grouped Maven command, and the distinction
+between a member snapshot and a mapped regional output.
+
 For phase timings and baseline comparisons on the live services, see
 [Profiling resolution and contextualization](RESOLUTION_PROFILING.md).
 
@@ -396,9 +401,13 @@ including when the requested expected change is zero. Unchanged writes may be om
 runtime; this assertion intentionally requires actual committed quality revisions.
 
 `processprovenance` distinguishes a process's existence record from contextualization. The one
-INITIALIZATION creator must have no execution geometry or scheduler invocation times; actual
-observer selection must agree with the root and with graph links on every creator. For CREATED
-bindings, committed matching qualities may have no INITIALIZATION creator or timestamp-zero
+INITIALIZATION creator must have no execution geometry or scheduler invocation times. Each
+SUBMISSION, INITIALIZATION and SIMULATION records its actual observer or an explicit absence
+(ID 0). The selection must agree with the focused root and the activity's HAS_OBSERVER links.
+When the process itself is submitted, its successful RESOLUTION creator can inherit that
+selection through TRIGGERED ancestry if it has no observer record, observer link, scheduler
+times or execution geometry. Every ancestry branch must establish the same selection.
+For CREATED bindings, committed matching qualities may have no INITIALIZATION creator or timestamp-zero
 storage descriptor. This is a read-only graph inspection: it never calls the native INIT storage
 accessor, which may allocate a buffer. The Erosion fixture has no CREATED binding, so this last
 condition is exercised separately by `TemporalProcessIntegrationTest`. No provenance query can

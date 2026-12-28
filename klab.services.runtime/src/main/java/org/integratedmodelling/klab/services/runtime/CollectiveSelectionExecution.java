@@ -1,6 +1,7 @@
 package org.integratedmodelling.klab.services.runtime;
 
 import java.util.*;
+import java.util.function.Predicate;
 import org.integratedmodelling.common.services.client.SemanticCycleCodec;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.klab.api.data.Metadata;
@@ -320,15 +321,18 @@ final class CollectiveSelectionExecution {
     var ids = new HashSet<Long>();
     for (var member : members) {
       if (!ids.add(member.getId())) throw new IllegalStateException("Duplicate native selection member");
-      var attributions = new ArrayList<Concept>(reasoner.directTraits(member.getObservable()));
-      attributions.addAll(reasoner.directRoles(member.getObservable()));
+      // One read-only pass over this member. A classifier, another member or a replay
+      // must read its own attributions and recheck satisfiability in its own scope.
+      var attributions = attributions(member, reasoner);
+      var validity = new IdentityHashMap<Concept, Boolean>(attributions.size());
+      Predicate<Concept> checked = p -> validity.computeIfAbsent(p, value -> valid(value, reasoner));
       for (var family : families)
-        if (!satisfiesFamily(member, family, reasoner))
+        if (!satisfiesFamily(attributions, family, reasoner, checked))
           throw new IllegalStateException("Selection has unclassified native members");
       var identity = identity(member.getId(), scope);
       witnesses.add(new MemberWitness(identity, member.getObservable().getUrn(), member.getGeometry().encode()));
       if (predicates.stream().allMatch(predicate -> predicate != null
-          && attributions.stream().anyMatch(p -> valid(p, reasoner) && reasoner.is(p, predicate)))) selected.add(identity);
+          && attributions.stream().anyMatch(p -> checked.test(p) && reasoner.is(p, predicate)))) selected.add(identity);
     }
     var cohort = runtime.getCohortFor(nativeView.getObservable().getSemantics().singular(), scope, false);
     if (cohort == null) throw new IllegalStateException("Selection native cohort disappeared");
@@ -391,15 +395,25 @@ final class CollectiveSelectionExecution {
         && !predicate.is(SemanticType.NOTHING) && reasoner.satisfiable(predicate);
   }
 
-  private static boolean satisfiesFamily(Observation member, Concept family, Reasoner reasoner) {
-    if (family == null) return false;
+  private static List<Concept> attributions(Observation member, Reasoner reasoner) {
     var attributions = new ArrayList<Concept>(reasoner.directTraits(member.getObservable()));
     attributions.addAll(reasoner.directRoles(member.getObservable()));
+    return attributions;
+  }
+
+  private static boolean satisfiesFamily(Observation member, Concept family, Reasoner reasoner) {
+    return family != null && satisfiesFamily(attributions(member, reasoner), family, reasoner,
+        predicate -> valid(predicate, reasoner));
+  }
+
+  private static boolean satisfiesFamily(List<Concept> attributions, Concept family, Reasoner reasoner,
+      Predicate<Concept> checked) {
+    if (family == null) return false;
     boolean known = false;
     for (var predicate : attributions) {
       if (predicate == null) throw new IllegalStateException("Invalid native predicate");
       if (!reasoner.is(predicate, family)) continue;
-      if (!valid(predicate, reasoner)) throw new IllegalStateException("Invalid native attribution in selection family");
+      if (!checked.test(predicate)) throw new IllegalStateException("Invalid native attribution in selection family");
       known = true;
     }
     return known;

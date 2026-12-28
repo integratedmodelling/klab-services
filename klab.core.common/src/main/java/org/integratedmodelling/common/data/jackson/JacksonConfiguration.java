@@ -184,7 +184,9 @@ public class JacksonConfiguration {
         }
       }
       gen.writeStartObject();
-      gen.writeObjectField(CLASS_FIELD, value.getClass().getName());
+      // Reuse the active provider. writeObjectField re-enters ObjectMapper.writeValue,
+      // which flushes the transport after every field when FLUSH_AFTER_WRITE_VALUE is on.
+      serializers.defaultSerializeField(CLASS_FIELD, value.getClass().getName(), gen);
       for (Field field : FIELDS.get(value.getClass())) {
         final Object fieldValue;
         try {
@@ -203,8 +205,8 @@ public class JacksonConfiguration {
           // object in the generator. Continuing would corrupt its context and replace the useful
           // cause with errors such as "Current context not Object but Array".
           try {
-            gen.writeObjectField(field.getName(), fieldValue);
-          } catch (IOException e) {
+            serializers.defaultSerializeField(field.getName(), fieldValue, gen);
+          } catch (IOException | RuntimeException e) {
             throw JsonMappingException.wrapWithPath(e, value, field.getName());
           }
         }
@@ -397,10 +399,15 @@ public class JacksonConfiguration {
           return ret;
         }
         if (Collection.class.isAssignableFrom(raw) && node.isArray()) {
-          var ret = newCollection(raw);
+          if (node.isEmpty()) return newCollection(raw);
+          // Source revisions include the serialized semantic flags. Retain the producer's
+          // order when detaching a namespace, irrespective of enum identity hash codes.
+          var elementType = generic.getActualTypeArguments()[0];
+          Collection<Object> ret = raw == Set.class
+              && elementType == org.integratedmodelling.klab.api.knowledge.SemanticType.class
+              ? LinkedHashSet.newLinkedHashSet(node.size()) : newCollection(raw);
           for (var element : node)
-            ret.add(
-                deserializeTypedContainer(element, parser, generic.getActualTypeArguments()[0]));
+            ret.add(deserializeTypedContainer(element, parser, elementType));
           return ret;
         }
       }
@@ -556,6 +563,11 @@ public class JacksonConfiguration {
     return mapper;
   }
 
+  private interface DistributedStrategyMixin {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding getDistributedQuality();
+  }
+
   private interface ObservationTableHeaderMixin {
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     boolean nonAdditive();
@@ -627,6 +639,8 @@ public class JacksonConfiguration {
 
     SimpleModule module = new SimpleModule();
     module.setMixInAnnotation(ObservationTableResult.Header.class, ObservationTableHeaderMixin.class);
+    module.setMixInAnnotation(org.integratedmodelling.klab.api.knowledge.ObservationStrategy.class,
+        DistributedStrategyMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.TwinComposition.class,
         TwinCompositionMixin.class);
     module.setMixInAnnotation(org.integratedmodelling.klab.api.services.runtime.objects.SourceExport.Reply.class,

@@ -42,11 +42,14 @@ class ClassifierNativeAdmissionTest {
       ready();field(owl,OWL.class,"mergedReasonerOntology",ontology);field(owl,OWL.class,"scope",scope);
       field(reasoner,ReasonerService.class,"owl",owl);
       field(reasoner,ReasonerService.class,"knowledgeRevision",new java.util.concurrent.atomic.AtomicLong(3));
+      field(reasoner,ReasonerService.class,"resolvingRefinements",new java.util.concurrent.atomic.AtomicLong());
       field(reasoner,ReasonerService.class,"knowledgeReady",true);
       field(reasoner,ReasonerService.class,"worldview",mock(Worldview.class));
       for(var name:List.of("concepts","observables","subsumption"))field(reasoner,ReasonerService.class,name,com.github.benmanes.caffeine.cache.Caffeine.newBuilder().build());
       field(reasoner,ReasonerService.class,"coreConceptPeers",new HashMap<>());
       field(reasoner,ReasonerService.class,"declarationDomains",new HashMap<>());
+      field(reasoner,ReasonerService.class,"enclosedPredicateRoots",new HashMap<>());
+      field(reasoner,ReasonerService.class,"attributionRules",new HashMap<>());
       field(reasoner,ReasonerService.class,"loadedOntologyDiagnostics",new HashMap<>());
       var state=new org.integratedmodelling.klab.services.reasoner.internal.SemanticValidationState();state.settle(3,true);
       field(reasoner,ReasonerService.class,"semanticValidationState",state);
@@ -104,6 +107,8 @@ class ClassifierNativeAdmissionTest {
   }
   @Test void oneDeferredOccurrenceCannotMakeUnrelatedAuthoringObligationsTemplates()throws Exception{
     try(var t=new Fixture()){
+      // The input must be legal on its own before validation can test the other model bearer.
+      t.sub("Other","Region");
       var output=t.request("Result",t.bearer("Concrete"));
       var deferred=t.request("Input",t.bearer("Category"));
       var wrong=t.request("Input",t.register(t.leaf("Other")));
@@ -192,7 +197,8 @@ class ClassifierNativeAdmissionTest {
     }
   }
 
-  @Test void acceptedRuntimeSeparatesStrictAndClassifierPreparableReceipts() throws Exception {
+  @Test void acceptedRuntimeSeparatesStrictAndClassifierPreparableReceipts(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path assets) throws Exception {
     try(var t=new Fixture()) {
       t.declare("Deferred",SemanticType.ATTRIBUTE,SemanticType.PREDICATE);
       t.concept("Deferred").setAbstract(true);t.concept("Deferred").getType().add(SemanticType.ABSTRACT);
@@ -208,7 +214,11 @@ class ClassifierNativeAdmissionTest {
       var model=new KimModelImpl();model.setUrn("models.parent");model.setNamespace("models");model.getObservables().add(output);model.getDependencies().add(dependency);
       var namespace=new KimNamespaceImpl();namespace.setUrn("models");namespace.setSourceCode("saved pending dependency fixture");namespace.getStatements().add(model);
       var factory=mock(org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironmentFactory.class);
-      var state=mock(org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironment.class);
+      // Construct the real proof cache. The outer fixture owns and closes the actor's OWL state.
+      var state=mock(org.integratedmodelling.klab.services.reasoner.internal.SemanticEnvironment.class,
+          withSettings().useConstructor(t.reasoner,assets).defaultAnswer(CALLS_REAL_METHODS));
+      doReturn(t.reasoner.semanticContentFingerprint()).when(state).semanticContentFingerprint();
+      doNothing().when(state).close();
       when(factory.dependencyRevision()).thenReturn("fixture");
       when(factory.capture(any())).thenAnswer(invocation->{Worldview world=invocation.getArgument(0);
         return new org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.Input<>(
@@ -218,7 +228,6 @@ class ClassifierNativeAdmissionTest {
             org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.BeanStatus.VALID,List.of());});
       when(factory.build(any(),any())).thenReturn(new org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.Result<>(state,
           org.integratedmodelling.klab.services.reasoner.internal.CandidatePublicationCoordinator.LogicalStatus.VALID,true,List.of()));
-      when(state.actor()).thenReturn(t.reasoner);
       var ontology=new KimOntologyImpl();ontology.setUrn("w");ontology.setProjectName("fixture");ontology.setSourceCode("ontology w in domain root;");
       var world=new org.integratedmodelling.klab.api.knowledge.impl.WorldviewImpl();world.setUrn("w");world.setWorldviewId("w");world.setEmpty(false);world.setOntologies(new ArrayList<>(List.of(ontology)));
       try(var runtime=new org.integratedmodelling.klab.services.reasoner.internal.AcceptedSemanticRuntime(factory)) {

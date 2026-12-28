@@ -433,6 +433,8 @@ also does not copy its values into a newly produced quality or define overlap pr
 | Singular context binding | One explicit current-context reference and one native quality child with the identical result obligation; see [Singular binding](SINGULAR_CONTEXT_BINDING.md) |
 | Predicate dependency families | Selected-model classifier prerequisites and independent dependency products; see [Dependency families](CLASSIFIER_DEPENDENCY_FAMILIES.md) and [Cartesian recovery](CLASSIFIER_CARTESIAN_RECOVERY.md) |
 | Native member-quality collections | Explicitly supported request/adapter shapes and native geometry; see [Member-quality collections](MEMBER_QUALITY_COLLECTIONS.md) |
+| Quality of each individual | Discover and select a qualified collective on the requested support, then return a [paged view of native results](DISTRIBUTED_QUALITY_RESOLUTION.md) |
+| Quality in an admitted container | A direct model has priority. A mapper with a matching typed collection input may calculate one output on the requested support. |
 | Arbitrary context/member blocks, fallbacks and merges | Not a general executable composition language |
 | General authored strategy APPLY | Unsupported beyond the explicitly implemented lowering routes; a parsed clause alone is not executable work |
 

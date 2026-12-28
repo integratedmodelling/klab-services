@@ -72,6 +72,8 @@ import org.integratedmodelling.klab.api.services.resources.impl.ResourceImpl;
 import org.integratedmodelling.klab.api.services.runtime.*;
 import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
 import org.integratedmodelling.klab.api.services.runtime.objects.ContextInfo;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityRequest;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.runtime.computation.ScalarComputationGroovy;
@@ -1101,7 +1103,14 @@ public class RuntimeService extends BaseService
         scope instanceof ServiceContextScope execution
             ? execution.getConsequenceSubmissionAdmission()
             : null;
-    boolean nested = readOnly || scope.getCurrentTransaction() != null;
+    // A member selection detaches the pending output transaction to obtain
+    // committed member IDs. Its virtual view is still an intermediate input.
+    // Perceiving that view here would change the semantic revision between
+    // issuing and consuming its discovery receipt. The outer result owns
+    // perception on the requested support.
+    boolean nested = readOnly || scope.getCurrentTransaction() != null
+        || scope instanceof ServiceContextScope member && member.isValueMemberRequest()
+            && result.getMetadata().containsKey(CollectiveSelectionView.DATA_KEY);
     if (nested && causalAdmission == null) return result;
     // Semantic and source preparation must precede native transaction creation/locking. Default
     // admission is fail-closed; even a read-only existing answer needs its native source fence.
@@ -1297,6 +1306,8 @@ public class RuntimeService extends BaseService
     if (submitted.getObservable() != null && scope instanceof ServiceContextScope execution
         && (submitted.getObservable().getValueExpression() != null || execution.isValueMemberRequest()))
       ValueResultCache.prepare(execution);
+    var memberBearer = planner == null && submitted.getId() <= 0
+        ? DistributedQualityBinding.collectiveBearer(submitted.getObservable(), scope) : null;
     var existing = planner instanceof DataflowReplay.Recorded ? null : queryForSubmission(submitted, scope);
     if (existing != null && !existing.isEmpty()) {
       var requested =
@@ -1355,6 +1366,7 @@ public class RuntimeService extends BaseService
       }
 
       if (observation.getObservable().is(SemanticType.QUALITY)
+          && (memberBearer == null || observation.getGeometry() == null)
           && scope.getContextObservation() == null) {
         return CompletableFuture.completedFuture(
             submissionOutcome(
@@ -1694,6 +1706,20 @@ public class RuntimeService extends BaseService
                 var rejectionOrigin =
                     dataflow.isEmpty() ? "runtime.emptyDataflow" : "runtime.compileFailed";
                 if (!dataflow.isEmpty()) {
+                  if (memberBearer != null && dataflow.getMetadata().get(DistributedQualityBinding.DATA_KEY)
+                      instanceof String encoded) {
+                    if (dataflow.getCollectiveSelection() != null || !dataflow.getComputation().isEmpty())
+                      throw new IllegalStateException("Member result cannot also publish a parent");
+                    var plan = org.integratedmodelling.klab.utilities.Utils.Json.parseObject(
+                        encoded, DistributedQualityPlan.class);
+                    var view = executeMemberResult(plan, memberBearer, observation, resolutionScope);
+                    selectionFinalizers.forEach(Runnable::run);
+                    classifierValidationChecks.forEach(Runnable::run);
+                    checkSubmissionCancellation(resolutionScope);
+                    if (resolutionScope.commit() < 0)
+                      throw new IllegalStateException("Member result transaction failed");
+                    return new SubmissionResolution(view, true);
+                  }
                   if (dataflow.getCollectiveSelection() != null) {
                     var selected =
                         CollectiveSelectionExecution.execute(
@@ -1914,6 +1940,13 @@ public class RuntimeService extends BaseService
                 existing.getObservable(), requested.getObservable(), scope)
             < 0)
       throw new IllegalStateException("Reference answer is no longer compatible or accessible");
+    if (existing.getMetadata().containsKey(
+            org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler
+                .DistributedQualityDependencies.INPUTS)
+        && !(scope instanceof ServiceContextScope local
+            && scope.getDigitalTwin() instanceof org.integratedmodelling.klab.runtime.ValueResultReuse owner
+            && owner.currentValue(requested, existing, local)))
+      throw new IllegalStateException("Reference to a distributed quality requires fresh inputs");
     var actualCoverage =
         org.integratedmodelling.klab.runtime.ObserverReuseSupport.coverage(
             existing, requested.getGeometry());
@@ -2110,6 +2143,32 @@ public class RuntimeService extends BaseService
             "Observation queries are only supported for qualities and collective subjects, agents, events, and relationships"));
   }
 
+  Observation executeMemberResult(DistributedQualityPlan plan, Concept bearer, Observation observation,
+      ServiceContextScope scope) {
+    if (!plan.binding().members().equals(bearer.getUrn()))
+      throw new IllegalStateException("Member continuation differs from requested bearer");
+    var generation = DistributedMemberQualityCollection.Generation.capture(scope);
+    plan.require(observation, scope, generation.reasonerId(), generation.knowledgeRevision(),
+        generation.semanticFingerprint(), generation.semanticSessionId());
+    var task = resolveDistributedQualities(plan.binding(), observation.getGeometry(), scope);
+    try {
+      while (true) {
+        checkSubmissionCancellation(scope);
+        try {
+          var results = task.get(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+          MemberQualityResolution.requireForConsumption(results, scope);
+          return DistributedQualityView.create(observation, results, scope);
+        } catch (java.util.concurrent.TimeoutException waiting) {
+          // Check for cancellation while native children execute.
+        }
+      }
+    } catch (Exception failure) {
+      task.cancel(true);
+      if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot resolve native member measurements", failure);
+    }
+  }
+
   private Observation queryForSubmission(Observation submitted, ContextScope scope) {
     var observable = submitted.getObservable();
     if (observable == null) {
@@ -2190,25 +2249,61 @@ public class RuntimeService extends BaseService
   }
 
   @Override
-  public CompletableFuture<
-          org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>
-      resolveMemberQualities(
-          org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityRequest request,
-          ContextScope scope) {
+  public CompletableFuture<MemberQualityCollection> resolveMemberQualities(
+      MemberQualityRequest request, ContextScope scope) {
     return resolveMemberQualities(request, scope, null);
   }
 
-  CompletableFuture<org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>
-      resolveMemberQualities(
-          org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityRequest request,
-          ContextScope scope, org.integratedmodelling.klab.runtime.language.MemberPresence selection) {
-    var task =
-        new MemberQualityTask<
-            org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>();
+  CompletableFuture<MemberQualityCollection> resolveMemberQualities(
+      MemberQualityRequest request, ContextScope scope,
+      org.integratedmodelling.klab.runtime.language.MemberPresence selection) {
+    return resolveMemberQualities(request, scope, selection, null);
+  }
+
+  CompletableFuture<MemberQualityCollection> resolveDistributedQualities(
+      MemberQualityRequest request, ContextScope scope, boolean intersecting) {
     try {
-      var admitted = selection == null
-          ? MemberQualityResolution.preflight(request, scope)
-          : MemberQualityResolution.requireSelection(request, selection, scope);
+      request.validate();
+      var binding = new DistributedQualityBinding(request.members(), request.quality(), intersecting);
+      return resolveDistributedQualities(binding, request.container().requireMemberContext(scope).getGeometry(),
+          scope, request);
+    } catch (RuntimeException failure) {
+      return CompletableFuture.failedFuture(failure);
+    }
+  }
+
+  CompletableFuture<MemberQualityCollection> resolveDistributedQualities(
+      DistributedQualityBinding binding, Geometry support, ContextScope scope) {
+    return resolveDistributedQualities(binding, support, scope, null);
+  }
+
+  private CompletableFuture<MemberQualityCollection> resolveDistributedQualities(
+      DistributedQualityBinding binding, Geometry support, ContextScope scope,
+      MemberQualityRequest request) {
+    try {
+      if (!(scope instanceof ServiceContextScope local) || support == null || support.isEmpty())
+        throw new IllegalArgumentException("Distributed qualities require a runtime support");
+      var invocation = new DistributedMemberQualityCollection(binding, support, local, request);
+      // The independent submit path needs durable child identities. Keep the semantic cycle,
+      // cancellation and the recursion path while detaching the pending output transaction.
+      var effective = local.forMemberSelection("quality|" + binding + "|"
+          + (local.getContextObservation() == null ? 0 : local.getContextObservation().getId())
+          + "|" + Geometry.forTransport(support).encode());
+      return resolveMemberQualities(invocation.getRequest(), effective, null, invocation);
+    } catch (RuntimeException failure) {
+      return CompletableFuture.failedFuture(failure);
+    }
+  }
+
+  private CompletableFuture<MemberQualityCollection> resolveMemberQualities(
+      MemberQualityRequest request, ContextScope scope,
+      org.integratedmodelling.klab.runtime.language.MemberPresence selection,
+      DistributedMemberQualityCollection distribution) {
+    var task = new MemberQualityTask<MemberQualityCollection>();
+    try {
+      var admitted = distribution != null ? MemberQualityResolution.distributed(distribution, scope)
+          : selection == null ? MemberQualityResolution.preflight(request, scope)
+              : MemberQualityResolution.requireSelection(request, selection, scope);
       if (!(scope instanceof ServiceContextScope serviceScope))
         throw new IllegalArgumentException(
             "Member qualities require an authorized runtime context");
@@ -2216,7 +2311,8 @@ public class RuntimeService extends BaseService
       if (members == null || !members.getSemantics().isCollective())
         throw new IllegalArgumentException("Member discovery requires collective semantics");
       var discoveryBuilder = new Observation.NaiveBuilder(members, scope);
-      discoveryBuilder.geometry(scope.getContextObservation().getGeometry());
+      var support = distribution == null ? scope.getContextObservation().getGeometry() : distribution.support();
+      discoveryBuilder.geometry(support);
       var discovery = discoveryBuilder.make();
       // Independent discovery may execute at the cohort root. The invocation and its witness
       // remain the caller's container, rather than being replaced by that execution scope.
@@ -2240,13 +2336,18 @@ public class RuntimeService extends BaseService
                   request,
                   effective,
                   (observable, view) -> {
+                    // A qualified selection is a virtual result. Its producer is the native
+                    // collective, so a new query under the qualified URN loses its members.
+                    // getMembers revalidates the original receipt before it yields any ID.
+                    if (resolved.getMetadata().get(CollectiveSelectionView.DATA_KEY) != null)
+                      return resolved;
                     var queryBuilder = new Observation.NaiveBuilder(observable, effective);
-                    queryBuilder.geometry(effective.getContextObservation().getGeometry());
+                    queryBuilder.geometry(support);
                     queryBuilder.query();
                     var query = queryBuilder.make();
                     return queryCollective(query, (ServiceContextScope) effective, null, view);
                   },
-                  task, admitted);
+                  task, admitted, distribution);
             } catch (Exception failure) {
               task.completeExceptionally(failure);
             }
@@ -2908,14 +3009,30 @@ public class RuntimeService extends BaseService
           .run(scope)
           .forEach(o -> ret.put(querySourceKey(o), o));
     }
+    boolean markedSelection = selection != null
+        && query.getMetadata().get(ValueOperatorPlan.INPUT_REQUEST) instanceof String;
+    boolean memberRequest = markedSelection || memberDiscovery(scope, transaction);
+    // Admission may already have rebound the local cycle to a Resolver callback. The
+    // callback itself lacks the original project/namespace. For receipt validation only,
+    // let the cache authenticate the transaction owner against the transported identities
+    // and match the requested visibility. Keep all graph reads on the admitted scope.
+    var receiptScope = markedSelection && !scope.isValueMemberRequest()
+            && scope.getResolutionCycle() != null
+            && memberTransaction(scope, transaction)
+        ? scope.withResolutionCycleBinding(scope.getResolutionCycleBinding()) : scope;
     return ret.values().stream()
-        .filter(producer -> !scope.isValueMemberRequest()
+        .filter(producer -> !memberRequest
+            // A selection must read its own discovery before it can classify and commit.
+            // Only its owned successful activity below can certify a provisional producer.
+            || producer.getId() < 0 && transaction != null && producer.getMetadata().containsKey(
+                org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.PROTECTED)
             || scope.getDigitalTwin() instanceof org.integratedmodelling.klab.runtime.ValueResultReuse owner
-                && owner.currentValue(query, producer, scope))
+                && owner.currentValue(query, producer, receiptScope))
         .flatMap(
             producer ->
                 completedCollectiveEvidence(
-                        producer, scope, reduction, memberView, selection, completionChecks, tableCompletion)
+                        producer, scope, reduction, memberView, selection, memberRequest,
+                        completionChecks, tableCompletion)
                     .stream()
                     .map(
                         proof ->
@@ -2923,6 +3040,19 @@ public class RuntimeService extends BaseService
                                 producer, proof.support(), proof.semanticEvidence())))
         .filter(contribution -> hasMemberSupport(contribution.support()))
         .toList();
+  }
+
+  /** A Resolver callback carries the transaction but not the local member-selection path.
+   * Recover only the need for a receipt. The receipt must still match the caller's own scope. */
+  private static boolean memberDiscovery(ServiceContextScope scope, DigitalTwin.Transaction transaction) {
+    if (scope.isValueMemberRequest()) return true;
+    return scope.getResolutionCycle() == null && memberTransaction(scope, transaction);
+  }
+
+  private static boolean memberTransaction(ServiceContextScope scope, DigitalTwin.Transaction transaction) {
+    if (!(transaction instanceof DigitalTwinImpl.TransactionImpl local)) return false;
+    var owner = local.executionScope();
+    return owner != null && owner != scope && owner.isValueMemberRequest();
   }
 
   /** Existing execution provenance is completion evidence; a contribution link alone is not. */
@@ -2972,7 +3102,8 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection) {
-    return completedCollectiveEvidence(producer, scope, reduction, memberView, selection, null, null);
+    return completedCollectiveEvidence(producer, scope, reduction, memberView, selection,
+        memberDiscovery(scope, scope.getCurrentTransaction()), null, null);
   }
 
   private static List<CollectiveCompletionEvidence> completedCollectiveEvidence(
@@ -2981,6 +3112,7 @@ public class RuntimeService extends BaseService
       org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding reduction,
       org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection memberView,
       org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding selection,
+      boolean memberRequest,
       List<Object> checks,
       java.util.function.Predicate<Activity> tableCompletion) {
     var diagnostic =
@@ -3063,6 +3195,8 @@ public class RuntimeService extends BaseService
                   currentActivities.contains(activity));
       if (checks != null) checks.add(row);
       if (activity.getType() != type || activity.getOutcome() != Activity.Outcome.SUCCESS) continue;
+      if (producer.getId() < 0 && memberRequest
+          && !currentActivities.contains(activity)) continue;
       if (tableCompletion != null && !tableCompletion.test(activity)) continue;
       if (row != null) row.put("gate", "reductionAdmission");
       if (reduction != null
@@ -3075,16 +3209,9 @@ public class RuntimeService extends BaseService
       if (memberView != null) {
         if (row != null) row.put("gate", "memberViewAdmission");
         MemberQualityResolution.requireScope(memberView, scope);
-        var witness = memberView.getRequest().container();
         var selected = activity.getMetadata().get(Metadata.IM_OBSERVER_SELECTION_ID);
-        if (!SemanticEvidence.matches(
-                activity,
-                witness.reasonerId(),
-                witness.knowledgeRevision(),
-                witness.semanticFingerprint(),
-                witness.semanticSessionId(),
-                currentActivities.contains(activity),
-                scope)
+        if (!MemberQualityResolution.activityMatches(
+                memberView, activity, currentActivities.contains(activity), scope)
             || !(selected instanceof Number id)
             || id.longValue()
                 != (memberView.getObserverId() == null ? 0 : memberView.getObserverId())) continue;

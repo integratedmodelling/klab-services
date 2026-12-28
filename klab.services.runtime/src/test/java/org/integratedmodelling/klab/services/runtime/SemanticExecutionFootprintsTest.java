@@ -2,11 +2,58 @@ package org.integratedmodelling.klab.services.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import org.integratedmodelling.klab.api.data.Storage;
+import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
+import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
 import org.integratedmodelling.klab.components.ComponentRegistry;
+import org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.junit.jupiter.api.Test;
 
 class SemanticExecutionFootprintsTest {
+  public static class OtherMeasurements {
+    public static void measure(@KlabFunction.Output(name = "self") Storage.Scanner output,
+        ContextScope scope) {}
+    public static void projectmax(@KlabFunction.Input(name = "measurements") MemberQualityCollection input,
+        @KlabFunction.Output(name = "self") Storage.Scanner output,
+        Scheduler.Event event, ContextScope scope) {}
+  }
+
+  @Test void projectionRequiresExactCoreImplementationAndDeclaredTypedPort() throws Exception {
+    var method = NativeTestFixtures.class.getMethod("projectmax", MemberQualityCollection.class,
+        Storage.Scanner.class, Scheduler.Event.class, ContextScope.class);
+    var other = OtherMeasurements.class.getMethod("projectmax", method.getParameterTypes());
+    var measurement = NativeTestFixtures.class.getMethod("measure", Storage.Scanner.class, ContextScope.class);
+    var call = mock(ServiceCall.class);
+    var scope = mock(ServiceContextScope.class);
+    when(call.getUrn()).thenReturn("klab.tests.fixtures.projectmax");
+    assertTrue(SemanticExecutionFootprints.function(null, method, null, call, scope));
+    assertTrue(MemberQualityConsumerSupport.supports(method, "measurements"));
+    assertFalse(MemberQualityConsumerSupport.supports(method, "other"));
+    assertFalse(SemanticExecutionFootprints.function(null, other, null, call, scope));
+    assertFalse(SemanticExecutionFootprints.function(null, measurement, null, call, scope));
+    when(call.getUrn()).thenReturn("klab.tests.fixtures.measure");
+    assertFalse(SemanticExecutionFootprints.function(null, method, null, call, scope));
+  }
+
+  @Test void measurementRequiresExactCoreImplementationAndCall() throws Exception {
+    var method = NativeTestFixtures.class.getMethod("measure", Storage.Scanner.class, ContextScope.class);
+    var other = OtherMeasurements.class.getMethod("measure", method.getParameterTypes());
+    var classifier = NativeTestFixtures.class.getMethod("classify",
+        org.integratedmodelling.klab.api.knowledge.Observable.class, ContextScope.class, ServiceCall.class);
+    var call = mock(ServiceCall.class);
+    var scope = mock(ServiceContextScope.class);
+    when(call.getUrn()).thenReturn("klab.tests.fixtures.measure");
+    assertTrue(SemanticExecutionFootprints.function(null, method, null, call, scope));
+    assertFalse(SemanticExecutionFootprints.function(null, other, null, call, scope));
+    assertFalse(SemanticExecutionFootprints.function(null, classifier, null, call, scope));
+    when(call.getUrn()).thenReturn("klab.tests.fixtures.empty");
+    assertFalse(SemanticExecutionFootprints.function(null, method, null, call, scope));
+  }
+
   public static class OtherFixed {
     public static void fixed(org.integratedmodelling.klab.api.data.Data.Builder builder,
         org.integratedmodelling.klab.api.geometry.Geometry geometry,

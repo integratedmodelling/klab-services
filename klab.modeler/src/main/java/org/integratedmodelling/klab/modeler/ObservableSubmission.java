@@ -44,9 +44,12 @@ public final class ObservableSubmission {
       }
     } else if (SemanticType.isDependent(observable.getSemantics().getType())) {
       var context = scope.getContextObservation();
-      if (context == null || context.isEmpty())
+      if (context == null && org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding
+          .hasCollectiveBearer(observable, scope)) {
+        geometry = ContextScope.getResolutionGeometry(scope);
+      } else if (context == null || context.isEmpty())
         throw new IllegalArgumentException("A context observation is required to observe a quality or process.");
-      geometry = context.getGeometry();
+      else geometry = context.getGeometry();
     } else if (SemanticType.isEnumerableSubstantial(observable.getSemantics().getType())
         || observable.getSemantics().isCollective()) {
       var observer = scope.getObserver();

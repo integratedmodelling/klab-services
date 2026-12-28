@@ -58,7 +58,8 @@ import org.jgrapht.graph.DefaultEdge;
 import org.jgrapht.graph.DirectedPseudograph;
 
 /** TODO each digital twin should have its own logger */
-public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.klab.runtime.ValueResultReuse {
+public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.klab.runtime.ValueResultReuse,
+    org.integratedmodelling.klab.runtime.libraries.NativeTestFixtures.PendingResolution {
   private volatile org.integratedmodelling.klab.services.runtime.ValueResultCache valueResults;
 
   public synchronized org.integratedmodelling.klab.services.runtime.ValueResultCache valueResults() {
@@ -2312,6 +2313,36 @@ public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.kla
         asset = checkPresentAsset(asset);
         graph.addVertex(asset);
         added.add(asset);
+      }
+    }
+
+    /**
+     * Stage a homogeneous batch of AFFECTS inputs. The ordinary link path canonicalizes
+     * identities by scanning this transaction. Repeating that scan for each individual
+     * in a newly discovered inventory would make projection setup quadratic.
+     */
+    public void linkObservationInputs(
+        Observation consumer, List<Observation> inputs, Object... data) {
+      if (inputs.isEmpty()) return;
+      synchronized (graph) {
+        requireOpen();
+        var known = new HashMap<Long, Observation>();
+        for (var asset : graph.vertexSet())
+          if (asset instanceof Observation current && current.getId() > 0)
+            known.putIfAbsent(current.getId(), current);
+        var destination = checkPresentAsset(consumer);
+        graph.addVertex(destination);
+        for (var input : inputs) {
+          long id = input.getId();
+          if (id <= 0) throw new IllegalArgumentException("Uncommitted causal input");
+          var source = known.computeIfAbsent(id,
+              key -> classificationBaselineMembers.getOrDefault(key, input));
+          if (source.isInherited()) rootAttempt().bindsParent = true;
+          classificationMutationStamp[0]++;
+          graph.addVertex(source);
+          graph.addEdge(source, destination,
+              new RelationshipEdge(GraphModel.Relationship.AFFECTS, data));
+        }
       }
     }
 
@@ -4939,6 +4970,11 @@ public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.kla
 
   public ResolutionCycles getResolutionCycles() {
     return resolutionCycles;
+  }
+
+  @Override
+  public void awaitPendingResolution() {
+    resolutionCycles.awaitQuiescence(90, java.util.concurrent.TimeUnit.SECONDS);
   }
 
   public ConsequenceEngine getConsequenceEngine() {

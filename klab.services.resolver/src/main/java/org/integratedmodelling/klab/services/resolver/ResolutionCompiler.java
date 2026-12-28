@@ -16,6 +16,7 @@ import org.integratedmodelling.common.knowledge.ResourceTime;
 import org.integratedmodelling.klab.api.collections.Pair;
 import org.integratedmodelling.klab.api.collections.Parameters;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
+import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
 import org.integratedmodelling.klab.api.exceptions.KlabIllegalStateException;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
@@ -396,7 +397,10 @@ public class ResolutionCompiler {
     }
   }
 
+  private Observation rootRequest;
+
   private ResolutionGraph resolveAttempt(Observation observation, ContextScope scope) {
+    rootRequest = observation;
     if (scope.isInterrupted()) return ResolutionGraph.empty();
     var contextGraph = ResolverService.getResolutionGraph(scope);
     if (contextGraph == null) {
@@ -704,6 +708,22 @@ public class ResolutionCompiler {
             !strictTierZeroOnly && inheritedBudget && ret.getResolvedCoverage() == 0;
         for (ObservationStrategy strategy : strategies) {
           if (phase == 0 && strategy.getRank() > 0) continue;
+          if (strategy.getRank() > 0 && strategy.getDistributedQuality() != null) {
+            if (derived || !automaticClassifiersAllowed || discoveryIncomplete
+                || ret.hasPartialOutputAncestor() || scope.isInterrupted()) continue;
+            var binding = strategy.getDistributedQuality();
+            if (binding.contained()) {
+              if (resolveProjection(strategy, observation, ret, scaleToResolve, scope)) return ret;
+            } else if (observation == rootRequest && suppliedQuery == null && !query.hasCoverage()) {
+              // A collection is a terminal result, never an ordinary scalar model input.
+              ret.requireSemanticSnapshot(scope);
+              ret.acceptMemberResult(scale, org.integratedmodelling.klab.api.knowledge.DistributedQualityPlan
+                  .capture(binding, observation, scope, ret.semanticReasonerId(), ret.semanticRevision(),
+                      ret.semanticFingerprint(), ret.semanticSessionId()));
+              return ret;
+            }
+            continue;
+          }
           if (derived && (strategy.getOperations().size() != 1
               || strategy.getOperations().getFirst().getType() != ObservationStrategy.Operation.Type.OBSERVE
               || !ValueOperatorPlan.compatible(observation.getObservable(),
@@ -978,6 +998,29 @@ public class ResolutionCompiler {
     }
   }
 
+  /** Reuse already ranked candidates and their admitted source snapshots. A mapper may
+   * never compete against direct data or a native member's own producer. */
+  private boolean resolveProjection(ObservationStrategy strategy, Observation request,
+      ResolutionGraph graph, Scale scale, ContextScope scope) {
+    var binding = strategy.getDistributedQuality();
+    if (graph.projectionCandidates == null || scope.getContextObservation() == null
+        || !Objects.equals(binding.quality(), request.getObservable().getUrn())) return false;
+    for (var entry : graph.projectionCandidates.entrySet()) {
+      var parent = graph.createChild(strategy, scale);
+      var model = resolve(entry.getKey(), scale, parent, entry.getValue(), request,
+          entry.getValue(), request.getObservable(), null);
+      if (model.isEmpty() || !model.getCoverage().isComplete()) continue;
+      var ports = model.memberQualityInputs.get(entry.getKey());
+      if (ports == null || ports.size() != 1
+          || !binding.members().equals(ports.values().iterator().next().request().members())) continue;
+      model.projections = Map.of(entry.getKey(), binding);
+      parent.merge(model);
+      graph.merge(parent);
+      return true;
+    }
+    return false;
+  }
+
   private ResolutionGraph resolveStrategyBody(
       ObservationStrategy observationStrategy,
       Scale scaleToCover,
@@ -1033,8 +1076,10 @@ public class ResolutionCompiler {
                       operation.getObservable().asConcept().getUrn(),
                       fallback.reference().getObservable().asConcept().getUrn());
           // Each producer accumulates its own output coverage, independently of prerequisites.
+          boolean exactProvider = DistributedQualityBinding.DIRECT_PROVIDER.equals(observationStrategy.getUrn());
+          if (exactProvider && graph.distributedProviderAbsent) return ResolutionGraph.empty();
           var contextualizedScope =
-              contextualizeScope(scope, operation.getObservable(), scaleToCover, graph);
+              contextualizeScope(scope, operation.getObservable(), scaleToCover, exactProvider);
           var contextObservable =
               contextualizedScope.getFirst().getContextObservation() == null
                   ? null
@@ -1047,14 +1092,26 @@ public class ResolutionCompiler {
           var planner = new ResourceTimePlanner(contextualizedScope.getSecond(), temporalSelections);
           ResourceTime.Remaining remaining = null;
           var contributions = new ArrayList<ResolutionGraph>();
+          var candidatesForOutput = exactProvider
+              ? queryModels(operation.getObservable(), contextObservable,
+                  contextualizedScope.getFirst(), contextualizedScope.getSecond(), true)
+              : queryModels(operation.getObservable(), contextObservable,
+                  contextualizedScope.getFirst(), contextualizedScope.getSecond());
+          if (exactProvider && candidatesForOutput.isEmpty() && !discoveryIncomplete)
+            graph.distributedProviderAbsent = true;
           candidates:
-          for (Model model :
-              queryModels(
-                  operation.getObservable(),
-                  contextObservable,
-                  contextualizedScope.getFirst(),
-                  contextualizedScope.getSecond())) {
+          for (Model model : candidatesForOutput) {
 
+            var proof = admissionReceipt(model);
+            if (proof != null && !proof.pendingMemberQualities().isEmpty()
+                && proof.pendingMemberQualities().stream().anyMatch(p -> p.quality().contains("each "))) {
+              if (explainedObservation != null && operation.getObservable().getUrn()
+                  .equals(explainedObservation.getObservable().getUrn())) {
+                if (graph.projectionCandidates == null) graph.projectionCandidates = new LinkedHashMap<>();
+                graph.projectionCandidates.putIfAbsent(model, contextualizedScope.getFirst());
+              }
+              continue;
+            }
             if (preferSpecific
                 && model.getObservables().stream()
                     .noneMatch(
@@ -1087,7 +1144,7 @@ public class ResolutionCompiler {
                     modelScope,
                     explainedObservation,
                     contextualizedScope.getFirst(),
-                    operation.getObservable(), planner);
+                    operation.getObservable(), planner, proof);
             if (modelResolution.isEmpty()) continue;
             if (operation.getTransformationTarget() != null
                 && !supportsTransformer(model, operation.getTransformationTarget(), modelResolution)) {
@@ -1295,10 +1352,22 @@ public class ResolutionCompiler {
       Observation occurrentObservation,
       ContextScope selectionScope,
       Observable selectedRequest, ResourceTimePlanner planner) {
+    return resolve(model, scaleToCover, graph, scope, occurrentObservation, selectionScope,
+        selectedRequest, planner, admissionReceipt(model));
+  }
+
+  private ResolutionGraph resolve(
+      Model model,
+      Scale scaleToCover,
+      ResolutionGraph graph,
+      ContextScope scope,
+      Observation occurrentObservation,
+      ContextScope selectionScope,
+      Observable selectedRequest, ResourceTimePlanner planner,
+      org.integratedmodelling.klab.runtime.language.ModelValidationGate.AdmissionReceipt admitted) {
 
     if (model.isLearningModel())
       throw new IllegalArgumentException("Learning models require an explicit training operation");
-    var admitted = admissionReceipt(model);
     if (model.getNamespace() != null && !model.getNamespace().isBlank()) {
       if (admitted == null
           || !java.util.Objects.equals(
@@ -1503,7 +1572,9 @@ public class ResolutionCompiler {
                     && dependency.getContextualization().modifiesExistingObservations()
                 ? resolveOperation(
                     dependency, scaleToCover, dependencyGraph, dependencyScope, dependency)
-                : resolve(dependency, scaleToCover, dependencyGraph, dependencyScope);
+                : resolve(
+                    dependency, scaleToCover, dependencyGraph, dependencyScope,
+                    binding != null && binding.effect() == ProcessPlan.Effect.AFFECTED);
       } catch (ClassifierPhaseDeferred deferred) {
         return ResolutionGraph.empty();
       } catch (org.integratedmodelling.klab.api.exceptions.KlabValidationException rejected) {
@@ -1576,7 +1647,7 @@ public class ResolutionCompiler {
                 .orElse(null);
     if (source == null || index >= source.getDependencies().size()) return false;
     var occurrence = source.getDependencies().get(index);
-    if (org.integratedmodelling.klab.runtime.language.ModelValidationGate.explicitAtomicInherent(
+    if (org.integratedmodelling.klab.runtime.language.ModelValidationGate.explicitMemberInherent(
                 occurrence)
             == null
         || !Objects.equals(occurrence.getUrn(), pending.sourceObservable())
@@ -1588,7 +1659,10 @@ public class ResolutionCompiler {
       return false;
     var context = scope.getContextObservation();
     var reasoner = scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class);
-    if (!org.integratedmodelling.klab.api.knowledge.SingularContextBinding.eligible(context))
+    boolean projection = occurrence.getSemantics().getInherent().isCollective();
+    if (projection
+        ? !org.integratedmodelling.klab.api.knowledge.SingularContextBinding.spatialMember(context)
+        : !org.integratedmodelling.klab.api.knowledge.SingularContextBinding.eligible(context))
       return false;
     graph.requireSemanticSnapshot(scope);
     var nativeBearer = reasoner.resolveConcept(pending.nativeBearer());
@@ -1956,11 +2030,16 @@ public class ResolutionCompiler {
       Observable observable,
       Scale originalScale,
       ResolutionGraph resolutionSoFar) {
+    return contextualizeScope(originalScope, observable, originalScale, false);
+  }
+
+  private Pair<ContextScope, Scale> contextualizeScope(
+      ContextScope originalScope, Observable observable, Scale originalScale, boolean exactProvider) {
     Scale scale = originalScale;
     ContextScope scope = originalScope;
 
     Observation context = scope.getContextObservation();
-    if (context == null
+    if (context == null && !exactProvider
         && observable.getContextualization() != Contextualization.CLASSIFICATION
         && !SemanticType.isEnumerableSubstantial(observable.getSemantics().getType())) {
       scope.error(
@@ -1976,6 +2055,12 @@ public class ResolutionCompiler {
 
   private ResolutionGraph resolve(
       Observable observable, Scale scaleToCover, ResolutionGraph graph, ContextScope scope) {
+    return resolve(observable, scaleToCover, graph, scope, false);
+  }
+
+  private ResolutionGraph resolve(
+      Observable observable, Scale scaleToCover, ResolutionGraph graph, ContextScope scope,
+      boolean affectedQuality) {
 
     if (!activeValues.isEmpty()) {
       if (valueOperands != null) valueOperands.enter(scope, observable.getUrn());
@@ -2015,7 +2100,8 @@ public class ResolutionCompiler {
     }
 
     // create the observation in unresolved state, restricted to the uncovered geometry
-    var observation = requireObservation(observable, contextualizedScope.getFirst(), geometry);
+    var observation = requireObservation(
+        observable, contextualizedScope.getFirst(), geometry, affectedQuality);
 
     if (observation.isEmpty()) {
       return ResolutionGraph.empty();
@@ -2097,10 +2183,17 @@ public class ResolutionCompiler {
           org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding.DATA_KEY,
           org.integratedmodelling.klab.utilities.Utils.Json.asString(activeCollectiveReduction));
     if (activeSelectionQuery != null
-        && Objects.equals(activeSelectionQuery.nativeMembers(), observable.getUrn()))
+        && Objects.equals(activeSelectionQuery.nativeMembers(), observable.getUrn())) {
       query.metadata(
           org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding.DATA_KEY,
           org.integratedmodelling.klab.utilities.Utils.Json.asString(activeSelectionQuery));
+      // Only a member discovery needs a current native receipt. Carry the requesting
+      // invocation's visibility across the callback without hashing ordinary selections.
+      if (rootRequest != null && rootRequest.getMetadata() != null
+          && Boolean.TRUE.equals(rootRequest.getMetadata().get(ValueOperatorPlan.INPUT_REQUEST)))
+        query.metadata(ValueOperatorPlan.INPUT_REQUEST,
+            org.integratedmodelling.klab.runtime.ValueResultReuse.visibility(scope));
+    }
     var result = query.submit().join();
     if (result == null || result.isEmpty() || result.getGeometry() == null) {
       return new QueryMatch(
@@ -2143,6 +2236,12 @@ public class ResolutionCompiler {
    */
   public List<Model> queryModels(
       Observable observable, Concept contextObservable, ContextScope scope, Scale scale) {
+    return queryModels(observable, contextObservable, scope, scale, false);
+  }
+
+  private List<Model> queryModels(
+      Observable observable, Concept contextObservable, ContextScope scope, Scale scale,
+      boolean exactProvider) {
 
     long started = System.nanoTime();
     var semanticStart = org.integratedmodelling.common.services.client.SemanticCycleFacade.metrics();
@@ -2186,18 +2285,32 @@ public class ResolutionCompiler {
     // The provider supplies syntax, not semantic eligibility. Repeat the catalog's coarse core
     // lookup with this workflow's retained Reasoner before preparing any contextualizers.
     // Discard incompatible outputs before admitting the model or querying semantic distance.
-    ret.removeIf(model -> !model.getObservables().isEmpty() && model.getObservables().stream()
-        .noneMatch(output -> ValueOperatorPlan.compatible(observable, output)));
+    var selection = org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest.from(
+        Parameters.create("resolutionConstraints", scope.getResolutionConstraints()));
+    if (exactProvider) {
+      // Only a declaration for the whole measurement can answer a geometry-only
+      // request directly. Generalizing its bearer would both broaden the search
+      // incorrectly and materialize unrelated ancestors in the retained actor.
+      ret.removeIf(model -> !declaresMeasurement(model, observable, observable.getUrn(), selection));
+    } else {
+      ret.removeIf(model -> !model.getObservables().isEmpty() && model.getObservables().stream()
+          .noneMatch(output -> ValueOperatorPlan.compatible(observable, output)));
+    }
     var sourceCandidates = ret.stream().filter(model ->
         model.getMetadata() != null && model.getMetadata().containsKey(
             org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE)).toList();
     if (!sourceCandidates.isEmpty()) {
-      var filter = batchCandidateFiltering || matchingResolutionHeads
+      java.util.function.Predicate<Model> filter = exactProvider ? model -> true
+          : batchCandidateFiltering || matchingResolutionHeads
           ? candidateCoreFilter(observable, scope, sourceCandidates, batchCandidateFiltering)
           : candidateCoreFilter(observable, scope);
+      var explicit = exactProvider ? null
+          : explicitNativeHead(observable, contextObservable, sourceCandidates, scope);
       ret.removeIf(model -> model.getMetadata() != null && model.getMetadata().containsKey(
           org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE)
-          && (!filter.test(model) || !candidateSpaceMatches(model, scale)));
+          && ((!filter.test(model) && (explicit == null
+                  || !declaresMeasurement(model, observable, explicit, selection)))
+              || !candidateSpaceMatches(model, scale)));
     }
     if (observable.is(SemanticType.CLASS) && !ret.isEmpty())
       ret.removeIf(ClassificationProjection.supported(observable, scope).negate());
@@ -2205,8 +2318,6 @@ public class ResolutionCompiler {
     // Catalog PREPARABLE results have no executable/ranking grant. Preserve the original
     // source snapshot while the existing Runtime path prepares components/resources under
     // its normal load policy, then require installed admission BEFORE semantic distance.
-    var selection = org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest.from(
-        Parameters.create("resolutionConstraints", scope.getResolutionConstraints()));
     ret.removeIf(model -> model.getResolutionInfo() != null
         && !selection.visible(model.getNamespace(), model.getProjectName(), model.getResolutionInfo().getScope(),
             model.getResolutionInfo().isInScenario()));
@@ -2272,6 +2383,43 @@ public class ResolutionCompiler {
 
   static boolean candidateCoreMatches(Model model, Observable requested, ContextScope scope) {
     return candidateCoreFilter(requested, scope).test(model);
+  }
+
+  // The head index treats an authored Q of S as a distinct concept. For Q
+  // requested inside an actual S include that exact native declaration in
+  // the candidates for ordinary contextual admission and semantic distance.
+  // Do not widen it to a container or generalize an arbitrary expression.
+  private static String explicitNativeHead(
+      Observable requested, Concept context, List<Model> candidates, ContextScope scope) {
+    if (context == null || !requested.is(SemanticType.QUALITY)
+        || requested.getValueExpression() != null || context.isCollective()
+        || !context.is(SemanticType.COUNTABLE)) return null;
+    var quality = requested.getUrn();
+    var bearer = context.getUrn();
+    if (quality == null || bearer == null || quality.contains(" ")) return null;
+    if (!bearer.contains(" ")) return quality + " of " + bearer;
+    // Classification can qualify the actual member between discovery and the
+    // next request. Only consult the retained actor if there is an explicit
+    // output to recover. The proof is shared across the whole candidate list.
+    var prefix = quality + " of ";
+    if (candidates.stream().flatMap(model -> model.getObservables().stream())
+        .noneMatch(output -> output != null && output.getUrn() != null
+            && output.getUrn().startsWith(prefix))) return null;
+    var reasoner = scope.getService(Reasoner.class);
+    var nativeBearer = reasoner.inherent(requested);
+    return nativeBearer != null && !nativeBearer.isCollective() && reasoner.is(context, nativeBearer)
+        ? prefix + nativeBearer.getUrn() : null;
+  }
+
+  static boolean declaresMeasurement(Model model, Observable requested, String head,
+      org.integratedmodelling.klab.api.services.resources.ModelCandidateRequest selection) {
+    if (model.isLearningModel()) return false;
+    for (var output : model.getObservables()) {
+      if (output != null && head.equals(output.getUrn())
+          && (!output.is(SemanticType.SUBJECTIVE) || selection.namespaces().contains(model.getNamespace()))
+          && ValueOperatorPlan.compatible(requested, output)) return true;
+    }
+    return false;
   }
 
   static java.util.function.Predicate<Model> candidateCoreFilter(Observable requested, ContextScope scope) {
@@ -2353,7 +2501,7 @@ public class ResolutionCompiler {
    * @return a non-null observation
    */
   private Observation requireObservation(
-      Observable observable, ContextScope scope, Geometry geometry) {
+      Observable observable, ContextScope scope, Geometry geometry, boolean affectedQuality) {
 
     /**
      * Validate and register an observation with a unique ID with the digital twin. If the ID is
@@ -2361,7 +2509,10 @@ public class ResolutionCompiler {
      */
     var candidateScope = observable.getSemantics().isCollective() ? scope.within(null) : scope;
     var builder = candidateScope.observation(observable).geometry(geometry);
-    if (!activeValues.isEmpty() && observable.is(SemanticType.QUALITY)
+    // A process must update the original native measurement when its receipt is still valid.
+    // Only the owning Runtime can check protected inputs, as part of this same registration.
+    if ((!activeValues.isEmpty() || affectedQuality && observable.getValueExpression() == null)
+        && observable.is(SemanticType.QUALITY)
         && scope instanceof org.integratedmodelling.klab.services.scopes.ServiceContextScope)
       builder.metadata(ValueOperatorPlan.INPUT_REQUEST,
           org.integratedmodelling.klab.runtime.ValueResultReuse.visibility(candidateScope));

@@ -114,6 +114,43 @@ class AuthorityDependencyCacheTest {
     }
   }
 
+  @Test void incrementalClassificationReopensAnIndependentAuthorityProof() throws Exception {
+    try (var w = new AuthorityDependencySupportTest.World((world, axioms) -> {})) {
+      var ontology = w.ontology.getOWLOntology();
+      var backend = new IncrementalHierarchyReasoner(ontology);
+      var field = OWL.class.getDeclaredField("reasoner");
+      field.setAccessible(true);
+      field.set(w.owl, backend);
+      try {
+        var terms = List.of("w:Tree");
+        var bindings = List.of(w.binding("TAXA", "AuthorityRoot"));
+        var independent = support(w).closure(terms, bindings);
+        assertTrue(independent.known());
+        assertTrue(independent.authorities().isEmpty());
+        assertEquals(independent, support(w).closure(terms, bindings));
+        assertEquals(1, count(w, "computations"));
+        var child = w.factory.getOWLClass(IRI.create("urn:test:NewTree"));
+        w.owl.manager.addAxiom(ontology, w.factory.getOWLSubClassOfAxiom(child, w.c("Tree")));
+        w.owl.manager.addAxiom(ontology, w.factory.getOWLSubClassOfAxiom(child, w.c("AuthorityRoot")));
+        w.owl.flushReasoner();
+        var current = support(w).closure(terms, bindings);
+        assertTrue(current.known());
+        assertEquals(Set.of("TAXA"), current.authorities());
+        assertTrue(w.owl.getSubClasses(w.c("Tree"), false).containsEntity(child));
+        w.owl.flush();
+        assertEquals(current, support(w).closure(terms, bindings));
+        assertEquals(2, count(w, "computations"));
+        var metrics = w.owl.inferenceCacheMetrics().get("classification");
+        assertEquals(1L, metrics.get("fullBuilds"));
+        assertEquals(1L, metrics.get("incrementalBuilds"));
+        assertEquals(1L, metrics.get("classifiedAdditions"));
+        assertEquals(1L, metrics.get("flushes"));
+      } finally {
+        backend.dispose();
+      }
+    }
+  }
+
   @Test void bufferingFlushRetiresProofComputedBetweenManagerEditAndFlush() throws Exception {
     try (var w = new AuthorityDependencySupportTest.World((world, axioms) -> {})) {
       var buffering = new org.semanticweb.HermiT.Reasoner.ReasonerFactory()

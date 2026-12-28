@@ -1,0 +1,45 @@
+// Optional VxiiSuiteProfile fourth argument. Restart only Resources after
+// the marker and keep this Runtime context alive throughout the test.
+testcase klab.staging.vxii.distributed_restart
+    "Reopen a qualified member view and its typed projection after a Resources restart"
+    version 1.0
+    using
+        core.context as context,
+        core.console as console,
+        core.inspector as inspector
+
+@test(name="Revalidate member evidence and typed mapping after Resources returns")
+action distributed_restart:
+    ctx <- context.new
+    fixture_ready <- inspector.fixtures(ctx)
+    assert [fixture_ready]
+    region <- ctx.submit({namespace: "staging.distributed", name: "restart",
+        semantics: {{earth:Region}},
+        space: {shape: "EPSG:3857 POLYGON ((200000 6000000,200000 6001000,200500 6001000,200500 6000000,200000 6000000))", grid: "100 m"} } !observer)
+    assert inspector.viable(region)
+    support <- region.geometry
+    selected <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, selected, 2, 30)
+    field <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.cellcheck(ctx, field, "D2_YX", 22, 30, 0)
+
+    console.println("VXII_DISTRIBUTED_RESTART_RESOURCES")
+    assert inspector.awaitrestart(ctx)
+
+    // Both the existing snapshot and a fresh request must remain readable.
+    assert inspector.distributed(ctx, selected, 2, 30)
+    assert inspector.projected(ctx, field, 30)
+    reopened <- ctx.submit({{hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment}}, support !observer
+        :namespace "staging.vxii.test.distributed_members" :project "klab.staging.vxii")
+    assert inspector.distributed(ctx, reopened, 2, 30)
+    again <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.projected(ctx, again, 30)
+    if [again.id == field.id] console.println("VXII_DISTRIBUTED_REUSED")
+    if [again.id != field.id] console.println("VXII_DISTRIBUTED_RECOMPUTED")
+    settled <- ctx.submit({{hydrology:CatchmentArea}} :within region
+        :namespace "staging.vxii.test.distributed_contained" :project "klab.staging.vxii")
+    assert inspector.cellcheck(ctx, settled, "D2_YX", 22, 30, 0)
+    assert [settled.id == again.id]

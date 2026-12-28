@@ -300,6 +300,24 @@ class CollectiveSelectionExecutionTest {
     assertEquals(Set.of(species.getUrn(), age.getUrn()), Set.copyOf(proof(view).families()));
   }
 
+  @Test void memberValidityIsRecheckedForTheNextMemberAndOnReplay() {
+    var first = member(-30, "OakOne", oak);
+    var second = member(-31, "OakTwo", oak);
+    complete();
+    clearInvocations(reasoner);
+    var selection = query();
+    assertFalse(selection.isEmpty());
+    assertEquals(0, selection.getChildrenCount());
+    for (var member : List.of(first, second)) {
+      verify(reasoner).directTraits(member.getObservable());
+      verify(reasoner).directRoles(member.getObservable());
+    }
+    verify(reasoner, times(2)).satisfiable(oak);
+
+    doReturn(false).when(reasoner).satisfiable(oak);
+    assertTrue(query().isEmpty(), "An invalid attribution must invalidate a completed selection");
+  }
+
   @Test void missingFamilyKnowledgeCannotProduceExhaustiveNegativeSelection() {
     traits.put(qualified.asConcept().getUrn(), List.of(beech, mature));
     member(-30, "UnknownAge", oak); complete();

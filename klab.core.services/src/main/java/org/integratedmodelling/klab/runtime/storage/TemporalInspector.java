@@ -184,6 +184,9 @@ public final class TemporalInspector {
                       row.put("id", activity.getId());
                       row.put("type", activity.getType());
                       row.put("outcome", activity.getOutcome());
+                      row.put("observer", activity.getMetadata().get(Metadata.IM_OBSERVER_SELECTION_ID));
+                      row.put("times", activity.getSchedulerTime());
+                      row.put("executed", activity.getMetadata().containsKey(Metadata.IM_EXECUTION_GEOMETRY));
                       row.put(
                           "transition", activity.getMetadata().get(TransitionCommit.METADATA_KEY));
                       return row;
@@ -412,7 +415,6 @@ public final class TemporalInspector {
     int existence = 0;
     for (var activity : creators(scope, process)) {
       var recorded = activity.getMetadata().get(Metadata.IM_OBSERVER_SELECTION_ID);
-      if (!(recorded instanceof Number id) || id.longValue() != observer) return false;
       var linked =
           scope
               .getDigitalTwin()
@@ -421,6 +423,18 @@ public final class TemporalInspector {
               .source(activity)
               .along(GraphModel.Relationship.HAS_OBSERVER)
               .run(scope);
+      // Direct process requests also have a RESOLUTION creator. Its observer comes from the
+      // triggering submission. requireObserver already verified every ancestry branch, including
+      // an explicitly recorded absence of an observer. Only orchestration may inherit this way.
+      if (activity.getType() == Activity.Type.RESOLUTION
+          && !activity.getMetadata().containsKey(Metadata.IM_OBSERVER_SELECTION_ID)
+          && linked.isEmpty()) {
+        if (activity.getOutcome() != Activity.Outcome.SUCCESS
+            || !activity.getSchedulerTime().isEmpty()
+            || activity.getMetadata().containsKey(Metadata.IM_EXECUTION_GEOMETRY)) return false;
+        continue;
+      }
+      if (!(recorded instanceof Number id) || id.longValue() != observer) return false;
       if (observer == 0
           ? !linked.isEmpty()
           : linked.size() != 1 || linked.getFirst().getId() != observer) return false;

@@ -8,6 +8,7 @@ import org.integratedmodelling.klab.api.actors.RuntimeAgent;
 import org.integratedmodelling.klab.api.data.Data;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.data.RuntimeAsset;
+import org.integratedmodelling.klab.api.data.Storage;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
@@ -22,7 +23,9 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.extension.KlabFunction;
 import org.integratedmodelling.klab.api.services.runtime.extension.Library;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
 import org.integratedmodelling.klab.runtime.kactors.TestCaseBase;
+import org.integratedmodelling.klab.runtime.storage.StorageReads;
 
 /**
  * Event boundary recording and deterministic native testcase functions.
@@ -37,6 +40,11 @@ public final class NativeTestFixtures {
   static final String EVENT_END = "test.fixture:event-end";
 
   private NativeTestFixtures() {}
+
+  /** Local test barrier only. A remote twin cannot attest to completion of causal work. */
+  public interface PendingResolution {
+    void awaitPendingResolution();
+  }
 
   @KlabFunction(
       name = "eventboundary",
@@ -139,6 +147,9 @@ public final class NativeTestFixtures {
             "consumer",
             "consumerMembers",
             "classification",
+            "measured",
+            "projected",
+            "projectedMembers",
             "ordered",
             "discovery",
             "explained2",
@@ -487,17 +498,109 @@ public final class NativeTestFixtures {
                   .sourceHash(grid.toString())));
   }
 
+  /** Existing fixed discovery assigns this name before the actual object is submitted. */
+  private static int fixedIndex(Observation member) {
+    String name = member == null ? null : member.getName();
+    if ("fixed_member".equals(name)) return 0;
+    if (name != null && name.startsWith("fixed_member_")) {
+      int index = Integer.parseInt(name.substring("fixed_member_".length()));
+      if (index >= 0) return index;
+    }
+    throw new IllegalArgumentException("Expected a member from the fixed discovery fixture");
+  }
+
+  private static double fixedValue(Observation member) {
+    return 10.0 * (1.0 + fixedIndex(member));
+  }
+
+  @KlabFunction(name = "measure", type = Artifact.Type.NUMBER, geometry = "*",
+      description = "Write ten times the one-based discovery index on the actual native member")
+  public static void measure(
+      @KlabFunction.Output(name = "self") Storage.Scanner output, ContextScope scope) {
+    var permit = require(scope);
+    fill(output, fixedValue(scope.getContextObservation()));
+    if (output.shard().getShardIndex() == 0) permit.add("measured", 1);
+  }
+
+  @KlabFunction(name = "projectmax", type = Artifact.Type.NUMBER, geometry = "*",
+      description = "Test projection of the maximum across the native measurements")
+  public static void projectmax(
+      @KlabFunction.Input(name = "measurements") MemberQualityCollection measurements,
+      @KlabFunction.Output(name = "self") Storage.Scanner output,
+      Scheduler.Event event, ContextScope scope) {
+    var permit = require(scope);
+    if (measurements == null || measurements.getEntries().isEmpty())
+      throw new IllegalArgumentException("A maximum requires at least one native measurement");
+    double maximum = Double.NEGATIVE_INFINITY;
+    for (var entry : measurements.getEntries()) {
+      var quality = entry.getQuality();
+      if (entry.getMember().getId() <= 0 || quality.getParentId() != entry.getMember().getId())
+        throw new IllegalArgumentException("Native measurement lost its parent");
+      maximum = Math.max(maximum, uniformValue(quality, scope, event));
+    }
+    fill(output, maximum);
+    // Calls run once per output partition. Count each logical measurement or projection once.
+    if (output.shard().getShardIndex() == 0) {
+      permit.add("projected", 1);
+      permit.add("projectedMembers", measurements.getEntries().size());
+    }
+  }
+
+  private static void fill(Storage.Scanner output, double value) {
+    if (output instanceof Storage.FloatScanner floats) {
+      while (floats.hasNext()) floats.add((float) value);
+    } else if (output instanceof Storage.DoubleScanner doubles) {
+      while (doubles.hasNext()) doubles.add(value);
+    } else throw new IllegalArgumentException("Expected numeric fixture output storage");
+  }
+
+  /** Check every covered cell through the ordinary read path, including the requested slice. */
+  static double uniformValue(Observation observation, ContextScope scope, Scheduler.Event event) {
+    try (var read = StorageReads.open(observation, scope, event, Data.FillCurve.UNSPECIFIED,
+        Storage.DoubleScanner.class)) {
+      var scanner = read.scanners().getFirst();
+      double first = Double.NaN;
+      while (scanner.hasNext()) {
+        double value = scanner.get();
+        if (!Double.isFinite(value) || !Double.isNaN(first) && value != first)
+          throw new IllegalStateException("Expected one finite fixture value on every covered cell");
+        first = value;
+      }
+      if (Double.isNaN(first)) throw new IllegalStateException("Missing native fixture measurement");
+      return first;
+    }
+  }
+
+  static boolean distributed(ContextScope scope, Observation result, int count, double maximum) {
+    if (result == null || result.isEmpty()
+        || !result.getMetadata().containsKey(DistributedQualityBinding.VIEW_KEY)) return false;
+    var view = DistributedQualityView.from(result);
+    if (view.size() != count) return false;
+    double actual = Double.NEGATIVE_INFINITY;
+    for (int offset = 0; offset < count; offset += 64) {
+      for (var entry : view.page(scope, offset, 64)) {
+        var value = uniformValue(entry.getQuality(), scope, Scheduler.Event.initialization());
+        if (value != fixedValue(entry.getMember())) return false;
+        actual = Math.max(actual, value);
+      }
+    }
+    return count == 0 || actual == maximum;
+  }
+
   @KlabFunction(
       name = "classify",
       type = Artifact.Type.CONCEPT,
       geometry = "*",
       description =
           "Return a concrete predicate through normal classification and record its actual member invocation",
-      parameters =
+      parameters = {
           @KlabFunction.Argument(
               name = "result",
               type = Artifact.Type.CONCEPT,
-              description = "Concrete predicate returned to the normal classifier executor"))
+              description = "Concrete predicate returned to the normal classifier executor"),
+          @KlabFunction.Argument(
+              name = "alternate", type = Artifact.Type.CONCEPT, optional = true,
+              description = "Predicate returned for odd zero-based fixed member indices")})
   public static Concept classify(Observable observable, ContextScope scope, ServiceCall call) {
     var permit = require(scope);
     var member = scope.getContextObservation();
@@ -509,10 +612,12 @@ public final class NativeTestFixtures {
     if (identity == null || identity.isBlank())
       throw new IllegalStateException("Classifier fixture requires an identified actual member");
     var reasoner = scope.getService(Reasoner.class);
+    var alternate = call.getParameters().get("alternate");
+    var predicate = alternate != null && fixedIndex(member) % 2 == 1
+        ? alternate : call.getParameters().get("result");
     var result =
         reasoner.resolveConcept(
-            CoreActorLibrary.Inspector.semanticConceptDefinition(
-                call.getParameters().get("result")));
+            CoreActorLibrary.Inspector.semanticConceptDefinition(predicate));
     if (result == null
         || !result.is(SemanticType.PREDICATE)
         || result.is(SemanticType.ABSTRACT)

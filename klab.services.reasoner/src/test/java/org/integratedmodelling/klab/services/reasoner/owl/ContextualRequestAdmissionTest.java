@@ -10,6 +10,7 @@ import org.integratedmodelling.klab.api.lang.kim.KimConceptStatement;
 import org.integratedmodelling.klab.api.lang.kim.impl.*;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.services.reasoner.*;
+import org.integratedmodelling.klab.services.reasoner.internal.DocumentSemanticValidator;
 import org.junit.jupiter.api.Test;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 
@@ -101,10 +102,14 @@ class ContextualRequestAdmissionTest {
         owl.getOWLClass(c("BooleanQuality")), f.getOWLObjectSomeValuesFrom(property, either)));
     contains("Region", "Stream");
     assertTrue(admits("BooleanQuality", "Region"), "Stream proves the complete union");
+    assertEquals(c("Stream"), ContextualRequestAdmission.evaluate(
+        owl, c("BooleanQuality"), c("Subregion"), true).contained());
     bearer("BooleanQuality", "Basin");
     assertFalse(admits("BooleanQuality", "Region"), "A union arm cannot waive another bound");
     contains("Region", "Basin");
     assertTrue(admits("BooleanQuality", "Region"), "Basin alone now proves both clauses");
+    assertEquals(c("Basin"), ContextualRequestAdmission.evaluate(
+        owl, c("BooleanQuality"), c("Region"), true).contained());
 
     graph.define(List.of(Axiom.ClassAssertion("IntersectionQuality",
         EnumSet.of(SemanticType.QUALITY, SemanticType.OBSERVABLE))));
@@ -113,6 +118,22 @@ class ContextualRequestAdmissionTest {
         owl.getOWLClass(c("IntersectionQuality")), f.getOWLObjectSomeValuesFrom(property, both)));
     assertTrue(admits("IntersectionQuality", "Region"), "Reach specializes Stream and proves both");
     assertFalse(admits("IntersectionQuality", "Other"));
+  }
+  @Test void ambiguousContainmentAdmitsDirectModelsWithoutChoosingAnArbitraryNativeType() {
+    var f = owl.manager.getOWLDataFactory();
+    var property = owl.getProperty("odo:isInherentTo").getOWLEntity().asOWLObjectProperty();
+    graph.define(List.of(Axiom.ClassAssertion("EitherField",
+        EnumSet.of(SemanticType.QUALITY, SemanticType.OBSERVABLE))));
+    var either = f.getOWLObjectUnionOf(owl.getOWLClass(c("Stream")), owl.getOWLClass(c("Basin")));
+    owl.manager.addAxiom(graph.getOWLOntology(), f.getOWLSubClassOfAxiom(
+        owl.getOWLClass(c("EitherField")), f.getOWLObjectSomeValuesFrom(property, either)));
+    contains("Region", "Stream");
+    contains("Region", "Basin");
+    var decision = ContextualRequestAdmission.evaluate(owl, c("EitherField"), c("Region"), true);
+    assertTrue(decision.admitted());
+    assertNull(decision.contained());
+    assertNull(ContextualRequestAdmission.evaluate(owl, c("EitherField"), c("Reach"), true)
+        .contained(), "A compatible direct context never becomes an indirect request");
   }
   @Test void complementsAndPropertyFillersAreNotNativeWitnessCandidates() {
     var f = owl.manager.getOWLDataFactory();
@@ -197,6 +218,69 @@ class ContextualRequestAdmissionTest {
     assertTrue(rejected.stream().anyMatch(n->n.getMessage().contains("MODEL_DEPENDENCY_UNRESOLVED")
         || n.getMessage().contains("MODEL_DEPENDENCY_INCOMPATIBLE")));
   }
+  @Test void measuredMemberPortRequiresMatchingStaticEvidenceAndActualContainer() {
+    contains("Region", "Stream");
+    var reasoner = mock(ReasonerService.class);
+    when(reasoner.owl()).thenReturn(owl);
+    var primary = new KimConceptImpl();
+    primary.setName("audit:Gradient");
+    primary.setType(EnumSet.of(SemanticType.QUALITY, SemanticType.INTENSIVE, SemanticType.OBSERVABLE));
+    primary.finalizeDefinition();
+    var stream = new KimConceptImpl();
+    stream.setName("audit:Stream");
+    stream.setType(EnumSet.of(SemanticType.SUBJECT, SemanticType.COUNTABLE, SemanticType.OBSERVABLE));
+    stream.setCollective(true);
+    stream.finalizeDefinition();
+    var syntax = (KimConceptImpl) primary.removeComponents();
+    syntax.setInherent(stream);
+    syntax.resetDefinition();
+    syntax.finalizeDefinition();
+    var output = new KimObservableImpl();
+    output.setSemantics(primary);
+    output.setUrn(primary.getUrn());
+    var source = new KimObservableImpl();
+    source.setSemantics(syntax);
+    source.setFormalName("parts");
+    source.setUrn("audit:Gradient of each audit:Stream named parts");
+    var model = new KimModelImpl();
+    model.setUrn("audit.mapper");
+    model.getObservables().add(output);
+    model.getDependencies().add(source);
+    var context = mock(org.integratedmodelling.klab.runtime.language.KimObservableVisitor.Context.class);
+    doReturn(new KimNamespaceImpl()).when(context).getDocument();
+    when(reasoner.declareConcept(any(org.integratedmodelling.klab.api.lang.kim.KimConcept.class)))
+        .thenAnswer(i -> owl.getConcept(i.<org.integratedmodelling.klab.api.lang.kim.KimConcept>getArgument(0).getName()));
+    when(reasoner.satisfiable(any(Concept.class))).thenReturn(true);
+    when(reasoner.resolveConcept(anyString())).thenAnswer(i -> owl.getConcept(i.<String>getArgument(0)));
+    var measured = mock(org.integratedmodelling.klab.api.knowledge.Observable.class);
+    when(reasoner.declareObservable(source)).thenReturn(measured);
+    when(measured.getUrn()).thenReturn("audit:Gradient of each audit:Stream");
+    when(measured.getSemantics()).thenReturn(c("Gradient"));
+    when(measured.getContextualization()).thenReturn(Contextualization.MEASURE);
+    var validator = new DocumentSemanticValidator(reasoner);
+    var validation = validator.validateModel(model, context);
+    assertTrue(validation.isEmpty(), validation.toString());
+    verify(reasoner, times(1)).declareObservable(source);
+    var pending = validator.getPendingMemberQualityDependencies();
+    assertEquals(1, pending.size());
+    assertEquals("audit:Stream", pending.getFirst().nativeBearer());
+    assertEquals("audit:Gradient of each audit:Stream", pending.getFirst().quality());
+    assertEquals("parts", pending.getFirst().port());
+    assertTrue(stream.isCollective(), "The saved source must not be rewritten");
+    assertTrue(new DocumentSemanticValidator(reasoner, true, true, "audit:Subregion", pending)
+        .validateModel(model, context).isEmpty());
+    for (var invalid : List.of("audit:Other", "audit:Stream", "")) {
+      assertFalse(new DocumentSemanticValidator(reasoner, true, true, invalid, pending)
+          .validateModel(model, context).isEmpty(), invalid);
+    }
+    assertFalse(new DocumentSemanticValidator(reasoner, true, true, "audit:Subregion")
+        .validateModel(model, context).isEmpty());
+    source.setUnit("m");
+    assertFalse(new DocumentSemanticValidator(reasoner).validateModel(model, context).isEmpty());
+    source.setUnit(null);
+    source.setFormalName(null);
+    assertFalse(new DocumentSemanticValidator(reasoner).validateModel(model, context).isEmpty());
+  }
   @Test void productionStrategyEntryAdmitsTierZeroAndRejectsBeforeMatchingWithoutContract() throws Exception {
     var service=mock(ReasonerService.class); when(service.owl()).thenReturn(owl);
     var matcher=mock(ObservationReasoner.class);
@@ -215,5 +299,25 @@ class ContextualRequestAdmissionTest {
     assertEquals(List.of(tierZero),service.computeObservationStrategies(request,scope));
     verify(matcher).computeMatchingStrategies(request,scope,true);
     verify(scope,never()).observation(any());
+    when(observable.getContextualization()).thenReturn(Contextualization.MEASURE);
+    when(observable.asConcept()).thenReturn(c("Gradient"));
+    // Repeated native requests cannot trigger lookup, syntax construction, or discovery.
+    when(contextObservable.getSemantics()).thenReturn(c("Reach"));
+    for (int i = 0; i < 32; i++) {
+      assertEquals(List.of(tierZero), service.computeObservationStrategies(request, scope));
+    }
+    verify(request, never()).getGeometry();
+    verify(service, never()).serviceScope();
+    verify(scope, never()).observation(any());
+    when(contextObservable.getSemantics()).thenReturn(c("Region"));
+    when(request.getGeometry()).thenReturn(mock(org.integratedmodelling.klab.api.geometry.Geometry.class));
+    var alternatives = service.computeObservationStrategies(request, scope);
+    assertEquals(2, alternatives.size());
+    assertSame(tierZero, alternatives.getFirst());
+    assertEquals(1, alternatives.getLast().getRank());
+    assertEquals(new DistributedQualityBinding("each audit:Stream", "audit:Gradient", true),
+        alternatives.getLast().getDistributedQuality());
+    verify(service, never()).serviceScope();
+    verify(scope, never()).observation(any());
   }
 }

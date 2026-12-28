@@ -7,10 +7,14 @@ import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.lang.Statement;
 import org.integratedmodelling.klab.api.lang.kim.*;
+import org.integratedmodelling.klab.api.lang.kim.impl.KimConceptImpl;
 import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse.PendingMemberQualityDependency;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.runtime.language.*;
 import org.integratedmodelling.klab.services.reasoner.ReasonerService;
+import org.integratedmodelling.klab.services.reasoner.owl.ConditionalModelContextSupport;
+import org.integratedmodelling.klab.services.reasoner.owl.ContextualRequestAdmission;
 import org.integratedmodelling.klab.services.reasoner.owl.OWLSemanticClauseSupport;
 
 /**
@@ -144,6 +148,8 @@ public class DocumentSemanticValidator
     observerDeclarations.clear();
     conditionalModelContexts.clear();
     pendingModelContexts.clear();
+    pendingMemberQualityDependencies.clear();
+    pendingClassifierDependencies.clear();
     sourceValid = false;
     semanticObligations.reset();
     if (executionContext != null)
@@ -407,6 +413,23 @@ public class DocumentSemanticValidator
                     + " has unfulfilled identity or generic obligations",
                 primary,
                 context));
+      // Q observing Q of each S is a mapping, even though its two ports
+      // have compatible *native* bearers. Require an actual collection port
+      // instead of letting ordinary dependency admission create a self-loop.
+      if (modeled.is(SemanticType.QUALITY) && model.getDependencies().size() == 1
+          && model.getObservables().size() == 1) {
+        var source = model.getDependencies().getFirst();
+        if (source.getSemantics() instanceof KimConceptImpl syntax
+            && syntax.getInherent() != null && syntax.getInherent().isCollective()
+            && syntax.getValueOperators().isEmpty()
+            && modeled.equals(reasoner.declareConcept(syntax.removeComponents(SemanticRole.INHERENT)))) {
+          var descriptor = measuredProjection(model, primary, modeled, source);
+          if (descriptor != null) pendingMemberQualityDependencies.add(descriptor);
+          else result.add(error("MODEL_DEPENDENCY_UNRESOLVED: " + source.getUrn()
+              + " requires a named native member measurement and a compatible container", source, context));
+          return result;
+        }
+      }
       Concept subject =
           SemanticType.isEnumerableSubstantial(modeled.getType())
               ? modeled.singular()
@@ -622,6 +645,61 @@ public class DocumentSemanticValidator
       result.add(error("MODEL_DEPENDENCY_UNRESOLVED: " + unavailable.getMessage(), model, context));
     }
     return result;
+  }
+
+  /** One explicitly authored same-measurement mapping. Source validation retains the
+   * port, executable validation rechecks the exact source proof and actual container.
+   * Unit changes and other transformations require their own explicit model. */
+  private PendingMemberQualityDependency measuredProjection(
+      KimModel model, KimObservable primary, Concept modeled, KimObservable source) {
+    var explicit = ModelValidationGate.explicitMemberInherent(source);
+    if (explicit == null || source.getFormalName() == null || source.getFormalName().isBlank()
+        || source.getUrn() == null || modeled.isAbstract() || modeled.isGeneric()
+        || primary.getSemantics().getInherent() != null
+        || !reasoner.satisfiable(modeled)) return null;
+    for (var port : List.of(primary, source)) {
+      if (port.getCurrency() != null || port.getRange() != null || port.isOptional()
+          || port.getObserverSemantics() != null || port.getDefaultValue() != null
+          || port.getValue() != null || !port.getValueOperators().isEmpty()
+          || !port.getSemantics().getValueOperators().isEmpty() || unboundSyntax(port)) return null;
+    }
+    var bearer = reasoner.declareConcept(explicit);
+    if (bearer == null || bearer.isCollective() || bearer.isAbstract() || bearer.isGeneric()
+        || !(bearer.is(SemanticType.SUBJECT) || bearer.is(SemanticType.AGENT))
+        || !reasoner.satisfiable(bearer)
+        || clauses.clauseCompatibility(modeled, SemanticRole.INHERENT, bearer)
+            != OWLSemanticClauseSupport.Compatibility.COMPATIBLE) return null;
+    var input = reasoner.declareObservable(source);
+    if (input == null || input.getUrn() == null || input.isAbstract() || input.isGeneric()
+        || input.is(SemanticType.NOTHING) || input.getContextualization() != Contextualization.MEASURE
+        || !reasoner.satisfiable(input.getSemantics())
+        || clauses.clauseCompatibility(input.getSemantics(), SemanticRole.INHERENT, bearer)
+            != OWLSemanticClauseSupport.Compatibility.COMPATIBLE) return null;
+    if (!java.util.Objects.equals(source.getUnit(), primary.getUnit())) return null;
+    if (source.getUnit() != null && !source.getUnit().isBlank()) {
+      var unit = ConditionalModelContextSupport.canonicalUnit(reasoner.owl(), modeled);
+      if (unit == null || input.getUnit() == null) return null;
+      var units = org.integratedmodelling.klab.configuration.ServiceConfiguration.INSTANCE
+          .getService(org.integratedmodelling.klab.api.services.UnitService.class);
+      if (!units.isCompatible(input.getUnit(), units.getUnit(unit))) return null;
+    }
+    if (executableModels) {
+      if (executionContext == null || executionContext.isBlank()) return null;
+      // The executable occurrence is rebuilt from the canonical dependency and
+      // the port name. Preserve the hash-bound source declaration on its receipt.
+      var sourceProof = preparableMemberQualityDependencies.stream()
+          .filter(p -> p.modelUrn().equals(model.getUrn()) && p.dependencyIndex() == 0
+              && p.port().equals(source.getFormalName()) && p.quality().equals(input.getUrn())
+              && p.nativeBearer().equals(bearer.getUrn()))
+          .findFirst().orElse(null);
+      if (sourceProof == null) return null;
+      var actual = reasoner.resolveConcept(executionContext);
+      if (actual == null || actual.isCollective() || !reasoner.satisfiable(actual)) return null;
+      var permission = ContextualRequestAdmission.evaluate(reasoner.owl(), modeled, actual, true);
+      return bearer.equals(permission.contained()) ? sourceProof : null;
+    }
+    return new PendingMemberQualityDependency(model.getUrn(), 0, source.getUrn(),
+        source.getFormalName(), bearer.getUrn(), input.getUrn());
   }
 
   private org.integratedmodelling.klab.api.services.reasoner.objects.SemanticValidationResponse

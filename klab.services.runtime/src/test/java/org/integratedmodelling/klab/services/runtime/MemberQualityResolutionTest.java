@@ -210,6 +210,258 @@ class MemberQualityResolutionTest {
     verify(scope,never()).within(isNull());
     verify(service).submit(any(),eq(scope));
   }
+
+  private RuntimeService distributedRuntime() {
+    var service = mock(RuntimeService.class, CALLS_REAL_METHODS);
+    when(scope.getId()).thenReturn("region-test");
+    when(scope.forMemberSelection(anyString())).thenReturn(scope);
+    doReturn(CompletableFuture.completedFuture(query)).when(service).submit(any(), eq(scope));
+    doReturn(query).when(service).queryCollective(any(), eq(scope), isNull(), any(MemberQualityCollection.class));
+    doReturn(List.of(one, two)).when(service).getMembers(query, scope);
+    for (var member : List.of(one, two)) {
+      var child = scope.within(member);
+      doAnswer(call -> {
+        var target = call.getArgument(0, Observation.class);
+        assertTrue(MemberQualityResolution.sameSupport(member.getGeometry(), target.getGeometry()));
+        var result = observation(member.getId() + 100, quality.getUrn(), SemanticType.QUALITY);
+        result.setGeometry(member.getGeometry());
+        result.setObservable(quality);
+        result.setParentId(member.getId());
+        when(scope.getObservation(result.getId())).thenReturn(result);
+        return CompletableFuture.completedFuture(result);
+      }).when(service).submit(any(), eq(child));
+    }
+    return service;
+  }
+
+  private DistributedQualityBinding measured(boolean contained) {
+    ((ObservableImpl)quality).setDescriptionType(Contextualization.MEASURE);
+    ((ObservableImpl)quality).setUnit(new org.integratedmodelling.klab.api.data.mediation.impl.UnitImpl("m"));
+    return new DistributedQualityBinding(members.getUrn(), quality.getUrn(), contained);
+  }
+
+  @Test void measuredNativeDistributionDoesNotWidenOrdinaryTypedPortsOrRepeatTypeChecks() {
+    var service = distributedRuntime();
+    var binding = measured(false);
+    assertThrows(IllegalArgumentException.class, () -> MemberQualityResolution.preflight(request, scope));
+    var view = (DistributedMemberQualityCollection)
+        service.resolveDistributedQualities(binding, support, scope).join();
+    assertEquals(2, view.getEntries().size());
+    assertEquals(List.of(one, two), view.candidates());
+    assertSame(query, view.discovery());
+    assertEquals(10, view.getRequest().container().contextId());
+    MemberQualityResolution.requireForConsumption(view, scope);
+    MemberQualityResolution.requireForConsumption(view, scope);
+    verify(service).submit(any(), eq(scope));
+    var first = scope.within(one);
+    var second = scope.within(two);
+    verify(service).submit(any(), eq(first));
+    verify(service).submit(any(), eq(second));
+    verify(reasoner).inherent(quality);
+    // One domain proof plus one shared concrete type for both members, including consumption.
+    verify(reasoner, times(2)).is(any(), any());
+    when(scope.getObservation(two.getId())).thenReturn(null);
+    assertThrows(IllegalStateException.class, () -> MemberQualityResolution.requireForConsumption(view, scope));
+  }
+
+  @Test void submittedPlanReturnsAPagedViewAndRejectsChangedBearersBeforeDiscovery() {
+    var service = distributedRuntime();
+    var requested = observation(-99, "test:Gradient of each test:Stream", SemanticType.QUALITY);
+    when(scope.getContextObservation()).thenReturn(null);
+    when(reasoner.directInherent(requested.getObservable())).thenReturn(members.asConcept());
+    var bearer = DistributedQualityBinding.collectiveBearer(requested.getObservable(), scope);
+    var plan = DistributedQualityPlan.capture(measured(false), requested, scope, "reasoner", 7, null, null);
+    assertThrows(IllegalStateException.class, () ->
+        service.executeMemberResult(plan, region.getObservable().asConcept(), requested, scope));
+    verify(service, never()).submit(any(), any());
+    var result = service.executeMemberResult(plan, bearer, requested, scope);
+    assertEquals(Observation.QUERY_ID, result.getId());
+    var view = DistributedQualityView.from(result);
+    assertEquals(2, view.size());
+    assertEquals(List.of(11L, 12L), view.page(scope, 0, 64).stream()
+        .map(row -> row.getQuality().getParentId()).toList());
+    verify(service).submit(any(), eq(scope));
+  }
+
+  @Test void selectedViewIsRevalidatedDirectlyAndOnlySelectedMemberGetsAQuality() {
+    var service = distributedRuntime();
+    var binding = measured(false);
+    var receipt = new CollectiveSelectionView(1, members.getUrn(), "each test:NativeStream",
+        List.of("test:Freshwater"), List.of("test:Environment"), "reasoner", 7, 0,
+        null, support.encode(), 60, List.of(80L),
+        List.of(new CollectiveSelectionView.Member(11, one.getObservable().getUrn(), support.encode()),
+            new CollectiveSelectionView.Member(12, two.getObservable().getUrn(), support.encode())),
+        List.of(12L), scope.getId(), null, null);
+    query.getMetadata().put(CollectiveSelectionView.DATA_KEY,
+        org.integratedmodelling.klab.utilities.Utils.Json.asString(receipt));
+    // getMembers is the real receipt validation boundary, exercised separately by selection tests.
+    doReturn(List.of(two)).when(service).getMembers(query, scope);
+    var view = (DistributedMemberQualityCollection)
+        service.resolveDistributedQualities(binding, support, scope).join();
+    assertSame(query, view.discovery());
+    assertEquals(List.of(one, two), view.candidates());
+    assertEquals(List.of(12L), view.getEntries().stream().map(e -> e.getMember().getId()).toList());
+    verify(service).getMembers(same(query), eq(scope));
+    verify(service, never()).queryCollective(any(), any(), any(), any());
+    // The classified membership proof is dynamic. Only the domain-to-bearer check is static.
+    verify(reasoner).is(any(), any());
+    var first = scope.within(one);
+    var second = scope.within(two);
+    verify(service, never()).submit(any(), eq(first));
+    verify(service).submit(any(), eq(second));
+    when(scope.getObservation(one.getId())).thenReturn(null);
+    assertThrows(IllegalStateException.class, () -> MemberQualityResolution.requireForConsumption(view, scope));
+  }
+
+  @Test void retainedDistributionBindsOneSharedMeaningForThirteenNativeSubmissions() {
+    var service = distributedRuntime();
+    var hash = "semantic-content-v2:" + "a".repeat(64);
+    var pin = new org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding(
+        "semantic-cycle-v1", "reasoner", "session", 7, hash, "lease");
+    var binding = new ResolutionCycleBinding(1, "cycle", "region-test", "runtime", false, pin);
+    var cycle = new org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle<>(
+        "cycle", "region-test", false, binding, () -> {});
+    doReturn(cycle).when(scope).getResolutionCycle();
+    when(scope.getResolutionCycleBinding()).thenReturn(binding);
+    var cohort = new ArrayList<Observation>(List.of(one, two));
+    for (long id = 13; id <= 23; id++) {
+      var member = observation(id, "test:Stream", SemanticType.SUBJECT);
+      cohort.add(member);
+      when(scope.getObservation(id)).thenReturn(member);
+      var child = mock(org.integratedmodelling.klab.services.scopes.ServiceContextScope.class);
+      when(scope.within(member)).thenReturn(child);
+      when(child.getContextObservation()).thenReturn(member);
+      var measurement = observation(id + 100, quality.getUrn(), SemanticType.QUALITY);
+      measurement.setObservable(quality);
+      measurement.setParentId(id);
+      when(scope.getObservation(id + 100)).thenReturn(measurement);
+      doReturn(CompletableFuture.completedFuture(measurement)).when(service).submit(any(), eq(child));
+    }
+    doReturn(cohort).when(service).getMembers(query, scope);
+    var view = service.resolveDistributedQualities(measured(false), support, scope).join();
+    assertEquals(13, view.getEntries().size());
+    MemberQualityResolution.requireForConsumption(view, scope);
+    verify(service, times(14)).submit(any(), any()); // One discovery and thirteen native children.
+    verify(service).getMembers(query, scope);
+    verify(reasoner, never()).capabilities(any());
+    verify(reasoner, times(2)).resolveObservable(anyString());
+    verify(reasoner, times(2)).is(any(), any());
+    verify(reasoner).inherent(quality);
+  }
+
+  @Test void geometryAloneAllowsDistributionButCannotSupplyAContainerProjection() {
+    var service = distributedRuntime();
+    when(scope.getContextObservation()).thenReturn(null);
+    var view = (DistributedMemberQualityCollection)
+        service.resolveDistributedQualities(measured(false), support, scope).join();
+    assertNull(view.getRequest());
+    assertEquals(2, view.getEntries().size());
+    MemberQualityResolution.requireForConsumption(view, scope);
+    assertThrows(Exception.class, () -> service.resolveDistributedQualities(measured(true), support, scope).join());
+    verify(service).submit(any(), eq(scope));
+    when(caps.getKnowledgeRevision()).thenReturn(8L);
+    assertThrows(IllegalStateException.class, () -> MemberQualityResolution.requireForConsumption(view, scope));
+  }
+
+  private static Geometry footprint(int start, int end) {
+    var wkt = "EPSG:4326 POLYGON ((" + start + " 0," + start + " 4," + end + " 4,"
+        + end + " 0," + start + " 0))";
+    return Geometry.create("s2(1,1){proj=EPSG:4326,shape=" + wkt.replace(",", "&comma;") + "}");
+  }
+
+  private void generatedMembers() {
+    support = Geometry.create("T0(1){tstart=1000,tend=11000,ttype=PHYSICAL}" + footprint(0, 4).encode());
+    for (var observation : List.of(region, query, one, two)) observation.setGeometry(support);
+    for (var member : List.of(one, two)) member.setEventTimestamps(List.of());
+  }
+
+  @Test void boundedGeneratedMembersCanInitializeQualitiesOnlyAfterDiscovery() {
+    generatedMembers();
+    assertTrue(SingularContextBinding.discoveredMember(one));
+    assertFalse(SingularContextBinding.eligible(one));
+    assertFalse(SingularContextBinding.spatialMember(one));
+    var witness = new SingularContextBinding(one.getId(), one.getUrn(), one.getObservable().getUrn(),
+        Geometry.forTransport(support).encode(), quality.getUrn(), "reasoner", 7);
+    when(scope.getContextObservation()).thenReturn(one);
+    assertThrows(IllegalStateException.class, () -> witness.requireContext(scope));
+    assertThrows(IllegalStateException.class, () -> witness.requireMemberContext(scope));
+
+    when(scope.getContextObservation()).thenReturn(region);
+    request = new MemberQualityRequest(new SingularContextBinding(region.getId(), region.getUrn(),
+        region.getObservable().getUrn(), Geometry.forTransport(support).encode(), quality.getUrn(),
+        "reasoner", 7), members.getUrn(), quality.getUrn());
+    assertThrows(java.util.concurrent.CompletionException.class, () -> resolve().join());
+    verify(runtime).getMembers(query, scope);
+    verify(runtime, never()).submit(any(), any());
+
+    var service = distributedRuntime();
+    var view = service.resolveDistributedQualities(measured(false), support, scope).join();
+    assertEquals(List.of(one.getId(), two.getId()), view.getEntries().stream()
+        .map(entry -> entry.getQuality().getParentId()).toList());
+    MemberQualityResolution.requireForConsumption(view, scope);
+    for (var member : List.of(one, two)) {
+      var child = scope.within(member);
+      verify(service).submit(any(), eq(child));
+      assertTrue(member.getEventTimestamps().isEmpty());
+    }
+    when(scope.getId()).thenReturn("different-context");
+    assertThrows(IllegalStateException.class, () -> MemberQualityResolution.requireForConsumption(view, scope));
+  }
+
+  @Test void scopeMustReturnTheDiscoveredMemberIdBeforeAnyNativeInitialization() {
+    generatedMembers();
+    var service = distributedRuntime();
+    var replacement = observation(13, two.getObservable().getUrn(), SemanticType.SUBJECT);
+    replacement.setUrn(two.getUrn());
+    replacement.setEventTimestamps(List.of());
+    when(scope.getObservation(two.getId())).thenReturn(replacement);
+    assertThrows(java.util.concurrent.CompletionException.class, () ->
+        service.resolveDistributedQualities(measured(false), support, scope).join());
+    var first = scope.within(one);
+    var second = scope.within(two);
+    verify(service, never()).submit(any(), eq(first));
+    verify(service, never()).submit(any(), eq(second));
+  }
+
+  @Test void focusedDiscoveryUsesOnlyTheRequestedSubsetAndPreservesTheOuterWitness() {
+    var service = distributedRuntime();
+    region.setGeometry(footprint(0, 6));
+    query.setGeometry(footprint(1, 5));
+    one.setGeometry(footprint(1, 3));
+    two.setGeometry(footprint(3, 5));
+    var view = (DistributedMemberQualityCollection)
+        service.resolveDistributedQualities(measured(false), query.getGeometry(), scope).join();
+    assertEquals(2, view.getEntries().size());
+    assertEquals(Geometry.forTransport(region.getGeometry()).encode(), view.getRequest().container().contextSupport());
+    assertTrue(MemberQualityResolution.sameSupport(query.getGeometry(), view.support()));
+    assertThrows(Exception.class, () -> service.resolveDistributedQualities(measured(false), footprint(1, 7), scope).join());
+    verify(service).submit(argThat((Observation o) -> MemberQualityResolution.sameSupport(query.getGeometry(), o.getGeometry())),
+        eq(scope));
+  }
+
+  @Test void onlyExplicitProjectionAcceptsCrossingMembersAndKeepsTheirNativeFootprint() {
+    var service = distributedRuntime();
+    support = footprint(0, 4);
+    region.setGeometry(support);
+    query.setGeometry(support);
+    one.setGeometry(footprint(2, 6));
+    two.setGeometry(footprint(4, 6)); // common edge
+    for (var member : List.of(one, two, region)) member.setEventTimestamps(List.of());
+    assertThrows(Exception.class, () -> service.resolveDistributedQualities(measured(false), support, scope).join());
+    var view = (DistributedMemberQualityCollection)
+        service.resolveDistributedQualities(measured(true), support, scope).join();
+    assertEquals(1, view.getEntries().size());
+    assertEquals(one.getId(), view.getEntries().getFirst().getMember().getId());
+    assertTrue(MemberQualityResolution.sameSupport(
+        one.getGeometry(), view.getEntries().getFirst().getQuality().getGeometry()));
+    var first = scope.within(one);
+    var second = scope.within(two);
+    verify(service).submit(any(), eq(first));
+    verify(service, never()).submit(any(), eq(second));
+    MemberQualityResolution.requireForConsumption(view, scope);
+    assertThrows(IllegalStateException.class, () ->
+        MemberQualityResolution.requireDistributedForConsumption(view, scope, false));
+  }
   @Test void invalidPublicRequestCannotStartDiscovery() {
     var service=mock(RuntimeService.class,CALLS_REAL_METHODS);
     when(reasoner.is(any(),any())).thenReturn(false);

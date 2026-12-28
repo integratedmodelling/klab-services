@@ -8,6 +8,7 @@ import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.runtime.storage.LocalTemporalWriteSet;
 import org.integratedmodelling.klab.services.runtime.TemporalGeometry;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
 
@@ -25,7 +26,9 @@ final class MembershipRecompute {
       org.integratedmodelling.klab.api.data.KnowledgeGraph graph,
       OptionalLong instant) {
     var change = receipt.require(origin);
-    var cohort = graph.getAsset(change.cohortId(), origin, Cohort.class);
+    var cohort = graph instanceof KnowledgeGraphNeo4j neo
+        ? neo.cohortHeader(change.cohortId(), origin)
+        : graph.getAsset(change.cohortId(), origin, Cohort.class);
     if (cohort == null || !Objects.equals(cohort.getObservable().getUrn(), change.observable()))
       return Scheduler.MembershipPropagationOutcome.DEFERRED;
     var support = Geometry.create(change.support());

@@ -5,11 +5,13 @@ import static org.mockito.Mockito.*;
 import java.net.URL;
 import java.util.*;
 import java.util.concurrent.*;
+import org.integratedmodelling.common.knowledge.GeometryRepository;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.scope.*;
 import org.junit.jupiter.api.*;
@@ -64,6 +66,44 @@ class PerceivedGeometryPersistenceTest {
     assertEquals(30, scale.getTime().getEnd().getMilliseconds());
     assertEquals(1L, rows("MATCH (:Observation {id:41})-[r:PERCEIVES_GEOMETRY]->() RETURN count(r) AS n", Map.of()).getFirst().get("n"));
     assertEquals(2L, rows("MATCH ()-[r:HAS_GEOMETRY]->(g {definition:'1'}) RETURN count(r) AS n", Map.of()).getFirst().get("n"));
+  }
+  @Test void coveredMeasurementsPreserveTheReceiptRevisionButExpansionInvalidatesIt() throws Exception {
+    var graph = new Fixture("a");
+    var observer = observer();
+    var grid = ObserverUniversalGeometryTest.monthlyGrid();
+    try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+      tx.perceive(observer, grid);
+    }
+    var original = perceived().encode();
+    var revision = graph.getSemanticRevision();
+    var physical = GeometryRepository.INSTANCE.getIntersection(grid, grid, Scale.class);
+    for (var observation : List.of(ObserverUniversalGeometryTest.member(physical, 0),
+        ObserverUniversalGeometryTest.member(physical, 2), grid)) {
+      try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+        tx.perceive(observer, observation);
+      }
+    }
+    assertEquals(original, perceived().encode());
+    assertEquals(revision, graph.getSemanticRevision());
+    assertEquals(1L, rows("MATCH (n:Observation {id:41}) RETURN n.perceptionRevision AS n",
+        Map.of()).getFirst().get("n"));
+    // This adjacent rectangle extends past the original grid.
+    try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+      tx.perceive(observer, ObserverUniversalGeometryTest.member(physical, 3));
+    }
+    assertNotEquals(original, perceived().encode());
+    assertTrue(graph.getSemanticRevision() > revision);
+    assertEquals(2L, rows("MATCH (n:Observation {id:41}) RETURN n.perceptionRevision AS n",
+        Map.of()).getFirst().get("n"));
+    // A longer temporal support must still extend the stored interval.
+    revision = graph.getSemanticRevision();
+    try (var tx = graph.createTransaction(mock(ContextScope.class))) {
+      tx.perceive(observer, GeometryRepository.INSTANCE.scale(grid)
+          .with(GeometryRepository.INSTANCE.scale(geometry(1388534400000L, 1451606400000L)).getTime()));
+    }
+    assertEquals(1451606400000L,
+        GeometryRepository.INSTANCE.scale(perceived()).getTime().getEnd().getMilliseconds());
+    assertTrue(graph.getSemanticRevision() > revision);
   }
   @Test void explicitSubmissionPreservesExistingAgentMetadata() throws Exception {
     rows("MATCH (n:Observation {id:41}) SET n.metadata=$metadata",

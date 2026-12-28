@@ -9,13 +9,21 @@ import org.integratedmodelling.common.lang.QuantityImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.klab.api.digitaltwin.ProcessPlan;
 import org.integratedmodelling.klab.api.exceptions.KlabValidationException;
+import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
+import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
 import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.RuntimeService;
+import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
+import org.integratedmodelling.klab.api.services.resources.ResourceSet;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
+import org.integratedmodelling.klab.runtime.ValueResultReuse;
+import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 import org.integratedmodelling.klab.utilities.Utils;
 import org.junit.jupiter.api.*;
 
@@ -53,14 +61,16 @@ class ProcessModelBindingsTest {
     return result;
   }
   class Fixture {
-    final ContextScope scope = mock(ContextScope.class);
+    final ContextScope scope;
     final Reasoner reasoner = mock(Reasoner.class);
     final ModelImpl model = new ModelImpl();
     final ObservableImpl process = observable("erosion", SemanticType.PROCESS);
     final ObservableImpl elevation = observable("elevation", SemanticType.QUALITY);
     final ObservationImpl region = new ObservationImpl();
     final Contextualizable expression = mock(Contextualizable.class);
-    Fixture() {
+    Fixture() { this(mock(ContextScope.class)); }
+    Fixture(ContextScope scope) {
+      this.scope = scope;
       region.setId(100); region.setObservable(observable("region", SemanticType.SUBJECT));
       when(scope.getContextObservation()).thenReturn(region);
       when(scope.getService(Reasoner.class)).thenReturn(reasoner);
@@ -124,27 +134,104 @@ class ProcessModelBindingsTest {
     assertEquals("CREATES", plan.obligations().getFirst().relation());
   }
 
-  @Test void createdDependencyNeverQueriesOrAllocatesAnObservationDuringResolution() throws Exception {
-    var f = new Fixture();
-    when(f.reasoner.createdBy(f.elevation.getSemantics(), f.process.getSemantics())).thenReturn(true);
-    when(f.scope.withResolutionConstraints(any(org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[].class)))
-        .thenReturn(f.scope);
-    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
-    when(f.scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
-    when(runtime.resolveContextualizables(eq(f.model.getComputation()), eq(f.scope)))
-        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
-    f.model.setCoverage(org.integratedmodelling.klab.api.geometry.Geometry.UNIVERSAL);
-    var scale = GeometryRepository.INSTANCE.scale(org.integratedmodelling.klab.api.geometry.Geometry.create(
+  private class ResolutionFixture extends Fixture {
+    final Scale scale = GeometryRepository.INSTANCE.scale(Geometry.create(
         "T0(1){tstart=1388534400000,tend=1420070400000,ttype=PHYSICAL}"));
-    var method = ResolutionCompiler.class.getDeclaredMethod("resolve", Model.class,
-        org.integratedmodelling.klab.api.knowledge.observation.scale.Scale.class,
-        ResolutionGraph.class, ContextScope.class);
-    method.setAccessible(true);
-    var result = (ResolutionGraph) method.invoke(new ResolutionCompiler(mock(ResolverService.class)),
-        f.model, scale, ResolutionGraph.create(f.scope), f.scope);
+    final ObservationImpl measured = new ObservationImpl();
+    final ObservationImpl occurrence = new ObservationImpl();
+    final Observation.Builder builder = mock(Observation.Builder.class, RETURNS_SELF);
+    ResolutionFixture() {
+      super(mock(ServiceContextScope.class));
+      when(scope.withResolutionConstraints(any(ResolutionConstraint[].class))).thenReturn(scope);
+      when(scope.getResolutionConstraints()).thenReturn(List.of(
+          ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, "private.elevation")));
+      var runtime = mock(RuntimeService.class);
+      when(scope.getService(RuntimeService.class)).thenReturn(runtime);
+      when(runtime.resolveContextualizables(model.getComputation(), scope)).thenReturn(new ResourceSet());
+      model.setCoverage(Geometry.UNIVERSAL);
+      measured.setId(51);
+      measured.setGeometry(scale);
+      measured.setObservable(elevation);
+      measured.setResolvedCoverage(1);
+      occurrence.setId(-42);
+      occurrence.setGeometry(scale);
+      occurrence.setObservable(process);
+      when(scope.getObservation(any(Observation.class))).thenReturn(measured);
+      when(scope.observation(elevation)).thenReturn(builder);
+    }
+
+    ServiceContextScope occurrenceScope() {
+      var local = mock(ServiceContextScope.class);
+      when(scope.within(occurrence)).thenReturn(local);
+      when(local.getContextObservation()).thenReturn(occurrence);
+      when(local.getService(Reasoner.class)).thenReturn(reasoner);
+      when(local.withResolutionConstraints(any(ResolutionConstraint[].class))).thenReturn(local);
+      when(reasoner.inherent(elevation)).thenReturn(process.getSemantics());
+      return local;
+    }
+
+    ResolutionGraph resolve() throws Exception {
+      var method = ResolutionCompiler.class.getDeclaredMethod("resolve", Model.class,
+          Scale.class, ResolutionGraph.class, ContextScope.class, Observation.class,
+          ContextScope.class, Observable.class, ResourceTimePlanner.class);
+      method.setAccessible(true);
+      return (ResolutionGraph) method.invoke(new ResolutionCompiler(mock(ResolverService.class)),
+          model, scale, ResolutionGraph.create(scope), scope, occurrence, scope, process, null);
+    }
+  }
+
+  @Test void createdDependencyNeverQueriesOrAllocatesAnObservationDuringResolution() throws Exception {
+    var f = new ResolutionFixture();
+    when(f.reasoner.createdBy(f.elevation.getSemantics(), f.process.getSemantics())).thenReturn(true);
+    var result = f.resolve();
     assertFalse(result.isEmpty());
     assertEquals(ProcessPlan.Effect.CREATED, result.processPlan.binding("elevation").effect());
+    verify(f.scope, never()).getObservation(any(Observation.class));
     verify(f.scope, never()).observation(any());
+  }
+
+  @Test void affectedNativeMeasurementIsReferencedOnlyThroughItsOwner() throws Exception {
+    var f = new ResolutionFixture();
+    f.measured.getMetadata().put(ValueOperatorPlan.PROTECTED, ValueExpression.VERSION);
+    when(f.builder.register()).thenReturn(f.measured);
+    var result = f.resolve();
+    assertEquals(ProcessPlan.Effect.AFFECTED, result.processPlan.binding("elevation").effect());
+    assertEquals(51, result.graph().getEdge(f.model, f.elevation).observationId);
+    verify(f.scope).getObservation(any(Observation.class));
+    verify(f.scope).observation(f.elevation);
+    var registration = inOrder(f.builder);
+    registration.verify(f.builder).metadata(ValueOperatorPlan.INPUT_REQUEST, ValueResultReuse.visibility(f.scope));
+    registration.verify(f.builder).register();
+  }
+
+  @Test void rejectedProtectedMeasurementCannotBeUsedAsAReference() throws Exception {
+    var f = new ResolutionFixture();
+    f.measured.getMetadata().put(ValueOperatorPlan.PROTECTED, ValueExpression.VERSION);
+    when(f.builder.register()).thenReturn(Observation.empty());
+    assertTrue(f.resolve().isEmpty());
+    verify(f.scope).getObservation(any(Observation.class));
+    verify(f.builder).register();
+  }
+
+  @Test void completeAffectedMeasurementSkipsRegistration() throws Exception {
+    var f = new ResolutionFixture();
+    assertEquals(51, f.resolve().graph().getEdge(f.model, f.elevation).observationId);
+    verify(f.scope).getObservation(any(Observation.class));
+    verify(f.scope, never()).observation(any());
+  }
+
+  @Test void passiveDependencyDoesNotRequestAnOwnerReceipt() throws Exception {
+    var f = new ResolutionFixture();
+    var local = f.occurrenceScope();
+    when(f.expression.getAction()).thenReturn(Contextualizable.Action.DO);
+    when(f.expression.getTargetId()).thenReturn(null);
+    when(f.reasoner.affectedBy(f.elevation.getSemantics(), f.process.getSemantics())).thenReturn(false);
+    when(local.observation(f.elevation)).thenReturn(f.builder);
+    when(f.builder.register()).thenReturn(Observation.empty());
+    assertTrue(f.resolve().isEmpty());
+    verify(local).getObservation(any(Observation.class));
+    verify(f.builder, never()).metadata(eq(ValueOperatorPlan.INPUT_REQUEST), any());
+    verify(f.builder).register();
   }
 
   @Test void nullContextualizerResponseFailsResolutionWithoutThrowing() throws Exception {
@@ -205,37 +292,14 @@ class ProcessModelBindingsTest {
   }
 
   @Test void occurrenceQualityQueriesTheOccurrenceScopeInsteadOfReusingTheContextQuality() throws Exception {
-    var f = new Fixture();
-    var occurrence = new ObservationImpl(); occurrence.setId(-42); occurrence.setObservable(f.process);
-    var local = mock(ContextScope.class);
-    when(f.scope.within(occurrence)).thenReturn(local);
-    when(local.getContextObservation()).thenReturn(occurrence);
-    when(local.getService(Reasoner.class)).thenReturn(f.reasoner);
-    when(f.reasoner.inherent(f.elevation)).thenReturn(f.process.getSemantics());
-    for (var scope : List.of(f.scope, local))
-      when(scope.withResolutionConstraints(any(org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint[].class)))
-          .thenReturn(scope);
-    var runtime = mock(org.integratedmodelling.klab.api.services.RuntimeService.class);
-    when(f.scope.getService(org.integratedmodelling.klab.api.services.RuntimeService.class)).thenReturn(runtime);
-    when(runtime.resolveContextualizables(eq(f.model.getComputation()), eq(f.scope)))
-        .thenReturn(new org.integratedmodelling.klab.api.services.resources.ResourceSet());
-    var geometry = org.integratedmodelling.klab.api.geometry.Geometry.create(
-        "T0(1){tstart=1388534400000,tend=1420070400000,ttype=PHYSICAL}");
+    var f = new ResolutionFixture();
+    var local = f.occurrenceScope();
     var quality = new ObservationImpl(); quality.setId(101); quality.setObservable(f.elevation);
-    quality.setGeometry(geometry); occurrence.setGeometry(geometry);
-    when(local.getObservation(any(org.integratedmodelling.klab.api.knowledge.observation.Observation.class)))
-        .thenReturn(quality);
-    f.model.setCoverage(org.integratedmodelling.klab.api.geometry.Geometry.UNIVERSAL);
-    var method = ResolutionCompiler.class.getDeclaredMethod("resolve", Model.class,
-        org.integratedmodelling.klab.api.knowledge.observation.scale.Scale.class,
-        ResolutionGraph.class, ContextScope.class,
-        org.integratedmodelling.klab.api.knowledge.observation.Observation.class, ContextScope.class, Observable.class);
-    method.setAccessible(true);
-    var result = (ResolutionGraph) method.invoke(new ResolutionCompiler(mock(ResolverService.class)),
-        f.model, GeometryRepository.INSTANCE.scale(geometry), ResolutionGraph.create(f.scope), f.scope, occurrence, f.scope, f.process);
-    assertFalse(result.isEmpty());
-    verify(local).getObservation(any(org.integratedmodelling.klab.api.knowledge.observation.Observation.class));
-    verify(f.scope, never()).getObservation(any(org.integratedmodelling.klab.api.knowledge.observation.Observation.class));
+    quality.setGeometry(f.scale);
+    when(local.getObservation(any(Observation.class))).thenReturn(quality);
+    assertEquals(101, f.resolve().graph().getEdge(f.model, f.elevation).observationId);
+    verify(local).getObservation(any(Observation.class));
+    verify(f.scope, never()).getObservation(any(Observation.class));
   }
 
   @Test void contextAssignmentRequiresSemanticEffectAndKnownInherency() {

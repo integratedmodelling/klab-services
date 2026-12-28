@@ -26,6 +26,8 @@ import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding;
+import org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.DistributedQualityDependencies;
 import org.integratedmodelling.klab.api.lang.ExpressionCode;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.provenance.Activity;
@@ -38,6 +40,7 @@ import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.api.services.runtime.ScalarComputation;
 import org.integratedmodelling.klab.api.services.runtime.extension.AdapterDescriptor;
 import org.integratedmodelling.klab.api.services.runtime.extension.Extensions;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
 import org.integratedmodelling.klab.components.ComponentRegistry;
 import org.integratedmodelling.klab.runtime.language.InitializationOutputs;
 import org.integratedmodelling.klab.runtime.language.ModelValidationGate;
@@ -842,11 +845,37 @@ public class CompiledDataflow {
 
   static boolean sameConsumedInputs(
       java.util.Optional<List<Observation>> before, java.util.Optional<List<Observation>> after) {
-    return before.isPresent()
-        && after.isPresent()
-        && before.get().size() == after.get().size()
-        && before.get().stream()
-            .allMatch(input -> after.get().stream().anyMatch(actual -> actual == input));
+    if (before.isEmpty() || after.isEmpty() || before.get().size() != after.get().size()) return false;
+    var original = before.get();
+    var current = after.get();
+    for (int i = 0; i < original.size(); i++) {
+      if (original.get(i) == current.get(i)) continue;
+      // Input lists are identity-deduplicated. Preserve order independence without a
+      // quadratic rescan when a projection has many native sources.
+      var identities = Collections.newSetFromMap(new IdentityHashMap<Observation, Boolean>());
+      identities.addAll(current);
+      return identities.size() == original.size() && identities.containsAll(original);
+    }
+    return true;
+  }
+
+  /** Called on both sides of the actual invocation. Freeze the issued discovery and the
+   * native measurements themselves, never caller metadata or the scheduler's list of IDs.
+   * The discovery accounts for classification, including the unselected candidates. */
+  static boolean collectProjectionInputs(
+      MemberQualityCollection input, Set<Observation> seen, List<Observation> inputs) {
+    if (!(input instanceof DistributedMemberQualityCollection local)
+        || !local.binding().contained() || local.discovery() == null
+        || local.discovery().getId() != Observation.QUERY_ID) return false;
+    if (seen.add(local.discovery())) inputs.add(local.discovery());
+    for (var entry : local.getEntries()) {
+      var quality = entry.getQuality();
+      if (quality == null || quality.getId() <= 0 || entry.getMember() == null
+          || entry.getMember().getId() <= 0 || quality.getParentId() != entry.getMember().getId())
+        return false;
+      if (seen.add(quality)) inputs.add(quality);
+    }
+    return true;
   }
 
   /** Verify actual compiled engines/receivers and return the exact inputs they used. */
@@ -892,6 +921,13 @@ public class CompiledDataflow {
         var actual = (AbstractExecutor) executor;
         for (var input : actual.dependencies.values())
           if (input != null && seen.add(input)) inputs.add(input);
+        var collections = actual.memberQualityInputs();
+        if (!collections.isEmpty()) {
+          if (!collections.keySet().equals(actuator.getMemberQualityInputs().keySet()))
+            return java.util.Optional.empty();
+          for (var collection : collections.values())
+            if (!collectProjectionInputs(collection, seen, inputs)) return java.util.Optional.empty();
+        }
       } else return java.util.Optional.empty();
     }
     if (declaredScalar && actualScalars == 0) return java.util.Optional.empty();
@@ -1441,6 +1477,11 @@ public class CompiledDataflow {
     copy.setObservation(Observation.forTransport(source.getObservation()));
     copy.setOperationObservable(source.getOperationObservable());
     copy.getObservation().getMetadata().remove(Scheduler.PLAN_METADATA_KEY);
+    // The durable observation owns the current member subscriptions. A portable actuator
+    // carries the strategy only and must rediscover the actual inputs at replay.
+    copy.getObservation().getMetadata().remove(
+        org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler
+            .DistributedQualityDependencies.INPUTS);
     copy.getObservation()
         .getMetadata()
         .remove(
@@ -2041,7 +2082,17 @@ public class CompiledDataflow {
           || !Objects.equals(plan.request().quality(), pending.quality()))
         throw new IllegalStateException(
             "Typed member-quality input differs from its original source receipt");
-      MemberQualityResolution.preflight(plan.request(), invocationScope);
+      var binding = projectionBinding(actuator);
+      if (binding == null) {
+        MemberQualityResolution.preflight(plan.request(), invocationScope);
+      } else {
+        plan.request().container().requireMemberContext(invocationScope);
+        if (!binding.contained() || actuator.getObservation() == null
+            || admission.pendingMemberQualities().size() != 1
+            || !binding.quality().equals(actuator.getObservation().getObservable().getUrn())
+            || !binding.members().equals(plan.request().members()))
+          throw new IllegalStateException("Projection does not match the admitted member input");
+      }
       var reasoner =
           invocationScope.getService(org.integratedmodelling.klab.api.services.Reasoner.class);
       var nativeBearer = reasoner.resolveConcept(pending.nativeBearer());
@@ -2049,6 +2100,13 @@ public class CompiledDataflow {
           nativeBearer == null
               ? null
               : reasoner.resolveObservable(nativeBearer.collective().getUrn());
+      if (binding != null) {
+        var source = reasoner.resolveObservable(pending.quality());
+        var inherent = source == null ? null : reasoner.directInherent(source);
+        if (inherent == null || !inherent.isCollective()
+            || !binding.members().equals(inherent.getUrn()))
+          throw new IllegalStateException("Projection requires a declared collective inherent");
+      }
       if (collective == null
           || !Objects.equals(collective.getUrn(), plan.request().members())
           || actuator.getExecutionRole() != Actuator.ExecutionRole.INITIALIZATION
@@ -2061,15 +2119,26 @@ public class CompiledDataflow {
     }
   }
 
+  private static DistributedQualityBinding projectionBinding(Actuator actuator) {
+    var encoded = actuator.getData().get(DistributedQualityBinding.DATA_KEY);
+    return encoded == null ? null : org.integratedmodelling.klab.utilities.Utils.Json.parseObject(
+        encoded.toString(), DistributedQualityBinding.class);
+  }
+
   private Map<
           String, org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>
-      resolveMemberInputs(Actuator actuator, ServiceContextScope invocationScope) {
+      resolveMemberInputs(Actuator actuator, Observation output,
+          ServiceContextScope invocationScope, Scheduler.Event event) {
     var results =
         new LinkedHashMap<
             String,
             org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>();
     for (var entry : actuator.getMemberQualityInputs().entrySet()) {
-      var task = runtimeService.resolveMemberQualities(entry.getValue().request(), invocationScope);
+      var binding = projectionBinding(actuator);
+      var task = binding == null
+          ? runtimeService.resolveMemberQualities(entry.getValue().request(), invocationScope)
+          : runtimeService.resolveDistributedQualities(
+              binding, output.getGeometry(), invocationScope);
       try {
         while (true) {
           if (invocationScope.isInterrupted() || Thread.currentThread().isInterrupted())
@@ -2087,6 +2156,15 @@ public class CompiledDataflow {
         throw new IllegalStateException("Cannot resolve native member-quality input", failure);
       }
       MemberQualityResolution.requireForConsumption(results.get(entry.getKey()), invocationScope);
+      if (binding != null) {
+        if (!(results.get(entry.getKey()) instanceof DistributedMemberQualityCollection members)
+            || !binding.equals(members.binding()))
+          throw new IllegalStateException("Missing native projection results");
+        if (event instanceof org.integratedmodelling.klab.services.runtime.digitaltwin.scheduler.MembershipInputChange change)
+          change.requireCurrentMembers(invocationScope, output, members.discovery(), members.candidates());
+        DistributedQualityDependencies.record(invocationScope, output, members.discovery(),
+            members.candidates(), members, actuator.getData().get(DistributedQualityBinding.DATA_KEY).toString());
+      }
     }
     validateProducingModel(actuator, invocationScope);
     return Map.copyOf(results);
@@ -2383,7 +2461,9 @@ public class CompiledDataflow {
       if (actuator instanceof ActuatorImpl implementation
           && actuatorObservations.containsKey(actuator)) {
         var bound = actuatorObservations.get(actuator);
-        if (!valuePlan && (bound.getObservable() != null && bound.getObservable().getValueExpression() != null
+        if (!valuePlan && (actuator.getData().containsKey(
+                org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding.DATA_KEY)
+            || bound.getObservable() != null && bound.getObservable().getValueExpression() != null
             || bound.getMetadata() != null && bound.getMetadata().containsKey(ValueOperatorPlan.PROTECTED))) valuePlan = true;
         if (bound.getId() == Observation.QUERY_ID && bound.getObservable().is(SemanticType.QUALITY))
           bound = org.integratedmodelling.klab.runtime.storage.StorageReads.source(bound, scope);
@@ -2539,6 +2619,11 @@ public class CompiledDataflow {
         var binding = plan.binding(child.getName());
         if (binding == null || binding.effect() != ProcessPlan.Effect.AFFECTED) continue;
         var quality = actuatorObservations.get(child);
+        // A committed process target has no executable producer in this graph. Its
+        // reference must still carry the checked source into the scheduler snapshot.
+        if (!valuePlan && child.getActuatorType() == Actuator.Type.REFERENCE
+            && quality != null && quality.getMetadata().containsKey(ValueOperatorPlan.PROTECTED))
+          ValueResultCache.bindAffectedReference(child, quality, scope);
         transaction.linkProcessInfluence(
             process, quality, plan.model(), binding.name(), binding.relations());
       }
@@ -3230,7 +3315,7 @@ public class CompiledDataflow {
                 org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection>
             inputs;
         try {
-          inputs = resolveMemberInputs(actuator, contextScope);
+          inputs = resolveMemberInputs(actuator, observation, contextScope, event);
         } catch (IllegalStateException invalidInput) {
           contextScope.error(invalidInput);
           return false;

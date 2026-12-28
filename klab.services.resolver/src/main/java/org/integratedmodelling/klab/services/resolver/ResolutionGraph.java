@@ -56,6 +56,20 @@ public class ResolutionGraph {
   org.integratedmodelling.common.services.client.engine.TableObservation.Plan tablePlan;
 
   org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding collectiveSelection;
+  org.integratedmodelling.klab.api.knowledge.DistributedQualityPlan memberResult;
+  // Only allocate for a source-admitted native-to-container mapper, never for plain model ports.
+  Map<Model, ContextScope> projectionCandidates;
+  // Only for the exact geometry-only provider on this graph, never a cross-request miss.
+  boolean distributedProviderAbsent;
+  Map<Model, org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding> projections;
+
+  void acceptMemberResult(Scale scale, org.integratedmodelling.klab.api.knowledge.DistributedQualityPlan plan) {
+    if (targetCoverage.getCoverage() > 0 || !(target instanceof Observation))
+      throw new IllegalStateException("Member results require one whole observation request");
+    memberResult = plan;
+    targetCoverage = Coverage.create(scale, 1.0);
+    graph.addVertex(target);
+  }
   ResolutionGraph selectionNative;
   final List<OperationTarget> selectionOperations = new ArrayList<>();
   final Map<Observation, ResolutionGraph> selectionDependencies = new IdentityHashMap<>();
@@ -310,6 +324,10 @@ public class ResolutionGraph {
     classificationChecks.addAll(childGraph.classificationChecks);
     classifierDependencies.putAll(childGraph.classifierDependencies);
     memberQualityInputs.putAll(childGraph.memberQualityInputs);
+    if (childGraph.projections != null) {
+      if (projections == null) projections = new IdentityHashMap<>();
+      projections.putAll(childGraph.projections);
+    }
     Graphs.addAllVertices(this.graph, childGraph.graph.vertexSet());
     Graphs.addAllEdges(this.graph, childGraph.graph, childGraph.graph.edgeSet());
 

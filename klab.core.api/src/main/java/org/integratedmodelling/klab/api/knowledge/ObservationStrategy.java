@@ -97,6 +97,9 @@ public interface ObservationStrategy extends Knowledge, Resolvable {
   /** Bounded native discovery and normal family classification followed by a virtual view. */
   default CollectiveSelectionBinding getCollectiveSelection() { return null; }
 
+  /** Deferred member measurements or a native domain for an explicit outer mapper. */
+  default DistributedQualityBinding getDistributedQuality() { return null; }
+
   /**
    * The compiled Markdown/AsciiDoc documentation relative to the observable being resolved by this
    * strategy, ready for inclusion in documentation and provenance. This is obtained in each

@@ -74,16 +74,21 @@ public final class ConditionalModelContextSupport {
    * Ratio ancestry and physical dimensional compatibility are insufficient (angles may be
    * dimensionless to a unit library, and ratios can themselves be dimensionful). */
   public static boolean explicitlyUnitless(OWL owl, Concept concept) {
+    return "1".equals(canonicalUnit(owl, concept));
+  }
+
+  /** Nearest declared metadata must agree on every asserted ancestry branch. */
+  public static String canonicalUnit(OWL owl, Concept concept) {
     var pending=new ArrayDeque<Concept>();pending.add(concept);
     var visited=new HashSet<String>();var units=new HashSet<String>();
     while(!pending.isEmpty()) {
       var current=pending.removeFirst();
       if(!visited.add(current.getUrn()))continue;
-      if(visited.size()>1024)return false;
+      if(visited.size()>1024)return null;
       var declared=new HashSet<String>();
       var value=current.getMetadata().get(org.integratedmodelling.klab.services.reasoner.internal.CoreOntology.NS.SI_UNIT_PROPERTY);
       if(value!=null) {
-        if(!(value instanceof String text) || text.isBlank())return false;
+        if(!(value instanceof String text) || text.isBlank())return null;
         declared.add(text);
       }
       owl.manager.ontologies().flatMap(o -> EntitySearcher.getAnnotations(owl.getOWLClass(current),o))
@@ -92,10 +97,10 @@ public final class ConditionalModelContextSupport {
       if(!declared.isEmpty())units.addAll(declared);
       else {
         var parents=owl.getParents(current);
-        if(parents.isEmpty())return false;
+        if(parents.isEmpty())return null;
         pending.addAll(parents);
       }
     }
-    return units.equals(Set.of("1"));
+    return units.size() == 1 ? units.iterator().next() : null;
   }
 }

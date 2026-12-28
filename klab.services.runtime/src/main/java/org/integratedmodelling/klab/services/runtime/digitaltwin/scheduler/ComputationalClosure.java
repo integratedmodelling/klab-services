@@ -6,6 +6,7 @@ import org.integratedmodelling.klab.api.digitaltwin.*;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.Cohort;
 import org.integratedmodelling.klab.api.knowledge.CollectiveReductionBinding;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
@@ -25,6 +26,10 @@ public final class ComputationalClosure {
       Cohort cohort, KnowledgeGraph.Link edge, Actuator plan, ContextScope scope) {
     if (!ProcessPlan.PREREQUISITE.equals(edge.properties().get(ProcessPlan.EDGE_ROLE)))
       throw new IllegalStateException("Unbound collective computational prerequisite");
+    if (edge.properties().containsKey(DistributedQualityDependencies.EDGE)) {
+      DistributedQualityDependencies.requireCohort(cohort, edge, plan, scope);
+      return;
+    }
     boolean reduction = plan.getData().containsKey(CollectiveReductionBinding.DATA_KEY);
     var edgeBinding = edge.properties().get(CollectiveReductionBinding.DATA_KEY);
     if (reduction) {
@@ -82,15 +87,25 @@ public final class ComputationalClosure {
 
   public static List<Observation> ordered(
       Observation seed, long bearer, Geometry support, KnowledgeGraph graph, ContextScope scope) {
-    return orderedSeed(seed, bearer, support, graph, scope);
+    return dispatch(seed, bearer, support, graph, scope).order();
   }
 
   public static List<Observation> ordered(
       Cohort seed, long bearer, Geometry support, KnowledgeGraph graph, ContextScope scope) {
-    return orderedSeed(seed, bearer, support, graph, scope);
+    return dispatch(seed, bearer, support, graph, scope).order();
   }
 
-  private static List<Observation> orderedSeed(
+  /** Reuse already validated causal edges. Walking the reverse graph again for each
+   * triggered mapper would load every member even for a single changed observation. */
+  record Dispatch(List<Observation> order, Map<Long, Set<Long>> dependencies) {
+    boolean triggered(Observation consumer, Observation seed, java.util.function.LongPredicate changed) {
+      for (long input : dependencies.getOrDefault(consumer.getId(), Set.of()))
+        if (input == seed.getId() || changed.test(input)) return true;
+      return false;
+    }
+  }
+
+  static Dispatch dispatch(
       org.integratedmodelling.klab.api.data.RuntimeAsset seed,
       long bearer,
       Geometry support,
@@ -121,10 +136,10 @@ public final class ComputationalClosure {
         throw new IllegalStateException("Changed input has a different native bearer");
       roots.put(input.getId(),input);
     }
-    return ordered(roots,roots.firstEntry().getValue(),bearer,null,graph,scope,true);
+    return ordered(roots,roots.firstEntry().getValue(),bearer,null,graph,scope,true).order();
   }
 
-  private static List<Observation> ordered(
+  private static Dispatch ordered(
       Map<Long, org.integratedmodelling.klab.api.data.RuntimeAsset> roots,
       org.integratedmodelling.klab.api.data.RuntimeAsset seed, long bearer, Geometry support,
       KnowledgeGraph graph, ContextScope scope, boolean inherited) {
@@ -132,6 +147,7 @@ public final class ComputationalClosure {
     var visited = new HashSet<Long>();
     var selected = new TreeMap<Long, Observation>();
     var dependencies = new HashMap<Long, Set<Long>>();
+    Map<Long, DistributedQualityDependencies.Inputs> projections = null;
     while (!queue.isEmpty()) {
       var source = queue.removeFirst();
       if (!visited.add(source.getId())) continue;
@@ -141,13 +157,19 @@ public final class ComputationalClosure {
               GraphModel.Relationship.Direction.OUTGOING,
               scope,
               GraphModel.Relationship.AFFECTS)) {
+        var projection = edge.properties().containsKey(DistributedQualityDependencies.EDGE);
+        // Only a verified subscription may cross the member/container boundary. Subsequent
+        // ordinary dependencies execute in that consumer's native bearer.
+        var owner = projections != null && selected.containsKey(source.getId())
+            ? ((Observation) source).getParentId() : bearer;
         if (!ProcessPlan.PREREQUISITE.equals(edge.properties().get(ProcessPlan.EDGE_ROLE))
             || !(edge.target() instanceof Observation target)
             || roots.containsKey(target.getId())
             || target.isInherited()
             || (inherited && target.getParentId()!=bearer)
-            || !eligible(target, bearer, seed.getId(),
-                inherited ? ((Observation)source).getGeometry() : support, seed instanceof Cohort)
+            || !eligible(target, owner, seed.getId(),
+                inherited ? ((Observation)source).getGeometry() : support,
+                seed instanceof Cohort || projection)
             || !graph.isObservationCurrent(target, scope)) continue;
         var encoded = target.getMetadata().get(Scheduler.PLAN_METADATA_KEY);
         if (encoded == null)
@@ -158,9 +180,15 @@ public final class ComputationalClosure {
             || plan.getActuatorType() == Actuator.Type.REFERENCE) continue;
         if (plan.getComputation().isEmpty()
             && !plan.getData().containsKey(CollectiveReductionBinding.DATA_KEY)
+            && !plan.getData().containsKey(DistributedQualityBinding.DATA_KEY)
             && !plan.getData().containsKey(ValueOperatorPlan.DATA_KEY)) continue;
         if (source instanceof Cohort cohort) {
           requireCollectiveInput(cohort, edge, plan, scope);
+        } else if (projection) {
+          if (projections == null) projections = new HashMap<>();
+          var receipt = projections.computeIfAbsent(target.getId(),
+              ignored -> DistributedQualityDependencies.requirePlan(target, plan));
+          if (!DistributedQualityDependencies.active((Observation) source, edge, receipt)) continue;
         } else if (plan.getChildren().stream()
             .noneMatch(
                 c -> c.getObservation() != null && c.getObservation().getId() == source.getId()))
@@ -186,7 +214,7 @@ public final class ComputationalClosure {
         completed.add(id);
       }
     }
-    return List.copyOf(result);
+    return new Dispatch(List.copyOf(result), dependencies);
   }
 
   private static boolean eligible(

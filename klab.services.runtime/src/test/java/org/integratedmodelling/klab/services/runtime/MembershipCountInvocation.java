@@ -5,6 +5,12 @@ import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 /** Real execution and deterministic scalar compiler I/O, not a token/proof constructor. */
 public final class MembershipCountInvocation {
+ /** Controlled discovery boundary for the temporal projection fixture. */
+ public static void discovered(RuntimeService runtime,
+     org.integratedmodelling.klab.api.knowledge.observation.Observation query) {
+   doReturn(query).when(runtime).queryCollective(any(), any(), isNull(),
+       any(org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.class));
+ }
  public static String accounting(ServiceContextScope scope,org.integratedmodelling.klab.api.knowledge.observation.Observation input) throws Exception {
   var facts=new java.util.ArrayList<Object>();
   for(var tx=scope.getCurrentTransaction();tx!=null;tx=tx.getParent())for(var asset:tx.assets())if(asset instanceof org.integratedmodelling.klab.api.provenance.Activity activity) {

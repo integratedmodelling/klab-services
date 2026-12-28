@@ -4,6 +4,90 @@ Use the sequential `klab.staging.vxii.testsuite` as an end-to-end workload and o
 
 The [November 26 investigation](#november-26-2026-full-stack-investigation) includes the deployed-suite runner, a fixed thirteen-member workload and the validation restart experiment.
 
+## Distributed quality checks
+
+The [distributed quality tests](DISTRIBUTED_QUALITY_RESOLUTION.md#verification)
+separate work required for discovery from work required for a native measurement
+or a projection. Compare the same service boundaries and count the input and
+output bytes alongside elapsed time.
+
+| Local workload | Before on `150c2f145` | With distribution |
+| --- | --- | --- |
+| Two selections of the same 13 members, two families, seven matches per selection | 84 direct trait reads, 84 role reads, 118 satisfiability checks | 32 trait reads, 32 role reads, 52 satisfiability checks, identical IDs |
+| 32 requests with a compatible native bearer | 32 bound graphs, 96 OWL class reads, 320 property reads, 0 satisfiability calls | Identical |
+| Denied two-bound request with inherited containment and two authored endpoints | 4 satisfiability checks | 2 checks, same denial |
+| Detached namespace with one collective member input | 2,455 bytes, source revision could change after a round trip | 2,455 bytes, identical source revision |
+
+The first row saves 170 Reasoner calls. Read each member's traits and roles
+once during the read-only result pass. Test each attribution's validity
+once by identity within that pass. Recheck after classification, on the next
+member and on every replay. The remaining calls include 12 lexical roots,
+6 observable resolutions, 196 pairwise checks, 46 capabilities reads,
+18 observable builds, 8 concept resolutions and 8 dependency queries on
+both builds. Each receipt still occupies 2,682 bytes.
+
+The standalone JDK 21 runner selected twice in each fresh fixture. Varying
+only the selection implementation, three trials after one warm-up gave
+189.711 ms (131.702–225.885) before, 141.318 ms (120.345–164.027) after
+and 158.249 ms (153.347–187.292) on returning to the original. Other local
+services were active. The ranges overlap. Use call counts, IDs and bytes
+as the regression guard.
+
+The transport stress case round-tripped 100 namespace copies with every
+semantic flag. The local warm median was 210.0 ms before and 108.3 ms after.
+Preserving the received set order keeps the source fingerprint stable.
+Generic element types are inspected once per nonempty collection, with no
+inspection for an empty one.
+
+The public geometry-only test checks exactly one lookup for an absent
+direct quality provider before selection and one classifier invocation on a
+previously unclassified Region. A separate probe with an exact direct provider
+made one model query and zero classifier calls. The retained-cycle 13-member
+test of native measurement counts one discovery,
+13 native submissions, two observable bindings, one native inherent lookup,
+two type checks and no capabilities reads. The selected-view test counts zero
+requeries under the qualified URN. Decoding the 13-member result requires no
+graph reads. A page of two entries requires four scoped ID reads.
+
+Two candidates and one contributing quality create four projection edges.
+Ten unchanged replays add zero edges. Staging 128 sources as a batch takes
+at most four ID reads of an existing graph vertex. The modeled membership
+callback performs zero spatial hull reads for a nonspatial count.
+
+These are local fixture checks, including controlled service boundaries.
+They do not measure a deployed catalog or replace the sequential suite.
+
+### Reusing native measurements in a process
+
+The affected quality of a directly requested process can already exist in
+a member view. The Resolver still makes one query and one registration on
+a protected miss. Registration now includes a visibility digest so the
+owning Runtime can verify the receipt. An ordinary complete match still
+needs one query and zero registrations. A created output needs neither.
+Thirteen separate native targets in one process cycle required one
+catalog lookup. Checking the restored plan required one further lookup.
+Missing or stale catalog evidence prevented replay.
+
+On a 5 by 10 EPSG:3857 grid covering 2014, add two contained member
+footprints (rows zero and two), then repeat the grid. The graph still
+reads the locked observer baseline three times. Avoiding a union for a
+fully covered footprint reduced geometry re-encodings from three to zero
+and unnecessary revision changes from one to zero. The median for local
+decode, merge and encode fell from 1.731 to 1.120 ms per sequence in seven
+alternating batches of 50 after three warm-ups. These timings exclude
+database I/O. Embedded Neo4j kept the original grid and revision on the
+covered sequence. Expanding the footprint still advanced the revision.
+
+On a callback requesting native discovery for a member selection, a
+reacquired semantic cycle does not by itself prove the original request's
+model visibility. One matching selection probe carries the visibility
+digest. It uses the original collective query and the owning transaction
+to check the receipt. Ordinary selections added zero visibility reads.
+The deployed control changed only the consequence policy. Before the
+fix Runtime rejected a stale discovery reference (six assertions passed
+out of seven reached). After the fix all ten control assertions passed,
+with one replacement projection and stable identity on the next request.
+
 ## Checking changes for regressions
 
 Choose the smallest check that exercises the changed behavior through its normal entry point.
@@ -36,6 +120,506 @@ and `AuthorityBootstrapTest` already exercise publication, restart and provider 
 A nightly canonical suite on a dedicated authenticated stack can catch interactions outside
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
+
+### Reasoner hierarchy invalidation, 28 December 2026
+
+A semantic generation can stay valid while its private OWL graph grows.
+The actor classifies the final graph to reject unsatisfiable names during
+acceptance. Resolving a new qualified expression later can add a class
+declaration and subclass restrictions. HermiT 1.4.5.519 reloads its
+tableau for these changes and discards the classified hierarchy. The
+first subsequent lookup of descendants, ancestors or equivalences pays
+for classification again. Reading the same graph repeatedly is cheap.
+
+Two frequent callers are authority dependency discovery, which must
+include inferred descendants, and consequence rule selection, which
+uses inferred parents and equivalents. The operation that pays for the
+rebuild can be different from the one that caused it. Sampling the
+paired experiment below found 24,044 of 24,930 quasi-order classification
+samples inside HermiT's `classifyDoesSubsume`. The cost comes largely
+from testing potential relationships, even when adding a single name.
+
+#### Which answers survive
+
+[IncrementalHierarchyReasoner](../klab.services.reasoner/src/main/java/org/integratedmodelling/klab/services/reasoner/owl/IncrementalHierarchyReasoner.java)
+belongs to one buffered OWL actor. It retains the previous named hierarchy
+only across logical additions with an unchanged imports closure by object identity.
+Every added logical axiom must have the form `FreshName ⊑ expression`,
+where the subject is absent from the last classified hierarchy. This
+condition must hold across **all** intervening flushes. Assigning every
+fresh name the empty set extends any old model. Consequently all
+relationships between old classes stay exact, and an old satisfiable
+class cannot be subsumed by a fresh name.
+
+HermiT still runs its ordinary flush and consistency checks. Each new
+name is tested in the updated tableau. Model labels bound its possible
+parents. HermiT verifies uncertain subsumptions, groups equivalent and
+impossible classes, and recomputes direct edges. The seed contains no
+provider decisions. The OWL answer caches and authority proofs still
+expire. In particular a new descendant can introduce an authority
+dependency for an existing queried class.
+
+Logical removals, declaration removals, changes to the imported documents,
+old-class constraints, equivalences, other
+logical edits and loss of a classified name discard the seed. A new
+actor begins with no seed. The data-property classifier follows its
+ordinary path. The differential tests should run on any HermiT upgrade
+because the implementation uses its protected classification hooks.
+
+`OWL.makeSubclass` can install a provisional display label that
+`SemanticsBuilder` replaces through `OWL.setDisplayLabel`. Replacing
+it removes an annotation assertion and adds another. Treating every
+removal as a logical retraction discards a valid seed in this case.
+Only annotation assertion removals receive this exception. They have
+no DL interpretation. The manager change listeners still observe them
+and retire affected evidence.
+
+The generated class can also add a path from the derived ontology to
+the bearer's namespace. When the target is already included, the logical
+union stays the same. Compare the full imports closure before and after
+the flush by object identity. Require a resolved added import. Comparing
+the manager's lookup result directly to a closure entry can give a false
+miss because OWLAPI may return different wrappers. The qualified Region
+test exercises this through the actual builder, including the first
+reference to a namespace. Replacing an imported ontology with another
+one that has the same named classes still requires fresh classification.
+
+Read `semantic.caches.classification` in the Reasoner status metadata.
+Compare deltas on the same accepted actor. `flushes` counts nonempty
+backend flushes through all OWL entry points. `hierarchyDrops` counts
+transitions from classified to unclassified. Multiple flushes can
+precede one classification. `fullBuilds`, `incrementalBuilds` and
+`classifiedAdditions` distinguish whole builds from new names processed.
+`fullNanos` and `incrementalNanos` measure classification work only.
+`annotationRemovals` counts annotation removals encountered while
+checking a potential seed. Status reads use counters without taking
+the OWL monitor.
+
+#### Cold classification
+
+The quasi-order classifier normally asks whether a child can exist outside
+all of a group of three to six possible parents. In a separate diagnostic
+on the IMOD subset, 641 groups had exactly 44 candidates. The new backend
+uses the same HermiT test for groups of 7 to 64 as well. A single witness
+refutes the entire group. If none exists, the ordinary traversal continues.
+Two alternatives can both entail a common parent without either alternative
+being mandatory. The differential tests cover this case and a successful
+joint counterexample. Deterministic classification remains unchanged.
+
+On the flattened graph below, a fresh stock classification took 96.563 s
+of thread CPU. After one warm-up, three independently constructed classifiers
+with wider tests needed 22.313, 21.328 and 26.828 s of thread CPU. Their
+median elapsed time was 27.890 s. These trials overlapped service startup.
+Across the four builds, `widerWitnesses` counted 639–642 successful groups
+out of 834–835 `widerTests` per build. Every result matched stock HermiT
+on all 1,415 names including top and bottom.
+
+#### Paired single-name experiment
+
+Use JDK 21 with the compiled Reasoner and its dependencies on the
+classpath. Supply a local, imports-expanded OWL ontology. For the
+IMOD subset used [below](#deployed-selection-and-hierarchy-costs-27-december-2026),
+the ontology is the union of distinct axioms in the accepted root's
+imports closure, saved in OWL functional syntax. It has 1,413 named
+classes and 3,514 logical axioms. The benchmark modifies its in-memory
+copy only.
+
+```powershell
+javac -proc:none -cp "$classpath" -d target/hierarchy tools/validation/HierarchyBenchmark.java
+java -cp "target/hierarchy;$classpath" org.integratedmodelling.klab.services.reasoner.owl.HierarchyBenchmark `
+  "$snapshot" "http://integratedmodelling.org/ks/earth#Region" 3
+```
+
+[HierarchyBenchmark.java](../tools/validation/HierarchyBenchmark.java)
+uses independent buffering reasoners on the same ontology. It alternates
+the order, verifies both directions of the full and direct hierarchies,
+equivalence groups and satisfiability after every step, and excludes
+verification from timing. Trial −1 builds the initial hierarchy. Trial 0
+adds the first name and warms the update path. Each subsequent trial
+adds another declared Region subtype and measures flush, consistency
+and a descendant query. All four updates increased the count by one,
+from 35 to 39 including bottom. The last comparison covered 1,419
+names including Thing and Nothing. All comparisons matched.
+
+| Work on the same graph | Stock HermiT | With incremental classification |
+| --- | ---: | ---: |
+| Whole hierarchy builds, initial plus four updates | 5 | 1 |
+| New names classified incrementally | 0 | 4 |
+| Initial classification, thread CPU | 70.891 s | 69.578 s |
+| Three measured updates, elapsed seconds | 100.615, 77.428, 96.614 | 0.350, 0.302, 0.154 |
+| Median elapsed per update | 96.614 s | 0.302 s |
+| Median classification thread CPU per update | 77.078 s | 0.016 s |
+
+The paired process recorded JFR samples and overlapped local service
+startup. The measurements isolate incremental reuse before widening the
+cold classifier's group test. This experiment
+measures the cost of a new subclass on a classified graph. An unchanged
+warm observation need not pay for any classification.
+
+For a reproducible differential check without a local ontology, run
+[HierarchyDifferential.java](../tools/validation/HierarchyDifferential.java).
+It compares each state with a freshly constructed stock reasoner. The
+default 240 seeds exercised 720 incremental batches with 3,253 new
+names. All 108,126 checks agreed. Adding a constraint to an existing
+class and then removing it forced 96 full rebuilds as expected.
+
+```powershell
+javac -proc:none -cp "$classpath" -d target/hierarchy tools/validation/HierarchyDifferential.java
+java -Xmx600m -XX:ActiveProcessorCount=2 -cp "target/hierarchy;$classpath" `
+  org.integratedmodelling.klab.services.reasoner.owl.HierarchyDifferential 240
+```
+
+Run the structural checks with the following command after compiling
+the sibling modules together. These cover successful wider countermodels,
+real qualified expression construction, authority dependency invalidation
+and changes to imported ontologies.
+
+```powershell
+mvn -o -pl klab.services.reasoner -am test "-Dsurefire.failIfNoSpecifiedTests=false" `
+  "-Dtest=IncrementalHierarchyReasonerTest,HierarchyQueryCacheTest,OWLInferenceCacheTest,IdentityHierarchyCacheTest,AuthorityDependencyCacheTest,AuthorityDependencySupportTest,ConsequenceRuleIndexTest,ConsequenceRuleQueryTest,MonotoneRefinementTest,ClassifierNativeAdmissionTest,AssertedHierarchyIndexTest,ContextualRequestAdmissionTest"
+```
+
+#### HTTP serialization during validation
+
+A 30-second JFR recording of Resources and Reasoner during the first
+selection showed 617,474 nonempty socket writes from Resources carrying
+22,601,352 bytes to client ports. Of these, 595,679 writes were below
+128 bytes. These are JVM socket operations, not HTTP request counts.
+The sampled serializer stacks showed nested `ObjectMapper.writeValue`
+calls while emitting fields. With Jackson's default flush policy, each
+such call flushes the generator. Reasoner samples included capabilities
+reads and worldview revalidation. Those operations still check access
+and revalidate changing inputs.
+
+The shared polymorphic serializer now emits both the class name and field
+values through the active provider. An alternating benchmark with 900
+models and three observable declarations repeated in outputs and
+dependencies emitted byte-identical 5,592,975-byte documents. The number
+of stream writes fell from 248,421 to 701 and flushes from 248,421 to one.
+After three warm-ups, seven pairs gave median local serialization times
+of 155.053 ms and 110.395 ms. The transport test also covers disabled
+root flushing, live observation bindings and nested error paths.
+
+In another 30-second recording during first selection, Resources wrote
+63,373,440 bytes to client ports in 8,004 socket writes. The windows
+include concurrent publication and carry different amounts of data.
+The byte-identical local comparison above isolates the serializer change.
+
+#### Deployed measurements
+
+The same four services, IMOD `1cfedfe` and 13-member fixed selection
+described [below](#fixed-selection-on-the-same-host-and-catalog) ran on
+the local `202612271221` distribution with changed classes first on the
+classpath. Both series began with a four-service restart, verified the
+eight-statement fixture against the catalog and ran four fresh contexts
+with characterization profiling. The instrumented control used the
+original group size and serializer. Its initial conservative guard
+rejected every extension on this workload, exercising the stock full
+classification path. The final stack includes both Reasoner changes
+and the serializer change. No worldview files changed.
+
+Compare the **whole lifetime of the accepted actor** through the last
+trial. Publication can prepare additional names while the test client
+connects. Both runs ended at generation 1 with the same number of
+nonempty flushes, drops and classification requests.
+
+| Counter | Instrumented control | Final |
+| --- | ---: | ---: |
+| Nonempty flushes | 241 | 241 |
+| Hierarchy drops | 21 | 21 |
+| Full classifications | 22 | 2 |
+| Incremental classifications | 0 | 20 |
+| Newly classified names on the incremental path | 0 | 37 |
+| Full classification time | 2,114.851 s | 44.790 s |
+| Incremental classification time | 0 s | 1.178 s |
+
+This removes 97.8% of the measured classification time. The counts
+cover startup, validation and observation. They do not measure time
+spent exclusively by the selection. Before launching the client,
+the control was at 182 flushes and three full builds. It then spent
+1,817.785 s on 19 more full builds. The final run was at 184 flushes,
+two full and three incremental builds. It added 33 names in 17
+incremental classifications taking 0.921 s in all. Status exposed
+the counters in 232 additional bytes in the last sample.
+
+| Fixed selection | First use | Three repeats, seconds | Repeat median |
+| --- | ---: | --- | ---: |
+| Dec 27 after full restart | 436.758 s | 89.246, 89.108, 74.253 | 89.108 s |
+| Dec 28 control overlapping publication | 1,595.950 s | 395.743, 283.302, 101.661 | 283.302 s |
+| Dec 28 final overlapping publication | 166.110 s | 107.831, 77.327, 78.528 | 78.528 s |
+
+Every trial passed all four assertions on the same grid, with 55
+characterizations, 495 mapping calls, 69 `NO_MODEL` jobs and one resolved
+job. The final four trials retained 2,448 local mappings, 40 proof
+requests, 40 authority proofs and 280 shared sessions. The first
+selection on each Dec 28 stack included a 30-second socket recording.
+
+An application reporting operational can still be publishing documents.
+The control's first three trials included document validations taking up
+to 227.386, 93.421 and 62.923 s respectively. Runtime was sampled in
+selection evidence collection waiting for the same actor that validates
+documents. In the final series validation was still active on the second
+trial. Its count reached 46 before the third. The last two trials had
+no further classification or semantic operations above the logging
+threshold. The median of the three repeats therefore mixes different
+amounts of validation work. Compare first-use times separately from
+measurements on a quiet actor.
+
+A second four-context series after publication finished had **zero**
+further flushes, drops or classifications. It passed the same checks
+and repeated the same projection counts. After an 83.979 s warm-up,
+the times were 111.316, 52.192 and 56.382 s, median 56.382 s. A local
+differential test overlapped the slowest repeat. Retain the whole range
+and use the first series for the restart comparison. The older 37.783 s
+reference had different flags and only 440 mappings.
+
+Summing the 55 profiled child Resolver times per trial gave a 17.873 s
+median in this second series, including a median of 3.217 s in mapping.
+A 60-second Runtime recording during warm-up also showed waits in
+observable construction, attribution and classification of individual
+members. These durations can overlap. Further steady-state investigation
+should count per-member calls and measure their waits separately from
+hierarchy work.
+
+#### Integrated verification with profiling disabled
+
+The staging project reported 38 namespaces after withdrawing the fixed
+fixture. The canonical testcase was unchanged (SHA-256 prefix
+`0d4b5a06535d`). Resolver and Runtime restarted with normal settings.
+Reasoner and Resources stayed up. The private distributed fixtures were
+present. The following comparison uses the Dec 27 candidate and the
+Dec 28 build, each with its own warm-up history.
+
+| Canonical VXII suite | Dec 27 | Dec 28 |
+| --- | ---: | ---: |
+| Passed actions / assertions | 40 / 228 | 40 / 228 |
+| Elapsed | 2,442.992 s | 868.617 s |
+| Resolved / deferred / `NO_MODEL` jobs | 88 / 4 / 372 | 88 / 4 / 322 |
+| Four-family deterministic selection | 37.947 s | 30.155 s |
+| Logged slow `cycle.semanticDependencies` time | 1,023.790 s | 1.161 s |
+| Logged slow `cycle.consequenceRules` time | 449.145 s | 1.237 s |
+
+These are single runs. Slow request sums can overlap and omit calls
+below the logging threshold. The Dec 28 run made 173 nonempty flushes,
+28 hierarchy drops and 28 incremental classifications for 91 new names
+in 1.531 s. It made no full classifications. Each run logged three
+errors from the three rollback tests and 78 scope lookup warnings, all
+after release. Random stream generation accounted for 47 of the net
+50 fewer `NO_MODEL` jobs. The realm and missing-classifier actions took
+longer and generated six versus four and three versus one bare Regions
+respectively.
+
+The deterministic selection retained nine `NO_MODEL` jobs, one resolved
+job, 137 semantic calls and seven model queries. Its context took 30.134 s
+from registration to release, compared with 30.02 s on Dec 25 and
+287.062 s on the original Dec 27 distribution. No slow dependency
+lookup was logged for this action. Identity and quality at the start
+of the suite were slower than on Dec 27 (7.148 versus 4.733 s and
+11.534 versus 9.620 s). Repeating them individually on the warm stack
+gave the following measurements. These repetitions test steady state,
+leaving startup variability in the single-run comparison.
+
+| Isolated action | Warm-up | Three repeats, seconds | Median |
+| --- | ---: | --- | ---: |
+| `check_substantial_identity` | 2.250 s | 0.868, 0.930, 0.809 | 0.868 s |
+| `resolve_quality` | 3.319 s | 2.818, 3.712, 2.996 | 2.996 s |
+| `select_deterministic_four_families` | 28.514 s | 27.244, 23.880, 25.400 | 25.400 s |
+
+All twelve fresh contexts passed. None caused any further flushes or
+classifications. Each deterministic selection retained the same Resolver
+counts as in the full suite.
+
+The [distributed k.Actors suite](../tools/validation/vxii-distributed/README.md)
+passed all nine actions and 86 assertions on each of four runs. Every
+run logged 72 resolved jobs and 46 `NO_MODEL` jobs, matching Dec 27.
+The first took 196.529 s, including 14 flushes and three incremental
+classifications for ten new names in 0.143 s. The three warm runs took
+164.510, 159.015 and 165.079 s, median 164.510 s, compared with one
+warm run of 166.243 s on Dec 27. No hierarchy counter changed during
+these repeats. All scope lookup warnings followed release. No service
+logged an error in the distributed runs.
+
+Both temporal cases ran twelve monthly Erosion updates, with an explicit
+observer and with geometry alone. They verified the selected member's
+quality ID, the value change at each step, process provenance and the
+unchanged number of initial measurements. The fixtures use the worldview's
+existing valid bearers. They do not establish that Freshwater implies
+Terrestrial or introduce a BaseflowWaterVolume concept.
+
+### Deployed selection and hierarchy costs, 27 December 2026
+
+The original local distribution `202612271221` (Services `150c2f145`) ran
+the unchanged staging suite at `6c30fafa6` with IMOD `1cfedfe`. All 40 tests
+and 228 assertions passed in 4,571.571 s. The Resolver logged 342
+`NO_MODEL`, 88 resolved and four deferred jobs. These are elapsed times on
+the workstation. Keep first use of new semantic expressions separate from
+subsequent requests on the same accepted generation.
+
+For the final comparison the service JVMs used the changed classes over
+the same distribution. The staging checkout was clean, the original
+testcase SHA-256 started with `0d4b5a06535d`, and Resolver and Runtime ran
+without profiling flags. Both runs passed every action and assertion.
+Each run logged 78 Runtime scope lookup warnings. Matching the context IDs
+and timestamps showed that all 78 followed release in each run.
+
+| Canonical workload | Original | Final candidate |
+| --- | ---: | ---: |
+| Actions and assertions | 40 / 228 | 40 / 228 |
+| Elapsed | 4,571.571 s | 2,442.992 s |
+| Resolved / deferred / `NO_MODEL` jobs | 88 / 4 / 342 | 88 / 4 / 372 |
+| Deterministic four-family action, 9 `NO_MODEL` and 1 resolved | 287.085 s | 37.947 s |
+| Partial-support selection | 27.594 s | 104.482 s |
+
+These are single sequential runs. The stream relationship action accounted
+for the net 30 additional `NO_MODEL` jobs. Its junction jobs went from
+56 to 81 and connection jobs from 11 to 16. Counts in the other randomized
+actions varied in both directions. The partial-support case had 6 versus
+20 bare Region jobs, 14 versus 42 total `NO_MODEL` jobs and one additional
+56.149 s dependency check above the logging threshold. The deterministic
+four-family case had no such slow checks on the final run. Across all
+actions, summed above-threshold `cycle.semanticDependencies` request time
+fell from 2,146 to 1,024 s and `cycle.consequenceRules` from 968 to 449 s.
+Calls can overlap. A single suite run cannot attribute those differences
+to the implementation. Use the fixed workload below for warm comparisons.
+
+The retained service logs show an earlier slowdown. The table uses the
+registration and release of the fifteenth test context in the last
+40-context run on Dec 25, the first on Dec 26 and the original deployment on
+Dec 27. In each run the deterministic four-family action had nine
+`NO_MODEL` jobs and one resolved job. The timed Resolver attempts reported
+137 semantic calls and seven model queries. The last column sums execution
+times for `cycle.semanticDependencies` above the logging threshold.
+
+| Date | Context elapsed | Slow dependency calls | Logged dependency execution | Remaining elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Dec 25 | 30.02 s | 4 | 10.795 s | 19.22 s |
+| Dec 26 | 67.06 s | 3 | 17.796 s | 49.27 s |
+| Dec 27 | 287.06 s | 3 | 240.988 s | 46.07 s |
+
+The three nonoverlapping calls went from 6.375, 5.912 and 5.509 s to
+78.950, 77.078 and 84.960 s. This accounts for essentially the entire
+Dec 26 to Dec 27 increase on this action. The Dec 25 to Dec 26 increase
+in the remaining time needs separate investigation.
+
+These are individual runs with different warm-up histories. Thread samples
+on Dec 27 showed `AuthorityDependencySupport.compute` enumerating subclasses
+and `ConsequenceRuleIndex.semanticKeys` reading parents. Both reached
+HermiT class hierarchy construction. Another sample captured locality
+module extraction. A validation of one document took 142.5 s.
+
+To isolate the hierarchy cost, compile the two IMOD source trees with the
+same Services classes and the same three core OWL inputs. The ODO SHA-256
+started with `008d603a91eb`. The diagnostic uses the 26 ontology namespaces,
+omitting authority roots, external identity declarations and their dependent
+roots. It omits observation strategies. Both resulting inputs compiled as
+`VALID`. Each trial creates a fresh HermiT instance on the already compiled
+graph, checks consistency, verifies that the class hierarchy is cold, times
+`getSubClasses(earth:Region, false)` and immediately repeats the lookup.
+Reverse the order for each pair and exclude the first pair. Measurements
+below cover three subsequent pairs on JDK 21. The service restart ran
+concurrently, so the build thread's CPU time is also reported.
+
+| IMOD | Declarations kept / total | OWL classes / axioms | Hierarchy median (range) | Thread CPU median | Cached read range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `a2306af` | 770 / 831 | 951 / 6,912 | 3.288 s (2.949–3.606) | 3.188 s | 0.107–0.174 ms |
+| `1cfedfe` | 1,205 / 1,267 | 1,413 / 12,019 | 53.413 s (51.642–55.983) | 52.125 s | 0.144–0.240 ms |
+
+The source change alone reproduced a 16-fold increase in hierarchy
+construction on this subset. The probe does not isolate a particular
+axiom or quantify the entire deployed slowdown. For follow-up, count
+actual OWL flushes and first hierarchy reads per semantic revision.
+Preserve the enumeration proof when an authority can introduce descendants.
+
+#### Fixed selection on the same host and catalog
+
+The fixed namespace and testcase had SHA-256 prefixes `c993aeba039d` and
+`cfbe71f9a670`. The control and mapper-evidence trials each started fresh Resolver and
+Runtime processes with characterization profiling enabled and an already
+running Reasoner. Each series used one warm-up followed by three fresh
+contexts. Series after a four-service restart include a separate first-use
+measurement. All the trials passed four assertions,
+returned the retained grid digest `9ec3891ab3177a17…`, and recorded 55
+characterizations, 69 `NO_MODEL` jobs, one resolved job and 495 mapping calls.
+
+| Stack | Warm-up | Three measured trials, seconds | Warm median |
+| --- | ---: | --- | ---: |
+| Deployed reference | 156.656 s | 113.393, 99.289, 100.806 | 100.806 s |
+| Distribution support after full restart | 480.768 s | 103.973, 94.910, 94.820 | 94.910 s |
+| Distribution support with mapper input evidence | 115.584 s | 98.692, 96.021, 107.851 | 98.692 s |
+| Final candidate after full restart, including per-member lookup reuse | 436.758 s | 89.246, 89.108, 74.253 | 89.108 s |
+
+The final median is 11.6% lower than the immediate reference. Each set of
+four trials reported 2,448 local mappings, 40 proof requests, 40 authority
+proofs and 280 shared sessions. The first request in the earlier full
+restart included four dependency checks taking 64–71 s each and a 75 s
+consequence lookup. The final candidate's three slowest first-use calls
+were dependency checks at 66.160, 65.098 and 61.362 s. Its warm runs had
+no semantic calls over the logging threshold. The reference Reasoner was
+already running, so the first-use times are not a paired restart comparison.
+
+The December 12 median of 37.783 s remains substantially faster. Its
+profiling settings and available catalog differed. Each of the 55 profiled
+queries now maps nine candidates and filters them in one call. The older
+440-call workload averaged eight mappings per query. The private fixture
+still declares eight models. The newly visible public CORINE model is a
+likely additional candidate. Timing logs omit individual model names. Keep
+the public catalog and the IMOD revision fixed for a closer comparison.
+
+#### Live Resources restart
+
+The [separate probe](../tools/validation/vxii-distributed/README.md#resources-restart)
+passed 11 of 11 assertions on the authenticated local stack. Resources
+restarted at 20:25 local time. Runtime, Reasoner and Resolver retained
+their process identities. The accepted generation advanced from 6 to 7.
+Both original snapshots remained readable, the new projection acquired
+a different ID and an unchanged repeat retained that ID. The 1,046.088 s
+test time includes service restart, validation and cold resolution.
+
+A fixed 600-second pause in earlier attempts could expire while Resources
+was waiting for in-flight document validation, or while the previous
+generation was still serving requests. Wait for the new process and
+settled generation using the service monitors. Treat time the catalog
+spends reconciling as part of service recovery when measuring restart,
+and exclude it from warm fixed comparisons.
+
+#### Deployed distributed measurements and temporal checks
+
+The [separate VXII testcase](../tools/validation/vxii-distributed/README.md)
+at SHA-256 prefix `127461c41829` passed **9 actions and 86 assertions**
+in 166.243 s on the already running stack. This was a functional run with
+Reasoner exception recording. It is not a warm benchmark. All four private
+namespaces and the testcase matched their staging copies. The original
+suite was unchanged. These checks used the candidate service classes from
+a local classpath overlay. Only Runtime needed the subsequent fixture
+barrier. Rebuild the distribution to retain the changes across normal
+launcher restarts.
+
+| Workload | Observed result |
+| --- | --- |
+| Direct and native providers | Direct values 77 and 88 without discovery. One native measurement at 10 without a projection. |
+| Freshwater catchments on explicit geometry | Three discoveries, three classifications, two measurements at 10 and 30. Repeating the request added none. |
+| Containment | Three measurements, one maximum of 30. Repeating kept the field ID. Changing constraint visibility replaced the projection once. |
+| Monthly Erosion, with and without an observer | Two measurements in each case. Twelve commits from January to December 2014 lowered the same selected Elevation from 10 to −2 with no remeasurement. |
+
+The scheduler test for temporal projection itself ran against embedded
+Neo4j. It made four mapper calls across initialization, two changes,
+a database reopen and a third change. The deployed monthly actions updated
+a selected native measurement. CatchmentArea has no corresponding Erosion
+process in this catalog.
+
+The first monthly run passed its value assertions but closed an observer
+context during an optional change request. The Reasoner rejected the revoked
+cycle. Waiting for the existing cycle queue before closing both monthly
+contexts removed that failure. A full recording still showed two rejections
+during teardown of the two direct-provider actions. With the bounded wait
+on all nine fixture contexts, the next recording showed zero rejections
+and the service logs showed zero errors. All 16 scope lookup warnings
+followed release of their respective contexts. Both full recordings had
+seven unavailable captured meanings during optional consequence selection.
+The Reasoner returns unavailable evidence in those cases. The tests do
+not establish completeness of optional consequence discovery. The barrier
+does no work outside an explicit testcase call and leaves revocation on
+shutdown unchanged.
 
 ### Local worldview startup, 23 December 2026
 

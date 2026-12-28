@@ -53,6 +53,9 @@ import org.integratedmodelling.klab.api.knowledge.observation.scale.Extent;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.Scale;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Projection;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.space.Space;
+import org.integratedmodelling.klab.api.knowledge.observation.scale.time.Time;
+import org.integratedmodelling.klab.runtime.scale.space.ShapeImpl;
+import org.integratedmodelling.klab.runtime.scale.space.TileImpl;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.Agent;
 import org.integratedmodelling.klab.api.provenance.Plan;
@@ -1871,7 +1874,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
                 ? null
                 : Geometry.create(rows.getFirst().get("geometry").asString());
         Geometry merged = mergePerceivedGeometry(current, observed);
-        if (merged != null) writePerception(observer, rows.getFirst(), merged);
+        if (merged != null && merged != current) writePerception(observer, rows.getFirst(), merged);
         return merged;
       } catch (RuntimeException e) {
         closed = true;
@@ -4035,6 +4038,17 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   @Override
   protected <T extends RuntimeAsset> T retrieve(Object key, Class<T> assetClass, Scope scope) {
+    return retrieve(key, assetClass, scope, true);
+  }
+
+  /** Scheduler dependencies need only the cohort identity and observable. The query or
+   * membership receipt supplies support, so computing a spatial hull here is unnecessary. */
+  public Cohort cohortHeader(long id, ContextScope scope) {
+    return retrieve(id, Cohort.class, scope, false);
+  }
+
+  private <T extends RuntimeAsset> T retrieve(
+      Object key, Class<T> assetClass, Scope scope, boolean computeCohortExtent) {
 
     long revision = getSemanticRevision();
     if (cachedSemanticRevision != revision) {
@@ -4057,7 +4071,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     if (!assetClass.isInstance(asset)) {
       asset = retrieveFromGraph(id, assetClass, scope);
     }
-    if (asset instanceof CohortImpl cohort && scope instanceof ContextScope contextScope) {
+    if (computeCohortExtent && asset instanceof CohortImpl cohort && scope instanceof ContextScope contextScope) {
       // The cohort geometry is recomputed at each query.
       var geometry = getAssetGeometry(cohort, contextScope);
       if (!geometry.isEmpty()) cohort.setGeometry(geometry);
@@ -4323,12 +4337,49 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     if (current == null || current.isEmpty() || current.isUniversal())
       return Geometry.forTransport(observed);
     return switch (org.integratedmodelling.klab.api.knowledge.PerceivedGeometryPolicy.DEFAULT) {
-      case UNION ->
-          Geometry.forTransport(
-              GeometryRepository.INSTANCE.outerUnion(
-                  GeometryRepository.INSTANCE.scale(current),
-                  GeometryRepository.INSTANCE.scale(observed)));
+      case UNION -> {
+        var known = GeometryRepository.INSTANCE.scale(current);
+        var incoming = GeometryRepository.INSTANCE.scale(observed);
+        // Union reconstructs a shape and a physical interval, losing the original grids.
+        // Keep the locked baseline (and its revision) when perception did not grow.
+        if (alreadyPerceived(known, incoming)) yield current;
+        yield Geometry.forTransport(GeometryRepository.INSTANCE.outerUnion(known, incoming));
+      }
     };
+  }
+
+  private static boolean alreadyPerceived(Scale known, Scale incoming) {
+    var before = known.getTime();
+    var after = incoming.getTime();
+    int dimensions = before == null ? 1 : 2;
+    if ((before == null) != (after == null)
+        || known.getExtents().size() != dimensions || incoming.getExtents().size() != dimensions)
+      return false;
+    if (before != null) {
+      if (before.getTimeType() != Time.Type.GRID && before.getTimeType() != Time.Type.PHYSICAL
+          || before.getStart() == null || before.getEnd() == null
+          || after.getStart() == null || after.getEnd() == null
+          || before.getStart().getMilliseconds() >= before.getEnd().getMilliseconds()
+          || before.getStart().getMilliseconds() != after.getStart().getMilliseconds()
+          || before.getEnd().getMilliseconds() != after.getEnd().getMilliseconds()) return false;
+      // Discovery may represent the entire original grid as one physical interval.
+      boolean wholeGrid = before.getTimeType() == Time.Type.GRID
+          && after.getTimeType() == Time.Type.PHYSICAL && after.size() == 1;
+      if (!wholeGrid && before != after && !before.encode().equals(after.encode())) return false;
+    }
+    var area = known.getSpace();
+    var added = incoming.getSpace();
+    if (!knownFootprint(area) || !knownFootprint(added) || area.getProjection() == null
+        || !area.getProjection().equals(added.getProjection())) return false;
+    // Footprint containment alone cannot establish equivalence of two grids.
+    if (added instanceof TileImpl)
+      return area == added || area instanceof TileImpl && area.encode().equals(added.encode());
+    return area.contains(added);
+  }
+
+  private static boolean knownFootprint(Space space) {
+    return space != null && (space.getClass() == ShapeImpl.class || space.getClass() == TileImpl.class)
+        && !space.isEmpty();
   }
 
   private void storeGeometry(
@@ -6307,6 +6358,22 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
       GraphModel.Relationship.Direction direction,
       ContextScope scope,
       GraphModel.Relationship... relationship) {
+    return links(asset, direction, scope, false, relationship);
+  }
+
+  /** The projection's issued inventory, not recursively executed AFFECTS sources, supplies
+   * its members. Filter in Neo4j to avoid loading every participant on every scheduling pass. */
+  public Collection<Link> projectionPrerequisites(Observation asset, ContextScope scope) {
+    return links(asset, GraphModel.Relationship.Direction.INCOMING, scope, true,
+        GraphModel.Relationship.AFFECTS);
+  }
+
+  private Collection<Link> links(
+      RuntimeAsset asset,
+      GraphModel.Relationship.Direction direction,
+      ContextScope scope,
+      boolean projection,
+      GraphModel.Relationship... relationship) {
 
     List<Link> ret = new ArrayList<>();
     if (asset instanceof Observation observation && !isObservationCurrent(observation, scope))
@@ -6377,6 +6444,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     var parameters = new HashMap<String, Object>();
     parameters.put(GraphModel.Fields.ID, idValue);
     if (!replaced.isEmpty()) parameters.put("configurationReplacements", List.copyOf(replaced));
+    if (projection) replacementFilter += " AND (r.distributedInput IS NULL OR r.distributedInput = 'cohort') ";
     var ownership = readableAssetFilter("n", parameters) + readableAssetFilter("m", parameters)
         + " AND NOT type(r) IN ['INHERITS','HAS_FOCUS','WATCHES_COMPOSITION']";
     String query =
@@ -6428,7 +6496,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
         }
       }
       link.setProperties(p);
-      var targetAsset = getAsset(targetId, scope, RuntimeAsset.class);
+      var targetAsset = projection && "cohort".equals(props.get("distributedInput"))
+          ? cohortHeader(targetId, scope) : getAsset(targetId, scope, RuntimeAsset.class);
       // Selection direction does not change the orientation of the stored relationship.
       if (direction == GraphModel.Relationship.Direction.INCOMING) {
         link.setSource(targetAsset);

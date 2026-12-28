@@ -551,6 +551,15 @@ ranking/coherency criteria. A grammar production or an API placeholder does not 
 partial implementation to claim success. Missing supplier evidence remains DEFERRED; unknown
 completion remains unknown. Preserve those boundaries when adding a new execution route.
 
+For [distributed qualities](DISTRIBUTED_QUALITY_RESOLUTION.md), `Q of each S`
+can resolve on an explicit geometry without an enclosing observation. After direct
+resolution fails, a rank-one continuation discovers the qualified S and returns a
+`DistributedQualityView` of native Q observations. The view is a terminal query.
+A plain Q requested in a non-native container requires both a unique permitted
+bearer and a source-admitted model mapping the native collection to that output.
+Containment alone specifies no aggregation. See the linked guide for the typed
+input, temporal dependencies, performance checks and reproducible IMOD example.
+
 ## Implementation map and verification
 
 | Responsibility | Implementation |

@@ -84,6 +84,12 @@ public class DataflowCompiler {
     ret.setCoverage(coverage == null ? null : Geometry.forTransport(coverage));
     ret.setResolvedCoverage(resolutionGraph.getResolvedCoverage());
     ret.setRequirements(resolutionGraph.getDependencies());
+    if (resolutionGraph.memberResult != null) {
+      ret.getMetadata().put(org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding.DATA_KEY,
+          Utils.Json.asString(resolutionGraph.memberResult));
+      ret.getNotifications().addAll(resolutionGraph.getNotifications());
+      return ret;
+    }
     if (resolutionGraph.collectiveSelection != null) {
       compileCollectiveSelection(ret, observation.getGeometry());
       ret.getNotifications().addAll(resolutionGraph.getNotifications());
@@ -622,6 +628,15 @@ public class DataflowCompiler {
               .putIfAbsent(entry.getKey(), entry.getValue());
       if (prior != null && !prior.equals(entry.getValue()))
         throw new KlabIllegalStateException("Competing native collection input ports");
+      var binding = resolutionGraph.projections == null ? null : resolutionGraph.projections.get(model);
+      if (binding != null) {
+        if (!binding.quality().equals(observation.getObservable().getUrn())
+            || !binding.members().equals(entry.getValue().request().members()))
+          throw new KlabIllegalStateException("Contained mapping differs from the selected input");
+        observationActuator.getData().put(
+            org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding.DATA_KEY,
+            Utils.Json.asString(binding));
+      }
     }
     var occurrenceSchedule = compileOccurrenceSchedule(observationActuator, model);
     if ((observationActuator.getExecutionRole() == Actuator.ExecutionRole.PROCESS

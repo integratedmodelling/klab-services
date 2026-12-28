@@ -9,6 +9,14 @@ Read [Observations](OBSERVATION.md) for meanings and activities, [Resolution](RE
 for planning/execution, and [Consequence admission](CONSEQUENCE_ENGINE_ADMISSION_AUDIT.md)
 for post-commit operations.
 
+For a [contained quality](DISTRIBUTED_QUALITY_RESOLUTION.md), the saved model
+must explicitly name the collective input. The output and native measurement
+have the same quantity and unit. Publication retains the unresolved typed port.
+Execution requires a unique native bearer permitted by the actual container
+and an installed function accepting that port. The detached admission copy
+preserves the serialized order of semantic flags so that an unchanged model
+keeps its source proof.
+
 ## Admission through the lifecycle
 
 ![Parsed candidates and owning-workflow admission gates](diagrams/model-admission.drawio.png)

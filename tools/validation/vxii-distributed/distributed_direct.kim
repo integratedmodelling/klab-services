@@ -1,0 +1,11 @@
+private namespace staging.vxii.test.distributed_direct
+    version 1.0;
+
+// Two precomputed fields on the requested grid. The available discovery
+// model makes an accidental fallback visible in the testcase counters.
+private model 77 as hydrology:CatchmentArea;
+
+private model 88 as hydrology:CatchmentArea of each earth:Freshwater hydrology:SurfaceCatchment;
+
+private model each hydrology:SurfaceCatchment
+    using klab.tests.fixtures.fixed(members=3);

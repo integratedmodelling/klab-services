@@ -15,7 +15,17 @@ import org.integratedmodelling.klab.api.knowledge.observation.*;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.provenance.Activity;
 import org.integratedmodelling.klab.api.provenance.impl.ActivityImpl;
+import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.ResourcesService;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyRequest;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticDependencyWitness;
+import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
+import org.integratedmodelling.klab.api.services.resources.ValueSourceRevision;
+import org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycleBinding;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
+import org.integratedmodelling.klab.runtime.ValueResultReuse;
+import org.integratedmodelling.klab.runtime.lifecycle.ResolutionCycle;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.DigitalTwinImpl;
 import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
@@ -163,6 +173,173 @@ class CollectiveCompletionQueryTest {
   }
   void complete() { assertEquals(DigitalTwin.Transaction.INTERMEDIATE_COMMIT_ID,execution(Activity.Type.INSTANTIATION).commit()); }
 
+  private static void pin(ServiceContextScope owner, int revision) {
+    var semantics = new SemanticCycleBinding(SemanticCycleBinding.VERSION, "reasoner", "session",
+        revision, "worldview", "lease-" + revision);
+    var binding = new ResolutionCycleBinding(1, "cycle-" + revision, owner.getId(), "runtime", false, semantics);
+    doReturn(new ResolutionCycle<>(binding.cycleId(), owner.getId(), false, binding, () -> {}))
+        .when(owner).getResolutionCycle();
+    when(owner.getResolutionCycleBinding()).thenReturn(binding);
+  }
+
+  @Test void resolverCallbackChecksTheSameCommittedDiscoveryAsTheMemberExecution() {
+    var owner = mock(ServiceContextScope.class);
+    var user = scope.getUser();
+    when(user.getId()).thenReturn("caller");
+    when(owner.getUser()).thenReturn(user);
+    when(owner.getId()).thenReturn("completion-test");
+    when(owner.getDigitalTwin()).thenReturn(twin);
+    when(owner.isValueMemberRequest()).thenReturn(true);
+    var resources = mock(ResourcesService.class);
+    when(owner.getService(ResourcesService.class)).thenReturn(resources);
+    when(resources.valueSourceRevision(owner)).thenReturn(new ValueSourceRevision(1, "a".repeat(64)));
+    var cache = new ValueResultCache();
+    doAnswer(call -> cache.current(call.getArgument(0), call.getArgument(1), call.getArgument(2)))
+        .when(twin).currentValue(any(), any(), same(scope));
+    pin(owner, 1);
+    producer.setEventTimestamps(List.of(0L));
+    complete();
+    cache.stage(producer, true, owner, root);
+    assertTrue(root.commit() > 0);
+    var stored = (Observation) durable.get(producer.getId());
+
+    // The callback carries the transaction and cycle binding, but not the local member path.
+    var callback = mock(DigitalTwinImpl.TransactionImpl.class);
+    when(callback.executionScope()).thenReturn(owner);
+    when(scope.getCurrentTransaction()).thenReturn(callback);
+    when(scope.getResolutionCycleBinding()).thenAnswer(call -> owner.getResolutionCycleBinding());
+    assertFalse(scope.isValueMemberRequest());
+    assertTrue(cache.current(query, stored, owner));
+    assertFalse(runtime.queryCollective(query, scope).isEmpty());
+    verify(resources).valueSourceRevision(owner);
+
+    // A replacement Reasoner generation leaves the graph and catalog unchanged.
+    pin(owner, 2);
+    assertFalse(cache.current(query, stored, owner));
+    assertTrue(runtime.queryCollective(query, scope).isEmpty(),
+        "The Resolver must not plan a reference that the executing member request will refuse");
+    verify(twin, times(2)).currentValue(same(query), same(stored), same(scope));
+    verify(resources, times(2)).valueSourceRevision(owner);
+  }
+
+  @Test void unrelatedCallbackDoesNotCheckValueReceiptsPerContributor() {
+    complete();
+    var other = new ObservationImpl();
+    other.setId(-11);
+    other.setObservable(producer.getObservable());
+    other.setGeometry(producer.getGeometry());
+    root.link(other, cohort, GraphModel.Relationship.CONTRIBUTED_TO);
+    execution(Activity.Type.INSTANTIATION, other, other.getGeometry()).commit();
+    assertTrue(root.commit() > 0);
+    var callback = mock(DigitalTwinImpl.TransactionImpl.class);
+    var ordinary = mock(ServiceContextScope.class);
+    when(callback.executionScope()).thenReturn(ordinary);
+    when(scope.getCurrentTransaction()).thenReturn(callback);
+    assertFalse(runtime.queryCollective(query, scope).isEmpty());
+    verify(twin, never()).currentValue(any(), any(), any());
+    verify(callback, atMostOnce()).executionScope();
+  }
+
+  @Test void reboundSelectionRequiresTheInvocationsVisibilityAndCurrentGeneration() {
+    var owner = mock(ServiceContextScope.class);
+    var caller = scope.getUser();
+    when(caller.getId()).thenReturn("caller");
+    when(owner.getUser()).thenReturn(caller);
+    when(owner.getId()).thenReturn("completion-test");
+    when(owner.getDigitalTwin()).thenReturn(twin);
+    when(owner.isValueMemberRequest()).thenReturn(true);
+    when(owner.getResolutionConstraints()).thenReturn(List.of(
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionNamespace, "staging.native"),
+        ResolutionConstraint.of(ResolutionConstraint.Type.ResolutionProject, "staging")));
+    var resources = mock(ResourcesService.class);
+    when(owner.getService(ResourcesService.class)).thenReturn(resources);
+    when(resources.valueSourceRevision(owner)).thenReturn(new ValueSourceRevision(1, "b".repeat(64)));
+    pin(owner, 1);
+    var selection = completeCertifiedDiscovery();
+    var cache = new ValueResultCache();
+    producer.setEventTimestamps(List.of(0L));
+    cache.stage(producer, true, owner, root);
+    assertTrue(root.commit() > 0);
+    var stored = (Observation) durable.get(producer.getId());
+
+    // The local callback lease is already rebound. Transport retains caller and transaction,
+    // but neither callback scope has the initiating project's visibility constraints.
+    var callback = mock(DigitalTwinImpl.TransactionImpl.class);
+    when(callback.executionScope()).thenReturn(owner);
+    var transported = mock(ServiceContextScope.class);
+    when(transported.getId()).thenReturn("completion-test");
+    when(transported.getDigitalTwin()).thenReturn(twin);
+    when(transported.getUser()).thenReturn(caller);
+    for (var received : List.of(scope, transported)) {
+      when(received.getCurrentTransaction()).thenReturn(callback);
+      when(received.getResolutionCycleBinding()).thenAnswer(call -> owner.getResolutionCycleBinding());
+    }
+    when(scope.getResolutionCycle()).thenAnswer(call -> owner.getResolutionCycle());
+    when(scope.withResolutionCycleBinding(any())).thenReturn(transported);
+    doAnswer(call -> cache.current(call.getArgument(0), call.getArgument(1), call.getArgument(2)))
+        .when(twin).currentValue(any(), any(), any());
+
+    assertFalse(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    verify(twin, never()).currentValue(any(), any(), any());
+    verify(callback, never()).executionScope();
+    var visibility = ValueResultReuse.visibility(owner);
+    query.getMetadata().put(ValueOperatorPlan.INPUT_REQUEST, visibility);
+    assertFalse(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    verify(twin).currentValue(same(query), same(stored), same(transported));
+    verify(resources).valueSourceRevision(owner);
+
+    query.getMetadata().put(ValueOperatorPlan.INPUT_REQUEST, ValueResultReuse.visibility(scope));
+    assertTrue(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    query.getMetadata().put(ValueOperatorPlan.INPUT_REQUEST, visibility);
+    when(transported.getId()).thenReturn("unrelated");
+    assertTrue(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    when(transported.getId()).thenReturn("completion-test");
+    when(callback.executionScope()).thenReturn(mock(ServiceContextScope.class));
+    assertTrue(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    verify(twin).currentValue(same(query), same(stored), same(scope));
+    when(callback.executionScope()).thenReturn(owner);
+    pin(owner, 2);
+    query.getMetadata().remove(ValueOperatorPlan.INPUT_REQUEST);
+    assertFalse(runtime.queryCollective(query, scope, null, null, selection).isEmpty(),
+        "The durable semantic witness remains valid across this generation change");
+    query.getMetadata().put(ValueOperatorPlan.INPUT_REQUEST, visibility);
+    assertTrue(runtime.queryCollective(query, scope, null, null, selection).isEmpty());
+    verify(resources, times(2)).valueSourceRevision(owner);
+    verify(twin, times(4)).currentValue(same(query), same(stored), same(transported));
+    verify(scope, never()).getService(ResourcesService.class);
+  }
+
+  private CollectiveSelectionBinding completeCertifiedDiscovery() {
+    var base = "semantic-content-v2:" + "a".repeat(64);
+    var reasoner = mock(Reasoner.class);
+    var capabilities = mock(Reasoner.Capabilities.class);
+    when(scope.getService(Reasoner.class)).thenReturn(reasoner);
+    when(reasoner.capabilities(scope)).thenReturn(capabilities);
+    when(capabilities.getServiceId()).thenReturn("reasoner");
+    when(capabilities.getKnowledgeRevision()).thenReturn(1L);
+    when(capabilities.getSemanticContentFingerprint()).thenReturn(base);
+    when(capabilities.getSemanticSessionId()).thenReturn("session");
+    when(reasoner.semanticDependencies(any(), same(scope))).thenAnswer(call -> {
+      var request = call.getArgument(0, SemanticDependencyRequest.class);
+      return new SemanticDependencyWitness(SemanticDependencyWitness.VERSION,
+          SemanticDependencyWitness.Status.COMPLETE, "reasoner", 1, base, request.inputHash(),
+          List.of(), null);
+    });
+    var proof = new SemanticExecutionEvidence.Collector();
+    proof.term("test:Stream");
+    var execution = execution(Activity.Type.INSTANTIATION);
+    var metadata = execution.getActivity().getMetadata();
+    metadata.put(RuntimeService.COLLECTIVE_REASONER, "reasoner");
+    metadata.put(Metadata.IM_OBSERVER_SELECTION_ID, 0L);
+    metadata.put(SemanticExecutionEvidence.DATA_KEY,
+        org.integratedmodelling.klab.utilities.Utils.Json.asString(proof.finish(scope)));
+    assertEquals(DigitalTwin.Transaction.INTERMEDIATE_COMMIT_ID, execution.commit());
+    return new CollectiveSelectionBinding("each test:Freshwater test:Stream", "each test:Stream",
+        List.of("test:Freshwater"), List.of("test:Salinity"), List.of("test:Salinity of each test:Stream"),
+        "reasoner", 1, query.getGeometry().encode(), null, null, "completion-test", null, null,
+        base, "session");
+  }
+
   @Test void satisfactionCheckRejectsUnknownAndAcceptsOnlyCompletedEmptyMembership() {
     assertThrows(IllegalStateException.class,()->runtime.classificationMembersForCheck(producer,producer.getGeometry(),scope));
     complete();
@@ -218,12 +395,12 @@ class CollectiveCompletionQueryTest {
   @Test void consolidatedDiagnosticRecordsActualCompletionAndUnsupportedProducerGate() throws Exception {
     var method=RuntimeService.class.getDeclaredMethod("completedCollectiveEvidence",Observation.class,ServiceContextScope.class,
         CollectiveReductionBinding.class,org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.class,
-        CollectiveSelectionBinding.class,List.class,java.util.function.Predicate.class);method.setAccessible(true);
+        CollectiveSelectionBinding.class,boolean.class,List.class,java.util.function.Predicate.class);method.setAccessible(true);
     complete();var checks=new ArrayList<Object>();
-    assertFalse(((List<?>)method.invoke(null,producer,scope,null,null,null,checks,null)).isEmpty());
+    assertFalse(((List<?>)method.invoke(null,producer,scope,null,null,null,false,checks,null)).isEmpty());
     assertTrue(checks.stream().filter(Map.class::isInstance).map(Map.class::cast).anyMatch(row->Boolean.TRUE.equals(row.get("accepted"))&&"supportIntersection".equals(row.get("gate"))));
     ((ObservableImpl)producer.getObservable()).setDescriptionType(Contextualization.QUANTIFICATION);
-    checks.clear();assertTrue(((List<?>)method.invoke(null,producer,scope,null,null,null,checks,null)).isEmpty());
+    checks.clear();assertTrue(((List<?>)method.invoke(null,producer,scope,null,null,null,false,checks,null)).isEmpty());
     assertEquals("contextualization",((Map<?,?>)checks.getFirst()).get("gate"));
     verify(storage,never()).store(any());
   }

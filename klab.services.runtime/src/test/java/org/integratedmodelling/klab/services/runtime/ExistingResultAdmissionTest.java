@@ -16,6 +16,7 @@ import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
 import org.integratedmodelling.klab.api.services.runtime.Dataflow;
+import org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.services.runtime.digitaltwin.ResolutionCycles;
 import org.integratedmodelling.klab.services.scopes.*;
@@ -77,6 +78,57 @@ class ExistingResultAdmissionTest {
      };
      assertSame(result,f.f.runtime.submit(result,f.origin.withConsequenceSubmissionAdmission(admission)).get(5,TimeUnit.SECONDS));
      assertTrue(validated.get());verify(f.nativeTx).close();verify(f.nativeTx,never()).perceive(any(),any());f.noScientificWork();
+   }
+ }
+ @Test void detachedMemberSelectionLeavesDiscoveryRevisionIntactAndVirtualParentPerceivesOnce() throws Exception {
+   try(var f=new Fixture()) {
+     var observer=observation(91,true);
+     var outer=f.observed(f.parent.scope(),observer);
+     var request=observation(Observation.UNASSIGNED_ID,false);
+     var members=mock(Concept.class);
+     when(members.isCollective()).thenReturn(true);
+     when(members.is(SemanticType.SUBJECT)).thenReturn(true);
+     String memberUrn="each test:Freshwater test:Region";
+     when(members.getUrn()).thenReturn(memberUrn);
+     when(request.getObservable().getUrn()).thenReturn("test:Height of "+memberUrn);
+     when(f.f.reasoner.directInherent(request.getObservable())).thenReturn(members);
+     var plan=DistributedQualityPlan.capture(new DistributedQualityBinding(members.getUrn(),"test:Height",false),
+         request,outer,"reasoner",1,null,null);
+     var metadata=Metadata.create(DistributedQualityBinding.DATA_KEY,
+         org.integratedmodelling.klab.utilities.Utils.Json.asString(plan));
+     when(f.f.dataflow.getMetadata()).thenReturn(metadata);
+     when(f.f.twin.valueResults()).thenReturn(new ValueResultCache());
+     var selectionRequest=observation(Observation.UNASSIGNED_ID,false);
+     when(selectionRequest.getObservable().getSemantics()).thenReturn(members);
+     when(selectionRequest.getObservable().getUrn()).thenReturn(memberUrn);
+     when(selectionRequest.getObservable().is(SemanticType.QUALITY)).thenReturn(false);
+     when(members.getType()).thenReturn(EnumSet.of(SemanticType.SUBJECT));
+     var selection=observation(Observation.QUERY_ID,false);
+     selection.setObservable(selectionRequest.getObservable());
+     selection.getMetadata().put(CollectiveSelectionView.DATA_KEY,"selection receipt");
+     selection.setResolvedCoverage(1);
+     doReturn(selection).when(f.f.runtime).queryCollective(any(),any());
+     var collection=mock(MemberQualityCollection.class);
+     when(collection.getObserverId()).thenReturn(observer.getId());
+     doAnswer(call->{
+       ServiceContextScope executing=call.getArgument(3);
+       var inner=executing.forMemberSelection(members.getUrn());
+       assertNull(inner.getCurrentTransaction());
+       assertSame(observer,inner.getObserver());
+       assertSame(selection,f.f.runtime.submit(selectionRequest,inner).get(5,TimeUnit.SECONDS));
+       // A graph perception write here would invalidate the still-needed discovery receipt.
+       verify(f.graph,never()).createTransaction(any());
+       return DistributedQualityView.create(request,collection,executing);
+     }).when(f.f.runtime).executeMemberResult(eq(plan),same(members),same(request),any());
+     f.f.resolution.complete(f.f.dataflow);
+     var result=f.f.runtime.submit(request,outer).get(5,TimeUnit.SECONDS);
+     assertEquals(0,DistributedQualityView.from(result).size());
+     verify(f.graph).createTransaction(any());
+     verify(f.nativeTx).perceive(same(observer),same(result.getGeometry()));
+     verify(f.nativeTx).close();
+     // The same selection is a final result when requested directly by the observer.
+     assertSame(selection,f.f.runtime.submit(selectionRequest,outer).get(5,TimeUnit.SECONDS));
+     verify(f.nativeTx,times(2)).perceive(same(observer),any());
    }
  }
  @Test void sourceDriftRejectsExistingResultBeforeObserverPerceptionAndFailsNativeTransaction() throws Exception {

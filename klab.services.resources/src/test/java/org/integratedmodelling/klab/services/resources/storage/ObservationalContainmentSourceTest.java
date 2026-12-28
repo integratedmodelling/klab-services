@@ -225,7 +225,16 @@ class ObservationalContainmentSourceTest {
     var declarations="thing Region; structural directed relationship Connection; configuration Network; ";
     var ambiguous=parse("ambiguous",declarations+"configuration Structure "
         +"applies to imod:Region is imod:Network of imod:Connection;");
-    assertTrue(ambiguous.getNotifications().stream().anyMatch(n->n.getMessage().contains("INHERENCY_HEAD_INDEPENDENT")));
+    // In this order the parser consumes "is" as a value operator on the Region
+    // applicability expression. The independent left operand must be rejected.
+    assertTrue(ambiguous.getNotifications().stream().anyMatch(n ->
+        n.getLevel().severity >= Notification.Level.Error.severity
+            && n.getMessage().contains("VALUE_OPERATOR_INVALID: is requires a quality operand")),
+        () -> ambiguous.getNotifications().toString());
+    var rejected = ambiguous.getStatements().stream().filter(s -> s.getUrn().equals("Structure"))
+        .findFirst().orElseThrow();
+    assertNull(rejected.getDeclaredParent());
+    assertTrue(rejected.getEmergenceTriggers().isEmpty());
     var explicit=parse("ordered",declarations+"configuration Structure "
         +"is imod:Network of imod:Connection applies to imod:Region;");
     valid(explicit);

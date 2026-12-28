@@ -5,12 +5,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import org.integratedmodelling.klab.api.data.Metadata;
+import org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.ObservationStrategy;
 import org.integratedmodelling.klab.api.lang.Annotation;
 import org.integratedmodelling.klab.api.lang.Contextualizable;
 
 public class ObservationStrategyImpl implements ObservationStrategy {
+
+  private DistributedQualityBinding distributedQuality;
+  @Override public DistributedQualityBinding getDistributedQuality() { return distributedQuality; }
+  public void setDistributedQuality(DistributedQualityBinding value) { distributedQuality = value; }
 
   private org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding collectiveSelection;
   public org.integratedmodelling.klab.api.knowledge.CollectiveSelectionBinding getCollectiveSelection() { return collectiveSelection; }

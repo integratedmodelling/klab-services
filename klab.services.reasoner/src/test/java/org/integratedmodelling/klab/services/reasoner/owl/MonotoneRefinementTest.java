@@ -21,6 +21,28 @@ class MonotoneRefinementTest {
     long owned(){return owl.manager.ontologies().flatMap(o->o.axioms()).filter(a->a.annotations().anyMatch(x->x.getProperty().getIRI().equals(MonotoneRefinementSupport.PROVENANCE))).count();}
     void attribute(String name,String parent){declare(name,SemanticType.ATTRIBUTE,SemanticType.PREDICATE);sub(name,parent);register(leaf(name));}
   }
+  @Test
+  void aGeneratedQualifiedRegionExtendsTheClassifiedActor() throws Exception {
+    try (var t = new Fixture()) {
+      t.owl.registerWithReasoner(t.owl.requireOntology(OWL.INTERNAL_ONTOLOGY_ID));
+      t.dl.dispose();
+      var backend = new IncrementalHierarchyReasoner(t.ontology.getOWLOntology());
+      t.dl = backend;
+      ClassifierNativeAdmissionTest.field(t.owl, OWL.class, "reasoner", backend);
+      t.owl.getUnsatisfiableClasses();
+      var region = t.type("Region");
+      var before = t.owl.getSubClasses(region, false).getFlattened();
+      var concrete = t.build("Concrete");
+      t.owl.flushReasoner();
+      var actual = t.owl.getSubClasses(region, false).getFlattened();
+      assertFalse(before.contains(t.owl.getOWLClass(concrete)));
+      assertTrue(actual.contains(t.owl.getOWLClass(concrete)));
+      var metrics = backend.hierarchyMetrics();
+      assertEquals(1L, metrics.get("fullBuilds"), metrics::toString);
+      assertTrue(metrics.get("incrementalBuilds") > 0, metrics::toString);
+    }
+  }
+
   @Test void independentConstructionInEitherOrderCreatesOnlyDirectedExportableLinks()throws Exception{
     for(boolean specificFirst:List.of(false,true))try(var t=new Fixture()){
       long revision=t.reasoner.knowledgeRevision();Concept child,parent;

@@ -383,7 +383,7 @@ final class SemanticExecutionEvidence {
         // compiled scalar engine/processed-step proof is mandatory at the execution boundary.
         boolean interpreted =
             switch (call.getUrn()) {
-              case "klab.tests.fixtures.classify" -> "result".equals(key);
+              case "klab.tests.fixtures.classify" -> "result".equals(key) || "alternate".equals(key);
               case "klab.tests.fixtures.failclassifier" -> "after".equals(key);
               case "klab.tests.fixtures.discoverafter" ->
                   "members".equals(key) || "family".equals(key);

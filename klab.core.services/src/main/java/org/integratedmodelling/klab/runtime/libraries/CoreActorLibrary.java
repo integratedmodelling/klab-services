@@ -3420,6 +3420,118 @@ public class CoreActorLibrary {
       return NativeTestFixtures.clear(caller, contextScope(context));
     }
 
+    @Verb(name = "awaitcycles", executionType = Verb.Type.FUNCTION, returns = Boolean.class,
+        description = "Wait for admitted resolution and its consequences before testcase teardown.")
+    public static boolean awaitcycles(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      // Waiting from a cycle owner would block the very work that releases the barrier.
+      if (!(scope instanceof org.integratedmodelling.klab.services.scopes.ServiceContextScope local)
+          || local.getResolutionCycle() != null || local.getCurrentTransaction() != null
+          || !(local.getDigitalTwin() instanceof NativeTestFixtures.PendingResolution pending))
+        throw new IllegalArgumentException("Expected an idle local testcase scope");
+      pending.awaitPendingResolution();
+      return !scope.isInterrupted();
+    }
+
+    @Verb(name = "awaitrestart", executionType = Verb.Type.FUNCTION, returns = Boolean.class,
+        description = "Wait in a permitted testcase for Resources to restart and a new semantic generation to become ready.")
+    public static boolean awaitrestart(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      // The service monitors already maintain these statuses. Never retain a resolution
+      // cycle here, as doing so could itself prevent acceptance of the replacement.
+      var start = System.nanoTime();
+      var before = scope.getService(Reasoner.class).status().getMetadata().get("semantic.validation");
+      if (!(before instanceof String prior) || !prior.endsWith(":ready")) return false;
+      while (!scope.isInterrupted() && System.nanoTime() - start < TimeUnit.MINUTES.toNanos(50)) {
+        try {
+          TimeUnit.SECONDS.sleep(5);
+          // A stopped client drops out of getServices. getService would throw here.
+          var resources = scope.getServices(ResourcesService.class).stream()
+              .filter(s -> org.integratedmodelling.klab.api.services.KlabService.Type.RESOURCES
+                  .localServiceUrl().equals(s.getUrl())).findFirst().orElse(null);
+          var reasoner = scope.getServices(Reasoner.class).stream().findFirst().orElse(null);
+          if (resources == null || reasoner == null) continue;
+          var catalog = resources.status();
+          if (!catalog.isAvailable() || !catalog.isOperational()
+              || catalog.getUptimeMs() > TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)) continue;
+          var semantic = reasoner.status();
+          if (semantic.isAvailable() && semantic.isOperational()
+              // An earlier generation can remain available while its successor is pending.
+              && semantic.getMetadata().get("semantic.candidate") instanceof Map<?, ?> candidate
+              && "VALID".equals(candidate.get("logicalStatus"))
+              && semantic.getMetadata().get("semantic.validation") instanceof String next
+              && next.endsWith(":ready") && !next.equals(prior)) return true;
+        } catch (InterruptedException stopped) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+      }
+      return false;
+    }
+
+    @Verb(name = "distributed", executionType = Verb.Type.FUNCTION, returns = Boolean.class,
+        description = "Check a permitted distributed result's native parents, initialization values and maximum.")
+    public static boolean distributed(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context,
+        @Verb.Argument(name = "observation", description = "Virtual measurement result") Observation observation,
+        @Verb.Argument(name = "count", description = "Expected selected members") int count,
+        @Verb.Argument(name = "maximum", description = "Expected maximum for nonempty selection") double maximum) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      return NativeTestFixtures.distributed(scope, observation, count, maximum);
+    }
+
+    @Verb(name = "projected", executionType = Verb.Type.FUNCTION, returns = Boolean.class,
+        description = "Check all covered initialization cells of a permitted numeric fixture result.")
+    public static boolean projected(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context,
+        @Verb.Argument(name = "observation", description = "Ordinary quality result") Observation observation,
+        @Verb.Argument(name = "expected", description = "Expected constant value") double expected) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      return observation != null && !observation.isEmpty()
+          && !observation.getMetadata().containsKey(
+              org.integratedmodelling.klab.api.knowledge.DistributedQualityBinding.VIEW_KEY)
+          && NativeTestFixtures.uniformValue(observation, scope,
+              org.integratedmodelling.klab.api.digitaltwin.Scheduler.Event.initialization()) == expected;
+    }
+
+    private static org.integratedmodelling.klab.api.services.runtime.objects.MemberQualityCollection.Entry
+        distributedEntry(RuntimeAgent.Scope caller, Object context, Observation observation, int index) {
+      var scope = contextScope(context);
+      NativeTestFixtures.requireEvidenceAccess(caller, scope);
+      return org.integratedmodelling.klab.api.knowledge.DistributedQualityView.from(observation)
+          .page(scope, index, 1).getFirst();
+    }
+
+    @Verb(name = "distributedmember", executionType = Verb.Type.FUNCTION, returns = Observation.class,
+        description = "Read the visible native member of a permitted distributed result.")
+    public static Observation distributedmember(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context,
+        @Verb.Argument(name = "observation", description = "Virtual measurement result") Observation observation,
+        @Verb.Argument(name = "index", description = "Zero-based discovery position") int index) {
+      return distributedEntry(caller, context, observation, index).getMember();
+    }
+
+    @Verb(name = "distributedquality", executionType = Verb.Type.FUNCTION, returns = Observation.class,
+        description = "Read the visible native quality of a permitted distributed result.")
+    public static Observation distributedquality(
+        RuntimeAgent.Scope caller,
+        @Verb.Argument(name = "context", description = "Original testcase context") Object context,
+        @Verb.Argument(name = "observation", description = "Virtual measurement result") Observation observation,
+        @Verb.Argument(name = "index", description = "Zero-based discovery position") int index) {
+      return distributedEntry(caller, context, observation, index).getQuality();
+    }
+
     @Verb(
         name = "fixturecount",
         executionType = Verb.Type.FUNCTION,
@@ -3433,7 +3545,7 @@ public class CoreActorLibrary {
         @Verb.Argument(
                 name = "name",
                 description =
-                    "Counter: empty, classifier, prior, consumer, consumerMembers, classification, ordered or discovery")
+                    "Counter for native discovery, classification, measured, projected, projectedMembers or other fixture work")
             String name) {
       if (!(caller instanceof TestCaseBase.TestCaseScope))
         throw new IllegalArgumentException("Native fixtures require an actual testcase scope");
