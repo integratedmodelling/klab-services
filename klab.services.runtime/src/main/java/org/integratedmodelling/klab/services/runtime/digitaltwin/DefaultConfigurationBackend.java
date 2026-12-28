@@ -387,10 +387,7 @@ public final class DefaultConfigurationBackend implements ConsequenceEngine.Hand
           ConfigurationNativeInputs.detachedCapture(
               scope, ids, selections, List.of(first, activity));
     }
-    var observations = new TreeMap<Long, Observation>();
-    for (var asset : read.assets())
-      if (asset.labels().contains(GraphModel.Labels.OBSERVATION))
-        observations.put(asset.id(), graph.materializeConsequenceObservation(asset, scope));
+    var observations = new TreeMap<>(ConsequenceNativeInputs.observations(graph, read.assets(), scope));
     if (!observations.keySet().containsAll(candidates))
       throw new Deferred("Configuration observation kind changed during native capture");
     var changed = ConfigurationModeledChanges.observations(candidates, observations);

@@ -34,6 +34,7 @@ public final class SemanticCycleCodec {
       Set.of(
           "resolveConcept",
           "resolveObservable",
+          "resolveObservables",
           "resolveModelPorts",
           "qualifyObject",
           "prepareAttributions",

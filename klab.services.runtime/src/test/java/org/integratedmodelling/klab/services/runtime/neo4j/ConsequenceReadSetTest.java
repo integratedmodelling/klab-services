@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph.*;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
+import org.integratedmodelling.klab.api.exceptions.KlabStorageException;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
 import org.junit.jupiter.api.*;
@@ -161,34 +162,57 @@ class ConsequenceReadSetTest {
     }
     fail("Writer did not reach the native lock wait");
   }
-  @Test void sparseAndDenseCrossContextStructuralWritersWaitForGuardedInputs()throws Exception {
-    for(boolean dense:List.of(false,true)){
-      seed();if(dense)rows("MATCH (p:Observation {id:43}) UNWIND range(100,180) AS id CREATE (p)-[:HAS_RELATIONSHIP_SOURCE]->(:Observation {id:id,ownerContextId:'a'})");
-      var executor=Executors.newSingleThreadExecutor();var thread=new AtomicReference<Thread>();var entered=new CountDownLatch(1);Future<?> writer;
-      try {
-        try(var guard=tx("a")){
-          guard.captureConsequenceInputs(List.of(43L),List.of(selections().get(1)));
-          writer=executor.submit(()->{thread.set(Thread.currentThread());try(var foreign=tx("b")){
-            entered.countDown();foreign.link(observation(43),observation(46),GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
-          }catch(Exception failure){throw new RuntimeException(failure);}});
-          assertTrue(entered.await(5,TimeUnit.SECONDS));awaitNativeWait(thread.get(),writer);
-        }
-        writer.get(5,TimeUnit.SECONDS);
-        assertEquals(1L,rows("MATCH (:Observation {id:43})-[r:HAS_RELATIONSHIP_SOURCE]->(:Observation {id:46}) RETURN count(r) AS n").getFirst().get("n"));
-      }finally{executor.shutdownNow();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS));}
+  @Test void sparseAndDenseCrossContextStructuralWritersWaitForGuardedInputs() throws Exception {
+    for (boolean dense : List.of(false, true)) {
+      for (String context : List.of("b", "a")) {
+        seed();
+        if (dense) rows("MATCH (p:Observation {id:43}) UNWIND range(100,180) AS id CREATE (p)-[:HAS_RELATIONSHIP_SOURCE]->(:Observation {id:id,ownerContextId:'a'})");
+        guardedStructuralWrite(context, false);
+      }
     }
   }
-  @Test void directStructuralWritersParticipateInTheSameProtocol()throws Exception {
-    var executor=Executors.newSingleThreadExecutor();var thread=new AtomicReference<Thread>();var entered=new CountDownLatch(1);Future<?> writer;
+
+  @Test void directStructuralWritersParticipateInTheSameProtocol() throws Exception {
+    guardedStructuralWrite("b", true);
+    guardedStructuralWrite("a", true);
+  }
+
+  private static void guardedStructuralWrite(String context, boolean direct) throws Exception {
+    var executor = Executors.newSingleThreadExecutor();
+    var thread = new AtomicReference<Thread>();
+    var entered = new CountDownLatch(1);
+    Future<?> writer;
     try {
-      try(var guard=tx("a")) {
-        guard.captureConsequenceInputs(List.of(43L),List.of(selections().get(1)));
-        writer=executor.submit(()->{thread.set(Thread.currentThread());entered.countDown();
-          new ClassificationPersistenceTest.Fixture("b").link(observation(43),observation(46),GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE,null);});
-        assertTrue(entered.await(5,TimeUnit.SECONDS));awaitNativeWait(thread.get(),writer);
+      try (var guard = tx("a")) {
+        guard.captureConsequenceInputs(List.of(43L), List.of(selections().get(1)));
+        writer = executor.submit(() -> {
+          thread.set(Thread.currentThread());
+          entered.countDown();
+          if (direct) {
+            new ClassificationPersistenceTest.Fixture(context).link(
+                observation(43), observation(46), GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE, null);
+          } else {
+            try (var transaction = tx(context)) {
+              transaction.link(observation(43), observation(46), GraphModel.Relationship.HAS_RELATIONSHIP_SOURCE);
+            }
+          }
+          return null;
+        });
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        awaitNativeWait(thread.get(), writer);
       }
-      writer.get(5,TimeUnit.SECONDS);
-    }finally{executor.shutdownNow();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS));}
+      // Both writers wait for the guarded endpoints. Only their owner can publish this link.
+      boolean owner = context.equals("a");
+      if (owner) writer.get(5, TimeUnit.SECONDS);
+      else {
+        var failure = assertThrows(ExecutionException.class, () -> writer.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(KlabStorageException.class, failure.getCause());
+      }
+      assertEquals(owner ? 1L : 0L, rows("MATCH (:Observation {id:43})-[r:HAS_RELATIONSHIP_SOURCE]->(:Observation {id:46}) RETURN count(r) AS n").getFirst().get("n"));
+    } finally {
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+    }
   }
   @Test void guardedRelationshipPropertiesAndDeletionWaitUntilValidationFinishes()throws Exception {
     for(var mutation:List.of("SET r.evidence='changed'","DELETE r")) {

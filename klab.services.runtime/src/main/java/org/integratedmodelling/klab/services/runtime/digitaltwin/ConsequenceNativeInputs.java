@@ -4,11 +4,33 @@ import java.util.*;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
 import org.integratedmodelling.klab.api.digitaltwin.GraphModel;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
+import org.integratedmodelling.klab.services.runtime.neo4j.KnowledgeGraphNeo4j;
 import org.integratedmodelling.klab.services.scopes.ServiceContextScope;
 
 /** Detached native source, selected structural neighborhoods and recipient payloads. */
 public final class ConsequenceNativeInputs {
   private ConsequenceNativeInputs() {}
+
+  /** One detached capture only. A later validation or publication must decode its own evidence. */
+  static Map<Long, Observation> observations(
+      KnowledgeGraph graph, List<KnowledgeGraph.ConsequenceAssetSnapshot> assets, ServiceContextScope scope) {
+    var rows = assets.stream()
+        .filter(asset -> asset.labels().contains(GraphModel.Labels.OBSERVATION)).toList();
+    var decoded = rows.size() > 1 && graph instanceof KnowledgeGraphNeo4j neo4j
+        ? neo4j.materializeConsequenceObservations(rows, scope)
+        : rows.stream().map(asset -> graph.materializeConsequenceObservation(asset, scope)).toList();
+    if (decoded == null || decoded.size() != rows.size())
+      throw new IllegalStateException("Incomplete consequence observation batch");
+    var result = new LinkedHashMap<Long, Observation>();
+    for (int i = 0; i < rows.size(); i++) {
+      var asset = rows.get(i);
+      var observation = decoded.get(i);
+      if (observation == null || observation.getId() != asset.id()
+          || result.putIfAbsent(asset.id(), observation) != null)
+        throw new IllegalStateException("Consequence payload materialization is incomplete");
+    }
+    return result;
+  }
 
   public record Snapshot(
       KnowledgeGraph.ConsequenceReadSet reads,
@@ -94,26 +116,24 @@ public final class ConsequenceNativeInputs {
     // closure. Capture the exact Activities and their incident effect sets, never live metadata
     // after the commit baseline has already been decided.
     var evidenceSelections = new ArrayList<>(captured.selections());
-    for (var asset : captured.assets())
-      if (asset.labels().contains(GraphModel.Labels.OBSERVATION)) {
-        var observation = graph.materializeConsequenceObservation(asset, scope);
-        if (observation == null || observation.getObservable() == null)
-          throw new IllegalStateException("Missing consequence input meaning");
-        var effects = new LinkedHashSet<GraphModel.Relationship>();
-        effects.add(
-            GraphModel.Relationship.forContextualization(
-                observation.getObservable().getContextualization()));
-        effects.add(GraphModel.Relationship.CLASSIFIED);
-        effects.add(GraphModel.Relationship.CHARACTERIZED);
-        if (observation
-            .getObservable()
-            .is(org.integratedmodelling.klab.api.knowledge.SemanticType.PROCESS))
-          effects.add(GraphModel.Relationship.CREATED);
-        for (var effect : effects)
-          evidenceSelections.add(
-              new KnowledgeGraph.ConsequenceEdgeSelection(
-                  asset.id(), effect, GraphModel.Relationship.Direction.INCOMING));
-      }
+    for (var observation : observations(graph, captured.assets(), scope).values()) {
+      if (observation.getObservable() == null)
+        throw new IllegalStateException("Missing consequence input meaning");
+      var effects = new LinkedHashSet<GraphModel.Relationship>();
+      effects.add(
+          GraphModel.Relationship.forContextualization(
+              observation.getObservable().getContextualization()));
+      effects.add(GraphModel.Relationship.CLASSIFIED);
+      effects.add(GraphModel.Relationship.CHARACTERIZED);
+      if (observation
+          .getObservable()
+          .is(org.integratedmodelling.klab.api.knowledge.SemanticType.PROCESS))
+        effects.add(GraphModel.Relationship.CREATED);
+      for (var effect : effects)
+        evidenceSelections.add(
+            new KnowledgeGraph.ConsequenceEdgeSelection(
+                observation.getId(), effect, GraphModel.Relationship.Direction.INCOMING));
+    }
     {
       var withEdges = provisional(graph, scope, captured.assetIds(), evidenceSelections);
       if (!withEdges.assets().containsAll(captured.assets())
@@ -144,15 +164,7 @@ public final class ConsequenceNativeInputs {
     }
     if (!Objects.equals(captured.contextId(), scope.getId()))
       throw new IllegalStateException("Consequence native context changed");
-    var observations = new LinkedHashMap<Long, Observation>();
-    for (var asset : captured.assets())
-      if (asset.labels().contains(GraphModel.Labels.OBSERVATION)) {
-        var observation = graph.materializeConsequenceObservation(asset, scope);
-        if (observation == null
-            || observation.getId() != asset.id()
-            || observations.putIfAbsent(asset.id(), observation) != null)
-          throw new IllegalStateException("Consequence payload materialization is incomplete");
-      }
+    var observations = observations(graph, captured.assets(), scope);
     if (!Objects.equals(observer, scope.getObserverId())
         || focusId
             != (scope.getContextObservation() == null ? 0 : scope.getContextObservation().getId()))

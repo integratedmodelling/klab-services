@@ -239,15 +239,10 @@ public final class ConfigurationNativeInputs {
     }
     if (!Objects.equals(scope.getId(), read.contextId()))
       throw new IllegalStateException("Captured configuration context changed");
-    var observations = new TreeMap<Long, Observation>();
-    for (var asset : read.assets())
-      if (asset.labels().contains(GraphModel.Labels.OBSERVATION)
-          && !Boolean.FALSE.equals(asset.properties().get(KnowledgeGraph.CURRENT_PROPERTY))) {
-        var observation = graph.materializeConsequenceObservation(asset, scope);
-        if (observation == null || observation.getId() != asset.id())
-          throw new IllegalStateException("Canonical configuration fact projection is unavailable");
-        observations.put(asset.id(), observation);
-      }
+    var current = read.assets().stream()
+        .filter(asset -> !Boolean.FALSE.equals(asset.properties().get(KnowledgeGraph.CURRENT_PROPERTY)))
+        .toList();
+    var observations = new TreeMap<>(ConsequenceNativeInputs.observations(graph, current, scope));
     if (observer > 0) {
       var selected = observations.get(observer);
       if (selected == null

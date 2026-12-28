@@ -121,6 +121,142 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Observable restoration in graph queries, 28 December 2026
+
+The [distributed generation trace](#distributed-generation-checks) recorded
+2,277 `resolveObservable` calls. Of these, 1,852 originated in Neo4j
+restoration. Ordinary observations accounted for 1,352, cohorts for 111,
+captured consequence observations for 381 and classification members for
+eight. The 425 remaining calls included model admission and execution
+evidence. Counting every observable call as a graph read overstates the
+opportunity.
+
+The [restoration contract](RESOLUTION.md#cycle-observer-and-discovery-latency)
+groups definitions from a single typed query or detached capture, with
+at most 64 per call. It preserves scalar semantics for each position.
+Do not pass the export map to a normal graph read. Export omits runtime
+coordinates, adapter parameters, storage information and histograms.
+Ordinary reads still restore these fields and both kinds of geometry.
+
+#### Measuring restoration requests
+
+Use the [temporary client probe](#measured-request-counts) over the
+k.Actors report window. Select Runtime POSTs to the Reasoner for
+`resolveObservable` and `resolveObservables` with `KnowledgeGraphNeo4j`
+or `ObservableRestoration` on the stack. For the latter operation record
+the number of strings in the first argument and the number of distinct
+strings within that request. Count the scalar operation as one row. The
+recorder and timing comparisons use separate processes. Byte counts
+cover request and response bodies, excluding HTTP headers.
+
+| Workload | Definitions | Scalar calls | Batches | Graph requests | Request bytes | Response bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed 13 members, previous trace | 289 | 289 | 0 | 289 | 194,015 | 461,968 |
+| Fixed 13 members, updated | 289 | 89 | 55 | 144 | 105,910 | 457,293 |
+| Nine distributed actions, earlier trace | 1,852 | 1,852 | 0 | 1,852 | 1,193,313 | 2,910,585 |
+| Nine actions, previous client on restarted actor | 1,839 | 1,839 | 0 | 1,839 | 1,184,953 | 2,916,033 |
+| Nine actions, updated on that actor | 1,847 | 925 | 199 | 1,124 | 750,630 | 2,903,966 |
+
+The fixed workload saved 145 requests (50.2%) and 14.1% of the graph
+traffic. The same 160 consequence source definitions took 56 requests.
+The 16 configuration capture and 16 change processing definitions each
+took two requests. All other operations outside graph restoration
+retained their counts, with 2,921 total measured Reasoner POSTs falling
+to 2,776. The 55 batches covered 200 positions, including 91 repeats.
+
+The distributed workload saved 38.9% of graph requests and 10.9% of
+graph traffic against the repeated control. Its 199 batches covered
+922 positions, including 210 repeats. In `changed_constraints` the same
+249 definitions took 118 requests. The two monthly actions together
+took 721 requests for 1,211 definitions. No snapshots were shared
+between intervals.
+
+In the repeated control, `monthly_direct` made 67 consequence rule
+queries and 13 applicability checks. The three earlier traces and both
+updated traces made 69 and 14 respectively. The extra configuration
+evaluation accounts for the non-graph semantic calls above that
+control, apart from the existing variation in model-port grouping.
+The control also restored ten fewer detached rows. The number of
+observer lookups can vary with job polling. Compare the fixed workload
+and individual batch results for equal work.
+
+The 925 individual reads include 328 graph controller requests,
+156 role implication source reads and 85 local observer selections.
+Dropping observer headers during polling could skip current visibility
+checks. A transported cycle ID alone cannot establish that the caller
+still owns a live lease.
+
+#### Paired timing and verification
+
+We compared the previous Runtime and Resolver with the updated clients
+on the same accepted Reasoner and Resources. The fixed fixture, runner,
+flags and geometry matched. Restart the two clients for each series,
+enable characterization profiling and exclude the first fresh context.
+The HTTP recorder was disabled.
+
+| Fixed 13 members | Warm-up (s) | Three fresh contexts (s) | Median (s) |
+| --- | ---: | --- | ---: |
+| Previous | 47.326 | 35.853, 34.659, 34.183 | 34.659 |
+| Batched restoration | 43.991 | 35.287, 33.842, 32.910 | 33.842 |
+
+Both series passed all four assertions per context. Every run had the
+same geometry digest, 55 characterizations, 55 mapping requests, one
+resolution and 69 `NO_MODEL` jobs. The median fell 0.817 s (2.4%).
+The ranges overlap and the earlier 33.391 s reference remains faster.
+Neither series added a classification or dropped a hierarchy.
+
+For a separate paired measurement, a temporary client ran both methods
+at every eligible batch, alternating their order. Time each path through
+decoding with `System.nanoTime()`. Outside the timed interval, re-encode
+each position with the semantic cycle codec and compare the JSON trees,
+failing the read on a difference. All 800 positions in 220 batches
+matched across four fixed contexts. The batched path was faster in
+164 of 165 warm pairs. The median sum of request times for these groups
+fell from 1.245 to 0.378 s. The median within-run saving was 0.859 s.
+These sums omit the 89 singleton requests per run that did not change.
+
+After removing the temporary fixed fixture, a separate distributed
+comparison matched all 923 positions across 199 batches. This run
+had one more position than the traffic trace. The scalar calls took
+5.258 s and the batches took 1.447 s summed over the run. These
+intervals can overlap and include time waiting for the actor.
+
+We removed the comparison client, disabled profiling and repeated the
+nine actions with one warm-up and three fresh contexts on each build.
+
+| Distributed suite | Warm-up (s) | Three fresh contexts (s) | Median (s) |
+| --- | ---: | --- | ---: |
+| Previous | 159.735 | 137.705, 131.078, 131.089 | 131.089 |
+| Batched restoration | 149.600 | 132.440, 131.252, 129.632 | 131.252 |
+
+All eight runs passed nine actions and 86 assertions with 72 resolved
+and 46 `NO_MODEL` jobs. The twelve-month member and direct cases kept
+their identity, value and provenance checks. Their individual medians
+fell from 31.566 to 30.504 s and 31.355 to 30.017 s respectively. The
+median suite time changed by +0.12%, within the observed variation.
+It remained 4.2% above the earlier 125.983 s reference. Neither
+series recorded hierarchy changes, service errors or scope warnings
+before release.
+
+All 567 focused tests passed. Two embedded tests originally expected
+a context to create links between another context's observations.
+Both the previous and updated binaries rejected the writes. The tests
+now verify that both writers wait on the guarded endpoints, the foreign
+write fails without publishing a link, and the owner succeeds. The
+corrected tests also passed on the previous binaries. The production
+write guards are unchanged.
+
+With the original staging sources, all 40 canonical actions and 228
+assertions passed in 615.259 s (previously 625.894 s). Both runs had
+88 resolutions and four deferred jobs. The variable workloads had 332
+`NO_MODEL` jobs versus 386 previously, including 54 fewer in the stream
+case and 13 more in namespace resolution. The fixed four-family action
+retained nine `NO_MODEL` jobs, 137 semantic calls and seven model queries.
+The updated run had 26 incremental classifications and zero full
+rebuilds. Only the three rollback tests logged errors. All 78 scope
+lookup warnings followed release. Use this run for coverage since
+the different workloads preclude attributing the suite time to batching.
+
 ### Reasoner generation checks, 28 December 2026
 
 The [fixed selection](#member-characterization-and-attribution-28-december-2026)

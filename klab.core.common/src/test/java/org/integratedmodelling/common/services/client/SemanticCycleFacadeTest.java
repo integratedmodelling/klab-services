@@ -188,6 +188,57 @@ class SemanticCycleFacadeTest {
         match.getGenericReturnType()));
   }
 
+  @Test void observableBatchKeepsRowOrderAndDetachesRepeatedWireResults() {
+    var cycle = request("restore");
+    var context = scope();
+    var binding = new ResolutionCycleBinding(1, "restore", "context", "runtime", false, cycle.binding());
+    when(context.getResolutionCycleBinding()).thenReturn(binding);
+    when(context.getObserverId()).thenReturn(7L);
+    var actor = mock(Reasoner.class);
+    when(actor.resolveObservables(anyList())).thenCallRealMethod();
+    var first = observable("test:Region");
+    var second = observable("test:Catchment");
+    var nothing = observable("owl:Nothing");
+    ((ConceptImpl) nothing.getSemantics()).setType(EnumSet.of(SemanticType.NOTHING));
+    when(actor.resolveObservable(first.getUrn())).thenReturn(first);
+    when(actor.resolveObservable(second.getUrn())).thenReturn(null, nothing, second);
+    var calls = new AtomicInteger();
+    var pinned = SemanticCycleFacade.create(mock(Reasoner.class), cycle, context, (q, s) -> {
+      calls.incrementAndGet();
+      assertEquals("resolveObservables", q.method());
+      assertEquals(cycle, q.cycle());
+      var authorized = (ContextScope) SemanticCycleFacade.transportScope(q, s);
+      assertSame(binding, authorized.getResolutionCycleBinding());
+      assertNull(authorized.getObserverId());
+      var response = invoke(q, actor);
+      assertEquals(List.of("null"), response.arguments());
+      return response;
+    });
+
+    var rows = pinned.resolveObservables(List.of(
+        first.getUrn(), second.getUrn(), second.getUrn(), first.getUrn(), second.getUrn()));
+    assertEquals(1, calls.get());
+    assertEquals(5, rows.size());
+    assertEquals(first.getUrn(), rows.get(0).getUrn());
+    assertNull(rows.get(1));
+    assertTrue(rows.get(2).is(SemanticType.NOTHING));
+    assertEquals(first.getUrn(), rows.get(3).getUrn());
+    assertEquals(second.getUrn(), rows.get(4).getUrn());
+    verify(actor, times(2)).resolveObservable(first.getUrn());
+    verify(actor, times(3)).resolveObservable(second.getUrn());
+    assertNotSame(rows.get(0), rows.get(3));
+    rows.get(0).getSemantics().getMetadata().put("row", "changed");
+    assertFalse(rows.get(3).getSemantics().getMetadata().containsKey("row"));
+    assertFalse(first.getSemantics().getMetadata().containsKey("row"));
+  }
+
+  private static ObservableImpl observable(String urn) {
+    var result = new ObservableImpl();
+    result.setUrn(urn);
+    result.setSemantics(concept(urn));
+    return result;
+  }
+
   @Test void generationCheckUsesOneLiveRequestAndNegotiatesTheSmallerResponse() {
     var cycle = request("one");
     var context = scope();

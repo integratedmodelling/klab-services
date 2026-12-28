@@ -527,6 +527,21 @@ its consequences. Native graph revisions do not reconstruct that observer inside
 Explicit requests in the same twin wait for the active cycle to drain; causal children inherit
 it and must not queue behind their own parent. Unrelated twins are independent.
 
+For a retained cycle advertising `semantic.observableBatch`, Runtime can restore
+the meanings of up to 64 rows from one observation or cohort result in a single
+Reasoner call. The same operation serves detached consequence and configuration
+inputs. Each call checks the authenticated cycle and lease. The actor resolves
+the definitions in order, including repeats, so a failed meaning can be retried
+and semantic refinements take effect within the batch. The transport decodes
+each position independently. Table observations still use their local decoder.
+
+Runtime keeps each row's identity, geometry, coverage, metadata and storage data.
+It decodes each captured read set separately and retains the native transaction
+and publication checks. There is no reuse between queries or time intervals.
+Singletons, unbound reads and older services keep the scalar path. An invalid
+batch or expired lease fails the read without a retry on another actor.
+See the [graph restoration measurements](RESOLUTION_PROFILING.md#observable-restoration-in-graph-queries-28-december-2026).
+
 Supplier calls run concurrently with a total per-supplier budget covering negotiation, transfer
 and compatibility fallback. The default is ten seconds; `klab.resources.candidateTimeoutSeconds`
 accepts values from one to 300 seconds. Timeout/failure is retained for the attempt, including

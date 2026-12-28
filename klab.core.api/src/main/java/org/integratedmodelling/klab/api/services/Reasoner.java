@@ -35,6 +35,12 @@ public interface Reasoner extends KlabService {
   /** Status signal for resolving a source model's ordered ports in the retained actor. */
   String MODEL_PORT_BATCH_METADATA = "semantic.modelPortBatch";
 
+  /** Status signal for restoring ordered observable definitions in the retained actor. */
+  String OBSERVABLE_BATCH_METADATA = "semantic.observableBatch";
+
+  /** Bound the number of declarations evaluated while holding the actor monitor. */
+  int MAX_OBSERVABLE_BATCH_SIZE = 64;
+
   /** Status signal for ordered classification attribution in a retained semantic cycle. */
   String ATTRIBUTION_BATCH_METADATA = "semantic.attributionBatch";
 
@@ -254,6 +260,21 @@ public interface Reasoner extends KlabService {
    * @return
    */
   Observable resolveObservable(String definition);
+
+  /**
+   * Resolve a bounded sequence of graph definitions in row order. Every occurrence goes
+   * through the actor's scalar resolver. A declaration can refine the active semantics, and
+   * a repeated definition must retry an earlier null or NOTHING result. The cycle transport
+   * decodes each position independently even when the actor returns a cached observable.
+   */
+  default List<Observable> resolveObservables(List<String> definitions) {
+    if (definitions == null || definitions.size() > MAX_OBSERVABLE_BATCH_SIZE)
+      throw new IllegalArgumentException("Expected at most " + MAX_OBSERVABLE_BATCH_SIZE
+          + " observable definitions");
+    var results = new java.util.ArrayList<Observable>(definitions.size());
+    for (var definition : definitions) results.add(resolveObservable(definition));
+    return results;
+  }
 
   /** Qualified member meaning and the concrete predicates newly supplied by its source. */
   record QualifiedObject(Observable observable, List<Concept> added) {}

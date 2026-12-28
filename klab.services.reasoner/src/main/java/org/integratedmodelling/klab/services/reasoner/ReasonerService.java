@@ -2263,6 +2263,7 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     ret.getMetadata().put(Reasoner.CANDIDATE_FILTERING_BATCH_METADATA, true);
     ret.getMetadata().put(Reasoner.RETAINED_REFINEMENT_METADATA, true);
     ret.getMetadata().put(Reasoner.MODEL_PORT_BATCH_METADATA, true);
+    ret.getMetadata().put(Reasoner.OBSERVABLE_BATCH_METADATA, true);
     ret.getMetadata().put(Reasoner.ATTRIBUTION_BATCH_METADATA, true);
     ret.getMetadata().put(Reasoner.MEMBER_CLASSIFICATION_METADATA, true);
     ret.getMetadata().put(Reasoner.SEMANTIC_GENERATION_METADATA, true);
@@ -2347,6 +2348,13 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     var result = observables.get(definition, this::resolveObservableInternal);
     if (result != null && result.is(SemanticType.NOTHING)) observables.invalidate(definition);
     return result;
+  }
+
+  @Override
+  public List<Observable> resolveObservables(List<String> definitions) {
+    if (candidateRuntime != null && !semanticOnly)
+      throw new UnsupportedOperationException("Observable batches require a retained actor");
+    return Reasoner.super.resolveObservables(definitions);
   }
 
   public Concept resolveConceptInternal(String definition) {

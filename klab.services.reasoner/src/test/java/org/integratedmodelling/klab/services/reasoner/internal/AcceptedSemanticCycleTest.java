@@ -296,6 +296,41 @@ class AcceptedSemanticCycleTest {
     }
   }
 
+  @Test void observableBatchesRequireAnOwnedLeaseAndStopAtTheFirstFailure() throws Exception {
+    var actor = actor("fingerprint", "test:Region");
+    var current = new AtomicReference<>(state(actor, "fingerprint"));
+    var owner = scope("alice", "context", "runtime");
+    var region = org.integratedmodelling.common.knowledge.ObservableImpl.promote(
+        actor.resolveConcept("test:Region"), null);
+    doReturn(region).when(actor).resolveObservable("test:Region");
+    doThrow(new IllegalArgumentException("Invalid declaration")).when(actor).resolveObservable("bad");
+    doThrow(new AssertionError("Restoration must not load the observer")).when(owner).getObserver();
+    try (var runtime = new AcceptedSemanticRuntime(
+        AcceptedSemanticObserverScopeTest.factory(current), "reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var binding = runtime.beginCycle(request(null, "restore"), owner);
+      var pinned = facade(runtime, binding, "restore", owner);
+      var other = facade(runtime, binding, "restore", scope("bob", "context", "runtime"));
+      var batch = Collections.nCopies(Reasoner.MAX_OBSERVABLE_BATCH_SIZE, "test:Region");
+      try {
+        assertThrows(SecurityException.class, () -> other.resolveObservables(batch));
+        assertThrows(IllegalArgumentException.class, () -> pinned.resolveObservables(
+            Collections.nCopies(Reasoner.MAX_OBSERVABLE_BATCH_SIZE + 1, "test:Region")));
+        verify(actor, never()).resolveObservable(anyString());
+        var rows = pinned.resolveObservables(batch);
+        assertEquals(batch.size(), rows.size());
+        assertNotSame(rows.getFirst(), rows.getLast());
+        assertThrows(IllegalArgumentException.class,
+            () -> pinned.resolveObservables(List.of("bad", "test:Region")));
+        verify(actor, times(batch.size())).resolveObservable("test:Region");
+      } finally {
+        runtime.releaseCycle(request(binding, "restore"), owner);
+      }
+      assertThrows(SecurityException.class, () -> pinned.resolveObservables(batch));
+    }
+  }
+
   @Test void generationProjectionRequiresALiveOwnedLeaseAndReflectsActorReadiness() throws Exception {
     var actor = actor("fingerprint", "test:Region");
     var validation = new SemanticValidationState();

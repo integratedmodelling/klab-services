@@ -3135,8 +3135,21 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   protected <T> List<T> adapt(EagerResult query, Class<T> requiredClass, Scope scope) {
 
     List<T> ret = new ArrayList<>();
-
-    for (var record : query.records()) {
+    var records = query.records();
+    Observable[] meanings = null;
+    if (records.size() > 1) {
+      boolean observations = Observation.class.isAssignableFrom(requiredClass);
+      if (observations || Cohort.class.isAssignableFrom(requiredClass)) {
+        meanings = ObservableRestoration.batch(records, scope, observations, record -> {
+          var values = record.values();
+          return values.isEmpty() || values.getFirst() == null ? null
+              : values.getFirst().get(GraphModel.Fields.OBSERVABLE).asString();
+        });
+      }
+    }
+    int row = -1;
+    for (var record : records) {
+      row++;
 
       Value node = null;
       Map<String, Object> properties = new HashMap<>();
@@ -3206,10 +3219,9 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
         var instance = new CohortImpl();
         instance.setInherited(inheritedOrigin(node) != null);
-        var reasoner = scope.getService(Reasoner.class);
-
-        instance.setObservable(
-            reasoner.resolveObservable(node.get(GraphModel.Fields.OBSERVABLE).asString()));
+        instance.setObservable(meanings == null
+            ? scope.getService(Reasoner.class).resolveObservable(node.get(GraphModel.Fields.OBSERVABLE).asString())
+            : meanings[row]);
         instance.setUrn(node.get(GraphModel.Fields.URN).asString());
         instance.setId(node.get(GraphModel.Fields.ID).asLong());
         instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt());
@@ -3225,7 +3237,8 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
       } else if (Observation.class.isAssignableFrom(cls)) {
 
-        var instance = restoreObservationProperties(node, scope);
+        var instance = meanings == null ? restoreObservationProperties(node, scope)
+            : restoreObservationProperties(node, scope, meanings[row], false);
 
         var gResult =
             query(
@@ -3542,15 +3555,21 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
 
   ObservationImpl restoreObservationProperties(Value node, Scope scope,
       Map<String, org.integratedmodelling.klab.api.knowledge.Observable> exportMeanings) {
+    var source = node.get(GraphModel.Fields.OBSERVABLE).asString();
+    var meaning = exportMeanings == null ? restoreObservable(source, scope)
+        : exportMeanings.computeIfAbsent(source, key -> restoreObservable(key, scope));
+    return restoreObservationProperties(node, scope, meaning, exportMeanings != null);
+  }
+
+  private ObservationImpl restoreObservationProperties(
+      Value node, Scope scope, Observable meaning, boolean exporting) {
     var instance = new ObservationImpl();
     instance.setInherited(inheritedOrigin(node) != null);
     if (instance.isInherited())
       instance.inheritedInputRevision(node.get("inputRevision").asLong(0));
 
     instance.setName(node.get(GraphModel.Fields.NAME).asString());
-    var source = node.get(GraphModel.Fields.OBSERVABLE).asString();
-    instance.setObservable(exportMeanings == null ? restoreObservable(source, scope)
-        : exportMeanings.computeIfAbsent(source, key -> restoreObservable(key, scope)));
+    instance.setObservable(meaning);
     instance.setUrn(node.get(GraphModel.Fields.URN).asString());
     instance.setId(node.get(GraphModel.Fields.ID).asLong());
     instance.setChildrenCount(node.get(GraphModel.Fields.CHILDREN_COUNT).asInt());
@@ -3564,7 +3583,7 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
     restoreObservationMetadata(node, instance);
     restoreObservationAnnotations(node, instance);
     // Export has no use for computed histograms, local storage state or service coordinates.
-    if (exportMeanings != null) return instance;
+    if (exporting) return instance;
     if (!node.get(GraphModel.Fields.HISTOGRAMS).isNull()) {
       instance.setHistograms(
           Utils.Data.deserializeHistogramMap(node.get(GraphModel.Fields.HISTOGRAMS).asString()));
@@ -3635,17 +3654,39 @@ public abstract class KnowledgeGraphNeo4j extends AbstractKnowledgeGraph {
   @Override
   public Observation materializeConsequenceObservation(
       ConsequenceAssetSnapshot snapshot, ContextScope scope) {
+    requireCapturedObservation(snapshot);
+    return materializeCaptured(snapshot, scope, null, 0);
+  }
+
+  /** Decode only the captured payload. Keep native identity and support checks per asset. */
+  public List<Observation> materializeConsequenceObservations(
+      List<ConsequenceAssetSnapshot> snapshots, ContextScope scope) {
+    for (var snapshot : snapshots) requireCapturedObservation(snapshot);
+    var meanings = ObservableRestoration.batch(snapshots, scope, true,
+        snapshot -> (String) snapshot.properties().get(GraphModel.Fields.OBSERVABLE));
+    var observations = new ArrayList<Observation>(snapshots.size());
+    for (var snapshot : snapshots)
+      observations.add(materializeCaptured(snapshot, scope, meanings, observations.size()));
+    return observations;
+  }
+
+  private static void requireCapturedObservation(ConsequenceAssetSnapshot snapshot) {
     if (Boolean.FALSE.equals(snapshot.properties().get(CURRENT_PROPERTY)))
       throw new KlabStorageException(
           "Captured observation is inoperative; use explicit immutable history");
     if (!snapshot.labels().contains(GraphModel.Labels.OBSERVATION)
         || !(snapshot.properties().get(GraphModel.Fields.ID) instanceof Number id)
+        || !(snapshot.properties().get(GraphModel.Fields.OBSERVABLE) instanceof String)
         || id.longValue() != snapshot.id())
       throw new KlabStorageException(
           "Consequence observation snapshot has an invalid identity/type");
-    var instance =
-        restoreObservationProperties(
-            org.neo4j.driver.Values.value(snapshot.nativeProperties()), scope);
+  }
+
+  private Observation materializeCaptured(
+      ConsequenceAssetSnapshot snapshot, ContextScope scope, Observable[] meanings, int row) {
+    var node = org.neo4j.driver.Values.value(snapshot.nativeProperties());
+    var instance = meanings == null ? restoreObservationProperties(node, scope)
+        : restoreObservationProperties(node, scope, meanings[row], false);
     instance.setGeometry(Geometry.create(snapshot.geometry()));
     if (snapshot.perceivedGeometry() != null)
       instance.setPerceivedGeometry(Geometry.create(snapshot.perceivedGeometry()));
