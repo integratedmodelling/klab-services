@@ -121,6 +121,147 @@ A nightly canonical suite on a dedicated authenticated stack can catch interacti
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
 
+### Job polling and observer reconstruction, 28 December 2026
+
+The [publication wait](RESOLUTION.md#cycle-observer-and-discovery-latency)
+overlaps the client's polling interval with a bounded wait on the server.
+The Resolver advertises support in monitored status. Check that selecting
+the mode adds no capability requests. A result remains a separate GET.
+The job ID is available immediately for cancellation.
+
+#### Separating observer reads from job status
+
+In the [temporary client probe](#measured-request-counts), count status
+and retrieval GETs separately by destination, wait mode and returned state.
+Record response body bytes. Within the k.Actors report window, match each
+Resolver status admission to its `validateToken` interval by request thread.
+Count focus path entries and explicit observer selections in
+`ScopeManager.contextualizeScope`. Count graph query POSTs with
+`ServiceContextScope.selectedObserver` on that stack and sum their request
+and response body bytes. Omit headers, credentials, IDs and graph contents.
+The recorder runs separately from wall time measurements.
+
+| Nine distributed actions on generation 2 | Previous | Publication wait |
+| --- | ---: | ---: |
+| Resolver status GETs / authenticated admissions | 174 / 174 | 120 / 120 |
+| Status response bytes | 6,730 | 4,678 |
+| Responses still waiting | 56 | 2 |
+| Focus path entries during status admission | 111 | 71 |
+| Explicit observer selections / corresponding graph queries | 51 / 51 | 38 / 38 |
+| Observer graph body bytes during status admission | 265,838 | 201,498 |
+| Authorized result GETs / observer queries during retrieval | 118 / 37 | 118 / 37 |
+| Runtime graph controller calls to restore observables | 326 | 313 |
+| All graph restoration calls to the Reasoner | 1,127 | 1,115 |
+
+Both traces passed 86 assertions with 72 resolved and 46 `NO_MODEL`
+jobs. Status traffic fell 31% by request count. `changed_constraints`
+needed 25 status calls instead of 43. The two remaining `WAITING` responses
+occurred once each in `monthly_members` and `monthly_direct`. Observer queries
+during status admission fell from 16 to 10 for `distributed_elevation`
+and from 35 to 28 for `monthly_members`. The six jobs in the reverse
+direction each kept one ordinary Runtime status and one retrieval.
+
+The 13 fewer observer reads account for the difference in graph controller
+calls. The updated trace also had one more `ChangeProcessHandler.evaluate`
+restoration in `monthly_direct`. These reads ranged from 159 to 161 across
+the three successful controls and from 160 to 161 in the two updated traces.
+Each settled trace made 199 restoration batches, 85 local observer selections
+and 5,505 measured Reasoner POSTs outside graph restoration. Model port
+requests varied by action but matched in total.
+
+Both traces retained 37 observer lookups in submission authorization and
+37 when applying the request constraints. Between these operations the
+scope can acquire a remote transaction ID or a different focus. An equal
+numeric observer ID cannot prove equivalent visibility. Recheck that the
+observer is one visible Agent. Never drop the observer or focus headers
+on status, failure detail, retrieval or cancellation requests.
+
+#### Selection timing with the publication wait
+
+On the fixed 13-member trace, the earlier short wait already delivered
+all 55 characterization jobs on their first status request. Across all
+70 Resolver jobs, status GETs fell from 80 to 73, response bytes from
+3,110 to 2,844 and focus entries from 14 to seven. Neither trace selected
+an explicit observer. Both retrieved 70 results and made 2,776 measured
+Reasoner POSTs. Graph restoration took 144 requests and 563,203 body
+bytes in each. The 13-member case mainly checks for regressions in the
+existing short-job path.
+
+Use the previous clients from `68955f34f` and the updated clients as
+local classpath overlays on distribution `202612271221`. Keep the same
+Resources and accepted Reasoner. Restart Resolver and Runtime per series,
+disable the HTTP recorder, enable characterization profiling and exclude
+the first context. Each cell below is in seconds.
+
+| Fixed 13 members | Warm-up | Three fresh contexts | Median | Median sum of child Resolver waits |
+| --- | ---: | --- | ---: | ---: |
+| Earlier graph restoration reference | 43.991 | 35.287, 33.842, 32.910 | 33.842 | 5.596 |
+| Previous | 48.553 | 46.249, 38.773, 50.072 | 46.249 | 7.863 |
+| Publication wait | 64.054 | 45.951, 47.316, 42.802 | 45.951 | 7.994 |
+| Previous repeated | 53.188 | 42.908, 38.842, 39.476 | 39.476 | 6.637 |
+| Publication wait repeated | 54.919 | 50.242, 37.930, 36.354 | 37.930 | 6.446 |
+
+The initial pair exceeded the historical 15% threshold on both builds.
+Across the repeat pair the median decreased by 1.546 s (3.9%), with
+overlapping ranges. The updated median was still 12.1% above the earlier
+graph reference and 13.6% above 33.391 s. The historical difference
+spans multiple stages. Relative to the graph reference, median summed
+mapping time increased from 1.527 to 1.780 and 1.813 s on the repeat
+pair. Median time after the last characterization child increased from
+14.421 to 17.824 and 16.838 s. Neither phase is isolated to polling.
+These runs establish a reduction in requests. They give little evidence
+for a reproducible fixed-case speedup.
+
+All 16 contexts passed four assertions with the same geometry digest,
+55 characterizations, 55 mapping requests, 69 `NO_MODEL` jobs and one
+resolution. No timed series classified or dropped a hierarchy. Include
+the rotated Resolver log when counting jobs across the first series.
+
+#### Distributed and canonical verification
+
+The initial recorded control deferred both monthly observers during
+a Resources discovery failure. The previous client was still deployed.
+Exclude that run and the next two controls, which overlapped full
+hierarchy builds after the Reasoner accepted generation 2. Compare
+the settled traces above. Remove the fixed fixture, confirm its absence
+from the catalog and disable characterization profiling for the timed
+distributed and canonical runs.
+
+| Nine distributed actions | Warm-up (s) | Three fresh contexts (s) | Median (s) |
+| --- | ---: | --- | ---: |
+| Previous | 185.761 | 151.078, 141.371, 136.662 | 141.371 |
+| Publication wait | 125.380 | 110.092, 105.801, 104.111 | 105.801 |
+
+The median fell 35.570 s (25.2%). The earlier graph and generation
+references were 131.252 and 125.983 s. The previous build ran slower
+in this pair, so the exact size of the gain depends on host conditions.
+The updated warm range was below both references. The individual
+medians for `distributed_elevation` fell from 11.683 to 9.034 s,
+`changed_constraints` from 35.368 to 26.112 s, `monthly_members`
+from 31.462 to 24.071 s and `monthly_direct` from 31.705 to 24.313 s.
+Each run passed all 86 assertions with 72 resolved and 46 `NO_MODEL`
+jobs. Neither series added hierarchy work or logged a Runtime error.
+All 70 scope lookup warnings per series followed release.
+
+The original VXII suite passed all 40 actions and 228 assertions in
+567.003 s. The previous run took 615.259 s. Both had 88 resolutions and
+four deferred jobs. The randomized workload changed from 332 to 355
+`NO_MODEL` jobs, including 35 more in `select_multiple_families` alone.
+Use these runs for coverage. The deterministic four-family action kept
+nine `NO_MODEL` jobs, 137 semantic calls and seven model queries. The
+updated suite added 27 incremental classifications and zero full builds.
+The three rollback tests accounted for all Runtime errors. All 78 scope
+lookup warnings followed release.
+
+The 592 focused tests include overlapping job IDs for different users,
+anonymous denial, async dispatch without an HTTP session, separate
+authorization of diagnostics and results, publication races, timeouts,
+cancellation, expired jobs, mixed-version clients, Runtime result
+synchronization and observer selection. The new mode applies only to
+Resolver submissions. Runtime keeps its original polling schedule. In
+all modes a thrown status request exception now completes the future
+exceptionally instead of leaving the caller waiting.
+
 ### Observable restoration in graph queries, 28 December 2026
 
 The [distributed generation trace](#distributed-generation-checks) recorded
@@ -623,7 +764,9 @@ two untraced series, median summed mapping fell from 4.163 to 1.445 s
 while the median summed time in the Resolver client changed from 18.913
 to 18.897 s. The mapping times are inside those waits.
 
-For `CHARACTERIZATION` only, a monitored Resolver advertising
+The original short wait remains available when the Resolver lacks
+[`resolver.job.status.publication`](#job-polling-and-observer-reconstruction-28-december-2026).
+For `CHARACTERIZATION` only, a Resolver advertising
 `resolver.job.status.await` accepts the first status GET immediately
 with `await=true`. The user scope's job manager signals publication after
 the result or failure enters the result cache. A completed task alone

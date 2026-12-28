@@ -11,13 +11,11 @@ import org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException;
 import org.integratedmodelling.klab.api.services.runtime.objects.JobStatus;
 import org.integratedmodelling.klab.services.JobManager;
 import org.integratedmodelling.klab.services.application.security.EngineAuthorization;
-import org.integratedmodelling.klab.services.scopes.ServiceSessionScope;
 import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
@@ -39,15 +37,28 @@ public class KlabJobController {
   }
 
   @Operation(summary = "Wait up to 300 ms for a job result to be published")
-  @GetMapping(value = ServicesAPI.JOBS.STATUS, params = "await=true")
+  @GetMapping(value = ServicesAPI.JOBS.STATUS, params = {"await=true", "waitFor!=publication"})
   public CompletableFuture<JobStatus> awaitJobStatus(
       @PathVariable(name = "id") long id, Principal principal, HttpServletRequest request,
       HttpServletResponse response) {
+    return asyncJobManager(principal, request, response).statusWhenReady(id);
+  }
+
+  @Operation(summary = "Wait up to two seconds for publication and return only the job state")
+  @GetMapping(value = ServicesAPI.JOBS.STATUS, params = "waitFor=publication")
+  public CompletableFuture<JobStatus> awaitPublication(
+      @PathVariable(name = "id") long id, Principal principal, HttpServletRequest request,
+      HttpServletResponse response) {
+    return asyncJobManager(principal, request, response).awaitPublication(id);
+  }
+
+  private JobManager asyncJobManager(
+      Principal principal, HttpServletRequest request, HttpServletResponse response) {
     var manager = jobManager(principal);
     // The token filter authenticates the initial dispatch only. Keep the same authentication
     // on this request for Spring's ASYNC dispatch without creating an HTTP session.
     requestContexts.saveContext(SecurityContextHolder.getContext(), request, response);
-    return manager.statusWhenReady(id);
+    return manager;
   }
 
   private JobManager jobManager(Principal principal) {

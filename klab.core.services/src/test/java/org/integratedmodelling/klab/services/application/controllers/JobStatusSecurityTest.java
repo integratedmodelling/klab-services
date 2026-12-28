@@ -84,4 +84,70 @@ class JobStatusSecurityTest {
       SecurityContextHolder.clearContext();
     }
   }
+
+  private static JobManager authenticate(ServiceAuthorizationManager manager, String user) {
+    var authorization = new EngineAuthorization("hub", user, user, Map.of(), List.of(),
+        List.of(Role.ROLE_USER));
+    authorization.setAuthenticated(true);
+    var scope = mock(ServiceUserScope.class);
+    authorization.setScope(scope);
+    var jobs = new JobManager();
+    when(scope.getJobManager()).thenReturn(jobs);
+    when(manager.validateToken(eq(user), anyMap())).thenReturn(authorization);
+    return jobs;
+  }
+
+  @Test void publicationWaitKeepsItsOwnPrincipalAndRequiresFreshAccessToDetails() throws Exception {
+    try (var context = new AnnotationConfigWebApplicationContext()) {
+      context.setServletContext(new MockServletContext());
+      context.register(Config.class);
+      context.refresh();
+      var manager = context.getBean(ServiceAuthorizationManager.class);
+      var first = authenticate(manager, "first");
+      var second = authenticate(manager, "second");
+      var mvc = MockMvcBuilders.webAppContextSetup(context)
+          .addFilters(context.getBean("springSecurityFilterChain", Filter.class)).build();
+      var task = new CompletableFuture<String>();
+      var id = first.submit(task, "delayed failure");
+      assertEquals(id, second.submit(CompletableFuture.completedFuture("private result"), "ready"));
+      var waiting = mvc.perform(get(ServicesAPI.JOBS.STATUS, id).param("waitFor", "publication")
+          .header("Authorization", "Bearer first")).andReturn();
+      assertTrue(waiting.getRequest().isAsyncStarted());
+      var other = mvc.perform(get(ServicesAPI.JOBS.STATUS, id).param("waitFor", "publication")
+          .header("Authorization", "Bearer second")).andReturn();
+      SecurityContextHolder.clearContext();
+      var ready = mvc.perform(asyncDispatch(other)).andReturn().getResponse();
+      assertEquals(200, ready.getStatus());
+      assertTrue(ready.getContentAsString().contains("FINISHED"));
+      assertFalse(ready.getContentAsString().contains("private result"));
+
+      task.completeExceptionally(new IllegalArgumentException("private details"));
+      SecurityContextHolder.clearContext();
+      var response = mvc.perform(asyncDispatch(waiting)).andReturn().getResponse();
+      assertEquals(200, response.getStatus());
+      assertTrue(response.getContentAsString().contains("ABORTED"));
+      assertFalse(response.getContentAsString().contains("private details"));
+      assertNull(waiting.getRequest().getSession(false));
+      assertNull(other.getRequest().getSession(false));
+      verify(manager).validateToken(eq("first"), anyMap());
+      verify(manager).validateToken(eq("second"), anyMap());
+
+      // The detail-free mode takes precedence if both options are supplied.
+      var both = mvc.perform(get(ServicesAPI.JOBS.STATUS, id).param("waitFor", "publication")
+          .param("await", "true").header("Authorization", "Bearer first")).andReturn();
+      var notification = mvc.perform(asyncDispatch(both)).andReturn().getResponse();
+      assertEquals(200, notification.getStatus());
+      assertTrue(notification.getContentAsString().contains("ABORTED"));
+      assertFalse(notification.getContentAsString().contains("private details"));
+      var details = mvc.perform(get(ServicesAPI.JOBS.STATUS, id)
+          .header("Authorization", "Bearer first")).andReturn().getResponse();
+      assertTrue(details.getContentAsString().contains("private details"));
+      verify(manager, times(3)).validateToken(eq("first"), anyMap());
+      var anonymous = mvc.perform(get(ServicesAPI.JOBS.STATUS, id).param("waitFor", "publication"))
+          .andReturn();
+      assertEquals(403, anonymous.getResponse().getStatus());
+    } finally {
+      SecurityContextHolder.clearContext();
+    }
+  }
 }

@@ -81,17 +81,30 @@ public class JobManager {
 
   /** Wait at most one initial polling interval. Never time out the job or its shared signal. */
   public CompletableFuture<JobStatus> statusWhenReady(long id) {
+    return waitForStatus(id, 300, true);
+  }
+
+  /** Notify a scoped subscriber of publication. Failure details require a fresh status request. */
+  public CompletableFuture<JobStatus> awaitPublication(long id) {
+    return waitForStatus(id, 2_000, false);
+  }
+
+  private CompletableFuture<JobStatus> waitForStatus(long id, int waitMillis, boolean includeFailure) {
     var job = jobs.get(id);
     if (job == null || job.cancellationRequested().get()) {
-      return CompletableFuture.completedFuture(status(id));
+      return CompletableFuture.completedFuture(status(id, includeFailure));
     }
     // anyOf detaches a timed-out waiter even if the underlying job never completes.
-    var timeout = new CompletableFuture<Void>().completeOnTimeout(null, 300, TimeUnit.MILLISECONDS);
-    return CompletableFuture.anyOf(job.published(), timeout).thenApply(ignored -> status(id));
+    var timeout = new CompletableFuture<Void>().completeOnTimeout(null, waitMillis, TimeUnit.MILLISECONDS);
+    return CompletableFuture.anyOf(job.published(), timeout)
+        .thenApply(ignored -> status(id, includeFailure));
   }
 
   public JobStatus status(long id) {
+    return status(id, true);
+  }
 
+  private JobStatus status(long id, boolean includeFailure) {
     var ret = new JobStatus();
 
     // Publication inserts the result before removing the active job. Read in reverse order
@@ -103,12 +116,13 @@ public class JobManager {
         ret.setStatus(Scope.Status.INTERRUPTED);
       } else if (result.getFirst() != null) {
         ret.setStatus(Scope.Status.FINISHED);
-      } else if (result.getSecond() != null) {
-        ret.setStatus(Scope.Status.ABORTED);
-        ret.setStackTrace(Utils.Exceptions.stackTrace(result.getSecond()));
       } else {
         ret.setStatus(Scope.Status.ABORTED);
-        ret.setStackTrace("Job completed without returning a result");
+        if (includeFailure) {
+          ret.setStackTrace(result.getSecond() == null
+              ? "Job completed without returning a result"
+              : Utils.Exceptions.stackTrace(result.getSecond()));
+        }
       }
       return ret;
     }

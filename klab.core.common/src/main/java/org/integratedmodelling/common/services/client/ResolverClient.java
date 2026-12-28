@@ -44,14 +44,17 @@ public class ResolverClient extends BaseServiceClient implements Resolver {
     request.setObservation(Observation.forTransport(observation));
     request.setResolutionConstraints(scopeForTransport(contextScope));
     var scoped = client.withScope(contextScope);
+    var current = status(); // Local monitor. Never fetch capabilities to select a polling mode.
+    var metadata = current == null ? null : current.getMetadata();
+    if (metadata != null && Boolean.TRUE.equals(metadata.get(JOB_PUBLICATION_WAIT_METADATA))) {
+      return scoped.postAsyncWithPublicationWait(
+          ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
+    }
     if (observation != null && observation.getObservable() != null
-        && observation.getObservable().getContextualization() == Contextualization.CHARACTERIZATION) {
-      var current = status(); // local monitor, no capability request for each member
-      if (current != null && current.getMetadata() != null
-          && Boolean.TRUE.equals(current.getMetadata().get(JOB_STATUS_WAIT_METADATA))) {
-        return scoped.postAsyncWithStatusWait(
-            ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
-      }
+        && observation.getObservable().getContextualization() == Contextualization.CHARACTERIZATION
+        && metadata != null && Boolean.TRUE.equals(metadata.get(JOB_STATUS_WAIT_METADATA))) {
+      return scoped.postAsyncWithStatusWait(
+          ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
     }
     return scoped.postAsync(ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
   }

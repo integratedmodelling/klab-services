@@ -1057,7 +1057,8 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
       private final ScheduledExecutorService scheduler =
           Executors.newSingleThreadScheduledExecutor();
       private final Class<T> resultClass;
-      private final boolean awaitFirstStatus;
+      enum StatusMode { DELAYED, FIRST_WAIT, PUBLICATION }
+      private final StatusMode statusMode;
       private int noResponseCount = 0;
       private final long id;
       private int[] stages;
@@ -1129,11 +1130,17 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
       PollingFuture(Client client, Class<T> resultClass, long id, boolean awaitFirstStatus,
           int... waitStages) {
+        this(client, resultClass, id,
+            awaitFirstStatus ? StatusMode.FIRST_WAIT : StatusMode.DELAYED, waitStages);
+      }
+
+      PollingFuture(Client client, Class<T> resultClass, long id, StatusMode statusMode,
+          int... waitStages) {
         // start polling
         this.id = id;
         this.client = client;
         this.resultClass = resultClass;
-        this.awaitFirstStatus = awaitFirstStatus;
+        this.statusMode = statusMode;
         if (waitStages != null && waitStages.length > 1) {
           int stage = 0;
           stages = new int[waitStages.length / 2];
@@ -1144,7 +1151,7 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
             stage++;
           }
         }
-        scheduler.schedule(() -> pollStatus(awaitFirstStatus), awaitFirstStatus ? 0 : 300,
+        scheduler.schedule(() -> pollStatus(statusMode), statusMode == StatusMode.DELAYED ? 300 : 0,
             TimeUnit.MILLISECONDS);
       }
 
@@ -1161,19 +1168,39 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
       }
 
       public void poll() {
-        pollStatus(false);
+        pollStatus(statusMode == StatusMode.PUBLICATION ? statusMode : StatusMode.DELAYED);
       }
 
-      private void pollStatus(boolean awaitPublication) {
+      private void pollStatus(StatusMode mode) {
         if (isDone()) {
           scheduler.shutdownNow();
           return;
         }
         // if not done, reschedule, else complete. If exception (remote or local), complete
         // exceptionally.
-        var status = awaitPublication
-            ? client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id, "await", true)
-            : client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id);
+        long started = System.nanoTime();
+        JobStatus status;
+        try {
+          status = switch (mode) {
+            case DELAYED -> client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id);
+            case FIRST_WAIT -> client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id, "await", true);
+            case PUBLICATION -> client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id,
+                "waitFor", "publication");
+          };
+          if (isDone()) return;
+          if (mode == StatusMode.PUBLICATION && status != null
+              && status.getStatus() == Scope.Status.ABORTED) {
+            // The notification carries no failure payload. Reauthorize details as for results.
+            status = client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id);
+            if (status == null || status.getStatus() != Scope.Status.ABORTED) {
+              completeExceptionally(new KlabServiceAccessException("Job failure details unavailable"));
+              return;
+            }
+          }
+        } catch (RuntimeException failure) {
+          completeExceptionally(failure);
+          return;
+        }
         if (isDone()) return;
         //        Logging.INSTANCE.info("Polling for job status: " + status);
         if (status == null) {
@@ -1209,9 +1236,18 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
                   status.getStackTrace() == null ? "Server error" : status.getStackTrace()));
         } else if (status.getStatus() == Scope.Status.INTERRUPTED) {
           cancelLocally(false);
+        } else if (mode == StatusMode.PUBLICATION && status.getStatus() == Scope.Status.EMPTY) {
+          // Submission registers the job before returning its ID. It is no longer available
+          // to this scope. Never wait for a later job with the same ID after a restart.
+          completeExceptionally(new KlabServiceAccessException("Job no longer available"));
         } else {
-          // schedule the next step
-          scheduler.schedule(this::poll, nextDelay(), TimeUnit.MILLISECONDS);
+          long delay = nextDelay();
+          if (mode == StatusMode.PUBLICATION && status.getStatus() == Scope.Status.WAITING) {
+            // Overlap the poll interval with the authorized wait. Keep a minimum cadence if
+            // an older server ignores the parameter during a rolling restart.
+            delay = Math.max(0, delay - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+          }
+          scheduler.schedule(this::poll, delay, TimeUnit.MILLISECONDS);
         }
       }
 
@@ -1224,7 +1260,7 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
           return super.cancel(mayInterruptIfRunning);
         } finally {
           // Interrupting the in-flight status wait reports a spurious HTTP failure on the scope.
-          if (awaitFirstStatus) scheduler.shutdown();
+          if (statusMode != StatusMode.DELAYED) scheduler.shutdown();
           else scheduler.shutdownNow();
         }
       }
@@ -2204,16 +2240,24 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
        */
       public <T> CompletableFuture<T> postAsync(
           String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
-        return postJob(false, apiRequest, payload, resultClass, parameters);
+        return postJob(PollingFuture.StatusMode.DELAYED, apiRequest, payload, resultClass, parameters);
       }
 
       /** Only for servers advertising bounded status waits. The job may complete immediately. */
       public <T> CompletableFuture<T> postAsyncWithStatusWait(
           String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
-        return postJob(true, apiRequest, payload, resultClass, parameters);
+        return postJob(PollingFuture.StatusMode.FIRST_WAIT, apiRequest, payload, resultClass, parameters);
       }
 
-      private <T> CompletableFuture<T> postJob(boolean awaitFirstStatus,
+      /** Use only with a server advertising the two-second, state-only publication wait. */
+      public <T> CompletableFuture<T> postAsyncWithPublicationWait(
+          String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
+        var mode = timeoutSeconds > 2
+            ? PollingFuture.StatusMode.PUBLICATION : PollingFuture.StatusMode.DELAYED;
+        return postJob(mode, apiRequest, payload, resultClass, parameters);
+      }
+
+      private <T> CompletableFuture<T> postJob(PollingFuture.StatusMode mode,
           String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
 
         var options = new Options();
@@ -2275,7 +2319,7 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
           if (HttpStatus.valueOf(response.statusCode()).is2xxSuccessful()) {
             var id = Long.parseLong(response.body());
-            return new PollingFuture<>(this, resultClass, id, awaitFirstStatus,
+            return new PollingFuture<>(this, resultClass, id, mode,
                 100, 500, 7, 1000, 5, 1800, -1, 3000);
           } else {
             var log = parseResponse(response.body(), Map.class);

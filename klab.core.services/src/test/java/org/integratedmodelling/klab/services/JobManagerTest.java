@@ -2,6 +2,7 @@ package org.integratedmodelling.klab.services;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -14,9 +15,51 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.integratedmodelling.common.logging.Logging;
 import org.integratedmodelling.klab.api.scope.Scope;
+import org.integratedmodelling.klab.api.services.runtime.objects.JobStatus;
 import org.junit.jupiter.api.Test;
 
 class JobManagerTest {
+  @Test void publicationTimeoutLeavesTheJobAndOtherWaitersIntact() throws Exception {
+    var manager = new JobManager();
+    var task = new CompletableFuture<String>();
+    var id = manager.submit(task, "publication timeout");
+    assertEquals(Scope.Status.EMPTY, manager.awaitPublication(id + 1).getNow(null).getStatus());
+    long started = System.nanoTime();
+    assertEquals(Scope.Status.WAITING,
+        manager.awaitPublication(id).get(5, TimeUnit.SECONDS).getStatus());
+    assertTrue(System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(2));
+    assertFalse(task.isDone());
+    var detached = manager.awaitPublication(id);
+    var waiting = manager.awaitPublication(id);
+    assertTrue(detached.cancel(false));
+    assertFalse(waiting.isDone());
+    task.complete("ready");
+    assertEquals(Scope.Status.FINISHED, waiting.get(5, TimeUnit.SECONDS).getStatus());
+  }
+
+  @Test void publicationNotificationDoesNotRenderFailureDetails() throws Exception {
+    var manager = new JobManager();
+    var task = new CompletableFuture<String>();
+    var id = manager.submit(task, "publication failure");
+    var waiting = manager.awaitPublication(id);
+    var renders = new AtomicInteger();
+    task.completeExceptionally(new IllegalStateException("job detail") {
+      @Override public void printStackTrace(java.io.PrintWriter writer) {
+        renders.incrementAndGet();
+        super.printStackTrace(writer);
+      }
+    });
+    // Completion logs the failure once, independently of status delivery.
+    assertEquals(1, renders.get());
+    var notification = waiting.get(5, TimeUnit.SECONDS);
+    assertEquals(Scope.Status.ABORTED, notification.getStatus());
+    assertNull(notification.getStackTrace());
+    assertNull(manager.awaitPublication(id).getNow(null).getStackTrace());
+    assertEquals(1, renders.get());
+    assertTrue(manager.status(id).getStackTrace().contains("job detail"));
+    assertTrue(manager.statusWhenReady(id).getNow(null).getStackTrace().contains("job detail"));
+  }
+
   @Test void boundedStatusWaitLeavesTheJobAndLaterWaitersIntact() throws Throwable {
     var manager = new JobManager();
     var task = new CompletableFuture<String>();
@@ -38,8 +81,10 @@ class JobManagerTest {
     var task = new CompletableFuture<String>();
     var id = manager.submit(task, "cancel while waiting");
     var waiter = manager.statusWhenReady(id);
+    var publication = manager.awaitPublication(id);
     assertTrue(manager.cancel(id));
     assertEquals(Scope.Status.INTERRUPTED, waiter.get(5, TimeUnit.SECONDS).getStatus());
+    assertEquals(Scope.Status.INTERRUPTED, publication.get(5, TimeUnit.SECONDS).getStatus());
     assertTrue(task.isCancelled());
   }
 
@@ -125,6 +170,7 @@ class JobManagerTest {
       catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
     });
     var worker = new Thread(completion, "job-publication-test");
+    CompletableFuture<JobStatus> publication;
     worker.start();
     try {
       assertTrue(callbackEntered.await(5, TimeUnit.SECONDS), "Completion callback did not start");
@@ -134,11 +180,16 @@ class JobManagerTest {
           manager.statusWhenReady(id).get(5, TimeUnit.SECONDS).getStatus());
       assertThrows(org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException.class,
           () -> manager.getResult(id));
+      publication = manager.awaitPublication(id);
+      assertFalse(publication.isDone());
     } finally {
       releaseCallback.countDown();
       worker.join(5000);
     }
     assertFalse(worker.isAlive(), "Completion callback did not finish");
+    var notification = publication.get(5, TimeUnit.SECONDS);
+    assertEquals(terminal, notification.getStatus());
+    assertNull(notification.getStackTrace());
     assertEquals(terminal, manager.status(id).getStatus());
     if (expectedFailure != null) {
       assertSame(expectedFailure, assertThrows(expectedFailure.getClass(), () -> manager.getResult(id)));

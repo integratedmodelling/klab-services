@@ -74,6 +74,7 @@ public class ResolverService extends BaseService implements Resolver {
   public ServiceStatus status() {
     var status = super.status();
     status.getMetadata().put(Resolver.JOB_STATUS_WAIT_METADATA, true);
+    status.getMetadata().put(Resolver.JOB_PUBLICATION_WAIT_METADATA, true);
     if (PROFILE_PROJECTIONS && projectionCounts != null) {
       var counts = new java.util.TreeMap<String, Long>();
       projectionCounts.forEach((event, count) -> counts.put(event, count.sum()));

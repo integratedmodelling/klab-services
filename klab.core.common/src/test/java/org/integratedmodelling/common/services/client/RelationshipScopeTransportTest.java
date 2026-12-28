@@ -10,12 +10,16 @@ import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.utils.Utils;
 import org.integratedmodelling.klab.api.data.KnowledgeGraph;
+import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.knowledge.Contextualization;
 import org.integratedmodelling.klab.api.knowledge.SemanticType;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.KlabService;
+import org.integratedmodelling.klab.api.services.Resolver;
 import org.integratedmodelling.klab.api.services.resolver.ResolutionConstraint;
 import org.integratedmodelling.klab.api.services.resolver.objects.ResolutionRequest;
 import org.integratedmodelling.klab.api.knowledge.ObservationStrategy;
@@ -62,6 +66,37 @@ class RelationshipScopeTransportTest {
     assertEquals(target.getObservable().getSemantics(), pair.target().getObservable().getSemantics());
     assertNotSame(source, pair.source());
     verify(scope, never()).getDigitalTwin();
+  }
+
+  @Test void resolverNegotiatesWaitsLocallyAndUsesTheScopedClientForEveryMode() throws Exception {
+    var resolver = mock(ResolverClient.class, CALLS_REAL_METHODS);
+    var transport = mock(Utils.Http.Client.class);
+    var scoped = mock(Utils.Http.Client.class);
+    var field = BaseServiceClient.class.getDeclaredField("client");
+    field.setAccessible(true);
+    field.set(resolver, transport);
+    var context = scope(null, null);
+    when(transport.withScope(context)).thenReturn(scoped);
+    var status = mock(KlabService.ServiceStatus.class);
+    doReturn(status).when(resolver).status();
+    var flags = Metadata.create(Resolver.JOB_STATUS_WAIT_METADATA, true);
+    when(status.getMetadata()).thenReturn(flags);
+    var plain = new CompletableFuture<Dataflow>();
+    var initial = new CompletableFuture<Dataflow>();
+    var bounded = new CompletableFuture<Dataflow>();
+    when(scoped.postAsync(anyString(), any(), eq(Dataflow.class))).thenReturn(plain);
+    when(scoped.postAsyncWithStatusWait(anyString(), any(), eq(Dataflow.class))).thenReturn(initial);
+    when(scoped.postAsyncWithPublicationWait(anyString(), any(), eq(Dataflow.class))).thenReturn(bounded);
+    var observed = endpoint(-10);
+    assertSame(plain, resolver.resolve(observed, context));
+    ((ObservableImpl) observed.getObservable()).setDescriptionType(Contextualization.CHARACTERIZATION);
+    assertSame(initial, resolver.resolve(observed, context));
+    flags.put(Resolver.JOB_PUBLICATION_WAIT_METADATA, true);
+    assertSame(bounded, resolver.resolve(observed, context));
+    assertSame(bounded, resolver.resolve(endpoint(-11), context));
+    verify(transport, times(4)).withScope(context);
+    verifyNoMoreInteractions(transport);
+    verify(resolver, never()).capabilities(any());
   }
 
   @Test void committedHeaderScopesKeepTheirExistingPathWithoutSnapshots() {
@@ -128,6 +163,7 @@ class RelationshipScopeTransportTest {
     var http = mock(Utils.Http.Client.class, RETURNS_SELF);
     var resolver = mock(ResolverClient.class, CALLS_REAL_METHODS);
     var reasoner = mock(ReasonerClient.class, CALLS_REAL_METHODS);
+    doReturn(null).when(resolver).status();
     var field = BaseServiceClient.class.getDeclaredField("client"); field.setAccessible(true);
     field.set(resolver, http); field.set(reasoner, http);
     var async = ArgumentCaptor.forClass(ResolutionRequest.class);

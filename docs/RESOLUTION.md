@@ -527,6 +527,27 @@ its consequences. Native graph revisions do not reconstruct that observer inside
 Explicit requests in the same twin wait for the active cycle to drain; causal children inherit
 it and must not queue behind their own parent. Unrelated twins are independent.
 
+For a Resolver advertising `resolver.job.status.publication` in its monitored
+status, the scoped client can request `waitFor=publication` immediately
+after submission. The server waits asynchronously for at most two seconds
+per request. Publication means the result or failure is in the job manager's
+cache. A timeout returns the current state and leaves the job and other
+waiters alone. Time spent waiting counts toward the next polling interval
+on `WAITING`. A server that ignores the option still sees spaced requests.
+An explicit `EMPTY` ends a publication wait with an error. A missing HTTP
+response retains the ordinary retry budget.
+
+Each wait authenticates the full scope, including the focus and selected
+observer. Only the async dispatch of that request shares its authentication.
+The response carries just the state. Retrieval, failure details and cancellation
+each require a fresh authorized request. The server selects the job manager
+from the authenticated scope each time, without caching an observer or a
+visibility decision across requests. Clients with a timeout of two seconds
+or less use ordinary polling. Older Resolvers can still advertise the 300 ms
+first wait for characterization alone. Runtime submissions keep their original
+polling schedule and result synchronization. See the [polling and observer
+measurements](RESOLUTION_PROFILING.md#job-polling-and-observer-reconstruction-28-december-2026).
+
 For a retained cycle advertising `semantic.observableBatch`, Runtime can restore
 the meanings of up to 64 rows from one observation or cohort result in a single
 Reasoner call. The same operation serves detached consequence and configuration

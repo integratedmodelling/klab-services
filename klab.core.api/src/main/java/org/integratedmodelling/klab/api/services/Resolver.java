@@ -15,6 +15,9 @@ public interface Resolver extends KlabService {
   /** The first job status request may wait up to 300 ms for publication of the result. */
   String JOB_STATUS_WAIT_METADATA = "resolver.job.status.await";
 
+  /** Supports repeated, bounded, state-only job publication waits on the authenticated scope. */
+  String JOB_PUBLICATION_WAIT_METADATA = "resolver.job.status.publication";
+
   /**
    * All services publish capabilities and have a call to obtain them.
    *
