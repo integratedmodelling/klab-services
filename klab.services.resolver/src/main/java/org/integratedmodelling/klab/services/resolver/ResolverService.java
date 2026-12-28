@@ -19,12 +19,14 @@ import org.integratedmodelling.klab.api.data.Version;
 import org.integratedmodelling.klab.api.digitaltwin.DigitalTwin;
 import org.integratedmodelling.klab.api.digitaltwin.Scheduler;
 import org.integratedmodelling.klab.api.knowledge.*;
+import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.scale.time.TimeInstant;
 import org.integratedmodelling.klab.api.lang.KlabLanguage;
 import org.integratedmodelling.klab.api.lang.ServiceCall;
 import org.integratedmodelling.klab.api.lang.kim.KimModel;
 import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
+import org.integratedmodelling.klab.api.lang.kim.KimObservable;
 import org.integratedmodelling.klab.api.scope.*;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.Resolver;
@@ -36,6 +38,7 @@ import org.integratedmodelling.klab.api.services.runtime.Dataflow;
 import org.integratedmodelling.klab.api.services.runtime.Notification;
 import org.integratedmodelling.klab.configuration.ServiceConfiguration;
 import org.integratedmodelling.klab.resources.ResourcesKBox;
+import org.integratedmodelling.klab.runtime.language.SourceModelMapper;
 import org.integratedmodelling.klab.services.base.BaseService;
 import org.integratedmodelling.klab.services.configuration.ResolverConfiguration;
 import org.integratedmodelling.klab.utilities.Utils;
@@ -70,6 +73,7 @@ public class ResolverService extends BaseService implements Resolver {
   @Override
   public ServiceStatus status() {
     var status = super.status();
+    status.getMetadata().put(Resolver.JOB_STATUS_WAIT_METADATA, true);
     if (PROFILE_PROJECTIONS && projectionCounts != null) {
       var counts = new java.util.TreeMap<String, Long>();
       projectionCounts.forEach((event, count) -> counts.put(event, count.sum()));
@@ -131,32 +135,17 @@ public class ResolverService extends BaseService implements Resolver {
           ? reasoner.status() : null;
       boolean batchPorts = status != null && status.getMetadata() != null && Boolean.TRUE.equals(
           status.getMetadata().get(Reasoner.MODEL_PORT_BATCH_METADATA));
+      var mapper = new CandidateMapping<>(scope, batchPorts ? reasoner : null, resourceSet, resultClass, ret);
       for (var descriptor : resourceSet.getResults()) {
         if (descriptor.getKnowledgeClass() != KlabAsset.KnowledgeClass.MODEL) continue;
         try {
-          var model = ModelCandidateSources.project(descriptor, scope, (source, prove) -> {
-            countProjection(prove ? "mapping.requestedProof" : "mapping.local");
-            var statement = source.getStatements().stream().filter(KimModel.class::isInstance)
-                .map(KimModel.class::cast).filter(m -> descriptor.getResourceUrn().equals(m.getUrn()))
-                .findFirst().orElseThrow();
-            var reads = prove ? new java.util.HashSet<String>() : null;
-            var projection = org.integratedmodelling.klab.runtime.language.SourceModelMapper.load(
-                statement, source, scope, reads, batchPorts);
-            return new ModelCandidateSources.CandidateProjection(
-                projection, prove && projectionIsAuthorityFree((ContextScope) scope, reads));
-          });
-          model.getMetadata().put(org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE,
-              descriptor.getMetadata().get(org.integratedmodelling.common.knowledge.ModelCandidateSources.SOURCE));
-          model.getMetadata().put(org.integratedmodelling.common.knowledge.ModelCandidateSources.HASH,
-              descriptor.getMetadata().get(org.integratedmodelling.common.knowledge.ModelCandidateSources.HASH));
-          ret.add(resultClass.cast(model));
+          mapper.add(descriptor);
         } catch (RuntimeException invalid) {
-          resourceSet.getNotifications().add(Notification.warning(
-              org.integratedmodelling.common.knowledge.ModelCandidateSources.INCOMPLETE
-                  + ": rejected source snapshot " + descriptor.getResourceUrn()
-                  + " (" + invalid.getClass().getSimpleName() + ")"));
+          mapper.flush();
+          mapper.reject(descriptor, invalid);
         }
       }
+      mapper.flush();
       return ret;
     }
 
@@ -177,6 +166,106 @@ public class ResolverService extends BaseService implements Resolver {
         scope,
         resultClass,
         Pair.of(KlabAsset.KnowledgeClass.NAMESPACE, namespaceTranslator));
+  }
+
+  private record Candidate(ResourceSet.Resource descriptor, ModelCandidateSources.Projection projection,
+      KimModel statement, int portCount) {}
+
+  /** One discovery query only. Proofs remain per model, and every new attempt maps its own
+   * authority-dependent ports. Bound both the request and the number of retained syntax trees. */
+  private final class CandidateMapping<T extends KlabAsset> {
+    private static final int MAX_PORTS = 64;
+    private final Scope scope;
+    private final Reasoner batchActor;
+    private final ResourceSet resources;
+    private final Class<T> type;
+    private final List<T> result;
+    private final List<Candidate> pending = new ArrayList<>();
+    private final List<KimObservable> ports = new ArrayList<>();
+
+    CandidateMapping(Scope scope, Reasoner batchActor, ResourceSet resources, Class<T> type,
+        List<T> result) {
+      this.scope = scope;
+      this.batchActor = batchActor;
+      this.resources = resources;
+      this.type = type;
+      this.result = result;
+    }
+
+    private static KimModel find(KimNamespace source, ResourceSet.Resource descriptor) {
+      return source.getStatements().stream().filter(KimModel.class::isInstance)
+          .map(KimModel.class::cast).filter(m -> descriptor.getResourceUrn().equals(m.getUrn()))
+          .findFirst().orElseThrow();
+    }
+
+    void add(ResourceSet.Resource descriptor) {
+      var projection = ModelCandidateSources.prepare(descriptor, scope);
+      var source = batchActor == null ? null : projection.localSource();
+      var statement = source == null ? null : find(source, descriptor);
+      int count = statement == null ? 0
+          : statement.getObservables().size() + statement.getDependencies().size();
+      var candidate = new Candidate(descriptor, projection, statement, count);
+      if (count == 0 || count > MAX_PORTS) {
+        flush();
+        accept(candidate, null);
+      } else {
+        if (ports.size() + count > MAX_PORTS) flush();
+        pending.add(candidate);
+        ports.addAll(statement.getObservables());
+        ports.addAll(statement.getDependencies());
+      }
+    }
+
+    void flush() {
+      if (pending.isEmpty()) return;
+      List<Observable> projected = null;
+      if (pending.size() > 1) {
+        try {
+          var batch = batchActor.resolveModelPorts(ports, false);
+          if (batch != null && batch.ports().size() == ports.size()) projected = batch.ports();
+        } catch (RuntimeException unavailable) {
+          // Retry individually below. A malformed port must not suppress valid siblings or
+          // turn an unavailable model into an authoritative NO_MODEL answer.
+        }
+      }
+      int offset = 0;
+      for (var candidate : pending) {
+        int end = offset + candidate.portCount();
+        accept(candidate, projected == null ? null : projected.subList(offset, end));
+        offset = end;
+      }
+      pending.clear();
+      ports.clear();
+    }
+
+    private void accept(Candidate candidate, List<Observable> projected) {
+      var descriptor = candidate.descriptor();
+      try {
+        var model = candidate.projection().project((source, prove) -> {
+          countProjection(prove ? "mapping.requestedProof" : "mapping.local");
+          var statement = candidate.statement() == null ? find(source, descriptor) : candidate.statement();
+          var reads = prove ? new HashSet<String>() : null;
+          var mapped = projected == null
+              ? SourceModelMapper.load(statement, source, scope, reads, batchActor != null)
+              : SourceModelMapper.fromPorts(statement, source, projected);
+          return new ModelCandidateSources.CandidateProjection(
+              mapped, prove && projectionIsAuthorityFree((ContextScope) scope, reads));
+        });
+        model.getMetadata().put(ModelCandidateSources.SOURCE,
+            descriptor.getMetadata().get(ModelCandidateSources.SOURCE));
+        model.getMetadata().put(ModelCandidateSources.HASH,
+            descriptor.getMetadata().get(ModelCandidateSources.HASH));
+        result.add(type.cast(model));
+      } catch (RuntimeException invalid) {
+        reject(descriptor, invalid);
+      }
+    }
+
+    void reject(ResourceSet.Resource descriptor, RuntimeException invalid) {
+      resources.getNotifications().add(Notification.warning(
+          ModelCandidateSources.INCOMPLETE + ": rejected source snapshot " + descriptor.getResourceUrn()
+              + " (" + invalid.getClass().getSimpleName() + ")"));
+    }
   }
 
   private void readConfiguration(ServiceStartupOptions options) {
@@ -253,9 +342,9 @@ public class ResolverService extends BaseService implements Resolver {
         () -> {
           var reasoner =
               contextScope.getService(org.integratedmodelling.klab.api.services.Reasoner.class);
-          var capabilities = reasoner == null ? null : reasoner.capabilities(contextScope);
+          var generation = Reasoner.SemanticGeneration.read(reasoner, contextScope);
           var owner =
-              org.integratedmodelling.klab.runtime.ObserverSemanticUse.Owner.of(capabilities);
+              org.integratedmodelling.klab.runtime.ObserverSemanticUse.Owner.fromGeneration(generation);
           try (var observerUse =
               org.integratedmodelling.klab.runtime.ObserverSemanticUse.capture(
                   contextScope, owner)) {
@@ -263,7 +352,7 @@ public class ResolverService extends BaseService implements Resolver {
             var status = reasoner != null && cycle != null && cycle.semanticBinding() != null
                 ? reasoner.status() : null;
             var compiler = new ResolutionCompiler(this,
-                capabilities != null && capabilities.isMatchingResolutionHeadsSupported(),
+                generation != null && generation.matchingResolutionHeadsSupported(),
                 status != null && status.getMetadata() != null && Boolean.TRUE.equals(
                     status.getMetadata().get(org.integratedmodelling.klab.api.services.Reasoner
                         .CANDIDATE_FILTERING_BATCH_METADATA)));
@@ -271,12 +360,12 @@ public class ResolverService extends BaseService implements Resolver {
             if (!ret.isEmpty()) {
               var result = new DataflowCompiler(observation, ret, contextScope).compile();
               result.getNotifications().addAll(compiler.discoveryNotifications());
-              var current = reasoner == null ? null : reasoner.capabilities(contextScope);
+              var current = Reasoner.SemanticGeneration.read(reasoner, contextScope);
               org.integratedmodelling.klab.runtime.ObserverSemanticUse.stamp(
                   result,
                   observerUse.summary(
                       contextScope,
-                      org.integratedmodelling.klab.runtime.ObserverSemanticUse.Owner.of(current)));
+                      org.integratedmodelling.klab.runtime.ObserverSemanticUse.Owner.fromGeneration(current)));
               return result;
             }
 

@@ -29,10 +29,15 @@ class CapabilitiesPublicationTest {
     field(fixture.reasoner(), "candidateRuntime", runtime);
     var owned = mock(Extensions.ComponentDescriptor.class);
     var previous = mock(Extensions.ComponentDescriptor.class);
+    var otherVersion = mock(Extensions.ComponentDescriptor.class);
     var builtin = mock(Extensions.ComponentDescriptor.class);
     when(owned.id()).thenReturn("authority"); when(previous.id()).thenReturn("authority");
+    when(owned.version()).thenReturn(new Version("1.0.0"));
+    when(previous.version()).thenReturn(new Version("1.0.0"));
+    when(otherVersion.id()).thenReturn("authority");
+    when(otherVersion.version()).thenReturn(new Version("2.0.0"));
     when(builtin.id()).thenReturn("builtin");
-    when(fixture.registry().getInstalledComponents(any())).thenReturn(List.of(builtin, previous));
+    when(fixture.registry().getInstalledComponents(any())).thenReturn(List.of(builtin, previous, otherVersion));
     var publication = SemanticCapabilitiesSnapshot.capture(1, "worldview-id", "imod", true, List.of(binding()), null);
     when(runtime.metadata()).thenReturn(new AcceptedSemanticRuntime.Metadata(1, publication, List.of(owned)));
     when(runtime.status()).thenReturn(new CandidatePublicationCoordinator.Status(
@@ -40,7 +45,7 @@ class CapabilitiesPublicationTest {
         CandidatePublicationCoordinator.LogicalStatus.VALID,
         Map.of("biology", HASH), Map.of("biology", HASH), List.of(), List.of()));
     var capabilities = fixture.reasoner().capabilities(mock(Scope.class));
-    assertEquals(List.of(builtin, owned), capabilities.getComponents());
+    assertEquals(List.of(builtin, otherVersion, owned), capabilities.getComponents());
     assertEquals(1, capabilities.getKnowledgeRevision());
     assertEquals(1, capabilities.getAuthorityBindings().size());
     verify(runtime, atLeastOnce()).status();

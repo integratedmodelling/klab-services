@@ -1074,8 +1074,16 @@ A remote registration must match the owning transaction and its visibility.
 A rollback issues no receipt. Changes to membership, stored data or scheduling
 invalidate dependent results. Publishing another derived quality with only
 a bookkeeping change to the parent's child count preserves earlier maps.
-Once a complete plain observation wins, Runtime skips a receipt lookup for
-another input that cannot improve on its observer preference.
+An arithmetic expression can create a protected native input with the
+same semantics as the original observation. For a plain lookup, Runtime
+considers ordinary candidates first, preserving graph order within each
+group. Equal coverage and observer preference therefore keep the original
+observation ID even if the graph returns the protected input first.
+A complete protected answer can still beat a partial ordinary answer,
+and a more specific observer can still win. Once a complete plain
+observation wins, Runtime skips a receipt lookup for inputs that cannot
+improve its observer preference. Explicit value inputs, member requests
+and expression results always require their own valid receipts.
 An unchanged native leaf can survive a new
 cutoff when its observation is still current. Losing the receipt through
 eviction or a Runtime restart forces fresh resolution. A changed Reasoner

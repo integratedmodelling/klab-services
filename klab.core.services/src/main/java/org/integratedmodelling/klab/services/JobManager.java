@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -22,7 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public class JobManager {
 
   private record Job(
-      CompletableFuture<?> task, Runnable cancellation, AtomicBoolean cancellationRequested) {}
+      CompletableFuture<?> task, Runnable cancellation, AtomicBoolean cancellationRequested,
+      CompletableFuture<Void> published) {}
 
   private final Map<Long, Job> jobs = new ConcurrentHashMap<>();
   private final Cache<Long, Pair<Object, Throwable>> results =
@@ -44,7 +46,7 @@ public class JobManager {
   /** Submit a job with an explicit cancellation action for wrapped or transformed futures. */
   public Long submit(CompletableFuture<?> task, String description, Runnable cancellation) {
     var ret = nextId.incrementAndGet();
-    var job = new Job(task, cancellation, new AtomicBoolean());
+    var job = new Job(task, cancellation, new AtomicBoolean(), new CompletableFuture<>());
     jobs.put(ret, job);
     task.whenComplete(
         (result, failure) -> {
@@ -55,6 +57,7 @@ public class JobManager {
           // Result delivery is independent of logging, whose writers may themselves fail.
           results.put(ret, Pair.of(result, storedFailure));
           jobs.remove(ret, job);
+          job.published().complete(null);
           if (storedFailure instanceof CancellationException || task.isCancelled()) {
             Logging.INSTANCE.info("Job " + description + " was cancelled");
           } else if (storedFailure != null) {
@@ -76,10 +79,24 @@ public class JobManager {
     return "completed; application outcome is reported in the result";
   }
 
+  /** Wait at most one initial polling interval. Never time out the job or its shared signal. */
+  public CompletableFuture<JobStatus> statusWhenReady(long id) {
+    var job = jobs.get(id);
+    if (job == null || job.cancellationRequested().get()) {
+      return CompletableFuture.completedFuture(status(id));
+    }
+    // anyOf detaches a timed-out waiter even if the underlying job never completes.
+    var timeout = new CompletableFuture<Void>().completeOnTimeout(null, 300, TimeUnit.MILLISECONDS);
+    return CompletableFuture.anyOf(job.published(), timeout).thenApply(ignored -> status(id));
+  }
+
   public JobStatus status(long id) {
 
     var ret = new JobStatus();
 
+    // Publication inserts the result before removing the active job. Read in reverse order
+    // so a timeout racing with publication cannot miss both entries.
+    var job = jobs.get(id);
     var result = results.getIfPresent(id);
     if (result != null) {
       if (result.getSecond() instanceof CancellationException) {
@@ -96,7 +113,6 @@ public class JobManager {
       return ret;
     }
 
-    var job = jobs.get(id);
     if (job != null) {
       if (job.cancellationRequested().get()) {
         ret.setStatus(Scope.Status.INTERRUPTED);

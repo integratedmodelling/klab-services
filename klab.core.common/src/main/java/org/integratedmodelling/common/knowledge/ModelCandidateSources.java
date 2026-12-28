@@ -126,24 +126,27 @@ public final class ModelCandidateSources {
   /** Cache only an unadmitted projection; every consumer receives its own detached model. */
   public static Model project(
       ResourceSet.Resource descriptor, Scope scope, Function<KimNamespace, Model> mapping) {
-    return project(descriptor, scope,
-        (source, prove) -> new CandidateProjection(mapping.apply(source), false), false);
+    return prepare(descriptor, scope, false).project(
+        (source, prove) -> new CandidateProjection(mapping.apply(source), false));
   }
 
   public static Model project(
       ResourceSet.Resource descriptor, Scope scope,
       BiFunction<KimNamespace, Boolean, CandidateProjection> mapping) {
-    return project(descriptor, scope, mapping, true);
+    return prepare(descriptor, scope).project(mapping);
   }
 
-  private static Model project(
-      ResourceSet.Resource descriptor, Scope scope,
-      BiFunction<KimNamespace, Boolean, CandidateProjection> mapping, boolean share) {
+  /** Inspect cache eligibility before combining adjacent local port lookups within one attempt. */
+  public static Projection prepare(ResourceSet.Resource descriptor, Scope scope) {
+    return prepare(descriptor, scope, true);
+  }
+
+  private static Projection prepare(ResourceSet.Resource descriptor, Scope scope, boolean share) {
     var session = SESSION.get();
     if (session == null || !(scope instanceof ContextScope context)
         || context.getResolutionCycleBinding() == null
         || context.getResolutionCycleBinding().semanticBinding() == null)
-      return mapping.apply(read(descriptor), false).model();
+      return new Projection(read(descriptor), null, null, null, null);
     var hash = Objects.toString(descriptor.getMetadata().get(HASH), null);
     var sharedKey = share && session.shared != null && hash != null
         && descriptor.getMetadata().get(SOURCE) instanceof String text
@@ -154,27 +157,58 @@ public final class ModelCandidateSources {
     // A hit matches the exact source bytes and descriptor identity validated on insertion.
     var shared = sharedKey == null ? null : session.shared.projections.getIfPresent(sharedKey);
     if (shared != null && shared.encoded() != null)
-      return Utils.Json.parseObject(shared.encoded(), Model.class);
+      return new Projection(null, session, null, null, shared.encoded());
     var source = read(descriptor);
     Object caller = scope instanceof org.integratedmodelling.klab.api.scope.UserScope user
         && user.getUser() != null ? user.getUser() : scope;
     var key = new ProjectionKey(scope.getService(org.integratedmodelling.klab.api.services.Reasoner.class),
         caller, context.getResolutionCycleBinding(), descriptor.getServiceId(),
         hash, descriptor.getResourceUrn());
-    var encoded = session.projections.computeIfAbsent(key, ignored -> {
-      var projection = mapping.apply(source, sharedKey != null && shared == null);
-      if (!(projection.model() instanceof ModelImpl concrete))
-        throw new IllegalArgumentException("Candidate projection must be a detached model bean");
-      // Runtime scales carry local caches; only the equivalent portable geometry belongs here.
-      if (concrete.getCoverage() != null)
-        concrete.setCoverage(org.integratedmodelling.klab.api.geometry.Geometry.forTransport(concrete.getCoverage()));
-      var json = Utils.Json.asString(concrete);
-      if (sharedKey != null && shared == null)
-        session.shared.projections.asMap().putIfAbsent(
-            sharedKey, new SharedProjection(projection.reusable() ? json : null));
-      return json;
-    });
-    return Utils.Json.parseObject(encoded, Model.class);
+    return new Projection(source, session, key, shared == null ? sharedKey : null,
+        session.projections.get(key));
+  }
+
+  /** Short-lived projection bound to the current supplier session. */
+  public static final class Projection {
+    private final KimNamespace source;
+    private final Session session;
+    private final ProjectionKey key;
+    private final SharedProjectionKey proofKey;
+    private final String cached;
+
+    private Projection(KimNamespace source, Session session, ProjectionKey key,
+        SharedProjectionKey proofKey, String cached) {
+      this.source = source;
+      this.session = session;
+      this.key = key;
+      this.proofKey = proofKey;
+      this.cached = cached;
+    }
+
+    /** Hits need no mapping. First-use proofs must keep each model's exact read set. */
+    public KimNamespace localSource() {
+      return cached == null && proofKey == null ? source : null;
+    }
+
+    public Model project(BiFunction<KimNamespace, Boolean, CandidateProjection> mapping) {
+      if (session == null) return mapping.apply(source, false).model();
+      if (session != SESSION.get()) throw new IllegalStateException("Candidate session changed");
+      if (cached != null) return Utils.Json.parseObject(cached, Model.class);
+      var encoded = session.projections.computeIfAbsent(key, ignored -> {
+        var projection = mapping.apply(source, proofKey != null);
+        if (!(projection.model() instanceof ModelImpl concrete))
+          throw new IllegalArgumentException("Candidate projection must be a detached model bean");
+        // Runtime scales carry local caches; only the equivalent portable geometry belongs here.
+        if (concrete.getCoverage() != null)
+          concrete.setCoverage(org.integratedmodelling.klab.api.geometry.Geometry.forTransport(concrete.getCoverage()));
+        var json = Utils.Json.asString(concrete);
+        if (proofKey != null)
+          session.shared.projections.asMap().putIfAbsent(
+              proofKey, new SharedProjection(projection.reusable() ? json : null));
+        return json;
+      });
+      return Utils.Json.parseObject(encoded, Model.class);
+    }
   }
 
   /** Inputs must already be filtered by the supplier's authenticated project READ permissions. */

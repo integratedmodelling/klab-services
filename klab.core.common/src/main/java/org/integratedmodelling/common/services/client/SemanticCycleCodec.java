@@ -15,9 +15,17 @@ import org.integratedmodelling.klab.api.services.Reasoner;
 public final class SemanticCycleCodec {
   private SemanticCycleCodec() {}
 
-  /** Capability and authority reads use caller permissions independently of the observer. */
+  /**
+   * Observable construction and base substantial lookup replay supplied semantics and
+   * operations. SemanticsBuilder obtains Resources from the pinned actor and reads any
+   * explicit observer from the request.
+   * Carrying a member focus here makes the Reasoner fetch its graph record from Runtime for
+   * every build. Keep the authenticated context and lease, as for capability and authority reads.
+   */
   public static boolean usesPerspective(Method method) {
     return !method.getName().equals("capabilities") && !method.getName().equals("matchAuthorityIdentities")
+        && !method.getName().equals("semanticGeneration")
+        && !method.getName().equals("buildObservable") && !method.getName().equals("baseSubstantialType")
         && (method.getName().equals("validateDocument")
             || Arrays.stream(method.getParameterTypes()).anyMatch(Scope.class::isAssignableFrom));
   }
@@ -28,12 +36,17 @@ public final class SemanticCycleCodec {
           "resolveObservable",
           "resolveModelPorts",
           "qualifyObject",
+          "prepareAttributions",
+          "classificationMatch",
+          "classifiedPredicates",
+          "satisfiableSpecialization",
           "matchAuthorityIdentities",
           "entailsAttributedPredicate",
           "declareObservable",
           "buildConcept",
           "buildObservable",
           "capabilities",
+          "semanticGeneration",
           "semanticRefinementGeneration",
           "semanticDependencies",
           "validateDocument",
@@ -150,6 +163,13 @@ public final class SemanticCycleCodec {
         .findFirst()
         .orElseThrow(
             () -> new SecurityException("Operation is not allowed in a retained semantic cycle"));
+  }
+
+  /** The v1 response preserves arity. Only the binding map of match is an output parameter. */
+  public static List<String> outputArguments(Method method, Object[] arguments) {
+    if (method.getName().equals("match") && arguments.length == 3)
+      return List.of("null", "null", encode(arguments[2], method.getGenericParameterTypes()[2]));
+    return Collections.nCopies(arguments.length, "null");
   }
 
   public static String encode(Object value, Type type) {

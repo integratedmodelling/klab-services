@@ -17,6 +17,32 @@ import org.integratedmodelling.klab.api.scope.Scope;
 import org.junit.jupiter.api.Test;
 
 class JobManagerTest {
+  @Test void boundedStatusWaitLeavesTheJobAndLaterWaitersIntact() throws Throwable {
+    var manager = new JobManager();
+    var task = new CompletableFuture<String>();
+    var id = manager.submit(task, "wait for publication");
+    assertEquals(Scope.Status.EMPTY, manager.statusWhenReady(id + 1).getNow(null).getStatus());
+    assertEquals(Scope.Status.WAITING,
+        manager.statusWhenReady(id).get(5, TimeUnit.SECONDS).getStatus());
+    assertFalse(task.isDone());
+    var waiter = manager.statusWhenReady(id);
+    assertFalse(waiter.isDone());
+    task.complete("ready");
+    assertEquals(Scope.Status.FINISHED, waiter.get(5, TimeUnit.SECONDS).getStatus());
+    assertEquals("\"ready\"", manager.getResult(id));
+    assertEquals(Scope.Status.FINISHED, manager.statusWhenReady(id).getNow(null).getStatus());
+  }
+
+  @Test void waitingForStatusDoesNotInterfereWithCancellation() throws Exception {
+    var manager = new JobManager();
+    var task = new CompletableFuture<String>();
+    var id = manager.submit(task, "cancel while waiting");
+    var waiter = manager.statusWhenReady(id);
+    assertTrue(manager.cancel(id));
+    assertEquals(Scope.Status.INTERRUPTED, waiter.get(5, TimeUnit.SECONDS).getStatus());
+    assertTrue(task.isCancelled());
+  }
+
   @Test void loggingFailureCannotPreventPublicationOfAnyCompletionEnvelope() throws Throwable {
     var logging = Logging.INSTANCE;
     var originalInfo = logging.getInfoWriter();
@@ -104,6 +130,8 @@ class JobManagerTest {
       assertTrue(callbackEntered.await(5, TimeUnit.SECONDS), "Completion callback did not start");
       assertTrue(task.isDone());
       assertEquals(Scope.Status.WAITING, manager.status(id).getStatus());
+      assertEquals(Scope.Status.WAITING,
+          manager.statusWhenReady(id).get(5, TimeUnit.SECONDS).getStatus());
       assertThrows(org.integratedmodelling.klab.api.exceptions.KlabResourceAccessException.class,
           () -> manager.getResult(id));
     } finally {

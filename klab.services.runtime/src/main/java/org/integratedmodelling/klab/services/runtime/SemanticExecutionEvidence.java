@@ -317,12 +317,11 @@ final class SemanticExecutionEvidence {
 
     private void pin(ServiceContextScope scope) {
       var reasoner = scope.getService(Reasoner.class);
-      var capabilities = reasoner == null ? null : reasoner.capabilities(scope);
-      if (!(capabilities instanceof Reasoner.Capabilities semantic)) {
+      var current = Active.read(reasoner, scope);
+      if (current == null) {
         unknown();
         return;
       }
-      var current = Active.capture(semantic);
       if (admittedActive == null) admittedActive = current;
       else if (!admittedActive.equals(current)) unknown();
     }
@@ -843,39 +842,36 @@ final class SemanticExecutionEvidence {
       pin(scope);
       observerInputs(scope);
       var reasoner = scope.getService(Reasoner.class);
-      var caps = reasoner == null ? null : reasoner.capabilities(scope);
+      var before = Active.read(reasoner, scope);
       SemanticDependencyWitness witness = null;
       trace(
           "finishCapabilities",
           diagnostic(
               "available",
-              caps instanceof Reasoner.Capabilities,
+              before != null,
               "active",
-              caps instanceof Reasoner.Capabilities current ? Active.capture(current) : null,
+              before,
               "admittedActive",
               admittedActive,
               "alreadyComplete",
               complete));
-      if (complete
-          && caps instanceof Reasoner.Capabilities semantic
-          && SemanticContentFingerprint.scoped(semantic.getSemanticContentFingerprint())) {
+      if (complete && before != null && SemanticContentFingerprint.scoped(before.base())) {
         var request =
             new SemanticDependencyRequest(
-                semantic.getServiceId(),
-                semantic.getKnowledgeRevision(),
-                semantic.getSemanticContentFingerprint(),
+                before.serviceId(),
+                before.revision(),
+                before.base(),
                 List.copyOf(terms));
-        var before = Active.capture(semantic);
         if (!before.equals(admittedActive)) unknown();
         if (complete) {
           witness = reasoner.semanticDependencies(request, scope);
           trace(
               "reasonerAnswer",
               diagnostic("request", request, "witness", witness, "activeBefore", before));
-          var after = reasoner.capabilities(scope);
-          if (!(after instanceof Reasoner.Capabilities current)
-              || !admittedActive.equals(Active.capture(current))
-              || !before.equals(Active.capture(current))
+          var after = Active.read(reasoner, scope);
+          if (after == null
+              || !admittedActive.equals(after)
+              || !before.equals(after)
               || !answers(request, witness)) {
             unknown();
             witness = null;
@@ -1107,15 +1103,14 @@ final class SemanticExecutionEvidence {
     LAST_VERIFICATION.set(diagnostic("gate", "proof-present-complete-witness", "proof", proof));
     if (proof == null || !proof.complete() || proof.witness() == null) return false;
     var reasoner = scope.getService(Reasoner.class);
-    var caps = reasoner == null ? null : reasoner.capabilities(scope);
-    LAST_VERIFICATION.set(
-        diagnostic("gate", "capabilities", "available", caps instanceof Reasoner.Capabilities));
-    if (!(caps instanceof Reasoner.Capabilities semantic)) return false;
+    var before = Active.read(reasoner, scope);
+    LAST_VERIFICATION.set(diagnostic("gate", "capabilities", "available", before != null));
+    if (before == null) return false;
     var request =
         new SemanticDependencyRequest(
-            semantic.getServiceId(),
-            semantic.getKnowledgeRevision(),
-            semantic.getSemanticContentFingerprint(),
+            before.serviceId(),
+            before.revision(),
+            before.base(),
             proof.obligations());
     LAST_VERIFICATION.set(
         diagnostic(
@@ -1126,9 +1121,8 @@ final class SemanticExecutionEvidence {
             "actual",
             proof.witness().inputHash()));
     if (!Objects.equals(request.inputHash(), proof.witness().inputHash())) return false;
-    var before = Active.capture(semantic);
     var actual = reasoner.semanticDependencies(request, scope);
-    var after = reasoner.capabilities(scope);
+    var after = Active.read(reasoner, scope);
     LAST_VERIFICATION.set(
         diagnostic(
             "gate",
@@ -1138,7 +1132,7 @@ final class SemanticExecutionEvidence {
             "before",
             before,
             "after",
-            after instanceof Reasoner.Capabilities current ? Active.capture(current) : null,
+            after,
             "actual",
             actual,
             "previous",
@@ -1147,19 +1141,20 @@ final class SemanticExecutionEvidence {
             answers(request, actual),
             "sameProof",
             sameProof(proof.witness(), actual)));
-    return after instanceof Reasoner.Capabilities current
-        && before.equals(Active.capture(current))
+    return after != null
+        && before.equals(after)
         && answers(request, actual)
         && sameProof(proof.witness(), actual);
   }
 
   private record Active(String serviceId, long revision, String base, String session) {
-    static Active capture(Reasoner.Capabilities caps) {
-      return new Active(
-          caps.getServiceId(),
-          caps.getKnowledgeRevision(),
-          caps.getSemanticContentFingerprint(),
-          caps.getSemanticSessionId());
+    static Active read(Reasoner reasoner, ServiceContextScope scope) {
+      var generation = Reasoner.SemanticGeneration.read(reasoner, scope);
+      return generation == null ? null : new Active(
+          generation.serviceId(),
+          generation.knowledgeRevision(),
+          generation.semanticContentFingerprint(),
+          generation.semanticSessionId());
     }
   }
 

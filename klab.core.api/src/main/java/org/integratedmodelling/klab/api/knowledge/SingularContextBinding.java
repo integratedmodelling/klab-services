@@ -99,12 +99,12 @@ public record SingularContextBinding(long contextId, String contextUrn, String c
   private Observation requireContext(ContextScope scope, boolean spatial) {
     var actual = requireIdentity(scope, spatial);
     var reasoner = scope.getService(Reasoner.class);
-    var capabilities = reasoner == null ? null : reasoner.capabilities(scope);
-    if (!(capabilities instanceof Reasoner.Capabilities semantic)
-        || reasonerId == null || !Objects.equals(reasonerId, semantic.getServiceId())
-        || knowledgeRevision < 0 || knowledgeRevision != semantic.getKnowledgeRevision()
-        || !Objects.equals(semanticFingerprint, semantic.getSemanticContentFingerprint())
-        || !Objects.equals(semanticSessionId, semantic.getSemanticSessionId()))
+    var semantic = Reasoner.SemanticGeneration.read(reasoner, scope);
+    if (semantic == null
+        || reasonerId == null || !Objects.equals(reasonerId, semantic.serviceId())
+        || knowledgeRevision < 0 || knowledgeRevision != semantic.knowledgeRevision()
+        || !Objects.equals(semanticFingerprint, semantic.semanticContentFingerprint())
+        || !Objects.equals(semanticSessionId, semantic.semanticSessionId()))
       throw new IllegalStateException("Singular binding semantic revision is unavailable or changed");
     return actual;
   }

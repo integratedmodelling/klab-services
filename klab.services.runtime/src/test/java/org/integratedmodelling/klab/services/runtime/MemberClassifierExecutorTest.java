@@ -158,6 +158,29 @@ class MemberClassifierExecutorTest {
     assertEquals(1, f.classifier.calls.get());
   }
 
+  @Test void advertisedChecksUseOneCallOnEachSideOfTheLocalClassifier() throws Exception {
+    var f = new Fixture();
+    var status = mock(org.integratedmodelling.klab.api.services.KlabService.ServiceStatus.class);
+    when(status.getMetadata()).thenReturn(org.integratedmodelling.klab.api.data.Metadata.create(
+        Reasoner.MEMBER_CLASSIFICATION_METADATA, true));
+    when(f.reasoner.status()).thenReturn(status);
+    var binding = new org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding(
+        "semantic-cycle-v1", "reasoner", "session", 1, "content", "lease");
+    when(f.scope.getResolutionCycleBinding()).thenReturn(
+        new org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycleBinding(
+            1, "cycle", "context", "runtime", false, binding));
+    when(f.reasoner.classifiedPredicates(f.member.getObservable(), f.predicate))
+        .thenReturn(List.of(), List.of(f.result));
+    when(f.reasoner.satisfiableSpecialization(f.result, f.predicate)).thenReturn(true);
+    assertEquals(1, f.run(f.executor()).size());
+    assertTrue(f.run(f.executor()).isEmpty());
+    assertEquals(1, f.classifier.calls.get());
+    verify(f.reasoner, times(2)).classifiedPredicates(f.member.getObservable(), f.predicate);
+    verify(f.reasoner).satisfiableSpecialization(f.result, f.predicate);
+    verify(f.reasoner, never()).directRoles(any());
+    verify(f.reasoner, never()).directTraits(any());
+  }
+
   @Test void differentConcreteClassInTheSameLexicalFamilyIsAlreadyKnown() throws Exception {
     var f = new Fixture();
     var family=mock(Concept.class);
@@ -309,16 +332,17 @@ class MemberClassifierExecutorTest {
       var method = loader.loadClass("org.integratedmodelling.generators.library.RandomContextualizers")
           .getMethod("generateConcept", Observable.class, ServiceCall.class, Scope.class);
       assertTrue(MemberClassifierExecutor.supports(method));
-      var f = new Fixture(); when(f.reasoner.closure(f.predicate)).thenReturn(Set.of(f.result));
+      var f = new Fixture(); when(f.reasoner.authoredClosure(f.predicate)).thenReturn(Set.of(f.result));
       assertSame(f.result, f.run(new MemberClassifierExecutor(f.actuator, method, null, f.scope)).getFirst().predicate());
       verify(f.observable).builder(f.memberScope);
-      verify(f.reasoner, never()).closure(f.observable);
-      when(f.reasoner.closure(f.predicate)).thenReturn(Set.of());
+      verify(f.reasoner).authoredClosure(f.predicate);
+      verify(f.reasoner, never()).closure(any());
+      when(f.reasoner.authoredClosure(f.predicate)).thenReturn(Set.of());
       assertThrows(IllegalStateException.class, () -> f.run(new MemberClassifierExecutor(f.actuator, method, null, f.scope)));
       f.optionalDependency();
       assertTrue(f.run(new MemberClassifierExecutor(f.actuator, method, null, f.scope)).isEmpty());
       when(f.predicate.isAbstract()).thenReturn(false);
-      when(f.reasoner.closure(f.predicate)).thenReturn(Set.of(f.predicate));
+      when(f.reasoner.authoredClosure(f.predicate)).thenReturn(Set.of(f.predicate));
       assertSame(f.predicate, f.run(new MemberClassifierExecutor(f.actuator, method, null, f.scope))
           .getFirst().predicate());
     }

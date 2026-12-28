@@ -20,6 +20,11 @@ public final class ObserverSemanticUse {
       return value==null?null:new Owner(value.getServiceId(),value.getKnowledgeRevision(),
           value.getSemanticContentFingerprint(),value.getSemanticSessionId());
     }
+
+    public static Owner fromGeneration(Reasoner.SemanticGeneration value) {
+      return value == null ? null : new Owner(value.serviceId(), value.knowledgeRevision(),
+          value.semanticContentFingerprint(), value.semanticSessionId());
+    }
   }
   public record Input(long id,String urn,String meaning,String types,String geometry) {}
   public record Summary(String version,String scope,Input observer,Owner owner,

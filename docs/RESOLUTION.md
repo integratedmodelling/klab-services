@@ -305,6 +305,29 @@ satisfiable results and stages attribution on those same identities. New attribu
 CHARACTERIZATION; actual characterization records CHARACTERIZED effects, while a legitimate
 no-model decision records resolution without an invented execution effect.
 
+When the retained Reasoner advertises `semantic.memberClassification`, Runtime asks for
+the current traits and roles in the classifier's lexical family in one operation. It
+checks the classifier's return value against the retained actor after invocation. Final
+selection independently checks each member's required families and predicate conjunction.
+An unknown family still requires classification. A known value outside the requested
+selection is a completed classification.
+
+With `semantic.attributionBatch`, Runtime sends ordered semantic inputs for independent
+members together. Member identity, geometry, event, observation versions and rollback
+remain local to the transaction. Every newly staged predicate still gets its own child
+characterization request. See the [request counts and compatibility rules](RESOLUTION_PROFILING.md#member-characterization-and-attribution-28-december-2026).
+
+For a bound cycle advertising `semantic.generationProjection`, the classifier, selection
+and singular context bindings, execution evidence, model admission, reference reuse and
+Resolver read the retained actor's generation through `Reasoner.SemanticGeneration.read`.
+Reference reuse still passes the live revision to the semantic distance check.
+The service ID, knowledge revision, semantic fingerprint and session identify the owner.
+The matching-heads flag controls discovery. Local status advertises protocol support only.
+Each read still checks the authenticated owner and lease, including both sides of
+dependency verification.
+Older services and unbound clients keep the full capabilities path.
+See the [generation measurements](RESOLUTION_PROFILING.md#reasoner-generation-checks-28-december-2026).
+
 UPDATE actuators carry `effect = SEMANTIC_UPDATE`, `operationObservable`, contextualization,
 requested support and typed `COHORT_MEMBERS` or `OBSERVATION` bindings. They do not allocate
 directive observations, value storage or independent scheduler entries. Required ordinary

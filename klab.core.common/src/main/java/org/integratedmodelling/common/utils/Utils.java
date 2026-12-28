@@ -1057,6 +1057,7 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
       private final ScheduledExecutorService scheduler =
           Executors.newSingleThreadScheduledExecutor();
       private final Class<T> resultClass;
+      private final boolean awaitFirstStatus;
       private int noResponseCount = 0;
       private final long id;
       private int[] stages;
@@ -1123,10 +1124,16 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
        *     phase is finished.
        */
       public PollingFuture(Client client, Class<T> resultClass, long id, int... waitStages) {
+        this(client, resultClass, id, false, waitStages);
+      }
+
+      PollingFuture(Client client, Class<T> resultClass, long id, boolean awaitFirstStatus,
+          int... waitStages) {
         // start polling
         this.id = id;
         this.client = client;
         this.resultClass = resultClass;
+        this.awaitFirstStatus = awaitFirstStatus;
         if (waitStages != null && waitStages.length > 1) {
           int stage = 0;
           stages = new int[waitStages.length / 2];
@@ -1137,7 +1144,8 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
             stage++;
           }
         }
-        scheduler.schedule(this::poll, 300, TimeUnit.MILLISECONDS);
+        scheduler.schedule(() -> pollStatus(awaitFirstStatus), awaitFirstStatus ? 0 : 300,
+            TimeUnit.MILLISECONDS);
       }
 
       @Override
@@ -1153,13 +1161,20 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
       }
 
       public void poll() {
+        pollStatus(false);
+      }
+
+      private void pollStatus(boolean awaitPublication) {
         if (isDone()) {
           scheduler.shutdownNow();
           return;
         }
         // if not done, reschedule, else complete. If exception (remote or local), complete
         // exceptionally.
-        var status = client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id);
+        var status = awaitPublication
+            ? client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id, "await", true)
+            : client.get(ServicesAPI.JOBS.STATUS, JobStatus.class, "id", id);
+        if (isDone()) return;
         //        Logging.INSTANCE.info("Polling for job status: " + status);
         if (status == null) {
           if (noResponseCount == 3) {
@@ -1208,7 +1223,9 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
         try {
           return super.cancel(mayInterruptIfRunning);
         } finally {
-          scheduler.shutdownNow();
+          // Interrupting the in-flight status wait reports a spurious HTTP failure on the scope.
+          if (awaitFirstStatus) scheduler.shutdown();
+          else scheduler.shutdownNow();
         }
       }
 
@@ -2187,6 +2204,17 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
        */
       public <T> CompletableFuture<T> postAsync(
           String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
+        return postJob(false, apiRequest, payload, resultClass, parameters);
+      }
+
+      /** Only for servers advertising bounded status waits. The job may complete immediately. */
+      public <T> CompletableFuture<T> postAsyncWithStatusWait(
+          String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
+        return postJob(true, apiRequest, payload, resultClass, parameters);
+      }
+
+      private <T> CompletableFuture<T> postJob(boolean awaitFirstStatus,
+          String apiRequest, Object payload, Class<T> resultClass, Object... parameters) {
 
         var options = new Options();
         var params = makeKeyMap(options, parameters);
@@ -2247,7 +2275,8 @@ public class Utils extends org.integratedmodelling.klab.api.utils.Utils {
 
           if (HttpStatus.valueOf(response.statusCode()).is2xxSuccessful()) {
             var id = Long.parseLong(response.body());
-            return new PollingFuture<>(this, resultClass, id, 100, 500, 7, 1000, 5, 1800, -1, 3000);
+            return new PollingFuture<>(this, resultClass, id, awaitFirstStatus,
+                100, 500, 7, 1000, 5, 1800, -1, 3000);
           } else {
             var log = parseResponse(response.body(), Map.class);
             Logging.INSTANCE.error(

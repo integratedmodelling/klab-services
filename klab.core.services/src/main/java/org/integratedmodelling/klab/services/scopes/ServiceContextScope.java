@@ -1590,17 +1590,29 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     }
 
     visibleMatches.addAll(query.run(this));
+    if (visibleMatches.isEmpty()) return null;
     if (!SemanticType.isDependent(observation.getObservable().getSemantics().getType()))
-      return visibleMatches.isEmpty() ? null : visibleMatches.getFirst();
+      return visibleMatches.getFirst();
     Observation complete = null, partial = null;
     int completePreference = Integer.MAX_VALUE, partialPreference = Integer.MAX_VALUE;
     double partialCoverage = -1;
-    for (var candidate : visibleMatches) {
-      if (requiresValueReceipt(observation, candidate)) {
-        // A complete first match wins ties. Only a specific observer could improve a
-        // complete absolute match. Avoid a catalog read just to reject a later input.
+    boolean receiptRequired = requiresValueReceipt(observation);
+    int originalSize = visibleMatches.size();
+    for (int i = 0; i < visibleMatches.size(); i++) {
+      var candidate = visibleMatches.get(i);
+      boolean deferred = i >= originalSize;
+      if (deferred || receiptRequired || protectedValue(candidate)) {
+        // Only a specific observer can improve a complete absolute match.
         if (complete != null && (completePreference == 0
             || candidate.getObservable().getObserverSemantics() == null)) continue;
+        // A value expression may create a second native input with identical semantics.
+        // Check ordinary results first regardless of graph element order.
+        // Queue protected candidates once, preserving order within each group. This avoids
+        // a receipt lookup when an equally suitable ordinary answer already covers the query.
+        if (!receiptRequired && !deferred && originalSize > 1) {
+          visibleMatches.add(candidate);
+          continue;
+        }
         if (!(digitalTwin instanceof org.integratedmodelling.klab.runtime.ValueResultReuse owner)
             || !owner.currentValue(observation, candidate, this)) continue;
       }
@@ -1636,12 +1648,15 @@ public class ServiceContextScope extends ServiceSessionScope implements ContextS
     return complete != null ? complete : partial;
   }
 
-  private boolean requiresValueReceipt(Observation request, Observation candidate) {
+  private boolean requiresValueReceipt(Observation request) {
     return request.getObservable().getValueExpression() != null
         || isValueMemberRequest()
         || request.getMetadata() != null
-            && request.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST)
-        || candidate.getObservable().getValueExpression() != null
+            && request.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.INPUT_REQUEST);
+  }
+
+  private static boolean protectedValue(Observation candidate) {
+    return candidate.getObservable().getValueExpression() != null
         || candidate.getMetadata() != null
             && candidate.getMetadata().containsKey(org.integratedmodelling.klab.api.knowledge.ValueOperatorPlan.PROTECTED);
   }

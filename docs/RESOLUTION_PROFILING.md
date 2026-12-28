@@ -94,7 +94,7 @@ Choose the smallest check that exercises the changed behavior through its normal
 
 | Change | Check | What to compare |
 | --- | --- | --- |
-| Reasoning, model mapping, member selection, submission or shared transport | Run the fixed 13-member selection against the reference and candidate distributions. Add a focused counter assertion when it can catch the same regression in the module tests. | Match the geometry digest and all four assertions. The reference did 55 characterizations, 69 `NO_MODEL` jobs, one resolved job and 440 mapping calls per trial. Explain increases in calls per unit of work even if the trial gets faster. |
+| Reasoning, model mapping, member selection, submission or shared transport | Run the fixed 13-member selection against the reference and candidate distributions. Add a focused counter assertion when it can catch the same regression in the module tests. | Match the geometry digest and all four assertions. The historical reference did 55 characterizations, 69 `NO_MODEL` jobs, one resolved job and 440 mapping calls per trial. The [December 28 catalog](#member-characterization-and-attribution-28-december-2026) has nine candidates per child and needs 55 batched mapping requests for 495 candidates. Explain increases in calls per unit of work even if the trial gets faster. |
 | Publication, validation, fingerprints, authority providers or startup | Seed valid records, restart the same build with the same authorized inputs, validate again, then change one private source and repeat it. Exercise a genuine ontology edit when candidate construction changes. | Count full static visits, durable hits and provider bootstraps separately from executable admissions. An unchanged publication produced zero synthetic one-model visits. A changed dependency must invalidate the affected proof. Record cold and warm costs separately. |
 | Metadata or serialization | Exercise the actual client and provider with the representative project. | Check the returned information, permission checks, response bytes and number of requests. Project-manifest and worldview-header responses should omit ontology statements on providers supporting the projection. |
 | Cross-service or broad changes, release candidates, and periodic checks of the integrated branch | Run the canonical VXII suite with its original sources. | Compare all action outcomes and assertions, then per-action time, generated members or characterization children, and Resolver job outcomes. The November 26 reference passed 28 actions and 143 assertions. Random instantiators make a single full-suite time a poor merge threshold. |
@@ -120,6 +120,477 @@ and `AuthorityBootstrapTest` already exercise publication, restart and provider 
 A nightly canonical suite on a dedicated authenticated stack can catch interactions outside
 those tests. Retain each suite report and its counts with the deployed revision and fixture hashes
 so a regression can be traced back to the change that introduced it.
+
+### Reasoner generation checks, 28 December 2026
+
+The [fixed selection](#member-characterization-and-attribution-28-december-2026)
+still needed 410 live generation checks after batching member work. The
+same checks appeared in the previous warm trace, in a mixed deployment
+with new clients and the previous Reasoner, and in both traces with the
+new Reasoner. Group synchronous POSTs to the Reasoner by their calling
+method, ignoring the generation helper itself.
+
+| Caller | Checks per selection |
+| --- | ---: |
+| Execution evidence collection, including finalization | 147 |
+| Execution evidence verification | 68 |
+| Member classifier | 83 |
+| Selection binding capture and validation | 25 |
+| Recording the collective's revision | 1 |
+| Resolver owner capture and final check | 71 |
+| Model validation snapshots | 15 |
+| **Total** | **410** |
+
+Runtime accounts for 322 reads and Resolver for 88, including two of the
+selection binding validations. Each compact request reenters the retained
+actor with its authenticated scope and lease. The actor applies the same
+readiness check and portable service, revision and session as full discovery.
+An unreadable actor cannot supply a fingerprint even if the client still
+holds a binding. The response omits permissions, components, authority
+bindings, transport schemata and worldview commitment. The feature bit
+for matching resolution heads does not participate in owner equality.
+
+Scope and lease errors propagate. There is no retry against a different
+actor. A missing support flag or an unbound scope uses ordinary capabilities,
+preserving client cache invalidation. The model validation session keeps
+its existing memoization and publication still rechecks the live generation.
+Discovery and consumers of worldview and authority details retain full
+capabilities. No generation answer is cached across checks.
+
+#### Transport measurement
+
+Use the [same temporary probe](#measured-request-counts) and count
+`capabilities` and `semanticGeneration` separately. The values below
+include serialized request and response bodies, excluding HTTP headers.
+
+| Per selection | Previous Reasoner | Updated Reasoner |
+| --- | ---: | ---: |
+| Full capabilities / projected checks | 410 / 0 | 0 / 410 |
+| Request bytes | 260,760 | 263,220 |
+| Response bytes | 3,536,660 | 138,990 |
+| Combined bytes | 3,797,420 | 402,210 |
+
+The longer operation name adds six request bytes per check. The response
+falls from 8,626 to 339 bytes, a 96.1% reduction. Combined traffic for
+the checks falls 89.4%. Across all 2,921 measured POSTs the earlier warm
+trace carried 13,661,592 bytes and the second updated trace carried
+10,266,382 bytes, down 24.9%. Background validation overlapped the
+traced runs after restart, so use separate untraced runs for timing.
+
+#### Generation timing and equality checks
+
+We repeated the fixed selection with the same accepted Reasoner and
+Resources after document validation settled. Each series restarted
+Resolver and Runtime with the indicated client, enabled characterization
+profiling, and excluded the first fresh context. No HTTP recorder ran.
+
+| Client | Warm-up (s) | Three fresh contexts (s) | Warm median (s) |
+| --- | ---: | --- | ---: |
+| Previous | 61.148 | 40.731, 42.270, 37.966 | 40.731 |
+| Generation projection | 49.638 | 41.951, 39.252, 38.085 | **39.252** |
+| Previous, repeated | 49.959 | 41.164, 42.821, 37.060 | 41.164 |
+
+The observed reduction against the two controls was 3.6–4.6%. The
+ranges overlap. The earlier 33.391 s reference was faster than all three
+series. The 17.6% increase relative to it triggered the repeated control.
+Even the previous client was slower across preparation, mapping and
+the rest of selection. The test did not isolate the cause of the absolute
+timing shift. No slow semantic operations were logged during the three
+series. The hierarchy counters were unchanged. Each series recorded 2,448
+local mappings, 40 proof requests, 40 authority proofs and 280 shared
+sessions. All 12 contexts retained the same geometry digest, four passing
+assertions, 55 child characterizations, 55 mapping requests, 69 `NO_MODEL`
+jobs and one resolved job.
+
+To isolate the request cost, a separate temporary client called both
+methods at every checkpoint, alternating the order within each process.
+Measure each call through decoding with `System.nanoTime()`, project the
+full result to the same five fields and fail on any difference. Each
+context made 205 pairs in each order. All 1,640 pairs across four contexts
+agreed, including the warm-up. In 1,230 warm pairs, the compact call
+finished faster 976 times. The median paired saving was 0.624 ms
+(0.728 ms with full first and 0.539 ms with compact first). The warm
+median sum over 410 calls decreased from 3.110 to 2.851 s, or 8.3%.
+This directly measured saving is about 0.26 s per selection. Other
+variation in end-to-end time cannot be attributed to the projection.
+Neither the comparison client nor the recorder ships with the change.
+
+#### Scalar identity and final verification
+
+The first canonical run passed 39 of 40 actions. In `scalar_values`,
+both expressions and the repeated expression had the expected values
+and identities. A subsequent plain Elevation submission returned a
+different ID. Resolver performed the same four jobs as in the passing
+reference. Runtime could choose a protected native arithmetic input
+before an equally eligible plain observation. The graph's element order
+does not encode that preference. Four isolated runs on the predecessor
+passed, but reversing the two candidates in `ValueInputLookupTest`
+reproduced the wrong ID on the predecessor binaries.
+
+Runtime now considers protected inputs after ordinary candidates for a
+plain request. The ordered lookup uses the existing local candidate list
+and can defer each protected candidate once. It adds no graph queries.
+The protected-first test went from one receipt check and the wrong ID
+to zero checks and the original ID. The other order still costs zero.
+An explicit input, a more specific observer and protected-only matches
+still undergo their receipt checks. See [value reuse](VALUE_OPERATORS.md).
+
+We repeated the fixed selection on the same actor after the suite. All
+three series retained the geometry, assertions, job and projection counts
+above and added no hierarchy work.
+
+| Client after the suite | Warm-up (s) | Three fresh contexts (s) | Median (s) |
+| --- | ---: | --- | ---: |
+| Generation projection and ordered lookup | 59.873 | 45.946, 44.279, 41.491 | 44.279 |
+| Previous client | 56.056 | 50.684, 39.395, 39.075 | 39.395 |
+| Projection with early exit on an empty lookup | 49.195 | 49.792, 39.851, 36.633 | 39.851 |
+
+The last comparison reverses the earlier timing order by 1.2%. These
+samples do not demonstrate a repeatable wall-clock gain. The paired
+request cost and measured byte reductions are the reproducible benefits.
+
+The first 35 focused classes passed 435 tests, including mixed
+protocol support, identity and readiness changes, publication races,
+semantic evidence, receipt reuse, observer preference, storage and
+rollback. The component publication fixture now supplies versions for
+its replacement descriptors and checks that another version survives.
+Both builds failed on its previous unversioned mock and passed with
+the corrected fixture.
+
+After restarting all four services on the same build with profiling off,
+the catalog contained 38 staging namespaces and the canonical testcase
+hash still began `0d4b5a06535d`. All six fresh contexts running the
+original `scalar_values` action passed all 11 assertions. The full
+suite then passed 40 actions and 228 assertions, including the three
+rollback controls. Those controls accounted for the only three logged
+errors. All 78 scope lookup warnings followed release.
+
+The suite took 757.658 s versus 630.753 s before the generation change.
+Resolved and deferred jobs stayed at 88 and four. The 347 `NO_MODEL`
+jobs included 20 more than the earlier run. The stream test added nine,
+namespace resolution had four fewer, and the remaining difference came
+from actions with different numbers of generated Regions. The suite
+added 30 incremental classifications and zero full classifications.
+
+The deterministic four-family action also slowed from 20.036 to 31.579 s
+in these individual runs. The main Resolver attempt took 6.799 versus
+8.301 s, with 137 semantic calls and seven model queries in both.
+Elapsed time after the last child Resolver result rose from 7.448 to
+12.342 s. Those intervals include Runtime, test assertions and cleanup.
+
+We isolated that action and repeated the staged suite on the same
+accepted actor. Each client change restarted only Runtime and Resolver
+and excluded one warm-up per workload. The earlier full-suite action
+times above and these isolated warm medians measure different conditions.
+
+| Workload and client | Warm-up (s) | Three fresh contexts (s) | Median (s) |
+| --- | ---: | --- | ---: |
+| Deterministic action, previous | 40.372 | 23.499, 22.979, 22.145 | 22.979 |
+| Deterministic action, projection | 31.584 | 21.877, 19.566, 20.424 | 20.424 |
+| Distributed suite, projection after canonical | 197.325 | 158.164, 147.958, 148.782 | 148.782 |
+| Distributed suite, previous | 193.855 | 149.945, 154.015, 161.250 | 154.015 |
+| Distributed suite, projection repeated | 182.520 | 169.271, 187.280, 159.560 | 169.271 |
+
+All isolated selections passed eight assertions with nine `NO_MODEL`
+jobs and one resolution. The warm runs again made 137 semantic calls
+and seven model queries in their main Resolver attempt. Each distributed
+run passed nine actions and 86 assertions with 72 resolved jobs and
+46 `NO_MODEL` jobs. Both twelve-month Erosion cases retained member
+identity, changing values and process provenance. No distributed run
+logged a service error or a scope warning before release.
+
+The earlier 125.983 s distributed median triggered the comparison.
+The two projection medians bracketed the contemporary 154.015 s control.
+On the last repeat, `changed_constraints` rose from 35.298 to 45.135 s
+with seven `NO_MODEL` jobs and 18 resolutions. Under normal settings
+Resolver logs attempt timings only above one second, so summing the
+logged semantic calls alone overcounts the difference between builds.
+
+#### Distributed generation checks
+
+We recorded synchronous Reasoner requests from Runtime and Resolver
+inside each k.Actors action, including calls below the logging threshold.
+The previous client and the first projection made exactly 1,639 requests
+each in `changed_constraints`, including 475 generation checks. Counts
+matched for every operation when grouping both generation methods together.
+Combined request and response bytes fell from 8,955,192 to 5,071,403.
+
+Across all nine actions, the first projection left 35 full capabilities
+reads. Runtime requested the live revision 26 times for semantic distance
+checks on reused references. The other nine reads compared the full owner
+tuple for a singular member context. Both now use the same projection
+when the cycle supports it. Neither the existing context witness nor the
+cycle header substitutes for a live response.
+
+| Nine-action trace | Previous | First projection | With reference and context reads |
+| --- | ---: | ---: | ---: |
+| Full capabilities / projected checks | 1,429 / 0 | 35 / 1,394 | 0 / 1,429 |
+| Generation request bytes | 908,844 | 917,208 | 917,418 |
+| Generation response bytes | 12,326,554 | 774,476 | 484,431 |
+| All measured Reasoner POSTs | 7,353 | 7,355 | 7,369 |
+| All measured request and response bytes | 31,673,309 | 20,128,596 | 19,855,790 |
+
+Generation checks carried 89.4% fewer bytes overall. Total measured
+Reasoner traffic fell 37.3%. The final `changed_constraints` trace
+carried 5,021,717 bytes across the same 1,639 calls. All three traces
+passed 86 assertions with 72 resolved jobs and 46 `NO_MODEL` jobs.
+
+Two other operations varied. `resolveModelPorts` ran 173, 177 and 185
+times. Resolver consumes an unordered resource set. A candidate needing
+an individual proof can split a batch of otherwise adjacent ports.
+The same three model sizes appeared together, in pairs and singly
+even within the previous run. Subtracting the repeated framing (626
+request and 75 response bytes per batch) leaves 1,019,256 bytes in all
+three traces. The extra twelve requests account for 8,412 bytes.
+
+`resolveObservable` ran 2,273, 2,271 and 2,277 times. The net differences
+were restores from Runtime graph queries, each with a 654-byte request
+and 1,249-byte response. The final four extra restores occurred in
+`distributed_elevation`. Their size, timing and restriction to contexts
+with an explicit observer implicate observer reconstruction during job
+polling. For example, the collective Region job grew from 1.946 to
+3.081 s in the recorded runs. The graph reads started about 330 ms
+after the first generation check, then recurred every 550–590 ms,
+adding two reads. This is an inference because the probe excludes
+the status GETs. Neither operation changed the number of generation
+checks per action.
+
+The expanded focused run passed 456 tests in 36 classes. A matching pin
+still failed validation when the live service ID, revision, fingerprint
+or session changed or when the response was missing. Both singular
+context checks together made twelve compact reads and no full reads.
+
+We removed the recorder, restarted Runtime and Resolver and repeated
+both workloads against the same accepted Reasoner. No classification
+or hierarchy invalidation occurred during either series.
+
+| Final client | Warm-up (s) | Three fresh contexts (s) | Median (s) | Previous median (s) |
+| --- | ---: | --- | ---: | ---: |
+| Deterministic action | 40.173 | 27.991, 22.782, 22.261 | 22.782 | 22.979 |
+| Distributed suite | 164.602 | 176.887, 157.116, 157.445 | 157.445 | 154.015 |
+
+All four selections passed eight assertions each. Each warm run recorded
+137 semantic calls and seven model queries per main attempt. All four
+distributed runs passed 86 assertions each with unchanged job outcomes,
+including both twelve-month cases. The distributed warm median was 2.2%
+above the contemporary control and 25.0% above the earlier 125.983 s
+result. The smaller responses save transport and decoding work, but the
+selection and suite timings do not establish an end-to-end speedup.
+
+The final canonical run passed all 40 actions and 228 assertions in
+625.894 s against 630.753 s on the previous client. The rollback controls
+again accounted for all three logged errors, and all 78 scope warnings
+followed release. There were eight incremental classifications and no
+full rebuilds. Resolver still completed 88 resolutions and four deferred
+jobs. The variable workloads produced 386 instead of 327 `NO_MODEL`
+jobs, including 52 more in `stream_relationships`, five fewer in
+`ns_resolution` and a net twelve more in the Region actions. Treat
+these suite times as a correctness check under varying load. The
+deterministic four-family action kept its 137 semantic calls, seven
+model queries and nine `NO_MODEL` jobs.
+
+### Member characterization and attribution, 28 December 2026
+
+The fixed selection has 13 members, four families and 55 characterization
+jobs. The cost of the same proof checks was multiplied by individual
+service calls. This measurement starts from the [hierarchy changes](#reasoner-hierarchy-invalidation-28-december-2026)
+on distribution `202612271221` and IMOD `1cfedfe`. The control's hierarchy
+counters stayed unchanged throughout all four observations.
+
+#### Work within a retained cycle
+
+* **Mapping.** Resolver groups adjacent candidate outputs and dependencies
+  into up to 64 ordered ports per request within one discovery query.
+  Split the response at the original model boundaries. Session hits
+  retain their detached copies. A first-use authority proof still gets
+  one model's exact reads. Oversized models use the ordinary path.
+  A thrown or truncated group falls back to individual mapping so that
+  invalid sources keep their diagnostics and valid siblings remain usable.
+* **Classification and selection.** The actor checks one member's direct
+  traits, roles and specialization together. It reevaluates that member
+  after each relevant change. The local contextualizer still runs against
+  its member scope. The returned concept must be concrete locally and
+  after rebinding its URN on the actor. A final selection checks every
+  required family before testing the requested conjunction. An invalid
+  attribution still fails even if another value in the family matches.
+* **Attribution.** Runtime captures the input under the transaction lock.
+  The actor processes up to 32 independent members in order outside that
+  lock. Every observable build and satisfiability test still runs. Failed
+  or incomplete groups abort the attempt. Runtime rechecks the captured
+  inputs before staging any result. Repeated members within the same
+  update and custom builders keep the sequential path. The status flags
+  are read from the client monitor. Missing support or a missing semantic
+  binding keeps the scalar path.
+* **Transport.** `buildObservable` and `baseSubstantialType` use the
+  actor's Resources service and their explicit semantic arguments.
+  Sending the implicit graph focus and observer caused additional
+  callbacks from Reasoner to Runtime. These two calls now carry the
+  authenticated owner, context and lease without reconstructing the
+  graph perspective. Explicit observer operands remain in the request.
+  Observer-dependent calls still prepare their perspective. The v1 response
+  retains its arity with JSON `null` in input-only slots. Only the third
+  argument of `match` returns the updated map.
+
+No member results, admission decisions or negative answers are shared
+between members. Each observation keeps all 55 child commits, including
+the legitimate `NO_MODEL` results.
+
+#### Measured request counts
+
+For the trace, a temporary local probe at the synchronous JSON POST in
+`Utils.Http.Client` recorded the operation, application stack, elapsed
+send time, request body length and response byte count. Restrict to
+Runtime and Resolver calls to the local Reasoner within each k.Actors
+report's start and end times. These counts exclude headers, GETs,
+other POST implementations and callbacks in the reverse direction.
+They include the test harness. No call recorder ships with the change.
+
+The warm runs after one warm-up had identical counts within each build.
+The table splits those calls by caller. Test rows use the inspector or
+fixture frame in the first nine application frames. The last row includes
+generation checks, graph restoration and other calls outside the groups.
+
+| Synchronous POSTs per selection | Before | After |
+| --- | ---: | ---: |
+| Model-port requests across the entire observation | 622 | 78 |
+| Classifier checks around local invocation | 311 | 111 |
+| Selection checks | 918 | 33 |
+| Staging attributions | 547 | 4 |
+| Building child characterization observables | 55 | 55 |
+| Test inspector and native fixtures | 997 | 997 |
+| All other measured requests | 1,643 | 1,643 |
+| **Total** | **5,093** | **2,921** |
+| Request bytes | 10,643,240 | 7,379,776 |
+| Response bytes | 10,606,490 | 6,281,816 |
+
+This removes 42.6% of measured POSTs and 35.7% of body bytes. Within
+the characterization phase alone, 55 queries still considered nine
+models each. They needed 55 port requests instead of 495. Across four
+trials the counters remained 2,448 local mappings, 40 proof requests,
+40 authority proofs and 280 shared sessions. Every trial passed four
+assertions and retained the grid digest, 69 `NO_MODEL` jobs and one
+resolved job. Median summed child mapping time fell from 7.686 to
+2.137 s. Median summed child preparation fell from 2.980 to 1.457 s.
+
+With tracing, warm wall times were 184.420, 117.306 and 94.902 s before
+and 79.412, 62.680 and 84.281 s after. The starting stack was already
+published. The revised stack ran after restarting all four services and
+overlapped background document validation. Host load also varied. Use
+the counts for attribution and separate measurements for untraced time.
+
+#### Waiting for child jobs
+
+The original client waited 300 ms before the first status GET. With 55
+sequential jobs, that placed a 16.5 s floor on the sum of child waits.
+Reducing mapping time did little to lower this floor. Across the first
+two untraced series, median summed mapping fell from 4.163 to 1.445 s
+while the median summed time in the Resolver client changed from 18.913
+to 18.897 s. The mapping times are inside those waits.
+
+For `CHARACTERIZATION` only, a monitored Resolver advertising
+`resolver.job.status.await` accepts the first status GET immediately
+with `await=true`. The user scope's job manager signals publication after
+the result or failure enters the result cache. A completed task alone
+cannot authorize retrieval. The HTTP response waits asynchronously for
+up to 300 ms. The caller's authentication survives the async dispatch
+in a request attribute and expires with the request. Each timeout is
+private to the waiting request. It leaves the task and other waiters
+alone. Further polls use the usual backoff. Clients without the flag
+keep their initial delay. The job ID, cancellation and result GET are
+unchanged.
+
+#### Selection timings without the HTTP recorder
+
+The three series used the same accepted Reasoner and Resources, with
+publication settled. Restart Resolver and Runtime for each series, with
+characterization profiling enabled on both. The control used their
+predecessor binaries against the updated Reasoner. This keeps the server
+and its hierarchy warm across the comparison. It also gives the control
+the smaller semantic responses, so the timings isolate the additional
+changes in the clients and Resolver. The measurements used local classpath
+overlays on distribution `202612271221`.
+
+| Fixed 13-member selection | Warm-up | Three fresh contexts (s) | Warm median | Sum of child Resolver waits, median |
+| --- | ---: | --- | ---: | ---: |
+| Previous Resolver and Runtime | 122.943 s | 69.464, 59.414, 57.815 | 59.414 s | 18.913 s |
+| Batched semantic calls and lean construction | 56.135 s | 49.381, 46.870, 46.589 | 46.870 s | 18.897 s |
+| Also await first status | 45.115 s | 36.892, 33.391, 32.978 | **33.391 s** | **5.372 s** |
+
+The warm median decreased by 26.023 s (43.8%). All 220 child calls
+in the last series returned in 79–268 ms including submission and
+retrieval, below the first retry interval. There were no HTTP failures.
+An earlier experimental build lost authentication on async redispatch
+and returned 403 before retrying. It was corrected and excluded.
+
+All three series passed four assertions per context with geometry
+digest `9ec3891ab3177a17e28180e7a9970774a97e00b489a9a81e62bd27076ba39438`,
+55 child characterizations, 69 `NO_MODEL` jobs and one resolved job.
+The final projection and authority counts matched the traced series.
+There were no additional hierarchy drops or classifications. The
+[historical 37.783 s reference](#deployed-measurements) used a smaller
+catalog and different profiling flags.
+
+#### Focused verification
+
+`CandidatePortBatchTest` verifies 990 ordered synthetic ports over 55
+queries including distinct first-use proofs, partial failures and cache
+isolation. `AttributionBatchTest` exercises 13 members in four families.
+It retains 52 builds, 52 satisfiability checks and 312 pairwise tests
+while reducing transport calls from 520 to four. It also checks a
+failed second group, repeated member composition and concurrent edits.
+`ObservableConstructionTransportTest` retains all 55 explicit observer
+operands with no implicit graph perspective. `SemanticCycleFacadeTest`
+and `AcceptedSemanticCycleTest` check typed results, scope ownership and
+actor rebinding. Run `MemberClassifierExecutorTest` with
+`-Dclassifier.generator.source=<path to RandomContextualizers.java>`
+to include the sibling generator's authored vocabulary closure.
+`JobManagerTest` holds publication open after the task finishes.
+`PollingFutureTest` checks the single status and retrieval requests,
+timeouts and cancellation during a wait. `JobStatusSecurityTest` runs
+the production filter chain for both dispatches and an anonymous request.
+
+#### Integrated verification of the member changes
+
+The combined run passed all 226 focused tests in 18 classes. For the live
+checks we withdrew the temporary selection namespace, confirmed 38 staging
+namespaces and the original testcase hash (`0d4b5a06535d…`), then ran with
+normal service settings. The comparison uses the [preceding hierarchy
+build](#integrated-verification-with-profiling-disabled).
+
+| Canonical VXII suite | Previous | With member changes |
+| --- | ---: | ---: |
+| Actions / assertions passed | 40 / 228 | 40 / 228 |
+| Elapsed | 868.617 s | 630.753 s |
+| Resolved / deferred / `NO_MODEL` jobs | 88 / 4 / 322 | 88 / 4 / 327 |
+| Deterministic four-family action | 30.155 s | 20.036 s |
+| Top-level semantic calls / model queries in that action | 137 / 7 | 137 / 7 |
+| `NO_MODEL` jobs in that action | 9 | 9 |
+
+These are single runs. Every action took less time, although generated
+work varied. The stream test added 14 junctions and three connections,
+namespace resolution added six freshwater regions, and the other changed
+actions had a net decrease of 18 jobs. Each of those actions had a
+different number of generated bare Regions. Each suite recorded only
+the three expected rollback errors and 78 scope lookup warnings, all
+after release. The revised run incurred 170 flushes and 28 incremental
+classifications for 89 new names in 1.295 s, with no full reconstruction.
+
+All four runs of the staged distributed suite passed nine actions and
+86 assertions each. Every run had 72 resolved jobs, 46 `NO_MODEL` jobs
+and no service errors. All 70 scope lookup warnings followed release.
+The first run took 152.927 s. Warm times were 129.465, 125.127 and
+125.983 s, median **125.983 s**, down from 164.510 s. Both twelve-month
+Erosion cases retained the selected member's quality identity, changing
+values and process provenance, without repeating initial measurement.
+The four runs together added three incremental classifications and no
+full classifications.
+
+This traced selection still contained 410 `capabilities` calls
+to Reasoner (322 from Runtime and 88 from Resolver), with 3,536,660
+response bytes. These include generation checks around classifier
+invocation and verification of inherited execution evidence. The
+[generation projection](#reasoner-generation-checks-28-december-2026)
+keeps those checkpoints.
 
 ### Reasoner hierarchy invalidation, 28 December 2026
 

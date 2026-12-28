@@ -35,6 +35,15 @@ public interface Reasoner extends KlabService {
   /** Status signal for resolving a source model's ordered ports in the retained actor. */
   String MODEL_PORT_BATCH_METADATA = "semantic.modelPortBatch";
 
+  /** Status signal for ordered classification attribution in a retained semantic cycle. */
+  String ATTRIBUTION_BATCH_METADATA = "semantic.attributionBatch";
+
+  /** The retained actor can inspect one member's classification in one request. */
+  String MEMBER_CLASSIFICATION_METADATA = "semantic.memberClassification";
+
+  /** The retained actor can answer a live generation check without its full capability catalog. */
+  String SEMANTIC_GENERATION_METADATA = "semantic.generationProjection";
+
   /** In-process refinements within one accepted publication, or -1 when unavailable. */
   default long semanticRefinementGeneration() {
     return -1;
@@ -194,6 +203,47 @@ public interface Reasoner extends KlabService {
   Capabilities capabilities(Scope scope);
 
   /**
+   * Generation fields used for admission and execution checks. The matching-heads flag is a
+   * Resolver feature, separate from the four fields that identify the semantic owner.
+   * A null fingerprint has the same meaning as in {@link Capabilities}.
+   */
+  record SemanticGeneration(
+      String serviceId, long knowledgeRevision, String semanticContentFingerprint,
+      String semanticSessionId, boolean matchingResolutionHeadsSupported) {
+
+    public static SemanticGeneration from(Capabilities capabilities) {
+      return capabilities == null ? null : new SemanticGeneration(
+          capabilities.getServiceId(), capabilities.getKnowledgeRevision(),
+          capabilities.getSemanticContentFingerprint(), capabilities.getSemanticSessionId(),
+          capabilities.isMatchingResolutionHeadsSupported());
+    }
+
+    /**
+     * Read once at each checkpoint. The local monitor only negotiates wire support. Unbound
+     * clients still refresh their revision-dependent caches through the capabilities call.
+     */
+    public static SemanticGeneration read(Reasoner reasoner, Scope scope) {
+      if (reasoner == null) return null;
+      if (scope instanceof ContextScope context) {
+        var binding = context.getResolutionCycleBinding();
+        if (binding != null && binding.semanticBinding() != null) {
+          var status = reasoner.status();
+          if (status != null && status.getMetadata() != null
+              && Boolean.TRUE.equals(status.getMetadata().get(SEMANTIC_GENERATION_METADATA))) {
+            return reasoner.semanticGeneration(scope);
+          }
+        }
+      }
+      return from(reasoner.capabilities(scope));
+    }
+  }
+
+  /** Live projection within the caller's retained semantic cycle. Never infer it from the pin. */
+  default SemanticGeneration semanticGeneration(Scope scope) {
+    return SemanticGeneration.from(capabilities(scope));
+  }
+
+  /**
    * @param definition
    * @return
    */
@@ -207,6 +257,24 @@ public interface Reasoner extends KlabService {
 
   /** Qualified member meaning and the concrete predicates newly supplied by its source. */
   record QualifiedObject(Observable observable, List<Concept> added) {}
+
+  /** Check family completeness and the final predicate conjunction on this exact member. */
+  default MemberClassification classificationMatch(
+      Observable member, List<Concept> families, List<Concept> requested) {
+    return MemberClassification.evaluate(this, member, families, requested);
+  }
+
+  /** Inspect existing direct traits and roles before invoking a member classifier. */
+  default List<Concept> classifiedPredicates(Observable member, Concept family) {
+    return MemberClassification.existing(this, member, family);
+  }
+
+  /** Check the classifier's concrete result against the retained actor after invocation. */
+  default boolean satisfiableSpecialization(Concept value, Concept boundary) {
+    // The actor rebinds the supplied URN. Its current flags may differ from the caller's copy.
+    return MemberClassification.concretePredicate(value) && satisfiable(value)
+        && (java.util.Objects.equals(value.getUrn(), boundary.getUrn()) || is(value, boundary));
+  }
 
   /** Resolve and check one object's source declarations together in its semantic cycle. */
   default QualifiedObject qualifyObject(Observable base, List<String> declarations, ContextScope scope) {
@@ -243,6 +311,47 @@ public interface Reasoner extends KlabService {
 
   private boolean carriesObjectPredicate(Observable meaning, Concept predicate) {
     return predicate.is(SemanticType.ROLE) ? hasRole(meaning, predicate) : hasTrait(meaning, predicate);
+  }
+
+  /** Semantic inputs only. Member identity, support and transaction guards stay in Runtime. */
+  record AttributionInput(
+      Observable before, List<Concept> families, Concept family, Concept predicate) {
+    public AttributionInput {
+      families = List.copyOf(families);
+    }
+
+    /** Same checks for scalar clients and ordered batches on the retained actor. */
+    public Observable prepare(Reasoner reasoner, ContextScope scope) {
+      for (var previous : families)
+        if (java.util.Objects.equals(previous.getUrn(), family.getUrn())
+            || reasoner.is(previous, family)
+            || reasoner.is(family, previous)
+            || reasoner.is(predicate, previous))
+          throw new IllegalStateException("Repeated classification in the same predicate family");
+      var existing = new java.util.ArrayList<>(reasoner.directTraits(before));
+      existing.addAll(reasoner.directRoles(before));
+      for (var direct : existing)
+        if (java.util.Objects.equals(direct.getUrn(), family.getUrn()) || reasoner.is(direct, family))
+          throw new IllegalStateException("Member is already classified in this predicate family");
+      var builder = before.builder(scope);
+      if (predicate.is(SemanticType.ROLE)) builder.withRole(predicate);
+      else if (predicate.is(SemanticType.PREDICATE)) builder.withTrait(predicate);
+      else throw new IllegalArgumentException("Classification result is neither trait nor role");
+      var after = builder.buildObservable();
+      if (after == null || !reasoner.satisfiable(after.getSemantics()))
+        throw new IllegalArgumentException("Inconsistent attributed observable");
+      return after;
+    }
+  }
+
+  /**
+   * Prepare independent members in request order under the same retained actor and perspective.
+   * An earlier build may refine the actor. Run all checks for every member, including duplicates.
+   */
+  default List<Observable> prepareAttributions(List<AttributionInput> requests, ContextScope scope) {
+    var results = new java.util.ArrayList<Observable>(requests.size());
+    for (var request : requests) results.add(request.prepare(this, scope));
+    return results;
   }
 
   /** Port values in declaration order and, when requested, the semantic reads they made. */

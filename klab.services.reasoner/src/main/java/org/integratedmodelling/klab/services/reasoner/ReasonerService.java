@@ -767,6 +767,32 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
   }
 
   @Override
+  public MemberClassification classificationMatch(
+      Observable member, List<Concept> families, List<Concept> requested) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("classificationMatch",
+          new Class<?>[] {Observable.class, List.class, List.class},
+          new Object[] {member, families, requested});
+    return Reasoner.super.classificationMatch(member, families, requested);
+  }
+
+  @Override
+  public List<Concept> classifiedPredicates(Observable member, Concept family) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("classifiedPredicates",
+          new Class<?>[] {Observable.class, Concept.class}, new Object[] {member, family});
+    return Reasoner.super.classifiedPredicates(member, family);
+  }
+
+  @Override
+  public boolean satisfiableSpecialization(Concept value, Concept boundary) {
+    if (candidateRuntime != null && !semanticOnly)
+      return candidateRuntime.invoke("satisfiableSpecialization",
+          new Class<?>[] {Concept.class, Concept.class}, new Object[] {value, boundary});
+    return Reasoner.super.satisfiableSpecialization(value, boundary);
+  }
+
+  @Override
   public QualifiedObject qualifyObject(Observable base, List<String> declarations, ContextScope scope) {
     if (candidateRuntime != null && !semanticOnly)
       return candidateRuntime.invoke("qualifyObject",
@@ -2237,6 +2263,9 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
     ret.getMetadata().put(Reasoner.CANDIDATE_FILTERING_BATCH_METADATA, true);
     ret.getMetadata().put(Reasoner.RETAINED_REFINEMENT_METADATA, true);
     ret.getMetadata().put(Reasoner.MODEL_PORT_BATCH_METADATA, true);
+    ret.getMetadata().put(Reasoner.ATTRIBUTION_BATCH_METADATA, true);
+    ret.getMetadata().put(Reasoner.MEMBER_CLASSIFICATION_METADATA, true);
+    ret.getMetadata().put(Reasoner.SEMANTIC_GENERATION_METADATA, true);
     if (candidateRuntime != null && !semanticOnly) {
       var status = candidateRuntime.status();
       ret.getMetadata().put(Reasoner.ACTIVE_SEMANTIC_CYCLES_METADATA, candidateRuntime.activeCycleCount());
@@ -3607,9 +3636,26 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
 
   @Override
   public Capabilities capabilities(Scope scope) {
-
     var ret = new ReasonerCapabilitiesImpl();
-    ret.setMatchingResolutionHeadsSupported(true);
+    var current = readGeneration(scope, ret);
+    ret.setServiceId(current.serviceId());
+    ret.setKnowledgeRevision(current.knowledgeRevision());
+    ret.setSemanticSessionId(current.semanticSessionId());
+    ret.setSemanticContentFingerprint(current.semanticContentFingerprint());
+    ret.setMatchingResolutionHeadsSupported(current.matchingResolutionHeadsSupported());
+    return ret;
+  }
+
+  @Override
+  public SemanticGeneration semanticGeneration(Scope scope) {
+    return readGeneration(scope, null);
+  }
+
+  /**
+   * Full discovery and live checks use the same publication, readiness and portable identity
+   * rules. Only discovery enumerates the caller's components, schemata and authority bindings.
+   */
+  private SemanticGeneration readGeneration(Scope scope, ReasonerCapabilitiesImpl ret) {
     long revision = knowledgeRevision();
     long generation = capabilitiesGeneration;
     String validation =
@@ -3620,27 +3666,29 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
         acceptedMetadata == null ? publishedSemanticCapabilities : acceptedMetadata.publication();
     if (acceptedMetadata != null) revision = acceptedMetadata.generation();
 
-    ret.setPermissions(permissions(scope));
-
-    ret.setWorldviewId(published.worldviewId());
-    ret.setWorldviewUrn(published.worldviewUrn());
-    ret.setServiceName(serviceName);
-    ret.setType(Type.REASONER);
-    ret.setUrl(getUrl());
-    ret.setServerId(hardwareSignature == null ? null : ("REASONER_" + hardwareSignature));
     var portable = portableCapabilities();
-    ret.setServiceId(portable == null ? configuration.getServiceId() : portable.serviceId());
-    ret.getExportSchemata().putAll(ResourceTransport.INSTANCE.getExportSchemata());
-    ret.getImportSchemata().putAll(ResourceTransport.INSTANCE.getImportSchemata());
-    if (getComponentRegistry() != null)
-      ret.getComponents().addAll(getComponentRegistry().getInstalledComponents(scope));
-    if (acceptedMetadata != null) {
-      var owned = acceptedMetadata.components();
-      ret.getComponents()
-          .removeIf(component -> owned.stream().anyMatch(c -> c.id().equals(component.id())
-              && c.version().equals(component.version())));
-      ret.getComponents().addAll(owned);
+    if (ret != null) {
+      ret.setPermissions(permissions(scope));
+      ret.setWorldviewId(published.worldviewId());
+      ret.setWorldviewUrn(published.worldviewUrn());
+      ret.setServiceName(serviceName);
+      ret.setType(Type.REASONER);
+      ret.setUrl(getUrl());
+      ret.setServerId(hardwareSignature == null ? null : ("REASONER_" + hardwareSignature));
+      ret.getExportSchemata().putAll(ResourceTransport.INSTANCE.getExportSchemata());
+      ret.getImportSchemata().putAll(ResourceTransport.INSTANCE.getImportSchemata());
+      if (getComponentRegistry() != null)
+        ret.getComponents().addAll(getComponentRegistry().getInstalledComponents(scope));
+      if (acceptedMetadata != null) {
+        var owned = acceptedMetadata.components();
+        ret.getComponents()
+            .removeIf(component -> owned.stream().anyMatch(c -> c.id().equals(component.id())
+                && c.version().equals(component.version())));
+        ret.getComponents().addAll(owned);
+      }
     }
+    var fingerprint = acceptedMetadata == null
+        ? semanticContentFingerprint : acceptedMetadata.semanticContentFingerprint();
     // A request may straddle a complete mutation. Never label a newer publication with an
     // older revision, or certify metadata captured while readiness/generation changed.
     boolean readable =
@@ -3651,7 +3699,8 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                 && validation.equals(semanticValidationState.signal())
                 && validation.endsWith(":ready")
                 && revision == knowledgeRevision();
-    if (readable)
+    if (ret != null && readable) {
+      ret.setWorldviewCommitment(published.commitment());
       ret.setAuthorityBindings(
           published.authorityBindings().stream()
               .map(
@@ -3668,19 +3717,16 @@ public class ReasonerService extends BaseService implements Reasoner, Reasoner.A
                           binding.componentVersion(),
                           getUrl()))
               .toList());
-    ret.setConsistent(readable && published.consistent());
-    ret.setKnowledgeRevision(portable == null ? revision : portable.generation());
-    ret.setSemanticSessionId(
+    }
+    if (ret != null) ret.setConsistent(readable && published.consistent());
+    return new SemanticGeneration(
+        portable == null ? configuration.getServiceId() : portable.serviceId(),
+        portable == null ? revision : portable.generation(),
+        readable ? fingerprint : null,
         acceptedMetadata != null
             ? candidateRuntime.semanticSessionId()
-            : portable == null ? semanticSessionId : portable.sessionId());
-    if (readable) ret.setWorldviewCommitment(published.commitment());
-    if (readable)
-      ret.setSemanticContentFingerprint(
-          acceptedMetadata == null
-              ? semanticContentFingerprint
-              : acceptedMetadata.semanticContentFingerprint());
-    return ret;
+            : portable == null ? semanticSessionId : portable.sessionId(),
+        true);
   }
 
   /** Capture under the existing ingestion/update monitor; discovery never acquires that monitor. */

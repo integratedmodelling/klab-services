@@ -1953,13 +1953,13 @@ public class RuntimeService extends BaseService
     if (actualCoverage == null || !actualCoverage.isComplete())
       throw new IllegalStateException("Reference answer does not cover the requested support");
     var reasoner = scope.getService(Reasoner.class);
-    var capabilities = reasoner == null ? null : reasoner.capabilities(scope);
-    if (capabilities == null
+    var generation = Reasoner.SemanticGeneration.read(reasoner, scope);
+    if (generation == null
         || reasoner.semanticDistance(
                 existing.getObservable(),
                 requested.getObservable(),
                 null,
-                capabilities.getKnowledgeRevision())
+                generation.knowledgeRevision())
             < 0)
       throw new IllegalStateException(
           "Reference answer has no current compatible semantic receipt");
@@ -3269,13 +3269,12 @@ public class RuntimeService extends BaseService
 
   static void recordCollectiveSemanticRevision(Activity activity, ServiceContextScope scope) {
     var reasoner = scope.getService(Reasoner.class);
-    var capabilities = reasoner == null ? null : reasoner.capabilities(scope);
-    if (capabilities instanceof Reasoner.Capabilities semantic
-        && semantic.getKnowledgeRevision() >= 0) {
-      activity.getMetadata().put(COLLECTIVE_REASONER, semantic.getServiceId());
-      activity.getMetadata().put(COLLECTIVE_REVISION, semantic.getKnowledgeRevision());
-      activity.getMetadata().put(COLLECTIVE_FINGERPRINT, semantic.getSemanticContentFingerprint());
-      activity.getMetadata().put(COLLECTIVE_SESSION, semantic.getSemanticSessionId());
+    var semantic = Reasoner.SemanticGeneration.read(reasoner, scope);
+    if (semantic != null && semantic.knowledgeRevision() >= 0) {
+      activity.getMetadata().put(COLLECTIVE_REASONER, semantic.serviceId());
+      activity.getMetadata().put(COLLECTIVE_REVISION, semantic.knowledgeRevision());
+      activity.getMetadata().put(COLLECTIVE_FINGERPRINT, semantic.semanticContentFingerprint());
+      activity.getMetadata().put(COLLECTIVE_SESSION, semantic.semanticSessionId());
     }
     Runnable context =
         () ->

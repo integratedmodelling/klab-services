@@ -2902,6 +2902,31 @@ public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.kla
             "Classification preparation cancelled");
     }
 
+    private static Reasoner.AttributionInput attributionInput(
+        AttributionRequest request, PreparedAttribution prepared) {
+      var input = request.input();
+      var previous = input.previous();
+      if (prepared == null && previous == null
+          ? !Objects.equals(input.originalUrn(), request.originalUrn())
+          : previous != null && !Objects.equals(input.originalUrn(), previous.before())
+              || !(prepared == null ? previous.snapshots() : prepared.snapshots())
+                  .contains(request.originalUrn()))
+        throw new IllegalStateException("Concurrent member classification");
+      return new Reasoner.AttributionInput(
+          prepared == null ? input.observable() : prepared.after(),
+          prepared == null ? input.families() : prepared.families(),
+          request.family(),
+          request.predicate());
+    }
+
+    private static boolean supportsAttributionBatch(ContextScope execution, Reasoner reasoner) {
+      var cycle = execution.getResolutionCycleBinding();
+      if (cycle == null || cycle.semanticBinding() == null) return false;
+      var status = reasoner.status();
+      return status != null && status.getMetadata() != null
+          && Boolean.TRUE.equals(status.getMetadata().get(Reasoner.ATTRIBUTION_BATCH_METADATA));
+    }
+
     /**
      * Semantic services may call back into this graph. Freeze locally, release, then revalidate.
      */
@@ -2995,47 +3020,42 @@ public class DigitalTwinImpl implements DigitalTwin, org.integratedmodelling.kla
         var batch = new LinkedHashMap<ObservationImpl, PreparedAttribution>();
         var audit = new ArrayList<Map<String, Object>>();
         var auditedMembers = new ArrayList<ObservationImpl>();
-        for (var request : requests) {
+        // Multiple predicates for one member must compose against the preceding output.
+        // Keep those requests, custom builders and older actors on the scalar path.
+        boolean grouped = !requests.isEmpty() && inputs.size() == requests.size()
+            && inputs.values().stream().allMatch(input ->
+                input.observable().getClass() == org.integratedmodelling.common.knowledge.ObservableImpl.class)
+            && supportsAttributionBatch(executionScope, reasoner);
+        List<Reasoner.AttributionInput> tasks = List.of();
+        List<Observable> results = List.of();
+        int nextResult = 0;
+        for (int index = 0; index < requests.size(); index++) {
           requireAttributionExecution(executionScope);
+          var request = requests.get(index);
           var input = request.input();
           var member = input.member();
           var prepared = batch.get(member);
           var previous = input.previous();
-          var currentObservable = prepared != null ? prepared.after() : input.observable();
+          if (grouped && nextResult == results.size()) {
+            // Bound actor hold time and payload size. Never replay a failed or partial batch.
+            int limit = Math.min(requests.size(), index + 32);
+            tasks = new ArrayList<Reasoner.AttributionInput>(limit - index);
+            for (int i = index; i < limit; i++)
+              tasks.add(attributionInput(requests.get(i), null));
+            results = reasoner.prepareAttributions(tasks, executionScope);
+            if (results == null || results.size() != tasks.size())
+              throw new IllegalStateException("Incomplete semantic attribution response");
+            nextResult = 0;
+          }
+          var task = grouped ? tasks.get(nextResult) : attributionInput(request, prepared);
+          var currentObservable = task.before();
           var previousSnapshots =
               prepared != null
                   ? prepared.snapshots()
                   : previous == null ? Set.<String>of() : previous.snapshots();
-          if (prepared == null && previous == null
-              ? !Objects.equals(input.originalUrn(), request.originalUrn())
-              : previous != null && !Objects.equals(input.originalUrn(), previous.before())
-                  || !previousSnapshots.contains(request.originalUrn()))
-            throw new IllegalStateException("Concurrent member classification");
-          var families =
-              new ArrayList<Concept>(prepared != null ? prepared.families() : input.families());
-          for (var family : families)
-            if (Objects.equals(family.getUrn(), request.family().getUrn())
-                || reasoner.is(family, request.family())
-                || reasoner.is(request.family(), family)
-                || reasoner.is(request.predicate(), family))
-              throw new IllegalStateException(
-                  "Repeated classification in the same predicate family");
-          var existing = new ArrayList<Concept>(reasoner.directTraits(currentObservable));
-          existing.addAll(reasoner.directRoles(currentObservable));
-          for (var predicate : existing)
-            if (Objects.equals(predicate.getUrn(), request.family().getUrn())
-                || reasoner.is(predicate, request.family()))
-              throw new IllegalStateException(
-                  "Member is already classified in this predicate family");
-          var builder = currentObservable.builder(executionScope);
-          if (request.predicate().is(SemanticType.ROLE)) builder.withRole(request.predicate());
-          else if (request.predicate().is(SemanticType.PREDICATE))
-            builder.withTrait(request.predicate());
-          else
-            throw new IllegalArgumentException("Classification result is neither trait nor role");
-          var after = builder.buildObservable();
-          if (after == null || !reasoner.satisfiable(after.getSemantics()))
-            throw new IllegalArgumentException("Inconsistent attributed observable");
+          var after = grouped ? results.get(nextResult++) : task.prepare(reasoner, executionScope);
+          if (after == null) throw new IllegalStateException("Missing attributed observable");
+          var families = new ArrayList<>(task.families());
           families.add(request.family());
           var snapshots = new HashSet<>(previousSnapshots);
           snapshots.add(input.originalUrn());

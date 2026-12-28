@@ -111,9 +111,14 @@ public final class ModelValidationGate {
 
   /** Publication checks the live generation again before exposing a newly built catalog. */
   public static SemanticSnapshot currentSemanticSnapshot(Scope scope) {
-    var reasoner=scope.getService(Reasoner.class);
-    var capabilities=reasoner==null?null:reasoner.capabilities(scope);
-    return capabilities==null?null:new SemanticSnapshot(capabilities.getServiceId(),capabilities.getKnowledgeRevision(),capabilities.getSemanticContentFingerprint(),capabilities.getSemanticSessionId());
+    return readSemanticSnapshot(scope.getService(Reasoner.class), scope);
+  }
+
+  private static SemanticSnapshot readSemanticSnapshot(Reasoner reasoner, Scope scope) {
+    var generation = Reasoner.SemanticGeneration.read(reasoner, scope);
+    return generation == null ? null : new SemanticSnapshot(
+        generation.serviceId(), generation.knowledgeRevision(),
+        generation.semanticContentFingerprint(), generation.semanticSessionId());
   }
 
   public static SemanticSnapshot semanticSnapshot(Scope scope) {
@@ -129,9 +134,8 @@ public final class ModelValidationGate {
     var session = SESSION.get();
     var key = new SemanticKey(reasoner, caller(scope));
     if (session != null && session.semantics.containsKey(key)) return session.semantics.get(key);
-    var capabilities = reasoner.capabilities(scope);
-    if (capabilities == null) return null;
-    var snapshot = new SemanticSnapshot(capabilities.getServiceId(), capabilities.getKnowledgeRevision(), capabilities.getSemanticContentFingerprint(),capabilities.getSemanticSessionId());
+    var snapshot = readSemanticSnapshot(reasoner, scope);
+    if (snapshot == null) return null;
     if (session != null) session.semantics.put(key, snapshot);
     return snapshot;
   }

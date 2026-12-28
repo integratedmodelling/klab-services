@@ -12,6 +12,9 @@ import java.util.concurrent.CompletableFuture;
 
 public interface Resolver extends KlabService {
 
+  /** The first job status request may wait up to 300 ms for publication of the result. */
+  String JOB_STATUS_WAIT_METADATA = "resolver.job.status.await";
+
   /**
    * All services publish capabilities and have a call to obtain them.
    *

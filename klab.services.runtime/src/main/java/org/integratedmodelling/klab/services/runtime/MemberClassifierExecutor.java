@@ -54,6 +54,7 @@ public final class MemberClassifierExecutor {
   private final Concept predicate;
   private final Concept family;
   private final boolean optional;
+  private final boolean memberChecks;
   private final Generation preparedGeneration;
 
   /**
@@ -134,6 +135,7 @@ public final class MemberClassifierExecutor {
     this.parameters = method == null ? new java.lang.reflect.Parameter[0] : method.getParameters();
     this.settings = org.integratedmodelling.klab.components.ContextualizerArguments.prepare(method, call);
     this.reasoner = Objects.requireNonNull(scope.getService(Reasoner.class));
+    this.memberChecks = supportsMemberChecks(scope, reasoner);
     this.preparedGeneration = generation(scope);
     this.predicate =
         actuator
@@ -227,24 +229,26 @@ public final class MemberClassifierExecutor {
         preparedGeneration == null ? -1 : preparedGeneration.revision());
   }
 
+  /** One local status read per executor or selection pass. Never infer support from a client version. */
+  static boolean supportsMemberChecks(ContextScope scope, Reasoner reasoner) {
+    var cycle = scope.getResolutionCycleBinding();
+    if (cycle == null || cycle.semanticBinding() == null) return false;
+    var status = reasoner.status();
+    return status != null && status.getMetadata() != null
+        && Boolean.TRUE.equals(status.getMetadata().get(Reasoner.MEMBER_CLASSIFICATION_METADATA));
+  }
+
   private InvocationResult invoke(
       Observation member, Geometry support, Scheduler.Event event, ContextScope scope)
       throws ReflectiveOperationException {
-    var existing = new ArrayList<Concept>(reasoner.directTraits(member.getObservable()));
-    existing.addAll(reasoner.directRoles(member.getObservable()));
-    var classified = new LinkedHashMap<String, Concept>();
-    for (var attribution : existing) {
-      if (!(Objects.equals(attribution.getUrn(), family.getUrn()) || reasoner.is(attribution, family))) continue;
-      if (!validSpecialization(attribution, family)) {
-        throw new IllegalArgumentException("Member has an invalid attribution in this predicate family");
-      }
-      classified.putIfAbsent(attribution.getUrn(), attribution);
-    }
+    var classified = memberChecks
+        ? reasoner.classifiedPredicates(member.getObservable(), family)
+        : MemberClassification.existing(reasoner, member.getObservable(), family);
     // Existing family knowledge completes classification, even when it is a different class.
     // Final selection checks the requested predicate separately. Never reclassify a known member
     // to obtain a desired answer, stage another attribution or repeat its characterization.
     if (!classified.isEmpty()) return new InvocationResult(
-        memberResult(member, classified.values(), ClassificationMemberResult.Origin.EXISTING, support, event), null);
+        memberResult(member, classified, ClassificationMemberResult.Origin.EXISTING, support, event), null);
 
     if (method == null)
       throw new IllegalArgumentException("Unclassified member requires a classifier model: " + member.getUrn());
@@ -296,10 +300,10 @@ public final class MemberClassifierExecutor {
   }
 
   private Generation generation(ContextScope scope) {
-    var capabilities = reasoner.capabilities(scope);
-    if (!(capabilities instanceof Reasoner.Capabilities semantic)
-        || semantic.getServiceId() == null || semantic.getKnowledgeRevision() < 0) return null;
-    return new Generation(semantic.getServiceId(), semantic.getKnowledgeRevision(), semantic.getSemanticContentFingerprint(), semantic.getSemanticSessionId());
+    var semantic = Reasoner.SemanticGeneration.read(reasoner, scope);
+    if (semantic == null || semantic.serviceId() == null || semantic.knowledgeRevision() < 0) return null;
+    return new Generation(semantic.serviceId(), semantic.knowledgeRevision(),
+        semantic.semanticContentFingerprint(), semantic.semanticSessionId());
   }
 
   boolean semanticFootprint(ComponentRegistry registry,
@@ -328,14 +332,10 @@ public final class MemberClassifierExecutor {
   }
 
   private boolean validSpecialization(Concept value) {
-    return validSpecialization(value, predicate);
-  }
-
-  private boolean validSpecialization(Concept value, Concept boundary) {
-    return !value.is(SemanticType.NOTHING)
-        && !value.isAbstract() && !value.is(SemanticType.ABSTRACT)
-        && value.is(SemanticType.PREDICATE) && reasoner.satisfiable(value)
-        && (Objects.equals(value.getUrn(), boundary.getUrn()) || reasoner.is(value, boundary));
+    if (!MemberClassification.concretePredicate(value)) return false;
+    return memberChecks ? reasoner.satisfiableSpecialization(value, predicate)
+        : reasoner.satisfiable(value)
+            && (Objects.equals(value.getUrn(), predicate.getUrn()) || reasoner.is(value, predicate));
   }
 
 }

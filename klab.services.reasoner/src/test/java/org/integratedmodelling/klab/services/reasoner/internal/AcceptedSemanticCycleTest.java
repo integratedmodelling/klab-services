@@ -21,6 +21,84 @@ import org.integratedmodelling.klab.services.scopes.ServiceUserScope;
 import org.junit.jupiter.api.*;
 
 class AcceptedSemanticCycleTest {
+  @Test void classifierCannotSupplyConcreteFlagsForAnAbstractRetainedName() throws Exception {
+    var actor = actor("fingerprint", "test:Region");
+    var current = new AtomicReference<>(state(actor, "fingerprint"));
+    var scope = scope("alice", "context", "runtime");
+    var actual = new ConceptImpl();
+    actual.setUrn("test:Realm");
+    actual.setType(EnumSet.of(SemanticType.PREDICATE, SemanticType.ABSTRACT));
+    var stale = new ConceptImpl();
+    stale.setUrn(actual.getUrn());
+    stale.setType(EnumSet.of(SemanticType.PREDICATE));
+    doReturn(actual).when(actor).resolveConcept(actual.getUrn());
+    doReturn(true).when(actor).satisfiable(same(actual));
+    try (var runtime = new AcceptedSemanticRuntime(AcceptedSemanticObserverScopeTest.factory(current), "reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var binding = runtime.beginCycle(request(null, "concrete"), scope);
+      try {
+        var pinned = facade(runtime, binding, "concrete", scope);
+        assertTrue(MemberClassification.concretePredicate(stale));
+        assertFalse(pinned.satisfiableSpecialization(stale, stale));
+        actual.setType(EnumSet.of(SemanticType.PREDICATE));
+        assertTrue(pinned.satisfiableSpecialization(stale, stale));
+      } finally {
+        runtime.releaseCycle(request(binding, "concrete"), scope);
+      }
+    }
+  }
+
+  @Test void attributionUsesRetainedPredicatesAndBuilderPerspective() throws Exception {
+    var actor = actor("fingerprint", "test:Region");
+    var current = new AtomicReference<>(state(actor, "fingerprint"));
+    var scope = scope("alice", "context", "runtime");
+    var region = actor.resolveConcept("test:Region");
+    var before = org.integratedmodelling.common.knowledge.ObservableImpl.promote(region, null);
+    var previous = new ConceptImpl();
+    previous.setUrn("test:Previous");
+    var family = new ConceptImpl();
+    family.setUrn("test:Family");
+    var predicate = new ConceptImpl();
+    predicate.setUrn("test:Trait");
+    predicate.setType(EnumSet.of(SemanticType.PREDICATE));
+    for (var input : List.of(previous, family, predicate))
+      doReturn(input).when(actor).resolveConcept(input.getUrn());
+    doReturn(false).when(actor).is(any(), any());
+    doReturn(List.of()).when(actor).directTraits(any());
+    doReturn(List.of()).when(actor).directRoles(any());
+    doReturn(true).when(actor).satisfiable(any());
+    doAnswer(call -> {
+      var strategy = call.getArgument(0, ObservableBuildStrategy.class);
+      assertSame(region, strategy.getBaseObservable().getSemantics());
+      assertSame(predicate, strategy.getOperations().getFirst().getConcepts().getFirst());
+      assertSame(actor, call.getArgument(1, ContextScope.class).getService(Reasoner.class));
+      return strategy.getBaseObservable();
+    }).when(actor).buildObservable(any(), any());
+    try (var runtime = new AcceptedSemanticRuntime(AcceptedSemanticObserverScopeTest.factory(current), "reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var binding = runtime.beginCycle(request(null, "attribution"), scope);
+      try {
+        var pinned = facade(runtime, binding, "attribution", scope);
+        var input = new Reasoner.AttributionInput(before, List.of(previous), family, predicate);
+        var answers = pinned.prepareAttributions(List.of(input, input), scope);
+        assertEquals(2, answers.size());
+        assertNotSame(answers.getFirst(), answers.getLast());
+        verify(actor, times(2)).is(same(previous), same(family));
+        verify(actor, times(2)).is(same(family), same(previous));
+        verify(actor, times(2)).is(same(predicate), same(previous));
+        verify(actor, times(2)).satisfiable(same(region));
+        doReturn(true).when(actor).is(same(predicate), same(previous));
+        assertThrows(IllegalStateException.class,
+            () -> pinned.prepareAttributions(List.of(input), scope));
+        verify(actor, times(2)).buildObservable(any(), any());
+      } finally {
+        runtime.releaseCycle(request(binding, "attribution"), scope);
+      }
+    }
+  }
+
   @Test void trustedLocalAnonymousContextCanUseAndRetireItsOwnCycle() throws Exception {
     var actor = actor("fingerprint", "test:Subject");
     var current = new AtomicReference<>(state(actor, "fingerprint"));
@@ -218,6 +296,41 @@ class AcceptedSemanticCycleTest {
     }
   }
 
+  @Test void generationProjectionRequiresALiveOwnedLeaseAndReflectsActorReadiness() throws Exception {
+    var actor = actor("fingerprint", "test:Region");
+    var validation = new SemanticValidationState();
+    validation.settle(422, true);
+    field(actor, "semanticValidationState", validation);
+    var current = new AtomicReference<>(state(actor, "fingerprint"));
+    var owner = scope("alice", "context", "runtime");
+    try (var runtime = new AcceptedSemanticRuntime(
+        AcceptedSemanticObserverScopeTest.factory(current), "reasoner")) {
+      runtime.submit(AcceptedSemanticObserverScopeTest.world());
+      assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
+      var binding = runtime.beginCycle(request(null, "generation"), owner);
+      var pinned = facade(runtime, binding, "generation", owner);
+      var other = scope("bob", "context", "runtime");
+      assertThrows(SecurityException.class, () -> pinned.semanticGeneration(other));
+      doThrow(new AssertionError("Generation must not load the observer")).when(owner).getObserver();
+      clearInvocations(actor);
+      var first = pinned.semanticGeneration(owner);
+      verify(actor, never()).getComponentRegistry();
+      assertEquals(new Reasoner.SemanticGeneration("reasoner", binding.knowledgeRevision(),
+          "fingerprint", binding.reasonerSessionId(), true), first);
+      assertEquals(Reasoner.SemanticGeneration.from(pinned.capabilities(owner)), first);
+
+      // Same pin, service and revision. The actor can no longer certify the fingerprint.
+      validation.begin(422);
+      var unavailable = pinned.semanticGeneration(owner);
+      assertNull(unavailable.semanticContentFingerprint());
+      assertEquals(Reasoner.SemanticGeneration.from(pinned.capabilities(owner)), unavailable);
+      validation.settle(422, true);
+      assertEquals(first, pinned.semanticGeneration(owner));
+      runtime.releaseCycle(request(binding, "generation"), owner);
+      assertThrows(SecurityException.class, () -> pinned.semanticGeneration(owner));
+    }
+  }
+
   @Test void oldCycleRetainsActorCapabilitiesAndWitnessAcrossPublicationWhileNewCycleSeesNewActor() throws Exception {
     var first=actor("first-fingerprint","test:First");var second=actor("second-fingerprint","test:Second");
     var oldState=state(first,"first-fingerprint");var newState=state(second,"second-fingerprint");
@@ -232,6 +345,7 @@ class AcceptedSemanticCycleTest {
       runtime.submit(AcceptedSemanticObserverScopeTest.world());assertTrue(runtime.awaitIdle(Duration.ofSeconds(5)));
       var binding=runtime.beginCycle(request(null,"old"),scope);assertEquals(binding,runtime.beginCycle(request(null,"old"),scope));
       var pinned=facade(runtime,binding,"old",scope);
+      var originalGeneration = pinned.semanticGeneration(scope);
       assertEquals("test:First",pinned.resolveConcept("same").getUrn());
       current.set(newState);var changed=AcceptedSemanticObserverScopeTest.world();
       ((org.integratedmodelling.klab.api.lang.kim.impl.KimOntologyImpl)changed.getOntologies().getFirst()).setSourceCode("ontology w in domain root; // changed");
@@ -242,6 +356,8 @@ class AcceptedSemanticCycleTest {
           SemanticCycleCodec.encode(oldCaps,Reasoner.Capabilities.class));
       assertEquals(binding.reasonerServiceId(),oldCaps.getServiceId());assertEquals(binding.reasonerSessionId(),oldCaps.getSemanticSessionId());
       assertEquals(binding.semanticFingerprint(),oldCaps.getSemanticContentFingerprint());
+      assertEquals(Reasoner.SemanticGeneration.from(oldCaps), originalGeneration);
+      assertEquals(originalGeneration, pinned.semanticGeneration(scope));
       assertEquals("test:First",pinned.serviceScope().getService(Reasoner.class).resolveConcept("same").getUrn());
       var active=((ContextScope)pinned.serviceScope()).getActiveSessions().getFirst().getActiveContexts().getFirst();
       assertEquals("test:First",active.getService(Reasoner.class).resolveConcept("same").getUrn());
@@ -249,7 +365,12 @@ class AcceptedSemanticCycleTest {
       assertEquals(binding.knowledgeRevision(),witness.knowledgeRevision());assertEquals(binding.reasonerServiceId(),witness.serviceId());
       assertEquals(SemanticDependencyWitness.Status.UNKNOWN,witness.status()); // A pin never invents an external-authority proof.
       var nextBinding=runtime.beginCycle(request(null,"new"),scope);assertTrue(nextBinding.knowledgeRevision()>binding.knowledgeRevision());
-      assertEquals("test:Second",facade(runtime,nextBinding,"new",scope).resolveConcept("same").getUrn());
+      var next = facade(runtime, nextBinding, "new", scope);
+      assertEquals("test:Second", next.resolveConcept("same").getUrn());
+      var nextGeneration = next.semanticGeneration(scope);
+      assertEquals(nextBinding.knowledgeRevision(), nextGeneration.knowledgeRevision());
+      assertEquals("second-fingerprint", nextGeneration.semanticContentFingerprint());
+      assertEquals(Reasoner.SemanticGeneration.from(next.capabilities(scope)), nextGeneration);
       var validation=SemanticValidationRequest.of(changed.getOntologies().getFirst(),"changed");
       validation.setKnowledgeRevision(binding.knowledgeRevision());
       var unavailable=pinned.validateDocument(validation,scope);
@@ -277,7 +398,19 @@ class AcceptedSemanticCycleTest {
       clearInvocations(scope);
       doThrow(new AssertionError("Unexpected Runtime graph callback")).when(scope).getObserver();
       var pinned=facade(runtime,binding,"scope-free",scope);
-      assertEquals("test:Subject",pinned.resolveConcept("test:Subject").getUrn());
+      var subject = pinned.resolveConcept("test:Subject");
+      assertEquals("test:Subject", subject.getUrn());
+      var built = new org.integratedmodelling.common.knowledge.ObservableImpl();
+      built.setUrn(subject.getUrn());
+      built.setSemantics(subject);
+      doReturn(built).when(actor).buildObservable(any(), any());
+      var result = pinned.buildObservable(new ObservableBuildStrategy(subject, scope), scope);
+      assertEquals(subject.getUrn(), result.getUrn());
+      assertNotSame(built, result);
+      verify(actor).buildObservable(any(), any());
+      doReturn(subject).when(actor).baseSubstantialType(any(), any());
+      assertEquals(subject.getUrn(), pinned.baseSubstantialType(result, scope).getUrn());
+      verify(actor).baseSubstantialType(any(), any());
       verify(scope,never()).getObserver();
       runtime.releaseCycle(request(binding,"scope-free"),scope);
     }

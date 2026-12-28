@@ -9,6 +9,7 @@ import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.lang.ContextualizableImpl;
 import org.integratedmodelling.klab.api.knowledge.Model;
+import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.lang.AnnotationCollector;
 import org.integratedmodelling.klab.api.lang.kim.KimModel;
 import org.integratedmodelling.klab.api.lang.kim.KimNamespace;
@@ -34,8 +35,37 @@ public final class SourceModelMapper {
   public static Model load(KimModel statement, KimNamespace namespace, Scope scope,
       Set<String> semanticReads, boolean batchPorts) {
     var reasoner = scope.getService(Reasoner.class);
+    if (batchPorts) {
+      var ports = new ArrayList<KimObservable>(statement.getObservables());
+      ports.addAll(statement.getDependencies());
+      if (ports.isEmpty()) return fromPorts(statement, namespace, List.of());
+      var projection = reasoner.resolveModelPorts(ports, semanticReads != null);
+      if (projection == null || projection.ports().size() != ports.size())
+        throw new IllegalStateException("Model port projection has the wrong arity");
+      if (semanticReads != null) semanticReads.addAll(projection.semanticReads());
+      return fromPorts(statement, namespace, projection.ports());
+    }
 
-    ModelImpl model = new ModelImpl();
+    var model = new ModelImpl();
+    for (KimObservable observable : statement.getObservables())
+      model.getObservables().add(annotatedObservable(observable, reasoner, semanticReads));
+    for (KimObservable observable : statement.getDependencies())
+      model.getDependencies().add(annotatedObservable(observable, reasoner, semanticReads));
+    return assemble(model, statement, namespace);
+  }
+
+  /** One model's output and dependency slice, in authored order, from a retained actor call. */
+  public static Model fromPorts(KimModel statement, KimNamespace namespace, List<Observable> ports) {
+    int outputs = statement.getObservables().size();
+    if (ports.size() != outputs + statement.getDependencies().size())
+      throw new IllegalStateException("Model port projection has the wrong arity");
+    var model = new ModelImpl();
+    model.getObservables().addAll(ports.subList(0, outputs));
+    model.getDependencies().addAll(ports.subList(outputs, ports.size()));
+    return assemble(model, statement, namespace);
+  }
+
+  private static Model assemble(ModelImpl model, KimModel statement, KimNamespace namespace) {
     var resolutionInfo = new ModelImpl.ResolutionInfoImpl();
 
     resolutionInfo.setScope(statement.getScope());
@@ -45,25 +75,6 @@ public final class SourceModelMapper {
     // TODO coverage!
 
     model.getAnnotations().addAll(AnnotationCollector.merge(statement.getAnnotations()));
-    if (batchPorts) {
-      var ports = new ArrayList<KimObservable>(statement.getObservables());
-      int outputs = ports.size();
-      ports.addAll(statement.getDependencies());
-      if (!ports.isEmpty()) {
-        var projection = reasoner.resolveModelPorts(ports, semanticReads != null);
-        if (projection == null || projection.ports().size() != ports.size())
-          throw new IllegalStateException("Model port projection has the wrong arity");
-        model.getObservables().addAll(projection.ports().subList(0, outputs));
-        model.getDependencies().addAll(projection.ports().subList(outputs, ports.size()));
-        if (semanticReads != null) semanticReads.addAll(projection.semanticReads());
-      }
-    } else {
-      for (KimObservable observable : statement.getObservables())
-        model.getObservables().add(annotatedObservable(observable, reasoner, semanticReads));
-      for (KimObservable observable : statement.getDependencies())
-        model.getDependencies().add(annotatedObservable(observable, reasoner, semanticReads));
-    }
-
     model.setResolutionInfo(resolutionInfo);
 
     model.setLearningModel(statement.isLearningModel());

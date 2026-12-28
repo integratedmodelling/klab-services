@@ -9,6 +9,7 @@ import org.integratedmodelling.common.services.ResolverCapabilitiesImpl;
 import org.integratedmodelling.klab.api.ServicesAPI;
 import org.integratedmodelling.klab.api.configuration.Settings;
 import org.integratedmodelling.klab.api.geometry.Geometry;
+import org.integratedmodelling.klab.api.knowledge.Contextualization;
 import org.integratedmodelling.klab.api.knowledge.Resource;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.scope.*;
@@ -42,9 +43,17 @@ public class ResolverClient extends BaseServiceClient implements Resolver {
     ResolutionRequest request = new ResolutionRequest();
     request.setObservation(Observation.forTransport(observation));
     request.setResolutionConstraints(scopeForTransport(contextScope));
-    return client
-        .withScope(contextScope)
-        .postAsync(ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
+    var scoped = client.withScope(contextScope);
+    if (observation != null && observation.getObservable() != null
+        && observation.getObservable().getContextualization() == Contextualization.CHARACTERIZATION) {
+      var current = status(); // local monitor, no capability request for each member
+      if (current != null && current.getMetadata() != null
+          && Boolean.TRUE.equals(current.getMetadata().get(JOB_STATUS_WAIT_METADATA))) {
+        return scoped.postAsyncWithStatusWait(
+            ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
+      }
+    }
+    return scoped.postAsync(ServicesAPI.RESOLVER.RESOLVE_OBSERVATION, request, Dataflow.class);
   }
 
   public static ResolutionConstraint forTransport(ResolutionConstraint constraint) {

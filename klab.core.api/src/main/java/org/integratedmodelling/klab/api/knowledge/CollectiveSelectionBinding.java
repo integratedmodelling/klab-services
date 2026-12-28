@@ -49,16 +49,15 @@ public record CollectiveSelectionBinding(String requested, String nativeMembers,
         || focus.getGeometry() == null || focus.getGeometry().isEmpty())) return null;
     var selected = selectionSemantics(request.getObservable(), scope, reasoner);
     if (selected == null) return null;
-    var capabilities = reasoner.capabilities(scope);
-    if (!(capabilities instanceof Reasoner.Capabilities semantic)
-        || semantic.getServiceId() == null || semantic.getKnowledgeRevision() < 0) return null;
+    var semantic = Reasoner.SemanticGeneration.read(reasoner, scope);
+    if (semantic == null || semantic.serviceId() == null || semantic.knowledgeRevision() < 0) return null;
     var observer = scope.getObserver();
     if (observer != null && !validObserver(observer)) return null;
     return new CollectiveSelectionBinding(selected.requested(), selected.nativeMembers(),
         selected.predicates(), selected.families(), selected.directives(),
-        semantic.getServiceId(), semantic.getKnowledgeRevision(), Geometry.forTransport(request.getGeometry()).encode(),
+        semantic.serviceId(), semantic.knowledgeRevision(), Geometry.forTransport(request.getGeometry()).encode(),
         observer == null ? null : observer.getId(), observer == null ? null : observer.getUrn(), scope.getId(), context(scope),
-        observerClass(observer), semantic.getSemanticContentFingerprint(), semantic.getSemanticSessionId());
+        observerClass(observer), semantic.semanticContentFingerprint(), semantic.semanticSessionId());
   }
 
   /**
@@ -152,11 +151,11 @@ public record CollectiveSelectionBinding(String requested, String nativeMembers,
       throw new IllegalStateException("Changed collective selection observer");
     if (!Objects.equals(context, context(scope)))
       throw new IllegalStateException("Changed collective selection native context");
-    var capabilities = scope.getService(Reasoner.class).capabilities(scope);
-    if (!(capabilities instanceof Reasoner.Capabilities semantic)
-        || !Objects.equals(reasonerId, semantic.getServiceId()) || revision != semantic.getKnowledgeRevision()
-        || !Objects.equals(semanticFingerprint, semantic.getSemanticContentFingerprint())
-        || !Objects.equals(semanticSessionId, semantic.getSemanticSessionId()))
+    var semantic = Reasoner.SemanticGeneration.read(scope.getService(Reasoner.class), scope);
+    if (semantic == null
+        || !Objects.equals(reasonerId, semantic.serviceId()) || revision != semantic.knowledgeRevision()
+        || !Objects.equals(semanticFingerprint, semantic.semanticContentFingerprint())
+        || !Objects.equals(semanticSessionId, semantic.semanticSessionId()))
       throw new IllegalStateException("Changed collective selection semantic generation");
   }
 }

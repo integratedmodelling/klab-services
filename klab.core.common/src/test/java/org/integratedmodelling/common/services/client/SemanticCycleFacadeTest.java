@@ -4,15 +4,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
+import org.integratedmodelling.common.services.ReasonerCapabilitiesImpl;
+import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.scope.*;
+import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.Reasoner;
 import org.integratedmodelling.klab.api.services.reasoner.objects.*;
+import org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycleBinding;
 import org.junit.jupiter.api.Test;
 
 class SemanticCycleFacadeTest {
@@ -92,11 +97,72 @@ class SemanticCycleFacadeTest {
       var types=method.getGenericParameterTypes();var arguments=new Object[types.length];
       for(int i=0;i<types.length;i++)arguments[i]=Scope.class.isAssignableFrom(method.getParameterTypes()[i])
           ?null:SemanticCycleCodec.decode(invocation.arguments().get(i),types[i]);
-      var result=method.invoke(actor,arguments);var outputs=new ArrayList<String>();
-      for(int i=0;i<types.length;i++)outputs.add(SemanticCycleCodec.encode(arguments[i],types[i]));
+      var result=method.invoke(actor,arguments);
+      var outputs=SemanticCycleCodec.outputArguments(method, arguments);
       return new SemanticCycleResult(SemanticCycleCodec.encode(result,method.getGenericReturnType()),outputs);
     }catch(ReflectiveOperationException failure){throw new AssertionError(failure);}
   }
+  @Test void onlyTheMatchBindingMapTravelsBackToTheCaller() throws Exception {
+    var method = Reasoner.class.getMethod("match", Semantics.class, Semantics.class, Map.class);
+    var key = concept("test:Abstract");
+    var value = concept("test:Concrete");
+    var inputs = new Object[] {value, key, Map.of(key, value)};
+    var encoded = SemanticCycleCodec.outputArguments(method, inputs);
+    assertEquals(List.of("null", "null"), encoded.subList(0, 2));
+    var bindings = (Map<?, ?>) SemanticCycleCodec.decode(encoded.get(2), method.getGenericParameterTypes()[2]);
+    assertEquals(key.getUrn(), ((Concept) bindings.keySet().iterator().next()).getUrn());
+    assertEquals(value.getUrn(), ((Concept) bindings.values().iterator().next()).getUrn());
+    var pure = Reasoner.class.getMethod("is", Semantics.class, Semantics.class);
+    assertEquals(List.of("null", "null"),
+        SemanticCycleCodec.outputArguments(pure, new Object[] {value, key}));
+  }
+
+  @Test void oneRetainedCallPerMemberPreservesFamilyCompletenessAndSelection() {
+    var actor = mock(Reasoner.class);
+    var member = new ObservableImpl();
+    member.setUrn("test:Region");
+    member.setSemantics(concept("test:Region"));
+    var family = concept("test:Realm");
+    var wanted = concept("test:Land");
+    var value = new ConceptImpl();
+    value.setUrn("test:Freshwater");
+    value.setType(EnumSet.of(SemanticType.ATTRIBUTE, SemanticType.PREDICATE));
+    when(actor.classificationMatch(any(), anyList(), anyList())).thenCallRealMethod();
+    when(actor.classifiedPredicates(any(), any())).thenCallRealMethod();
+    when(actor.satisfiableSpecialization(any(), any())).thenCallRealMethod();
+    when(actor.directTraits(any())).thenReturn(List.of(value));
+    when(actor.satisfiable(value)).thenReturn(true);
+    when(actor.is(eq(value), any())).thenAnswer(call ->
+        ((Semantics)call.getArgument(1)).getUrn().equals(family.getUrn()));
+    var count = new AtomicInteger();
+    var facade = SemanticCycleFacade.create(mock(Reasoner.class), request("one"), scope(), (q, s) -> {
+      count.incrementAndGet();
+      var response = invoke(q, actor);
+      assertEquals(Collections.nCopies(q.arguments().size(), "null"), response.arguments());
+      return response;
+    });
+    for (int i = 0; i < 13; i++) {
+      assertEquals(MemberClassification.EXCLUDED,
+          facade.classificationMatch(member, List.of(family), List.of(wanted)));
+    }
+    assertEquals(13, count.get());
+    verify(actor, times(13)).satisfiable(value);
+    assertEquals(MemberClassification.INCLUDED,
+        facade.classificationMatch(member, List.of(family), List.of(family)));
+    assertEquals(List.of(value.getUrn()), facade.classifiedPredicates(member, family).stream()
+        .map(Concept::getUrn).toList());
+    when(actor.directTraits(any())).thenReturn(List.of());
+    assertEquals(MemberClassification.INCOMPLETE,
+        facade.classificationMatch(member, List.of(family), List.of(wanted)));
+    when(actor.directRoles(any())).thenReturn(List.of(value));
+    when(actor.satisfiable(value)).thenReturn(false);
+    assertFalse(facade.satisfiableSpecialization(value, family));
+    assertThrows(IllegalStateException.class, () ->
+        MemberClassification.evaluate(actor, member, List.of(family), List.of(wanted)));
+    assertThrows(IllegalArgumentException.class, () ->
+        MemberClassification.existing(actor, member, family));
+  }
+
   @Test void concreteConceptAndObservableSurviveGenericSemanticsRoundTrip() throws Exception {
     var method=Reasoner.class.getMethod("concretize",Semantics.class,Map.class);
     var observable=new ObservableImpl();observable.setUrn("test:Tree");observable.setSemantics(concept("test:Tree"));
@@ -120,6 +186,65 @@ class SemanticCycleFacadeTest {
         List.of(new AuthorityMatchRequest.Match("XYZ", "Corvus corax", "https://example.org/taxon/XYZ")));
     assertEquals(matchResult, SemanticCycleCodec.decode(SemanticCycleCodec.encode(matchResult, match.getGenericReturnType()),
         match.getGenericReturnType()));
+  }
+
+  @Test void generationCheckUsesOneLiveRequestAndNegotiatesTheSmallerResponse() {
+    var cycle = request("one");
+    var context = scope();
+    var binding = new ResolutionCycleBinding(1, "one", "context", "runtime", true, cycle.binding());
+    when(context.getResolutionCycleBinding()).thenReturn(binding);
+    when(context.getObserverId()).thenReturn(7L);
+    var base = mock(Reasoner.class);
+    var status = mock(KlabService.ServiceStatus.class);
+    when(base.status()).thenReturn(status);
+    when(status.getMetadata()).thenReturn(Metadata.create());
+    var caps = new ReasonerCapabilitiesImpl();
+    caps.setServiceId("reasoner");
+    caps.setKnowledgeRevision(3);
+    caps.setSemanticContentFingerprint("fingerprint");
+    caps.setSemanticSessionId("session");
+    caps.setMatchingResolutionHeadsSupported(true);
+    caps.setWorldviewId("worldview-for-discovery");
+    var actor = mock(Reasoner.class);
+    when(actor.capabilities(isNull())).thenReturn(caps);
+    when(actor.semanticGeneration(isNull())).thenCallRealMethod();
+    var operations = new ArrayList<String>();
+    var bytes = new ArrayList<Integer>();
+    var pinned = SemanticCycleFacade.create(base, cycle, context, (q, s) -> {
+      operations.add(q.method());
+      assertEquals(cycle, q.cycle());
+      var authorized = (ContextScope) SemanticCycleFacade.transportScope(q, s);
+      assertSame(binding, authorized.getResolutionCycleBinding());
+      assertNull(authorized.getObserverId());
+      var result = invoke(q, actor);
+      assertEquals(List.of("null"), result.arguments());
+      bytes.add(result.result().getBytes(StandardCharsets.UTF_8).length);
+      return result;
+    });
+
+    var expected = new Reasoner.SemanticGeneration("reasoner", 3, "fingerprint", "session", true);
+    assertEquals(expected, Reasoner.SemanticGeneration.read(pinned, context));
+    when(status.getMetadata()).thenReturn(Metadata.create(Reasoner.SEMANTIC_GENERATION_METADATA, true));
+    assertEquals(expected, Reasoner.SemanticGeneration.read(pinned, context));
+    assertTrue(bytes.get(1) < bytes.get(0), bytes.toString());
+    caps.setSemanticContentFingerprint(null);
+    assertNull(Reasoner.SemanticGeneration.read(pinned, context).semanticContentFingerprint());
+    assertEquals(List.of("capabilities", "semanticGeneration", "semanticGeneration"), operations);
+    verify(base, never()).capabilities(any());
+    verify(base, never()).semanticGeneration(any());
+  }
+
+  @Test void unboundGenerationChecksStillRefreshTheOrdinaryClient() {
+    var context = scope();
+    var reasoner = mock(Reasoner.class);
+    var capabilities = new ReasonerCapabilitiesImpl();
+    capabilities.setKnowledgeRevision(17);
+    when(reasoner.capabilities(context)).thenReturn(capabilities);
+    assertEquals(17, Reasoner.SemanticGeneration.read(reasoner, context).knowledgeRevision());
+    capabilities.setKnowledgeRevision(18);
+    assertEquals(18, Reasoner.SemanticGeneration.read(reasoner, context).knowledgeRevision());
+    verify(reasoner, times(2)).capabilities(context);
+    verify(reasoner, never()).semanticGeneration(any());
   }
 
   @Test void capabilitiesRetainPortableRevisionSessionAndIdentity() {

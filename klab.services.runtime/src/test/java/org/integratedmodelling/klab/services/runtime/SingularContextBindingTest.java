@@ -7,13 +7,17 @@ import org.integratedmodelling.common.knowledge.ConceptImpl;
 import org.integratedmodelling.common.knowledge.ObservableImpl;
 import org.integratedmodelling.common.runtime.ActuatorImpl;
 import org.integratedmodelling.common.data.jackson.JacksonConfiguration;
+import org.integratedmodelling.klab.api.data.Metadata;
 import org.integratedmodelling.klab.api.geometry.Geometry;
 import org.integratedmodelling.klab.api.knowledge.*;
 import org.integratedmodelling.klab.api.knowledge.Observable;
 import org.integratedmodelling.klab.api.knowledge.observation.Observation;
 import org.integratedmodelling.klab.api.knowledge.observation.impl.ObservationImpl;
 import org.integratedmodelling.klab.api.scope.ContextScope;
+import org.integratedmodelling.klab.api.services.KlabService;
 import org.integratedmodelling.klab.api.services.Reasoner;
+import org.integratedmodelling.klab.api.services.reasoner.objects.SemanticCycleBinding;
+import org.integratedmodelling.klab.api.services.runtime.objects.ResolutionCycleBinding;
 import org.integratedmodelling.klab.services.runtime.RuntimeService;
 import org.integratedmodelling.klab.api.services.runtime.Actuator;
 import org.integratedmodelling.klab.api.services.resolver.objects.ObservationStrategyImpl;
@@ -81,6 +85,39 @@ class SingularContextBindingTest {
     assertThrows(IllegalStateException.class,()->binding.require(scope,quality));
     when(capabilities.getKnowledgeRevision()).thenReturn(3L); when(capabilities.getServiceId()).thenReturn("other");
     assertThrows(IllegalStateException.class,()->binding.require(scope,quality)); }
+
+  @Test void boundContextAndMemberCheckTheLiveGenerationEvenWhenThePinStillMatches() {
+    var fingerprint = SemanticContentFingerprint.VERSION + ":" + "a".repeat(64);
+    var otherFingerprint = SemanticContentFingerprint.VERSION + ":" + "b".repeat(64);
+    var pin = new SemanticCycleBinding(
+        SemanticCycleBinding.VERSION, "reasoner", "session", 3, fingerprint, "lease");
+    when(scope.getResolutionCycleBinding()).thenReturn(
+        new ResolutionCycleBinding(1, "cycle", "context", "runtime", false, pin));
+    var status = mock(KlabService.ServiceStatus.class);
+    when(reasoner.status()).thenReturn(status);
+    when(status.getMetadata()).thenReturn(Metadata.create(Reasoner.SEMANTIC_GENERATION_METADATA, true));
+    var witness = new SingularContextBinding(
+        binding.contextId(), binding.contextUrn(), binding.contextObservable(), binding.contextSupport(),
+        binding.childObservable(), "reasoner", 3, fingerprint, "session");
+    var live = new Reasoner.SemanticGeneration("reasoner", 3, fingerprint, "session", true);
+    var stale = Arrays.asList(
+        new Reasoner.SemanticGeneration("other", 3, fingerprint, "session", true),
+        new Reasoner.SemanticGeneration("reasoner", 4, fingerprint, "session", true),
+        new Reasoner.SemanticGeneration("reasoner", 3, otherFingerprint, "session", true),
+        new Reasoner.SemanticGeneration("reasoner", 3, fingerprint, "new-session", true),
+        null);
+    when(reasoner.semanticGeneration(scope)).thenReturn(live);
+    assertSame(context, witness.requireContext(scope));
+    assertSame(context, witness.requireMemberContext(scope));
+    for (var changed : stale) {
+      when(reasoner.semanticGeneration(scope)).thenReturn(changed);
+      assertThrows(IllegalStateException.class, () -> witness.requireContext(scope), String.valueOf(changed));
+      assertThrows(IllegalStateException.class, () -> witness.requireMemberContext(scope), String.valueOf(changed));
+    }
+    verify(reasoner, times(2 * (1 + stale.size()))).semanticGeneration(scope);
+    verify(reasoner, never()).capabilities(any());
+  }
+
   @Test void targetRetypingFails() {
     assertThrows(IllegalStateException.class,()->binding.require(scope,observable("test:Other",SemanticType.QUALITY))); }
   @Test void cancellationAndFailedAttemptFailBeforeLookup() {

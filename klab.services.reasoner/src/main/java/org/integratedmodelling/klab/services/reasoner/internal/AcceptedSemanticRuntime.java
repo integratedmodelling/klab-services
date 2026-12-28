@@ -280,14 +280,9 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
           }
         long computedAt = System.nanoTime();
         if (profile != null) profile.computed(result, actor, computedAt);
-        var output = new ArrayList<String>();
-        boolean readOnlyBatch = method.getName().equals("matchingCandidateOutputs")
-            || method.getName().equals("resolveModelPorts")
-            || method.getName().equals("qualifyObject");
-        for (int i = 0; i < arguments.length; i++)
-          output.add(readOnlyBatch ? "null" : SemanticCycleCodec.encode(arguments[i], types[i]));
         var response = new SemanticCycleResult(
-            SemanticCycleCodec.encode(result, method.getGenericReturnType()), output);
+            SemanticCycleCodec.encode(result, method.getGenericReturnType()),
+            SemanticCycleCodec.outputArguments(method, arguments));
         long encodedAt = System.nanoTime();
         if (profile != null) profile.completed(encodedAt);
         logSlowSemantic("cycle." + method.getName(), started, preparedAt, enteredAt,
@@ -1638,6 +1633,14 @@ public final class AcceptedSemanticRuntime implements AutoCloseable {
       var owned = SEMANTIC_COPY_MAPPER.convertValue(observable, Observable.class);
       ((ObservableImpl) owned).setSemantics((Concept) bind(observable.getSemantics(), actor));
       return owned;
+    }
+    if (value instanceof Reasoner.AttributionInput input) {
+      // Re-resolve every supplied semantic value on the retained actor, as for scalar builds.
+      return new Reasoner.AttributionInput(
+          (Observable) bind(input.before(), actor),
+          (List<Concept>) bind(input.families(), actor),
+          (Concept) bind(input.family(), actor),
+          (Concept) bind(input.predicate(), actor));
     }
     if (value instanceof ObservableBuildStrategy strategy) {
       var owned =
